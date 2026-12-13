@@ -48,6 +48,15 @@ struct Format {
 }
 
 impl Format {
+    const fn plain(channels: usize, bits: u32, number: Number) -> Self {
+        Self {
+            channels,
+            bits,
+            number,
+            bc: None,
+        }
+    }
+
     fn of(code: u32) -> Result<Format, SimError> {
         let bc = match code {
             d::GFX11_FORMAT_BC1_UNORM => Some(Bc::One(false)),
@@ -80,50 +89,44 @@ impl Format {
                 bc,
             });
         }
-        let (channels, bits, number) = match code {
-            d::GFX11_FORMAT_8_UNORM => (1, 8, Number::Unorm),
-            d::GFX11_FORMAT_8_SNORM => (1, 8, Number::Snorm),
-            d::GFX11_FORMAT_8_UINT => (1, 8, Number::Uint),
-            d::GFX11_FORMAT_8_SINT => (1, 8, Number::Sint),
-            d::GFX11_FORMAT_8_8_UNORM => (2, 8, Number::Unorm),
-            d::GFX11_FORMAT_8_8_SNORM => (2, 8, Number::Snorm),
-            d::GFX11_FORMAT_8_8_UINT => (2, 8, Number::Uint),
-            d::GFX11_FORMAT_8_8_SINT => (2, 8, Number::Sint),
-            d::GFX11_FORMAT_8_8_8_8_UNORM => (4, 8, Number::Unorm),
-            d::GFX11_FORMAT_8_8_8_8_SNORM => (4, 8, Number::Snorm),
-            d::GFX11_FORMAT_8_8_8_8_UINT => (4, 8, Number::Uint),
-            d::GFX11_FORMAT_8_8_8_8_SINT => (4, 8, Number::Sint),
-            d::GFX11_FORMAT_16_UNORM => (1, 16, Number::Unorm),
-            d::GFX11_FORMAT_16_SNORM => (1, 16, Number::Snorm),
-            d::GFX11_FORMAT_16_UINT => (1, 16, Number::Uint),
-            d::GFX11_FORMAT_16_SINT => (1, 16, Number::Sint),
-            d::GFX11_FORMAT_16_FLOAT => (1, 16, Number::Float),
-            d::GFX11_FORMAT_16_16_UNORM => (2, 16, Number::Unorm),
-            d::GFX11_FORMAT_16_16_SNORM => (2, 16, Number::Snorm),
-            d::GFX11_FORMAT_16_16_UINT => (2, 16, Number::Uint),
-            d::GFX11_FORMAT_16_16_SINT => (2, 16, Number::Sint),
-            d::GFX11_FORMAT_16_16_FLOAT => (2, 16, Number::Float),
-            d::GFX11_FORMAT_16_16_16_16_UNORM => (4, 16, Number::Unorm),
-            d::GFX11_FORMAT_16_16_16_16_SNORM => (4, 16, Number::Snorm),
-            d::GFX11_FORMAT_16_16_16_16_UINT => (4, 16, Number::Uint),
-            d::GFX11_FORMAT_16_16_16_16_SINT => (4, 16, Number::Sint),
-            d::GFX11_FORMAT_16_16_16_16_FLOAT => (4, 16, Number::Float),
-            d::GFX11_FORMAT_32_UINT => (1, 32, Number::Uint),
-            d::GFX11_FORMAT_32_SINT => (1, 32, Number::Sint),
-            d::GFX11_FORMAT_32_FLOAT => (1, 32, Number::Float),
-            d::GFX11_FORMAT_32_32_UINT => (2, 32, Number::Uint),
-            d::GFX11_FORMAT_32_32_SINT => (2, 32, Number::Sint),
-            d::GFX11_FORMAT_32_32_FLOAT => (2, 32, Number::Float),
-            d::GFX11_FORMAT_32_32_32_32_UINT => (4, 32, Number::Uint),
-            d::GFX11_FORMAT_32_32_32_32_SINT => (4, 32, Number::Sint),
-            d::GFX11_FORMAT_32_32_32_32_FLOAT => (4, 32, Number::Float),
+        Ok(match code {
+            d::GFX11_FORMAT_8_UNORM => Self::plain(1, 8, Number::Unorm),
+            d::GFX11_FORMAT_8_SNORM => Self::plain(1, 8, Number::Snorm),
+            d::GFX11_FORMAT_8_UINT => Self::plain(1, 8, Number::Uint),
+            d::GFX11_FORMAT_8_SINT => Self::plain(1, 8, Number::Sint),
+            d::GFX11_FORMAT_8_8_UNORM => Self::plain(2, 8, Number::Unorm),
+            d::GFX11_FORMAT_8_8_SNORM => Self::plain(2, 8, Number::Snorm),
+            d::GFX11_FORMAT_8_8_UINT => Self::plain(2, 8, Number::Uint),
+            d::GFX11_FORMAT_8_8_SINT => Self::plain(2, 8, Number::Sint),
+            d::GFX11_FORMAT_8_8_8_8_UNORM => Self::plain(4, 8, Number::Unorm),
+            d::GFX11_FORMAT_8_8_8_8_SNORM => Self::plain(4, 8, Number::Snorm),
+            d::GFX11_FORMAT_8_8_8_8_UINT => Self::plain(4, 8, Number::Uint),
+            d::GFX11_FORMAT_8_8_8_8_SINT => Self::plain(4, 8, Number::Sint),
+            d::GFX11_FORMAT_16_UNORM => Self::plain(1, 16, Number::Unorm),
+            d::GFX11_FORMAT_16_SNORM => Self::plain(1, 16, Number::Snorm),
+            d::GFX11_FORMAT_16_UINT => Self::plain(1, 16, Number::Uint),
+            d::GFX11_FORMAT_16_SINT => Self::plain(1, 16, Number::Sint),
+            d::GFX11_FORMAT_16_FLOAT => Self::plain(1, 16, Number::Float),
+            d::GFX11_FORMAT_16_16_UNORM => Self::plain(2, 16, Number::Unorm),
+            d::GFX11_FORMAT_16_16_SNORM => Self::plain(2, 16, Number::Snorm),
+            d::GFX11_FORMAT_16_16_UINT => Self::plain(2, 16, Number::Uint),
+            d::GFX11_FORMAT_16_16_SINT => Self::plain(2, 16, Number::Sint),
+            d::GFX11_FORMAT_16_16_FLOAT => Self::plain(2, 16, Number::Float),
+            d::GFX11_FORMAT_16_16_16_16_UNORM => Self::plain(4, 16, Number::Unorm),
+            d::GFX11_FORMAT_16_16_16_16_SNORM => Self::plain(4, 16, Number::Snorm),
+            d::GFX11_FORMAT_16_16_16_16_UINT => Self::plain(4, 16, Number::Uint),
+            d::GFX11_FORMAT_16_16_16_16_SINT => Self::plain(4, 16, Number::Sint),
+            d::GFX11_FORMAT_16_16_16_16_FLOAT => Self::plain(4, 16, Number::Float),
+            d::GFX11_FORMAT_32_UINT => Self::plain(1, 32, Number::Uint),
+            d::GFX11_FORMAT_32_SINT => Self::plain(1, 32, Number::Sint),
+            d::GFX11_FORMAT_32_FLOAT => Self::plain(1, 32, Number::Float),
+            d::GFX11_FORMAT_32_32_UINT => Self::plain(2, 32, Number::Uint),
+            d::GFX11_FORMAT_32_32_SINT => Self::plain(2, 32, Number::Sint),
+            d::GFX11_FORMAT_32_32_FLOAT => Self::plain(2, 32, Number::Float),
+            d::GFX11_FORMAT_32_32_32_32_UINT => Self::plain(4, 32, Number::Uint),
+            d::GFX11_FORMAT_32_32_32_32_SINT => Self::plain(4, 32, Number::Sint),
+            d::GFX11_FORMAT_32_32_32_32_FLOAT => Self::plain(4, 32, Number::Float),
             _ => return Err(unsupported(format!("image format {code}"))),
-        };
-        Ok(Format {
-            channels,
-            bits,
-            number,
-            bc: None,
         })
     }
 
@@ -224,27 +227,73 @@ pub(crate) struct Tsharp {
 
 impl Tsharp {
     pub(crate) fn parse(w: [u32; 8]) -> Result<Tsharp, SimError> {
+        struct ViewFlags {
+            array: bool,
+            msaa: bool,
+            cube: bool,
+        }
+        struct MipSamples {
+            level: u32,
+            levels: u32,
+            samples: u32,
+        }
         let uav3d = field(w[5], d::SQ_IMG_RSRC_WORD5_UAV3D) != 0;
         let kind = field(w[3], d::SQ_IMG_RSRC_WORD3_TYPE);
-        let (array, msaa, cube) = match kind {
-            r::SQ_RSRC_IMG_2D => (false, false, false),
-            r::SQ_RSRC_IMG_2D_ARRAY => (true, false, false),
-            r::SQ_RSRC_IMG_CUBE => (true, false, true),
-            r::SQ_RSRC_IMG_2D_MSAA => (false, true, false),
-            r::SQ_RSRC_IMG_2D_MSAA_ARRAY => (true, true, false),
-            r::SQ_RSRC_IMG_3D if uav3d => (true, false, false),
+        let ViewFlags { array, msaa, cube } = match kind {
+            r::SQ_RSRC_IMG_2D => ViewFlags {
+                array: false,
+                msaa: false,
+                cube: false,
+            },
+            r::SQ_RSRC_IMG_2D_ARRAY => ViewFlags {
+                array: true,
+                msaa: false,
+                cube: false,
+            },
+            r::SQ_RSRC_IMG_CUBE => ViewFlags {
+                array: true,
+                msaa: false,
+                cube: true,
+            },
+            r::SQ_RSRC_IMG_2D_MSAA => ViewFlags {
+                array: false,
+                msaa: true,
+                cube: false,
+            },
+            r::SQ_RSRC_IMG_2D_MSAA_ARRAY => ViewFlags {
+                array: true,
+                msaa: true,
+                cube: false,
+            },
+            r::SQ_RSRC_IMG_3D if uav3d => ViewFlags {
+                array: true,
+                msaa: false,
+                cube: false,
+            },
             t => return Err(unsupported(format!("image type {t}"))),
         };
-        let (level, levels, samples) = if msaa {
+        let MipSamples {
+            level,
+            levels,
+            samples,
+        } = if msaa {
             let log_s = field(w[3], d::SQ_IMG_RSRC_WORD3_LAST_LEVEL);
-            (0, 1, 1u32 << log_s)
+            MipSamples {
+                level: 0,
+                levels: 1,
+                samples: 1u32 << log_s,
+            }
         } else {
             let level = field(w[1], d::SQ_IMG_RSRC_WORD1_BASE_LEVEL);
             let levels = field(w[1], d::SQ_IMG_RSRC_WORD1_MAX_MIP) + 1;
             if level >= levels {
                 return Err(unsupported(format!("a view of level {level} of {levels}")));
             }
-            (level, levels, 1)
+            MipSamples {
+                level,
+                levels,
+                samples: 1,
+            }
         };
         let tiling = match field(w[3], d::SQ_IMG_RSRC_WORD3_SW_MODE) {
             ADDR3_LINEAR => Tiling::Linear,
@@ -382,19 +431,30 @@ impl Tsharp {
 
     /// Where each element of the view lies, layer by layer, row by row.
     fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        struct TexelPos {
+            x: u32,
+            y: u32,
+            layer: u32,
+            sample: u32,
+        }
         let b = self.format.block();
-        let (w, h, samples) = (
-            self.width.div_ceil(b),
-            self.height.div_ceil(b),
-            self.samples,
-        );
-        let each = (0..self.base_layer + self.layers).flat_map(move |l| {
+        let w = self.width.div_ceil(b);
+        let h = self.height.div_ceil(b);
+        let samples = self.samples;
+        let each = (0..self.base_layer + self.layers).flat_map(move |layer| {
             (0..h).flat_map(move |y| {
-                (0..w).flat_map(move |x| (0..samples).map(move |s| (x, y, l, s)))
+                (0..w).flat_map(move |x| {
+                    (0..samples).map(move |sample| TexelPos {
+                        x,
+                        y,
+                        layer,
+                        sample,
+                    })
+                })
             })
         });
-        each.enumerate().filter_map(|(k, (x, y, l, s))| {
-            let at = self.layout.texel(self.level, l, x, y, s)?;
+        each.enumerate().filter_map(|(k, p)| {
+            let at = self.layout.texel(self.level, p.layer, p.x, p.y, p.sample)?;
             Some((k * self.format.bytes(), at as usize))
         })
     }
@@ -563,17 +623,31 @@ pub(crate) fn sample(
             "layer {a} under coordinate truncation, which some cards truncate"
         )));
     }
-    let (s, tc, l) = if t.cube {
+    struct SampleCoord {
+        s: f32,
+        tc: f32,
+        layer: u32,
+    }
+    struct FilterTap {
+        dx: f32,
+        dy: f32,
+        weight: f32,
+    }
+    let SampleCoord { s, tc, layer: l } = if t.cube {
         let id = math::round_ties_even_f32(a).max(0.0) as u32;
         let face = id & 7;
         if face >= 6 {
             return Err(SimError::Fault(format!("cube face {face} out of range")));
         }
         let cube = (id >> 3).min(t.layers / 6 - 1);
-        (s - 1.0, tc - 1.0, cube * 6 + face)
+        SampleCoord {
+            s: s - 1.0,
+            tc: tc - 1.0,
+            layer: cube * 6 + face,
+        }
     } else {
-        let l = math::round_ties_even_f32(a).clamp(0.0, (t.layers - 1) as f32) as u32;
-        (s, tc, l)
+        let layer = math::round_ties_even_f32(a).clamp(0.0, (t.layers - 1) as f32) as u32;
+        SampleCoord { s, tc, layer }
     };
     let (u, v) = match samp.unnormalized {
         true => (s, tc),
@@ -596,15 +670,31 @@ pub(crate) fn sample(
     let (x0, y0) = (math::floor_f32(u - 0.5), math::floor_f32(v - 0.5));
     let (al, be) = (u - 0.5 - x0, v - 0.5 - y0);
     let mut sum = [0f32; 4];
-    for (dx, dy, wt) in [
-        (0.0, 0.0, (1.0 - al) * (1.0 - be)),
-        (1.0, 0.0, al * (1.0 - be)),
-        (0.0, 1.0, (1.0 - al) * be),
-        (1.0, 1.0, al * be),
+    for tap in [
+        FilterTap {
+            dx: 0.0,
+            dy: 0.0,
+            weight: (1.0 - al) * (1.0 - be),
+        },
+        FilterTap {
+            dx: 1.0,
+            dy: 0.0,
+            weight: al * (1.0 - be),
+        },
+        FilterTap {
+            dx: 0.0,
+            dy: 1.0,
+            weight: (1.0 - al) * be,
+        },
+        FilterTap {
+            dx: 1.0,
+            dy: 1.0,
+            weight: al * be,
+        },
     ] {
-        let c = texel(x0 + dx, y0 + dy)?;
+        let c = texel(x0 + tap.dx, y0 + tap.dy)?;
         for (s, c) in sum.iter_mut().zip(c) {
-            *s += wt * f32::from_bits(c);
+            *s += tap.weight * f32::from_bits(c);
         }
     }
     Ok(t.swizzle(sum.map(f32::to_bits)))

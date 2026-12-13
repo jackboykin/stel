@@ -4,6 +4,12 @@ use alloc::vec::Vec;
 use super::super::{Picture, Plane};
 use super::sps::SeqParameterSet;
 
+pub(super) struct SamplesAt<'a> {
+    pub(super) samples: &'a mut [u16],
+    pub(super) at: usize,
+    pub(super) stride: [usize; 2],
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Rows {
     first: usize,
@@ -168,10 +174,14 @@ impl Frame {
         rows: Rows,
         x: usize,
         y: usize,
-    ) -> (&mut [u16], usize, [usize; 2]) {
+    ) -> SamplesAt<'_> {
         let plane = &mut self.planes[component];
         let at = (rows.first + rows.step * y) * plane.width + x;
-        (&mut plane.samples, at, [1, rows.step * plane.width])
+        SamplesAt {
+            samples: &mut plane.samples,
+            at,
+            stride: [1, rows.step * plane.width],
+        }
     }
 
     pub(super) fn picture(&self, fields: [bool; 2]) -> Picture {

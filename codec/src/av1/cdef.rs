@@ -215,6 +215,13 @@ fn cdef_filter(
     }
 }
 
+#[derive(Clone, Copy)]
+struct CdefTap {
+    dir: usize,
+    dist: usize,
+    sign: isize,
+}
+
 fn cdef_filter_sample(
     src: &[u16],
     stride: usize,
@@ -237,7 +244,11 @@ fn cdef_filter_sample(
                 stride,
                 state,
                 (x_pos, y_pos),
-                (p.dir, k, sign),
+                CdefTap {
+                    dir: p.dir,
+                    dist: k,
+                    sign,
+                },
                 (sub_x, sub_y),
             ) {
                 sum += pri_tap * constrain(val - x, p.pri_str, p.damping);
@@ -250,7 +261,11 @@ fn cdef_filter_sample(
                     stride,
                     state,
                     (x_pos, y_pos),
-                    ((p.dir + dir_off) & 7, k, sign),
+                    CdefTap {
+                        dir: (p.dir + dir_off) & 7,
+                        dist: k,
+                        sign,
+                    },
                     (sub_x, sub_y),
                 ) {
                     sum += sec_tap * constrain(val - x, p.sec_str, p.damping);
@@ -269,13 +284,13 @@ fn cdef_get_at(
     stride: usize,
     state: &FrameDecodeState,
     (x_pos, y_pos): (usize, usize),
-    (dir, k, sign): (usize, usize, isize),
+    tap: CdefTap,
     (sub_x, sub_y): (usize, usize),
 ) -> Option<i32> {
-    let dy = tables_defs::CDEF_DIRECTIONS[dir][k][0] as isize;
-    let dx = tables_defs::CDEF_DIRECTIONS[dir][k][1] as isize;
-    let y = y_pos as isize + sign * dy;
-    let x = x_pos as isize + sign * dx;
+    let dy = tables_defs::CDEF_DIRECTIONS[tap.dir][tap.dist][0] as isize;
+    let dx = tables_defs::CDEF_DIRECTIONS[tap.dir][tap.dist][1] as isize;
+    let y = y_pos as isize + tap.sign * dy;
+    let x = x_pos as isize + tap.sign * dx;
     let cand_r = (y << sub_y) >> MI_SIZE_LOG2;
     let cand_c = (x << sub_x) >> MI_SIZE_LOG2;
     if cand_r >= 0

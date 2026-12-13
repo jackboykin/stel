@@ -472,6 +472,21 @@ pub(crate) fn depth(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
                 .collect()
         })
         .collect();
+    #[derive(Clone, Copy)]
+    struct DepthClear {
+        depth: f32,
+        stencil: u32,
+        aspect: VkImageAspectFlags,
+    }
+    impl core::fmt::Debug for DepthClear {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.debug_struct("DepthClear")
+                .field("depth", &self.depth)
+                .field("stencil", &self.stencil)
+                .field("aspect", &self.aspect)
+                .finish()
+        }
+    }
     let mut clears = Vec::new();
     for k in 0..s.below(3) as usize + 1 {
         let (depth, stencil) = draw_depth_value(&mut s);
@@ -488,7 +503,11 @@ pub(crate) fn depth(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
             stencil,
             ranges: vec![range],
         });
-        clears.push((depth, stencil, range.aspectMask));
+        clears.push(DepthClear {
+            depth,
+            stencil,
+            aspect: range.aspectMask,
+        });
     }
     let mut back = Vec::new();
     for &p in &ps {
@@ -511,11 +530,11 @@ pub(crate) fn depth(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
         let place = plane_place(f, p);
         let wants: Vec<Vec<u64>> = clears
             .iter()
-            .map(|&(d, st, _)| {
+            .map(|c| {
                 let word = if p.aspect == VK_IMAGE_ASPECT_DEPTH_BIT {
-                    d.to_bits()
+                    c.depth.to_bits()
                 } else {
-                    st
+                    c.stencil
                 };
                 allowed(&place, word)
             })
@@ -541,12 +560,40 @@ mod tests {
 
     #[test]
     fn packed_components_lie_from_the_top() {
+        #[derive(Debug, PartialEq, Eq)]
+        struct ChannelBits {
+            channel: usize,
+            at: u32,
+            bits: u32,
+        }
         let p = places(format_desc(VK_FORMAT_R5G6B5_UNORM_PACK16).unwrap());
+        let got: Vec<ChannelBits> = p
+            .iter()
+            .map(|p| ChannelBits {
+                channel: p.channel,
+                at: p.at,
+                bits: p.bits,
+            })
+            .collect();
         assert_eq!(
-            p.iter()
-                .map(|p| (p.channel, p.at, p.bits))
-                .collect::<Vec<_>>(),
-            [(0, 11, 5), (1, 5, 6), (2, 0, 5)]
+            got,
+            [
+                ChannelBits {
+                    channel: 0,
+                    at: 11,
+                    bits: 5,
+                },
+                ChannelBits {
+                    channel: 1,
+                    at: 5,
+                    bits: 6,
+                },
+                ChannelBits {
+                    channel: 2,
+                    at: 0,
+                    bits: 5,
+                },
+            ]
         );
         let p = places(format_desc(VK_FORMAT_A2B10G10R10_UNORM_PACK32).unwrap());
         assert_eq!(p[0].channel, 3);

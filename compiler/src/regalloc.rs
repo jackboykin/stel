@@ -85,10 +85,30 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
         if loc[v].is_some() {
             continue;
         }
-        let (f, limit, name, wrap): (usize, u8, &str, fn(u8) -> PhysLoc) = match func.values[v].bank
-        {
-            Bank::Sgpr | Bank::Vcc => (0, MAX_SGPRS - 2, "SGPR", PhysLoc::Sgpr),
-            Bank::Vgpr => (1, vgprs.saturating_sub(2) as u8, "VGPR", PhysLoc::Vgpr),
+        struct BankFile {
+            index: usize,
+            limit: u8,
+            name: &'static str,
+            wrap: fn(u8) -> PhysLoc,
+        }
+        let BankFile {
+            index: f,
+            limit,
+            name,
+            wrap,
+        } = match func.values[v].bank {
+            Bank::Sgpr | Bank::Vcc => BankFile {
+                index: 0,
+                limit: MAX_SGPRS - 2,
+                name: "SGPR",
+                wrap: PhysLoc::Sgpr,
+            },
+            Bank::Vgpr => BankFile {
+                index: 1,
+                limit: vgprs.saturating_sub(2) as u8,
+                name: "VGPR",
+                wrap: PhysLoc::Vgpr,
+            },
             Bank::Scc => continue,
         };
         let web = &webs.members[webs.home[v].0 as usize];
@@ -203,7 +223,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
             continue;
         }
         let succ = BlockId(bi);
-        let mut by_pred: BTreeMap<BlockId, Vec<(PhysLoc, PhysLoc, u8)>> = BTreeMap::new();
+        let mut by_pred: BTreeMap<BlockId, Vec<ParallelMove<PhysLoc, u8>>> = BTreeMap::new();
         for phi in &blk.phis {
             let Some(dst_loc) = loc[phi.dst.0 as usize] else {
                 continue;
@@ -220,10 +240,11 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
                     )
                 })?;
                 if dst_loc != src_loc && !undef[iv.0 as usize] {
-                    by_pred
-                        .entry(pred)
-                        .or_default()
-                        .push((dst_loc, src_loc, width));
+                    by_pred.entry(pred).or_default().push(ParallelMove {
+                        dst: dst_loc,
+                        src: src_loc,
+                        payload: width,
+                    });
                 }
             }
         }
@@ -260,28 +281,41 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
     })
 }
 
-/// Put parallel moves `(dst, src, payload)` in an order in which no move
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ParallelMove<L, W> {
+    pub dst: L,
+    pub src: L,
+    pub payload: W,
+}
+
+/// Put parallel moves in an order in which no move
 /// overwrites a source another still has to read. Where every pending move
 /// is blocked the moves form a cycle, and the first one's source goes to
 /// `scratch(src, payload)` first.
 pub(crate) fn order_parallel_moves<L: Copy + PartialEq, W: Copy>(
-    mut pending: Vec<(L, L, W)>,
+    mut pending: Vec<ParallelMove<L, W>>,
     mut scratch: impl FnMut(L, W) -> Result<L, CompileError>,
-) -> Result<Vec<(L, L, W)>, CompileError> {
+) -> Result<Vec<ParallelMove<L, W>>, CompileError> {
     let mut out = Vec::new();
     while !pending.is_empty() {
         let ready = pending
             .iter()
-            .position(|&(d, ..)| !pending.iter().any(|&(_, s, _)| s == d));
+            .position(|m| !pending.iter().any(|other| other.src == m.dst));
         if let Some(pos) = ready {
             out.push(pending.swap_remove(pos));
         } else {
-            let (_, src, w) = pending[0];
+            let ParallelMove {
+                src, payload: w, ..
+            } = pending[0];
             let tmp = scratch(src, w)?;
-            out.push((tmp, src, w));
+            out.push(ParallelMove {
+                dst: tmp,
+                src,
+                payload: w,
+            });
             for m in &mut pending {
-                if m.1 == src {
-                    m.1 = tmp;
+                if m.src == src {
+                    m.src = tmp;
                 }
             }
         }
@@ -290,7 +324,7 @@ pub(crate) fn order_parallel_moves<L: Copy + PartialEq, W: Copy>(
 }
 
 pub(crate) fn order_parallel_copies(
-    pending: Vec<(PhysLoc, PhysLoc, u8)>,
+    pending: Vec<ParallelMove<PhysLoc, u8>>,
     scratch_sgpr: u8,
     scratch_vgpr: u8,
     used_scratch_s: &mut bool,
@@ -316,7 +350,11 @@ pub(crate) fn order_parallel_copies(
             )),
         }
     })?;
-    let copy = |(dst, src, width)| EdgeCopy { dst, src, width };
+    let copy = |m: ParallelMove<PhysLoc, u8>| EdgeCopy {
+        dst: m.dst,
+        src: m.src,
+        width: m.payload,
+    };
     Ok(ordered.into_iter().map(copy).collect())
 }
 
@@ -432,15 +470,30 @@ impl Webs {
             let file = matches!(bank(t.part), Bank::Sgpr | Bank::Vgpr);
             file && bank(t.part) == bank(t.whole) && within && free(t.part) && free(t.whole)
         };
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct TieKey {
+            part: u32,
+            whole: u32,
+            at: u8,
+        }
+        let tie_range = |part: u32, whole: u32| {
+            TieKey { part, whole, at: 0 }..=TieKey {
+                part,
+                whole,
+                at: u8::MAX,
+            }
+        };
         let insts = func.blocks.iter().flat_map(|b| &b.insts);
-        let same: BTreeSet<(u32, u32, u8)> = (insts.flat_map(repeats).filter(apt))
-            .map(|t| (t.part.0, t.whole.0, t.at))
+        let same: BTreeSet<TieKey> = (insts.flat_map(repeats).filter(apt))
+            .map(|t| TieKey {
+                part: t.part.0,
+                whole: t.whole.0,
+                at: t.at,
+            })
             .collect();
         let near = flow.interference(|d, v| match made[d as usize] {
-            Some(Op::Combine(_)) => same.range((v, d, 0)..=(v, d, u8::MAX)).next().is_some(),
-            Some(Op::Copy(_) | Op::Extract(..)) => {
-                same.range((d, v, 0)..=(d, v, u8::MAX)).next().is_some()
-            }
+            Some(Op::Combine(_)) => same.range(tie_range(v, d)).next().is_some(),
+            Some(Op::Copy(_) | Op::Extract(..)) => same.range(tie_range(d, v)).next().is_some(),
             _ => false,
         });
         let mut webs = Self {
@@ -450,10 +503,7 @@ impl Webs {
             wish: vec![Vec::new(); n],
         };
         let aligned = |x: u32, y: u32, by: i32| {
-            let places = |p, w| {
-                same.range((p, w, 0)..=(p, w, u8::MAX))
-                    .map(|t| i32::from(t.2))
-            };
+            let places = |p, w| same.range(tie_range(p, w)).map(|t| i32::from(t.at));
             let (mut down, mut up) = (places(x, y), places(y, x));
             let tied = down.clone().chain(up.clone()).next().is_some();
             !tied || down.any(|at| at == by) || up.any(|at| at == -by)
@@ -463,11 +513,16 @@ impl Webs {
             webs.tie(func, &t, &aligned);
         }
         for t in wishes(func).iter().filter(|t| apt(t)) {
-            let (p, w, by) = (t.part.0, t.whole.0, i32::from(t.at));
+            let p = t.part.0;
+            let w = t.whole.0;
+            let by = i32::from(t.at);
             webs.wish[p as usize].push((w, by));
             webs.wish[w as usize].push((p, -by));
         }
-        for &(p, w, _) in &same {
+        for &TieKey {
+            part: p, whole: w, ..
+        } in &same
+        {
             if webs.home[p as usize].0 != webs.home[w as usize].0 {
                 webs.near[p as usize].push(w);
                 webs.near[w as usize].push(p);
@@ -524,11 +579,18 @@ impl Webs {
 /// Lanes leaving for a join further on are the only ones running at their
 /// copies, so those copies keep clear of what those lanes carry there and
 /// nothing else: the waiting lanes' registers are not theirs to write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PhiCopy {
+    dst: Val,
+    target: BlockId,
+    src: Val,
+}
+
 pub(crate) struct Flow<'a> {
     func: &'a Function,
     pub(crate) fixed: Vec<Option<PhysLoc>>,
-    /// Each block's copies into phis: (phi, its block, value copied).
-    copies: Vec<Vec<(Val, BlockId, Val)>>,
+    /// Each block's copies into phis.
+    copies: Vec<Vec<PhiCopy>>,
     pub(crate) vgprs: Set,
     live_in: Vec<Set>,
 }
@@ -554,7 +616,11 @@ impl<'a> Flow<'a> {
         for b in &func.blocks {
             for p in &b.phis {
                 for &(from, x) in &p.incoming {
-                    copies[from.0].push((p.dst, b.id, x));
+                    copies[from.0].push(PhiCopy {
+                        dst: p.dst,
+                        target: b.id,
+                        src: x,
+                    });
                 }
             }
         }
@@ -584,11 +650,7 @@ impl<'a> Flow<'a> {
     /// on, for no lanes, as when exec is empty and the program skips the
     /// region that defines it. An undefined value is defined nowhere: a
     /// read of it may find whatever its register holds.
-    fn defined(
-        func: &Function,
-        fixed: &[Option<PhysLoc>],
-        copies: &[Vec<(Val, BlockId, Val)>],
-    ) -> Vec<Set> {
+    fn defined(func: &Function, fixed: &[Option<PhysLoc>], copies: &[Vec<PhiCopy>]) -> Vec<Set> {
         let n = func.values.len();
         let mut from_launch = Set::new(n);
         (0..n)
@@ -604,7 +666,7 @@ impl<'a> Flow<'a> {
                 let made = blk.insts.iter().filter(|i| !matches!(i.op, Op::Undef));
                 made.filter_map(|i| i.dst)
                     .for_each(|d| out.put(d.0 as usize));
-                let lanes = copies[bi].iter().map(|c| c.1);
+                let lanes = copies[bi].iter().map(|c| c.target);
                 for to in blk.term.succs().into_iter().chain(lanes) {
                     let mut next = at[to.0].clone();
                     next.join(&out);
@@ -713,7 +775,7 @@ impl<'a> Flow<'a> {
         let blk = &self.func.blocks[bi];
         let copies = &self.copies[bi];
         let succs = blk.term.succs();
-        let mut lanes: Vec<BlockId> = copies.iter().map(|c| c.1).collect();
+        let mut lanes: Vec<BlockId> = copies.iter().map(|c| c.target).collect();
         lanes.retain(|t| !succs.contains(t));
         lanes.sort();
         lanes.dedup();
@@ -722,8 +784,8 @@ impl<'a> Flow<'a> {
         let mut leaving = after.clone();
         let mut live = after.clone();
         for (to, logical) in ways.chain(lanes.iter().map(|&t| (t, true))) {
-            let into = copies.iter().filter(|c| c.1 == to);
-            let named = into.clone().any(|c| self.vgprs.has(c.0.0 as usize));
+            let into = copies.iter().filter(|c| c.target == to);
+            let named = into.clone().any(|c| self.vgprs.has(c.dst.0 as usize));
             let phis = &self.func.blocks[to.0].phis;
             let waits = phis.iter().any(|p| self.vgprs.has(p.dst.0 as usize));
             let mut way = self.live_in[to.0].clone();
@@ -734,20 +796,20 @@ impl<'a> Flow<'a> {
                 way.cut(&self.vgprs);
             }
             after.join(&way);
-            into.for_each(|&(d, ..)| way.drop(d.0 as usize));
+            into.for_each(|c| way.drop(c.dst.0 as usize));
             live.join(&way);
         }
         blk.term.visit_uses(|u| after.put(u.0 as usize));
         blk.term.visit_uses(|u| live.put(u.0 as usize));
         blk.term.visit_uses(|u| leaving.put(u.0 as usize));
-        for &(d, ..) in copies {
-            after.put(d.0 as usize);
-            leaving.put(d.0 as usize);
+        for c in copies {
+            after.put(c.dst.0 as usize);
+            leaving.put(c.dst.0 as usize);
         }
-        for &(d, to, _) in copies {
+        for c in copies {
             def(
-                d,
-                if lanes.contains(&to) {
+                c.dst,
+                if lanes.contains(&c.target) {
                     &leaving
                 } else {
                     &after
@@ -755,7 +817,7 @@ impl<'a> Flow<'a> {
                 false,
             );
         }
-        copies.iter().for_each(|&(_, _, x)| live.put(x.0 as usize));
+        copies.iter().for_each(|c| live.put(c.src.0 as usize));
         for inst in blk.insts.iter().rev() {
             if let Some(d) = inst.dst.filter(|d| self.fixed[d.0 as usize].is_none()) {
                 live.drop(d.0 as usize);

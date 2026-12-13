@@ -12,6 +12,20 @@ const ACK: u8 = 0x00;
 const DEFER: u8 = 0x20;
 const I2C_NACK: u8 = 0x40;
 
+#[derive(Clone, Debug)]
+struct SlowWrite {
+    device: u8,
+    bytes: Vec<u8>,
+    left: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BusState {
+    device: u8,
+    reading: bool,
+    first: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Sink {
     pub plugged: bool,
@@ -27,8 +41,8 @@ pub struct Sink {
     pub seen: Vec<Vec<u8>>,
     pub waited_us: u64,
     deferred: u32,
-    writing: Option<(u8, Vec<u8>, u32)>,
-    bus: Option<(u8, bool, bool)>,
+    writing: Option<SlowWrite>,
+    bus: Option<BusState>,
     segment: u8,
     pointer: u8,
 }
@@ -81,7 +95,12 @@ impl Sink {
     }
 
     pub fn leave_open(&mut self, device: u8, pointer: u8) {
-        (self.bus, self.pointer) = (Some((device, false, false)), pointer);
+        self.bus = Some(BusState {
+            device,
+            reading: false,
+            first: false,
+        });
+        self.pointer = pointer;
     }
 
     fn there(&self, device: u8) -> bool {
@@ -89,19 +108,37 @@ impl Sink {
     }
 
     fn started(&mut self, device: u8, reading: bool, bare: bool) -> bool {
-        let goes_on = matches!(self.bus, Some((d, r, _)) if d == device && r == reading);
+        let goes_on = matches!(
+            self.bus,
+            Some(BusState {
+                device: d,
+                reading: r,
+                ..
+            }) if d == device && r == reading
+        );
         if !goes_on || bare {
             if !reading && self.nacks > 0 {
                 self.nacks -= 1;
                 return false;
             }
-            self.bus = Some((device, reading, true));
+            self.bus = Some(BusState {
+                device,
+                reading,
+                first: true,
+            });
         }
         self.there(device)
     }
 
     fn written(&mut self, device: u8, bytes: &[u8]) {
-        let (Some((_, _, first @ true)), [byte, ..]) = (&mut self.bus, bytes) else {
+        let (
+            Some(BusState {
+                first: first @ true,
+                ..
+            }),
+            [byte, ..],
+        ) = (&mut self.bus, bytes)
+        else {
             return;
         };
         *first = false;
@@ -147,7 +184,9 @@ impl Sink {
             _ => self.i2c(command & !I2C_MOT, address as u8, count, data),
         };
         if command & (NATIVE_WRITE | I2C_MOT) == 0 {
-            (self.segment, self.writing, self.bus) = (0, None, None);
+            self.segment = 0;
+            self.writing = None;
+            self.bus = None;
         }
         Some(reply)
     }
@@ -156,7 +195,11 @@ impl Sink {
         match command {
             I2C_WRITE if !self.started(device, false, count == 0) => vec![I2C_NACK],
             I2C_WRITE if self.slow_writes > 0 && !data.is_empty() => {
-                self.writing = Some((device, data.to_vec(), self.slow_writes));
+                self.writing = Some(SlowWrite {
+                    device,
+                    bytes: data.to_vec(),
+                    left: self.slow_writes,
+                });
                 vec![ACK, 0]
             }
             I2C_WRITE => {
@@ -164,12 +207,24 @@ impl Sink {
                 vec![ACK]
             }
             I2C_WRITE_STATUS => match self.writing.take() {
-                Some((to, bytes, 0)) if to == device => {
+                Some(SlowWrite {
+                    device: to,
+                    bytes,
+                    left: 0,
+                }) if to == device => {
                     self.written(to, &bytes);
                     vec![ACK]
                 }
-                Some((to, bytes, left)) if to == device => {
-                    self.writing = Some((to, bytes, left - 1));
+                Some(SlowWrite {
+                    device: to,
+                    bytes,
+                    left,
+                }) if to == device => {
+                    self.writing = Some(SlowWrite {
+                        device: to,
+                        bytes,
+                        left: left - 1,
+                    });
                     vec![ACK, 0]
                 }
                 _ => vec![I2C_NACK],

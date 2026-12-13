@@ -23,12 +23,11 @@ use super::sync::SYNC_FD;
 use super::video::Codec;
 use super::view::Borders;
 use super::vk_defs::{
-    Feature, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_TYPE_FLOAT16_KHR,
-    VK_COMPONENT_TYPE_FLOAT32_KHR, VK_DRIVER_ID_AMD_OPEN_SOURCE, VK_ERROR_FORMAT_NOT_SUPPORTED,
-    VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
-    VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-    VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT,
-    VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT,
+    Feature, VK_COMPONENT_SWIZZLE_IDENTITY, VK_DRIVER_ID_AMD_OPEN_SOURCE,
+    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR,
+    VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+    VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT,
     VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT, VK_FORMAT_FEATURE_BLIT_DST_BIT,
     VK_FORMAT_FEATURE_BLIT_SRC_BIT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
     VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT,
@@ -385,11 +384,14 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 let mut v: VkPhysicalDeviceDrmPropertiesEXT = super::vk_defs::zeroed();
                 let nodes = shared.card().drm().unwrap_or_default();
                 if let Some((major, minor)) = nodes.primary {
-                    (v.hasPrimary, v.primaryMajor, v.primaryMinor) =
-                        (1, major as i64, minor as i64);
+                    v.hasPrimary = 1;
+                    v.primaryMajor = major as i64;
+                    v.primaryMinor = minor as i64;
                 }
                 if let Some((major, minor)) = nodes.render {
-                    (v.hasRender, v.renderMajor, v.renderMinor) = (1, major as i64, minor as i64);
+                    v.hasRender = 1;
+                    v.renderMajor = major as i64;
+                    v.renderMinor = minor as i64;
                 }
                 put(s, v);
             }
@@ -604,25 +606,22 @@ pub(crate) unsafe extern "system" fn get_tool_properties(
 /// onto 16x16, as what the two multiplied and what they are added onto hold:
 /// halves onto floats, and bytes of either signedness onto 32-bit integers
 /// of either, wrapping.
-const PRODUCTS: [(VkComponentTypeKHR, VkComponentTypeKHR, VkComponentTypeKHR); 9] = {
+const PRODUCTS: [[VkComponentTypeKHR; 3]; 9] = {
     use super::vk_defs::{
+        VK_COMPONENT_TYPE_FLOAT16_KHR as F16, VK_COMPONENT_TYPE_FLOAT32_KHR as F32,
         VK_COMPONENT_TYPE_SINT8_KHR as S8, VK_COMPONENT_TYPE_SINT32_KHR as S32,
         VK_COMPONENT_TYPE_UINT8_KHR as U8, VK_COMPONENT_TYPE_UINT32_KHR as U32,
     };
     [
-        (
-            VK_COMPONENT_TYPE_FLOAT16_KHR,
-            VK_COMPONENT_TYPE_FLOAT16_KHR,
-            VK_COMPONENT_TYPE_FLOAT32_KHR,
-        ),
-        (S8, S8, S32),
-        (S8, U8, S32),
-        (U8, S8, S32),
-        (U8, U8, S32),
-        (S8, S8, U32),
-        (S8, U8, U32),
-        (U8, S8, U32),
-        (U8, U8, U32),
+        [F16, F16, F32],
+        [S8, S8, S32],
+        [S8, U8, S32],
+        [U8, S8, S32],
+        [U8, U8, S32],
+        [S8, S8, U32],
+        [S8, U8, U32],
+        [U8, S8, U32],
+        [U8, U8, U32],
     ]
 };
 
@@ -639,9 +638,14 @@ pub(crate) unsafe extern "system" fn get_cooperative_matrix_properties(
     // SAFETY: two-call buffers; the caller fills each sType and pNext.
     unsafe {
         enumerate_into(n, count, out, |i, to| {
-            let (a, b, c) = PRODUCTS[i];
-            (to.MSize, to.NSize, to.KSize) = (16, 16, 16);
-            (to.AType, to.BType, to.CType, to.ResultType) = (a, b, c, c);
+            let [a, b, c] = PRODUCTS[i];
+            to.MSize = 16;
+            to.NSize = 16;
+            to.KSize = 16;
+            to.AType = a;
+            to.BType = b;
+            to.CType = c;
+            to.ResultType = c;
             to.saturatingAccumulation = 0;
             to.scope = VK_SCOPE_SUBGROUP_KHR;
         })
@@ -870,7 +874,10 @@ fn vk_tiling(t: Tiling) -> VkImageTiling {
 pub(crate) fn format_features(f: VkFormat) -> VkFormatProperties {
     if listed_planes(f).is_some() {
         let planes = planes_of(f).unwrap_or_default();
-        let planes: Vec<_> = planes.iter().map(|&(p, ..)| format_features(p)).collect();
+        let planes: Vec<_> = planes
+            .iter()
+            .map(|p| format_features(p.vk_format))
+            .collect();
         let every = |tiling| {
             let all = if planes.is_empty() { 0 } else { PLANAR_BUILT };
             let built = planes.iter().fold(all, |a, p| a & features_in(p, tiling));
@@ -1043,7 +1050,7 @@ pub(crate) fn image_format_properties(
         true => planes_of(format)
             .unwrap_or_default()
             .iter()
-            .fold(features, |a, &(p, ..)| a | of_tiling(p)),
+            .fold(features, |a, p| a | of_tiling(p.vk_format)),
         false => features,
     };
     let unmet = NEEDS
@@ -1057,13 +1064,41 @@ pub(crate) fn image_format_properties(
     let (extent, layers) = match ty {
         VK_IMAGE_TYPE_1D if !depth_stencil && block == (1, 1) => {
             let w = MAX_SIDE.min(IMAGE_MAX_WIDTH);
-            ((w, 1, 1), IMAGE_MAX_ARRAY_LAYERS)
+            (
+                VkExtent3D {
+                    width: w,
+                    height: 1,
+                    depth: 1,
+                },
+                IMAGE_MAX_ARRAY_LAYERS,
+            )
         }
-        VK_IMAGE_TYPE_2D if planar => ((max_extent(), max_extent(), 1), 1),
-        VK_IMAGE_TYPE_2D => ((max_extent(), max_extent(), 1), IMAGE_MAX_ARRAY_LAYERS),
+        VK_IMAGE_TYPE_2D if planar => (
+            VkExtent3D {
+                width: max_extent(),
+                height: max_extent(),
+                depth: 1,
+            },
+            1,
+        ),
+        VK_IMAGE_TYPE_2D => (
+            VkExtent3D {
+                width: max_extent(),
+                height: max_extent(),
+                depth: 1,
+            },
+            IMAGE_MAX_ARRAY_LAYERS,
+        ),
         VK_IMAGE_TYPE_3D if !depth_stencil && tiling != VK_IMAGE_TILING_LINEAR => {
             let s = max_extent_3d();
-            ((s, s, s), 1)
+            (
+                VkExtent3D {
+                    width: s,
+                    height: s,
+                    depth: s,
+                },
+                1,
+            )
         }
         _ => return None,
     };
@@ -1085,7 +1120,7 @@ pub(crate) fn image_format_properties(
     if features == 0 || unmet || flags & !free != 0 {
         return None;
     }
-    let widest = extent.0.max(extent.1).max(extent.2);
+    let widest = extent.width.max(extent.height).max(extent.depth);
     let sample_counts = if ty == VK_IMAGE_TYPE_2D
         && !planar
         && tiling != VK_IMAGE_TILING_LINEAR
@@ -1098,11 +1133,7 @@ pub(crate) fn image_format_properties(
         VK_SAMPLE_COUNT_1_BIT
     };
     Some(VkImageFormatProperties {
-        maxExtent: VkExtent3D {
-            width: extent.0,
-            height: extent.1,
-            depth: extent.2,
-        },
+        maxExtent: extent,
         maxMipLevels: if planar { 1 } else { widest.ilog2() + 1 },
         maxArrayLayers: layers,
         sampleCounts: sample_counts,

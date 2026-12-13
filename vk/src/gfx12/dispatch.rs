@@ -342,8 +342,8 @@ mod tests {
         let pk = packets(pm4.dwords());
         let sh: Vec<Vec<u32>> = pk
             .iter()
-            .filter(|p| p.1 == PACKET3_SET_SH_REG)
-            .map(|p| p.2.to_vec())
+            .filter(|p| p.op == PACKET3_SET_SH_REG)
+            .map(|p| p.body.to_vec())
             .collect();
         assert!(
             sh.contains(&vec![rlimits, 0x1_0000]),
@@ -372,11 +372,15 @@ mod tests {
             "inline push constants from sgpr 7"
         );
         let last = pk.last().unwrap();
-        assert_eq!(last.1, PACKET3_DISPATCH_DIRECT);
-        assert_ne!(last.0 & (1 << 1), 0, "PACKET3_COMPUTE shader type bit set");
-        assert_eq!(last.2[..3], [3, 2, 1]);
+        assert_eq!(last.op, PACKET3_DISPATCH_DIRECT);
         assert_ne!(
-            last.2[3] & gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask(),
+            last.header & (1 << 1),
+            0,
+            "PACKET3_COMPUTE shader type bit set"
+        );
+        assert_eq!(last.body[..3], [3, 2, 1]);
+        assert_ne!(
+            last.body[3] & gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask(),
             0,
             "wave32"
         );
@@ -415,8 +419,8 @@ mod tests {
             )
             .unwrap();
             let all: Vec<(u32, Vec<u32>)> = (packets(pm4.dwords()).iter())
-                .filter(|p| p.1 != PACKET3_SET_SH_REG)
-                .map(|p| (p.0, p.2.to_vec()))
+                .filter(|p| p.op != PACKET3_SET_SH_REG)
+                .map(|p| (p.header, p.body.to_vec()))
                 .collect();
             all
         };
@@ -473,7 +477,7 @@ mod tests {
         let pk = packets(pm4.dwords());
         assert!(
             pk.iter()
-                .any(|p| p.1 == PACKET3_SET_SH_REG && p.2 == [user0 + 2, 0xabcd_ef00, 0x99]),
+                .any(|p| p.op == PACKET3_SET_SH_REG && p.body == [user0 + 2, 0xabcd_ef00, 0x99]),
             "indirect push VA written to sgprs 2..3"
         );
     }
@@ -506,12 +510,12 @@ mod tests {
         let pk = packets(pm4.dwords());
         assert!(
             pk.iter()
-                .any(|p| p.1 == PACKET3_SET_SH_REG && p.2 == [base_lo, 0x8123_4567, 0x8]),
+                .any(|p| p.op == PACKET3_SET_SH_REG && p.body == [base_lo, 0x8123_4567, 0x8]),
             "COMPUTE_DISPATCH_SCRATCH_BASE_LO/HI"
         );
         assert!(
             pk.iter()
-                .any(|p| p.1 == PACKET3_SET_SH_REG && p.2 == [tmpring, 0x0001_0200]),
+                .any(|p| p.op == PACKET3_SET_SH_REG && p.body == [tmpring, 0x0001_0200]),
             "COMPUTE_TMPRING_SIZE"
         );
     }

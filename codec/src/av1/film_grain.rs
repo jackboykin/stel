@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::Plane;
-use super::frame::FilmGrainParams;
+use super::frame::{FilmGrainParams, GrainChromaScaling};
 use super::intra::{clip1, round2};
 use super::sequence::{ColorConfig, SequenceHeader};
 use super::tables_defs;
@@ -120,14 +120,23 @@ fn generate_grain(
     );
 
     if has_cb || has_cr {
+        let planes = GrainPlaneMask {
+            y: has_y,
+            cb: has_cb,
+            cr: has_cr,
+        };
         for y in 3..chroma_h {
             for x in 3..(chroma_w - 3) {
                 let (s0, s1) = ar_filter_chroma(
-                    (&luma, &cb, &cr),
+                    GrainGrids {
+                        luma: &luma,
+                        cb: &cb,
+                        cr: &cr,
+                    },
                     params,
                     (x, y),
                     (sub_x, sub_y),
-                    (has_y, has_cb, has_cr),
+                    planes,
                 );
                 if has_cb {
                     cb[y][x] = (cb[y][x] + round2(s0, ar_shift)).clamp(grain_min, grain_max);
@@ -178,12 +187,25 @@ fn ar_filter_luma(luma: &[[i32; 82]; 73], coeffs: &[u8], x: usize, y: usize, lag
     s
 }
 
+struct GrainGrids<'a> {
+    luma: &'a GrainGrid,
+    cb: &'a GrainGrid,
+    cr: &'a GrainGrid,
+}
+
+#[derive(Clone, Copy)]
+struct GrainPlaneMask {
+    y: bool,
+    cb: bool,
+    cr: bool,
+}
+
 fn ar_filter_chroma(
-    (luma, cb, cr): (&GrainGrid, &GrainGrid, &GrainGrid),
+    grids: GrainGrids<'_>,
     params: &FilmGrainParams,
     (x, y): (usize, usize),
     (sub_x, sub_y): (usize, usize),
-    (has_y, has_cb, has_cr): (bool, bool, bool),
+    planes: GrainPlaneMask,
 ) -> (i32, i32) {
     let lag = isize::from(params.ar_coeff_lag);
     let coeff = |has: bool, coeffs: &[u8], idx: usize| {
@@ -196,16 +218,16 @@ fn ar_filter_chroma(
         let ny = (y as isize + dr) as usize;
         for dc in -lag..=lag {
             if dr == 0 && dc == 0 {
-                if has_y {
-                    let avg = luma_grain_avg(luma, x, y, sub_x, sub_y);
-                    s0 += avg * coeff(has_cb, &params.ar_coeffs_cb_plus_128, pos);
-                    s1 += avg * coeff(has_cr, &params.ar_coeffs_cr_plus_128, pos);
+                if planes.y {
+                    let avg = luma_grain_avg(grids.luma, x, y, sub_x, sub_y);
+                    s0 += avg * coeff(planes.cb, &params.ar_coeffs_cb_plus_128, pos);
+                    s1 += avg * coeff(planes.cr, &params.ar_coeffs_cr_plus_128, pos);
                 }
                 return (s0, s1);
             }
             let nx = (x as isize + dc) as usize;
-            s0 += cb[ny][nx] * coeff(has_cb, &params.ar_coeffs_cb_plus_128, pos);
-            s1 += cr[ny][nx] * coeff(has_cr, &params.ar_coeffs_cr_plus_128, pos);
+            s0 += grids.cb[ny][nx] * coeff(planes.cb, &params.ar_coeffs_cb_plus_128, pos);
+            s1 += grids.cr[ny][nx] * coeff(planes.cr, &params.ar_coeffs_cr_plus_128, pos);
             pos += 1;
         }
     }
@@ -261,6 +283,42 @@ fn scaling_lookup(color: &ColorConfig, params: &FilmGrainParams) -> [[i32; 256];
     luts
 }
 
+#[derive(Clone, Copy)]
+struct PlaneLayout {
+    num_planes: usize,
+    sub_x: usize,
+    sub_y: usize,
+}
+
+#[derive(Clone, Copy)]
+struct NoiseBlockOffset {
+    x: usize,
+    off_x: usize,
+    off_y: usize,
+}
+
+#[derive(Clone, Copy)]
+struct StripeRowBlend {
+    row_in_stripe: usize,
+    sub_y: usize,
+    overlap: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ClipBounds {
+    min: i32,
+    max_luma: i32,
+    max_chroma: i32,
+}
+
+#[derive(Clone, Copy)]
+struct ChromaBlendConfig {
+    bit_depth: u8,
+    scaling_shift: u32,
+    min_val: i32,
+    max_chroma: i32,
+}
+
 /// 7.18.3.5
 fn add_noise(
     sequence: &SequenceHeader,
@@ -279,7 +337,11 @@ fn add_noise(
     let sub_x = usize::from(sequence.color_config.subsampling_x);
     let sub_y = usize::from(sequence.color_config.subsampling_y);
 
-    let shape = (num_planes, sub_x, sub_y);
+    let shape = PlaneLayout {
+        num_planes,
+        sub_x,
+        sub_y,
+    };
     let noise_image = build_noise_image(params, &tables.grain, bounds, (w, h), shape);
     blend_noise(
         sequence,
@@ -296,7 +358,7 @@ fn build_noise_image(
     grain: &[GrainGrid; 3],
     bounds: (i32, i32),
     (w, h): (usize, usize),
-    (num_planes, sub_x, sub_y): (usize, usize, usize),
+    layout: PlaneLayout,
 ) -> [Vec<i32>; 3] {
     let half_w = w.div_ceil(2);
     let half_h = h.div_ceil(2);
@@ -305,9 +367,9 @@ fn build_noise_image(
     let mut stripes: [Vec<i32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut stripe_w = [0usize; 3];
     let mut stripe_h = [0usize; 3];
-    for plane in 0..num_planes {
-        let p_sub_x = if plane > 0 { sub_x } else { 0 };
-        let p_sub_y = if plane > 0 { sub_y } else { 0 };
+    for plane in 0..layout.num_planes {
+        let p_sub_x = if plane > 0 { layout.sub_x } else { 0 };
+        let p_sub_y = if plane > 0 { layout.sub_y } else { 0 };
         let sw = (half_w.next_multiple_of(16) << (1 - p_sub_x)) + (2 >> p_sub_x);
         let sh = 34 >> p_sub_y;
         stripe_w[plane] = sw;
@@ -324,16 +386,16 @@ fn build_noise_image(
             let rand = get_random_number(&mut reg, 8);
             let off_x = rand >> 4;
             let off_y = rand & 15;
-            for plane in 0..num_planes {
-                let p_sub_x = if plane > 0 { sub_x } else { 0 };
-                let p_sub_y = if plane > 0 { sub_y } else { 0 };
+            for plane in 0..layout.num_planes {
+                let p_sub_x = if plane > 0 { layout.sub_x } else { 0 };
+                let p_sub_y = if plane > 0 { layout.sub_y } else { 0 };
                 let src = &grain[plane];
                 let base = luma_num * stripe_h[plane] * stripe_w[plane];
                 fill_noise_block(
                     &mut stripes[plane][base..],
                     stripe_w[plane],
                     src,
-                    (x, off_x, off_y),
+                    NoiseBlockOffset { x, off_x, off_y },
                     (p_sub_x, p_sub_y),
                     params.overlap_flag,
                     bounds,
@@ -344,9 +406,9 @@ fn build_noise_image(
     }
 
     let mut image: [Vec<i32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    for plane in 0..num_planes {
-        let p_sub_x = if plane > 0 { sub_x } else { 0 };
-        let p_sub_y = if plane > 0 { sub_y } else { 0 };
+    for plane in 0..layout.num_planes {
+        let p_sub_x = if plane > 0 { layout.sub_x } else { 0 };
+        let p_sub_y = if plane > 0 { layout.sub_y } else { 0 };
         let pw = (w + p_sub_x) >> p_sub_x;
         let ph = (h + p_sub_y) >> p_sub_y;
         let sw = stripe_w[plane];
@@ -367,7 +429,11 @@ fn build_noise_image(
                 &mut out[out_row..out_row + pw],
                 cur_row,
                 prev_row,
-                (i, p_sub_y, params.overlap_flag),
+                StripeRowBlend {
+                    row_in_stripe: i,
+                    sub_y: p_sub_y,
+                    overlap: params.overlap_flag,
+                },
                 bounds,
             );
         }
@@ -380,22 +446,30 @@ fn fill_noise_block(
     stripe: &mut [i32],
     sw: usize,
     src: &[[i32; 82]; 73],
-    (x, off_x, off_y): (usize, usize, usize),
+    offset: NoiseBlockOffset,
     (sub_x, sub_y): (usize, usize),
     overlap: bool,
     (grain_min, grain_max): (i32, i32),
 ) {
-    let po_x = if sub_x != 0 { 6 + off_x } else { 9 + off_x * 2 };
-    let po_y = if sub_y != 0 { 6 + off_y } else { 9 + off_y * 2 };
+    let po_x = if sub_x != 0 {
+        6 + offset.off_x
+    } else {
+        9 + offset.off_x * 2
+    };
+    let po_y = if sub_y != 0 {
+        6 + offset.off_y
+    } else {
+        9 + offset.off_y * 2
+    };
     let bh = 34 >> sub_y;
     let bw = 34 >> sub_x;
-    let dst_x = if sub_x == 0 { x * 2 } else { x };
+    let dst_x = if sub_x == 0 { offset.x * 2 } else { offset.x };
 
     for i in 0..bh {
         let row = i * sw + dst_x;
         for j in 0..bw {
             let mut g = src[po_y + i][po_x + j];
-            if overlap && x > 0 && sub_x == 0 && j < 2 {
+            if overlap && offset.x > 0 && sub_x == 0 && j < 2 {
                 let old = stripe[row + j];
                 g = if j == 0 {
                     old * 27 + g * 17
@@ -403,7 +477,7 @@ fn fill_noise_block(
                     old * 17 + g * 27
                 };
                 g = round2(g, 5).clamp(grain_min, grain_max);
-            } else if overlap && x > 0 && sub_x != 0 && j == 0 {
+            } else if overlap && offset.x > 0 && sub_x != 0 && j == 0 {
                 let old = stripe[row];
                 g = round2(old * 23 + g * 22, 5).clamp(grain_min, grain_max);
             }
@@ -417,11 +491,13 @@ fn blend_stripe_row(
     dst: &mut [i32],
     cur_row: usize,
     prev_row: Option<usize>,
-    (i, sub_y, overlap): (usize, usize, bool),
+    blend: StripeRowBlend,
     (grain_min, grain_max): (i32, i32),
 ) {
-    let v_blend =
-        overlap && prev_row.is_some() && ((sub_y == 0 && i < 2) || (sub_y != 0 && i == 0));
+    let v_blend = blend.overlap
+        && prev_row.is_some()
+        && ((blend.sub_y == 0 && blend.row_in_stripe < 2)
+            || (blend.sub_y != 0 && blend.row_in_stripe == 0));
     let Some(prev) = prev_row else {
         dst.copy_from_slice(&stripes[cur_row..cur_row + dst.len()]);
         return;
@@ -430,9 +506,9 @@ fn blend_stripe_row(
         dst.copy_from_slice(&stripes[cur_row..cur_row + dst.len()]);
         return;
     }
-    let (w_old, w_new) = if sub_y != 0 {
+    let (w_old, w_new) = if blend.sub_y != 0 {
         (23, 22)
-    } else if i == 0 {
+    } else if blend.row_in_stripe == 0 {
         (27, 17)
     } else {
         (17, 27)
@@ -454,19 +530,33 @@ fn blend_noise(
 ) {
     let bit_depth = sequence.color_config.bit_depth;
     let bd_shift = u32::from(bit_depth - 8);
-    let (min_val, max_luma, max_chroma) = if params.clip_to_restricted_range {
-        let max_y = 235i32 << bd_shift;
-        let max_uv = if sequence.color_config.matrix_coefficients == MC_IDENTITY {
-            max_y
+    let clip = if params.clip_to_restricted_range {
+        let max_luma = 235i32 << bd_shift;
+        let max_chroma = if sequence.color_config.matrix_coefficients == MC_IDENTITY {
+            max_luma
         } else {
             240i32 << bd_shift
         };
-        (16i32 << bd_shift, max_y, max_uv)
+        ClipBounds {
+            min: 16i32 << bd_shift,
+            max_luma,
+            max_chroma,
+        }
     } else {
         let max_v = (256i32 << bd_shift) - 1;
-        (0, max_v, max_v)
+        ClipBounds {
+            min: 0,
+            max_luma: max_v,
+            max_chroma: max_v,
+        }
     };
     let scaling_shift = u32::from(params.grain_scaling_minus_8 + 8);
+    let chroma_cfg = ChromaBlendConfig {
+        bit_depth,
+        scaling_shift,
+        min_val: clip.min,
+        max_chroma: clip.max_chroma,
+    };
 
     if !sequence.color_config.mono_chrome {
         let sub_x = usize::from(sequence.color_config.subsampling_x);
@@ -503,8 +593,12 @@ fn blend_noise(
                         noise_image[1][row + x],
                         &luts[1],
                         params.chroma_scaling_from_luma,
-                        (params.cb_mult, params.cb_luma_mult, params.cb_offset),
-                        (bit_depth, scaling_shift, min_val, max_chroma),
+                        GrainChromaScaling {
+                            mult: params.cb_mult,
+                            luma_mult: params.cb_luma_mult,
+                            offset: params.cb_offset,
+                        },
+                        chroma_cfg,
                     );
                 }
                 if has_cr {
@@ -514,8 +608,12 @@ fn blend_noise(
                         noise_image[2][row + x],
                         &luts[2],
                         params.chroma_scaling_from_luma,
-                        (params.cr_mult, params.cr_luma_mult, params.cr_offset),
-                        (bit_depth, scaling_shift, min_val, max_chroma),
+                        GrainChromaScaling {
+                            mult: params.cr_mult,
+                            luma_mult: params.cr_luma_mult,
+                            offset: params.cr_offset,
+                        },
+                        chroma_cfg,
                     );
                 }
             }
@@ -528,7 +626,7 @@ fn blend_noise(
             let orig = i32::from(*sample);
             let scale = scale_lut(&luts[0], orig, bit_depth);
             let noise = round2(scale * noise_image[0][i], scaling_shift);
-            *sample = (orig + noise).clamp(min_val, max_luma) as u16;
+            *sample = (orig + noise).clamp(clip.min, clip.max_luma) as u16;
         }
     }
 }
@@ -539,18 +637,22 @@ fn blend_chroma_sample(
     noise_val: i32,
     lut: &[i32; 256],
     from_luma: bool,
-    (mult, luma_mult, offset): (u8, u8, u16),
-    (bit_depth, scaling_shift, min_val, max_chroma): (u8, u32, i32, i32),
+    scale: GrainChromaScaling,
+    cfg: ChromaBlendConfig,
 ) -> u16 {
     let merged = if from_luma {
         avg_luma
     } else {
-        let combined = avg_luma * (i32::from(luma_mult) - 128) + orig * (i32::from(mult) - 128);
-        let v = (combined >> 6) + ((i32::from(offset) - 256) << (bit_depth - 8));
-        i32::from(clip1(v, bit_depth))
+        let combined =
+            avg_luma * (i32::from(scale.luma_mult) - 128) + orig * (i32::from(scale.mult) - 128);
+        let v = (combined >> 6) + ((i32::from(scale.offset) - 256) << (cfg.bit_depth - 8));
+        i32::from(clip1(v, cfg.bit_depth))
     };
-    let noise = round2(scale_lut(lut, merged, bit_depth) * noise_val, scaling_shift);
-    (orig + noise).clamp(min_val, max_chroma) as u16
+    let noise = round2(
+        scale_lut(lut, merged, cfg.bit_depth) * noise_val,
+        cfg.scaling_shift,
+    );
+    (orig + noise).clamp(cfg.min_val, cfg.max_chroma) as u16
 }
 
 fn scale_lut(lut: &[i32; 256], index: i32, bit_depth: u8) -> i32 {

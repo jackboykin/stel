@@ -217,8 +217,8 @@ fn a_schedule_keeps_its_invariants_past_each_failure() {
     schedule::over_seeds(1, |seed, replaying| {
         let sound = schedule::run_until_closed(seed, None)?;
         let cases: Vec<(u64, u64)> = (sound.program().into_iter())
-            .filter(|(_, _, choice)| !matches!(choice.what, What::Program(..) | What::Write(..)))
-            .flat_map(|(n, _, choice)| (1..choice.ways).map(move |way| (n, way)))
+            .filter(|pc| !matches!(pc.choice.what, What::Program(..) | What::Write(..)))
+            .flat_map(|pc| (1..pc.choice.ways).map(move |way| (pc.number, way)))
             .collect();
         let every = number("STEL_FAULTS_EVERY").unwrap_or(cases.len() as u64 / 100 + 1);
         for (i, &(n, way)) in (0..).zip(&cases) {
@@ -227,7 +227,11 @@ fn a_schedule_keeps_its_invariants_past_each_failure() {
             }
             let other = Some((Which::Number(n), way));
             let ran = schedule::run_until_closed(seed, other).and_then(|world| {
-                let (mock, log, down) = world.shut_down();
+                let schedule::ShutDown {
+                    platform: mock,
+                    log,
+                    down,
+                } = world.shut_down();
                 if mock.went_otherwise().is_none() {
                     return Err(format!("the choice was never reached\n{log}"));
                 }

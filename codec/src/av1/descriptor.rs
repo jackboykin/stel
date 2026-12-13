@@ -54,14 +54,7 @@ impl Bits<'_> {
 
     /// 4.10.7
     pub(super) fn ns(&mut self, n: u32) -> Result<u32, Error> {
-        let w = floor_log2(n) + 1;
-        let m = (1u32 << w) - n;
-        let v = self.f(w - 1)?;
-        if v < m {
-            return Ok(v);
-        }
-        let extra_bit = self.f(1)?;
-        Ok((v << 1) - m + extra_bit)
+        read_ns(n, |bits| self.f(bits))
     }
 
     /// 5.3.5
@@ -72,6 +65,63 @@ impl Bits<'_> {
             }
         }
         Ok(())
+    }
+}
+
+pub(super) fn read_ns(
+    n: u32,
+    mut read_bits: impl FnMut(u32) -> Result<u32, Error>,
+) -> Result<u32, Error> {
+    let w = floor_log2(n) + 1;
+    let m = (1u32 << w) - n;
+    let v = read_bits(w - 1)?;
+    if v < m {
+        return Ok(v);
+    }
+    let extra = read_bits(1)?;
+    Ok((v << 1) - m + extra)
+}
+
+pub(super) fn decode_signed_subexp_with_ref(
+    low: i32,
+    high: i32,
+    k: u32,
+    r: i32,
+    mut read_bits: impl FnMut(u32) -> Result<u32, Error>,
+) -> Result<i32, Error> {
+    let mx = (high - low) as u32;
+    let r_u = (r - low) as u32;
+    let mut i = 0u32;
+    let mut mk = 0u32;
+    let v = loop {
+        let b2 = if i != 0 { k + i - 1 } else { k };
+        let a = 1u32 << b2;
+        if mx <= mk + 3 * a {
+            break read_ns(mx - mk, &mut read_bits)? + mk;
+        }
+        if read_bits(1)? != 0 {
+            i += 1;
+            mk += a;
+        } else {
+            break read_bits(b2)? + mk;
+        }
+    };
+    let x = if (r_u << 1) <= mx {
+        inverse_recenter(r_u, v)
+    } else {
+        mx - 1 - inverse_recenter(mx - 1 - r_u, v)
+    };
+    Ok(x as i32 + low)
+}
+
+/// 5.9.29
+pub(super) fn inverse_recenter(r: u32, v: u32) -> u32 {
+    if v > 2 * r {
+        v
+    } else if v & 1 != 0 {
+        r - ((v + 1) >> 1)
+    } else {
+        r + (v >> 1)
     }
 }
 

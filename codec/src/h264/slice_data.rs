@@ -605,11 +605,9 @@ impl<'a> SliceData<'a> {
     fn macroblock_layer(&mut self, macroblock: &mut Macroblock) -> Result<(), Error> {
         let slice_type = self.header.slice_type();
         let (mb_type, coded_block_pattern) = if self.cabac.is_some() {
-            let (inc0, inc3, inc27) = (
-                self.ctx_inc_mb_type(0),
-                self.ctx_inc_mb_type(3),
-                self.ctx_inc_mb_type(27),
-            );
+            let inc0 = self.ctx_inc_mb_type(0);
+            let inc3 = self.ctx_inc_mb_type(3);
+            let inc27 = self.ctx_inc_mb_type(27);
             self.cabac_mut()
                 .mb_type(slice_type, |offset| match offset {
                     0 => inc0,
@@ -788,12 +786,25 @@ impl<'a> SliceData<'a> {
     }
 
     fn mb_pred(&mut self, macroblock: &mut Macroblock) -> Result<(), Error> {
-        let (width, height, pred_mode) = match macroblock.mb_type {
+        struct InterPartition {
+            width: u8,
+            height: u8,
+            pred_mode: [PredMode; 2],
+        }
+        let InterPartition {
+            width,
+            height,
+            pred_mode,
+        } = match macroblock.mb_type {
             MbType::Inter {
                 width,
                 height,
                 pred_mode,
-            } => (width, height, pred_mode),
+            } => InterPartition {
+                width,
+                height,
+                pred_mode,
+            },
             MbType::BDirect16x16 => return Ok(()),
             mb_type => return self.mb_pred_intra(macroblock, mb_type),
         };
@@ -1032,10 +1043,31 @@ impl<'a> SliceData<'a> {
         macroblock: &mut Macroblock,
         component: usize,
     ) -> Result<(), Error> {
-        let (cat_dc, cat_ac, cat_4x4, cat_8x8) = match component {
-            0 => (0, 1, 2, 5),
-            1 => (6, 7, 8, 9),
-            _ => (10, 11, 12, 13),
+        struct LumaBlockCats {
+            dc: usize,
+            ac: usize,
+            blk_4x4: usize,
+            blk_8x8: usize,
+        }
+        let cats = match component {
+            0 => LumaBlockCats {
+                dc: 0,
+                ac: 1,
+                blk_4x4: 2,
+                blk_8x8: 5,
+            },
+            1 => LumaBlockCats {
+                dc: 6,
+                ac: 7,
+                blk_4x4: 8,
+                blk_8x8: 9,
+            },
+            _ => LumaBlockCats {
+                dc: 10,
+                ac: 11,
+                blk_4x4: 12,
+                blk_8x8: 13,
+            },
         };
         let intra_16x16 = matches!(macroblock.mb_type, MbType::I16x16 { .. });
         let is_intra = macroblock.mb_type.is_intra();
@@ -1046,7 +1078,7 @@ impl<'a> SliceData<'a> {
                 let inc = self.ctx_inc_cbf_dc(component, true);
                 let cbf = self.cabac_mut().residual_block(
                     i16x16_dc_level,
-                    cat_dc,
+                    cats.dc,
                     field,
                     1,
                     Some(inc),
@@ -1063,10 +1095,10 @@ impl<'a> SliceData<'a> {
                 continue;
             }
             if self.cabac.is_some() && macroblock.transform_size_8x8_flag {
-                self.residual_luma_cabac_8x8(macroblock, component, i8x8, cat_8x8, is_intra)?;
+                self.residual_luma_cabac_8x8(macroblock, component, i8x8, cats.blk_8x8, is_intra)?;
                 continue;
             }
-            let cat = if intra_16x16 { cat_ac } else { cat_4x4 };
+            let cat = if intra_16x16 { cats.ac } else { cats.blk_4x4 };
             for blk_idx in 4 * i8x8..4 * i8x8 + 4 {
                 let level4x4 = &mut macroblock.levels[component][blk_idx];
                 self.residual_block_4x4(

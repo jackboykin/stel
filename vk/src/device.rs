@@ -54,12 +54,16 @@ pub(crate) struct InternalPipelines {
 
 /// A scratch ring and the bytes each wave has of it. Each recording that
 /// names the ring shares it, so its memory goes with the last of them.
-type ScratchSlot = Option<(Arc<Chunk>, ScratchRing, u32)>;
+struct ScratchSlot {
+    chunk: Arc<Chunk>,
+    ring: ScratchRing,
+    bytes_per_wave: u32,
+}
 
 #[derive(Default)]
 pub(crate) struct ScratchRings {
-    compute: ScratchSlot,
-    graphics: ScratchSlot,
+    compute: Option<ScratchSlot>,
+    graphics: Option<ScratchSlot>,
 }
 
 pub(crate) struct Device {
@@ -94,10 +98,10 @@ impl Device {
         } else {
             &mut rings.graphics
         };
-        if let Some((chunk, ring, held)) = slot
-            && *held >= bytes_per_wave
+        if let Some(held) = slot
+            && held.bytes_per_wave >= bytes_per_wave
         {
-            return Ok(Some((*ring, chunk.clone())));
+            return Ok(Some((held.ring, held.chunk.clone())));
         }
         let gc = self.shared.props.gc;
         let num_se = gc.num_shader_engines.max(1);
@@ -111,8 +115,12 @@ impl Device {
         let total_bytes = per_se_wave * u64::from(waves_per_se);
         let chunk = Arc::new(self.alloc(total_bytes, PAGE)?);
         let ring = ScratchRing::new(chunk.va, waves_per_se, bytes_per_wave);
-        if let Some((old, _, _)) = slot.replace((chunk.clone(), ring, bytes_per_wave)) {
-            self.release_scratch(old);
+        if let Some(old) = slot.replace(ScratchSlot {
+            chunk: chunk.clone(),
+            ring,
+            bytes_per_wave,
+        }) {
+            self.release_scratch(old.chunk);
         }
         Ok(Some((ring, chunk)))
     }
@@ -471,7 +479,9 @@ impl Queue {
     /// a forsaken one with its work not run: what waited for them must still
     /// end.
     fn pump(&self) -> (bool, Result<(), VkResult>) {
-        let (mut held, mut moved, mut lost) = (self.held(), false, Ok(()));
+        let mut held = self.held();
+        let mut moved = false;
+        let mut lost = Ok(());
         let mut skip = false;
         let go = |b: &mut Batch, skip: &mut bool, lost: bool| {
             *skip = lost || b.forsaken();
@@ -633,8 +643,8 @@ pub(crate) unsafe extern "system" fn destroy_device(
             }
             let scratch =
                 core::mem::take(&mut *dev.scratch.lock().unwrap_or_else(|e| e.into_inner()));
-            for (ring, _, _) in [scratch.compute, scratch.graphics].into_iter().flatten() {
-                if let Some(chunk) = Arc::into_inner(ring)
+            for slot in [scratch.compute, scratch.graphics].into_iter().flatten() {
+                if let Some(chunk) = Arc::into_inner(slot.chunk)
                     && let Err(e) = dev.heap().free(&mut **card, chunk)
                 {
                     report("freeing a scratch ring", &e);

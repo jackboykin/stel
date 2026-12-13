@@ -299,7 +299,18 @@ fn mid_pass_clear(gpu: &mut Gpu, s: &mut Seed) -> Result<Verdict, String> {
         back: equal,
         ..t.base_pipe()
     })?;
-    let (aspect, want_in, want_out, ops) = match mode {
+    struct MidClearPlan {
+        aspect: &'static str,
+        want_in: [u8; 4],
+        want_out: [u8; 4],
+        ops: Vec<RenderOp>,
+    }
+    let MidClearPlan {
+        aspect,
+        want_in,
+        want_out,
+        ops,
+    } = match mode {
         0 => {
             let ops = vec![
                 RenderOp::Clear {
@@ -322,7 +333,12 @@ fn mid_pass_clear(gpu: &mut Gpu, s: &mut Seed) -> Result<Verdict, String> {
                     push: tri_push(rgba(BLUE), FULLSCREEN, 0.5),
                 },
             ];
-            ("stencil", GREEN, BLUE, ops)
+            MidClearPlan {
+                aspect: "stencil",
+                want_in: GREEN,
+                want_out: BLUE,
+                ops,
+            }
         }
         1 => {
             let ops = vec![
@@ -340,7 +356,12 @@ fn mid_pass_clear(gpu: &mut Gpu, s: &mut Seed) -> Result<Verdict, String> {
                     push: tri_push(rgba(BLUE), FULLSCREEN, 0.5),
                 },
             ];
-            ("depth", BLACK, BLUE, ops)
+            MidClearPlan {
+                aspect: "depth",
+                want_in: BLACK,
+                want_out: BLUE,
+                ops,
+            }
         }
         _ => {
             let ops = vec![
@@ -366,7 +387,12 @@ fn mid_pass_clear(gpu: &mut Gpu, s: &mut Seed) -> Result<Verdict, String> {
                     push: tri_push(rgba(BLUE), FULLSCREEN, 0.5),
                 },
             ];
-            ("all", GREEN, BLUE, ops)
+            MidClearPlan {
+                aspect: "all",
+                want_in: GREEN,
+                want_out: BLUE,
+                ops,
+            }
         }
     };
 

@@ -76,11 +76,33 @@ impl LowerCtx<'_> {
         }
         let mut angle = self.mulf(blk, t, p);
         let zero = self.float(blk, 0.0);
+        struct AngleTurn {
+            cmp: CmpOp,
+            lhs: Val,
+            rhs: Val,
+            from: f32,
+        }
         let turned = [
-            (CmpOp::GtF, tall, wide, core::f32::consts::FRAC_PI_2),
-            (CmpOp::LtF, x, zero, core::f32::consts::PI),
+            AngleTurn {
+                cmp: CmpOp::GtF,
+                lhs: tall,
+                rhs: wide,
+                from: core::f32::consts::FRAC_PI_2,
+            },
+            AngleTurn {
+                cmp: CmpOp::LtF,
+                lhs: x,
+                rhs: zero,
+                from: core::f32::consts::PI,
+            },
         ];
-        for (cmp, a, b, from) in turned {
+        for AngleTurn {
+            cmp,
+            lhs: a,
+            rhs: b,
+            from,
+        } in turned
+        {
             let from = self.float(blk, from);
             let other = self.bin(blk, V, BinOp::SubF, from, angle);
             let when = self.func.emit(blk, ValInfo::VCC, Op::Cmp(cmp, a, b));

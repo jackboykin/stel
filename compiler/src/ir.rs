@@ -738,6 +738,12 @@ macro_rules! each_use {
     }};
 }
 
+pub struct GlobalAddrMut<'a> {
+    pub base: &'a mut Option<Val>,
+    pub addr: &'a mut Val,
+    pub offset: &'a mut i32,
+}
+
 impl Op {
     pub fn has_side_effects(&self) -> bool {
         matches!(
@@ -788,7 +794,7 @@ impl Op {
         )
     }
 
-    pub fn global_address(&mut self) -> Option<(&mut Option<Val>, &mut Val, &mut i32)> {
+    pub fn global_address(&mut self) -> Option<GlobalAddrMut<'_>> {
         match self {
             Self::GlobalLoad {
                 base, addr, offset, ..
@@ -798,7 +804,7 @@ impl Op {
             }
             | Self::GlobalAtomic {
                 base, addr, offset, ..
-            } => Some((base, addr, offset)),
+            } => Some(GlobalAddrMut { base, addr, offset }),
             _ => None,
         }
     }

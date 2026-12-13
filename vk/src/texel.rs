@@ -102,7 +102,9 @@ fn round_shift(m: u32, shift: u32) -> u32 {
     if shift >= 32 {
         return 0;
     }
-    let (q, r, half) = (m >> shift, m & mask(shift), 1 << (shift - 1));
+    let q = m >> shift;
+    let r = m & mask(shift);
+    let half = 1 << (shift - 1);
     q + u32::from(r > half || (r == half && q & 1 == 1))
 }
 

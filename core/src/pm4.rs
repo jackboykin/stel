@@ -74,18 +74,48 @@ const SHADOW_BYTES: u64 = 72 * 1024;
 pub const MAX_GFX_QUEUE_SLOTS: u32 =
     AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END - AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 1;
 
+struct QueueRegion {
+    offset: u64,
+    len: u64,
+    perms: PagePerms,
+}
+
 /// GPU permissions for each 4 KiB region of the queue's 2 MiB block.
 ///
 /// The ring and wptr are mapped without write permission so no indirect buffer
 /// in the process's address space can rewrite upcoming ring words or tamper
 /// with the write pointer. Unused pages stay unmapped.
-const QUEUE_REGIONS: &[(u64, u64, PagePerms)] = &[
-    (OFF_RING, GFX_RING_BYTES, PagePerms::Rx),
-    (OFF_RPTR, PAGE_SIZE, PagePerms::Rw),
-    (OFF_WPTR, PAGE_SIZE, PagePerms::Ro),
-    (OFF_FENCE, PAGE_SIZE, PagePerms::Rw),
-    (OFF_CSA, PAGE_SIZE, PagePerms::Rw),
-    (OFF_SHADOW, SHADOW_BYTES, PagePerms::Rw),
+const QUEUE_REGIONS: &[QueueRegion] = &[
+    QueueRegion {
+        offset: OFF_RING,
+        len: GFX_RING_BYTES,
+        perms: PagePerms::Rx,
+    },
+    QueueRegion {
+        offset: OFF_RPTR,
+        len: PAGE_SIZE,
+        perms: PagePerms::Rw,
+    },
+    QueueRegion {
+        offset: OFF_WPTR,
+        len: PAGE_SIZE,
+        perms: PagePerms::Ro,
+    },
+    QueueRegion {
+        offset: OFF_FENCE,
+        len: PAGE_SIZE,
+        perms: PagePerms::Rw,
+    },
+    QueueRegion {
+        offset: OFF_CSA,
+        len: PAGE_SIZE,
+        perms: PagePerms::Rw,
+    },
+    QueueRegion {
+        offset: OFF_SHADOW,
+        len: SHADOW_BYTES,
+        perms: PagePerms::Rw,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,14 +330,11 @@ impl<'a> Pm4Builder<'a> {
     /// The cp's dma reads and writes at system scope, past the l2
     /// (`cp_sdma_ge_use_system_memory_scope`): the l2 is written back before
     /// `copies` and dropped after. Only the last copy is waited for.
-    pub fn cp_dma(
-        &mut self,
-        copies: impl IntoIterator<Item = (u64, u64, u32, bool)>,
-    ) -> Result<(), Error> {
+    pub fn cp_dma(&mut self, copies: impl IntoIterator<Item = DmaCopy>) -> Result<(), Error> {
         self.put(&acquire_mem_gcr(Self::L2_OUT))?;
         let mut copies = copies.into_iter().peekable();
-        while let Some((dst, src, bytes, fill)) = copies.next() {
-            self.dma_data(dst, src, bytes, fill, copies.peek().is_none())?;
+        while let Some(c) = copies.next() {
+            self.dma_data(c.dst, c.src, c.bytes, c.fill, copies.peek().is_none())?;
         }
         self.put(&acquire_mem_gcr(Self::L2_THROUGH))
     }
@@ -477,6 +504,14 @@ pub struct GfxQueue<S = Active> {
     _state: PhantomData<S>,
 }
 const _: () = assert!(MAX_GFX_QUEUE_SLOTS <= 1 << u8::BITS);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmaCopy {
+    pub dst: u64,
+    pub src: u64,
+    pub bytes: u32,
+    pub fill: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndirectBuffer {
@@ -826,8 +861,8 @@ impl GfxQueue {
         let pages = (0..BLOCK_SIZE / PAGE_SIZE).map(|page| {
             let at = page * PAGE_SIZE;
             (QUEUE_REGIONS.iter())
-                .find(|&&(off, len, _)| (off..off + len).contains(&at))
-                .map(|&(_, _, perms)| (Frame::Vram(mem_block.offset() + at), perms))
+                .find(|r| (r.offset..r.offset + r.len).contains(&at))
+                .map(|r| (Frame::Vram(mem_block.offset() + at), r.perms))
         });
         space
             .map_table(ctx.p, base_va, ptb, MemType::Uc, pages)

@@ -442,50 +442,63 @@ pub(super) fn uncompressed_header(
             .as_ref()
             .is_none_or(|t| t.num_ticks_per_picture_minus_1.is_none());
 
-    let (frame_type, frame_is_intra, show_frame, showable_frame, error_resilient_mode, tpi) =
-        if sequence.reduced_still_picture_header {
-            (KEY_FRAME, true, true, false, false, None)
-        } else {
-            if bits.flag()? {
-                if is_obu_frame {
-                    return Err(Error::Invalid(
-                        "6.8.2: show_existing_frame is 1 in OBU_FRAME",
-                    ));
-                }
-                return Ok(FrameHeader::ShowExisting(Box::new(show_existing_frame(
-                    bits,
-                    sequence,
-                    refs,
-                    id_len,
-                    has_temporal_point,
-                    all_frames,
-                )?)));
+    let header_flags = if sequence.reduced_still_picture_header {
+        FrameTypeFlags {
+            frame_type: KEY_FRAME,
+            frame_is_intra: true,
+            show_frame: true,
+            showable_frame: false,
+            error_resilient_mode: false,
+            temporal_point_info: None,
+        }
+    } else {
+        if bits.flag()? {
+            if is_obu_frame {
+                return Err(Error::Invalid(
+                    "6.8.2: show_existing_frame is 1 in OBU_FRAME",
+                ));
             }
-            let frame_type = bits.f(2)? as u8;
-            let frame_is_intra = frame_type == INTRA_ONLY_FRAME || frame_type == KEY_FRAME;
-            let show_frame = bits.flag()?;
-            let tpi = if show_frame && has_temporal_point {
-                Some(temporal_point_info(bits, sequence)?)
-            } else {
-                None
-            };
-            let showable_frame = if show_frame {
-                frame_type != KEY_FRAME
-            } else {
-                bits.flag()?
-            };
-            let error_resilient_mode = frame_type == SWITCH_FRAME
-                || (frame_type == KEY_FRAME && show_frame)
-                || bits.flag()?;
-            (
-                frame_type,
-                frame_is_intra,
-                show_frame,
-                showable_frame,
-                error_resilient_mode,
-                tpi,
-            )
+            return Ok(FrameHeader::ShowExisting(Box::new(show_existing_frame(
+                bits,
+                sequence,
+                refs,
+                id_len,
+                has_temporal_point,
+                all_frames,
+            )?)));
+        }
+        let frame_type = bits.f(2)? as u8;
+        let frame_is_intra = frame_type == INTRA_ONLY_FRAME || frame_type == KEY_FRAME;
+        let show_frame = bits.flag()?;
+        let temporal_point_info = if show_frame && has_temporal_point {
+            Some(temporal_point_info(bits, sequence)?)
+        } else {
+            None
         };
+        let showable_frame = if show_frame {
+            frame_type != KEY_FRAME
+        } else {
+            bits.flag()?
+        };
+        let error_resilient_mode =
+            frame_type == SWITCH_FRAME || (frame_type == KEY_FRAME && show_frame) || bits.flag()?;
+        FrameTypeFlags {
+            frame_type,
+            frame_is_intra,
+            show_frame,
+            showable_frame,
+            error_resilient_mode,
+            temporal_point_info,
+        }
+    };
+    let FrameTypeFlags {
+        frame_type,
+        frame_is_intra,
+        show_frame,
+        showable_frame,
+        error_resilient_mode,
+        temporal_point_info: tpi,
+    } = header_flags;
 
     let mut order_hints = [0u32; TOTAL_REFS_PER_FRAME];
     let mut ref_frame_sign_bias = [false; TOTAL_REFS_PER_FRAME];
@@ -624,25 +637,24 @@ pub(super) fn uncompressed_header(
     let disable_frame_end_update_cdf =
         sequence.reduced_still_picture_header || disable_cdf_update || bits.flag()?;
 
-    let (prev_gm_params, mut lf_ref_deltas, mut lf_mode_deltas, mut seg_enabled, mut seg_data) =
-        if primary_ref_frame == PRIMARY_REF_NONE {
-            (
-                identity_gm_params(),
-                DEFAULT_LF_REF_DELTAS,
-                DEFAULT_LF_MODE_DELTAS,
-                [[false; SEG_LVL_MAX]; MAX_SEGMENTS],
-                [[0i32; SEG_LVL_MAX]; MAX_SEGMENTS],
-            )
-        } else {
-            let prev = &refs.slots[ref_frame_idx[usize::from(primary_ref_frame)]];
-            (
-                prev.saved_gm_params,
-                prev.saved_lf_ref_deltas,
-                prev.saved_lf_mode_deltas,
-                prev.saved_feature_enabled,
-                prev.saved_feature_data,
-            )
-        };
+    let mut prev_state = if primary_ref_frame == PRIMARY_REF_NONE {
+        PrevFrameState {
+            gm_params: identity_gm_params(),
+            lf_ref_deltas: DEFAULT_LF_REF_DELTAS,
+            lf_mode_deltas: DEFAULT_LF_MODE_DELTAS,
+            seg_enabled: [[false; SEG_LVL_MAX]; MAX_SEGMENTS],
+            seg_data: [[0i32; SEG_LVL_MAX]; MAX_SEGMENTS],
+        }
+    } else {
+        let prev = &refs.slots[ref_frame_idx[usize::from(primary_ref_frame)]];
+        PrevFrameState {
+            gm_params: prev.saved_gm_params,
+            lf_ref_deltas: prev.saved_lf_ref_deltas,
+            lf_mode_deltas: prev.saved_lf_mode_deltas,
+            seg_enabled: prev.saved_feature_enabled,
+            seg_data: prev.saved_feature_data,
+        }
+    };
 
     let tile_info = tile_info(bits, sequence, size.mi_cols, size.mi_rows)?;
     let num_planes = if sequence.color_config.mono_chrome {
@@ -651,13 +663,20 @@ pub(super) fn uncompressed_header(
         3
     };
     let quantization = quantization_params(bits, sequence, num_planes)?;
-    let segmentation =
-        segmentation_params(bits, primary_ref_frame, &mut seg_enabled, &mut seg_data)?;
+    let segmentation = segmentation_params(
+        bits,
+        primary_ref_frame,
+        &mut prev_state.seg_enabled,
+        &mut prev_state.seg_data,
+    )?;
     let delta_q = delta_q_params(bits, quantization.base_q_idx)?;
     let delta_lf = delta_lf_params(bits, delta_q.is_some(), allow_intrabc)?;
 
-    let (lossless_array, coded_lossless, seg_qm_level) =
-        compute_lossless(&quantization, segmentation.as_ref());
+    let LosslessInfo {
+        lossless_array,
+        coded_lossless,
+        seg_qm_level,
+    } = compute_lossless(&quantization, segmentation.as_ref());
     if coded_lossless && delta_q.is_some() {
         return Err(Error::Invalid(
             "6.8.2: delta_q_present is 1 where CodedLossless is 1",
@@ -670,8 +689,8 @@ pub(super) fn uncompressed_header(
         num_planes,
         coded_lossless,
         allow_intrabc,
-        &mut lf_ref_deltas,
-        &mut lf_mode_deltas,
+        &mut prev_state.lf_ref_deltas,
+        &mut prev_state.lf_mode_deltas,
     )?;
     let cdef = cdef_params(bits, sequence, num_planes, coded_lossless, allow_intrabc)?;
     let loop_restoration = lr_params(bits, sequence, num_planes, all_lossless, allow_intrabc)?;
@@ -693,7 +712,7 @@ pub(super) fn uncompressed_header(
         bits,
         frame_is_intra,
         allow_high_precision_mv,
-        &prev_gm_params,
+        &prev_state.gm_params,
     )?;
     let film_grain = film_grain_params(
         bits,
@@ -955,6 +974,72 @@ struct ImageSize {
     mi_rows: u32,
 }
 
+struct FrameTypeFlags {
+    frame_type: u8,
+    frame_is_intra: bool,
+    show_frame: bool,
+    showable_frame: bool,
+    error_resilient_mode: bool,
+    temporal_point_info: Option<u32>,
+}
+
+struct PrevFrameState {
+    gm_params: [[i32; 6]; REFS_PER_FRAME],
+    lf_ref_deltas: [i8; TOTAL_REFS_PER_FRAME],
+    lf_mode_deltas: [i8; 2],
+    seg_enabled: [[bool; SEG_LVL_MAX]; MAX_SEGMENTS],
+    seg_data: [[i32; SEG_LVL_MAX]; MAX_SEGMENTS],
+}
+
+#[derive(Clone, Copy)]
+struct SuperresWidth {
+    frame_width: u32,
+    upscaled_width: u32,
+    denom: u32,
+}
+
+#[derive(Clone, Copy)]
+struct ChromaDeltaQ {
+    u_dc: i32,
+    u_ac: i32,
+    v_dc: i32,
+    v_ac: i32,
+}
+
+#[derive(Clone, Copy)]
+struct SegFeatureSpec {
+    bits: u32,
+    signed: bool,
+    limit: i32,
+}
+
+#[derive(Clone, Copy)]
+struct SegUpdateFlags {
+    update_map: bool,
+    temporal_update: bool,
+    update_data: bool,
+}
+
+struct LosslessInfo {
+    lossless_array: [bool; MAX_SEGMENTS],
+    coded_lossless: bool,
+    seg_qm_level: [[u8; MAX_SEGMENTS]; 3],
+}
+
+struct TileLayout {
+    tile_cols_log2: u32,
+    tile_rows_log2: u32,
+    mi_col_starts: Vec<u32>,
+    mi_row_starts: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct GrainChromaScaling {
+    pub mult: u8,
+    pub luma_mult: u8,
+    pub offset: u16,
+}
+
 /// 5.9.5, 5.9.6
 fn read_frame_and_render_size(
     bits: &mut Bits,
@@ -962,14 +1047,14 @@ fn read_frame_and_render_size(
     frame_size_override_flag: bool,
 ) -> Result<ImageSize, Error> {
     let (raw_w, frame_height) = frame_size(bits, sequence, frame_size_override_flag)?;
-    let (frame_width, upscaled_width, superres_denom) = superres_params(bits, sequence, raw_w)?;
-    let (mi_cols, mi_rows) = compute_image_size(frame_width, frame_height);
-    let (render_width, render_height) = render_size(bits, upscaled_width, frame_height)?;
+    let sr = superres_params(bits, sequence, raw_w)?;
+    let (mi_cols, mi_rows) = compute_image_size(sr.frame_width, frame_height);
+    let (render_width, render_height) = render_size(bits, sr.upscaled_width, frame_height)?;
     Ok(ImageSize {
-        frame_width,
+        frame_width: sr.frame_width,
         frame_height,
-        upscaled_width,
-        superres_denom,
+        upscaled_width: sr.upscaled_width,
+        superres_denom: sr.denom,
         render_width,
         render_height,
         mi_cols,
@@ -1028,14 +1113,13 @@ fn frame_size_with_refs(
     for &slot_idx in ref_frame_idx {
         if bits.flag()? {
             let slot = &refs.slots[slot_idx];
-            let (frame_width, upscaled_width, superres_denom) =
-                superres_params(bits, sequence, slot.upscaled_width)?;
-            let (mi_cols, mi_rows) = compute_image_size(frame_width, slot.frame_height);
+            let sr = superres_params(bits, sequence, slot.upscaled_width)?;
+            let (mi_cols, mi_rows) = compute_image_size(sr.frame_width, slot.frame_height);
             return Ok(ImageSize {
-                frame_width,
+                frame_width: sr.frame_width,
                 frame_height: slot.frame_height,
-                upscaled_width,
-                superres_denom,
+                upscaled_width: sr.upscaled_width,
+                superres_denom: sr.denom,
                 render_width: slot.render_width,
                 render_height: slot.render_height,
                 mi_cols,
@@ -1072,7 +1156,7 @@ fn superres_params(
     bits: &mut Bits,
     sequence: &SequenceHeader,
     raw_width: u32,
-) -> Result<(u32, u32, u32), Error> {
+) -> Result<SuperresWidth, Error> {
     let use_superres = sequence.enable_superres && bits.flag()?;
     let denom = if use_superres {
         bits.f(SUPERRES_DENOM_BITS)? + SUPERRES_DENOM_MIN
@@ -1081,7 +1165,11 @@ fn superres_params(
     };
     let upscaled_width = raw_width;
     let frame_width = (upscaled_width * SUPERRES_NUM + (denom / 2)) / denom;
-    Ok((frame_width, upscaled_width, denom))
+    Ok(SuperresWidth {
+        frame_width,
+        upscaled_width,
+        denom,
+    })
 }
 
 /// 5.9.9
@@ -1159,17 +1247,32 @@ fn quantization_params(
 ) -> Result<QuantizationParams, Error> {
     let base_q_idx = bits.f(8)? as u8;
     let delta_q_y_dc = read_delta_q(bits)?;
-    let (delta_q_u_dc, delta_q_u_ac, delta_q_v_dc, delta_q_v_ac) = if num_planes > 1 {
+    let chroma = if num_planes > 1 {
         let diff_uv_delta = sequence.color_config.separate_uv_delta_q && bits.flag()?;
         let u_dc = read_delta_q(bits)?;
         let u_ac = read_delta_q(bits)?;
         if diff_uv_delta {
-            (u_dc, u_ac, read_delta_q(bits)?, read_delta_q(bits)?)
+            ChromaDeltaQ {
+                u_dc,
+                u_ac,
+                v_dc: read_delta_q(bits)?,
+                v_ac: read_delta_q(bits)?,
+            }
         } else {
-            (u_dc, u_ac, u_dc, u_ac)
+            ChromaDeltaQ {
+                u_dc,
+                u_ac,
+                v_dc: u_dc,
+                v_ac: u_ac,
+            }
         }
     } else {
-        (0, 0, 0, 0)
+        ChromaDeltaQ {
+            u_dc: 0,
+            u_ac: 0,
+            v_dc: 0,
+            v_ac: 0,
+        }
     };
     let qmatrix = if bits.flag()? {
         let qm_y = bits.f(4)? as u8;
@@ -1186,10 +1289,10 @@ fn quantization_params(
     Ok(QuantizationParams {
         base_q_idx,
         delta_q_y_dc,
-        delta_q_u_dc,
-        delta_q_u_ac,
-        delta_q_v_dc,
-        delta_q_v_ac,
+        delta_q_u_dc: chroma.u_dc,
+        delta_q_u_ac: chroma.u_ac,
+        delta_q_v_dc: chroma.v_dc,
+        delta_q_v_ac: chroma.v_ac,
         qmatrix,
     })
 }
@@ -1200,12 +1303,28 @@ fn read_delta_q(bits: &mut Bits) -> Result<i32, Error> {
 }
 
 /// 5.9.14
-fn segmentation_feature_spec(feature: usize) -> (u32, bool, i32) {
+fn segmentation_feature_spec(feature: usize) -> SegFeatureSpec {
     match feature {
-        0 => (8, true, 255),
-        1..=4 => (6, true, MAX_LOOP_FILTER),
-        5 => (3, false, 7),
-        _ => (0, false, 0),
+        0 => SegFeatureSpec {
+            bits: 8,
+            signed: true,
+            limit: 255,
+        },
+        1..=4 => SegFeatureSpec {
+            bits: 6,
+            signed: true,
+            limit: MAX_LOOP_FILTER,
+        },
+        5 => SegFeatureSpec {
+            bits: 3,
+            signed: false,
+            limit: 7,
+        },
+        _ => SegFeatureSpec {
+            bits: 0,
+            signed: false,
+            limit: 0,
+        },
     }
 }
 
@@ -1221,15 +1340,23 @@ fn segmentation_params(
         *feature_data = [[0; SEG_LVL_MAX]; MAX_SEGMENTS];
         return Ok(None);
     }
-    let (update_map, temporal_update, update_data) = if primary_ref_frame == PRIMARY_REF_NONE {
-        (true, false, true)
+    let flags = if primary_ref_frame == PRIMARY_REF_NONE {
+        SegUpdateFlags {
+            update_map: true,
+            temporal_update: false,
+            update_data: true,
+        }
     } else {
         let update_map = bits.flag()?;
         let temporal_update = update_map && bits.flag()?;
         let update_data = bits.flag()?;
-        (update_map, temporal_update, update_data)
+        SegUpdateFlags {
+            update_map,
+            temporal_update,
+            update_data,
+        }
     };
-    if update_data {
+    if flags.update_data {
         read_segmentation_data(bits, feature_enabled, feature_data)?;
     }
     let mut seg_id_pre_skip = false;
@@ -1245,9 +1372,9 @@ fn segmentation_params(
         }
     }
     Ok(Some(SegmentationParams {
-        update_map,
-        temporal_update,
-        update_data,
+        update_map: flags.update_map,
+        temporal_update: flags.temporal_update,
+        update_data: flags.update_data,
         feature_enabled: *feature_enabled,
         feature_data: *feature_data,
         seg_id_pre_skip,
@@ -1268,11 +1395,11 @@ fn read_segmentation_data(
                 feature_data[i][j] = 0;
                 continue;
             }
-            let (bits_to_read, signed, limit) = segmentation_feature_spec(j);
-            feature_data[i][j] = if signed {
-                bits.su(1 + bits_to_read)?.clamp(-limit, limit)
+            let spec = segmentation_feature_spec(j);
+            feature_data[i][j] = if spec.signed {
+                bits.su(1 + spec.bits)?.clamp(-spec.limit, spec.limit)
             } else {
-                (bits.f(bits_to_read)? as i32).clamp(0, limit)
+                (bits.f(spec.bits)? as i32).clamp(0, spec.limit)
             };
         }
     }
@@ -1283,7 +1410,7 @@ fn read_segmentation_data(
 fn compute_lossless(
     quantization: &QuantizationParams,
     segmentation: Option<&SegmentationParams>,
-) -> ([bool; MAX_SEGMENTS], bool, [[u8; MAX_SEGMENTS]; 3]) {
+) -> LosslessInfo {
     let mut lossless_array = [false; MAX_SEGMENTS];
     let mut coded_lossless = true;
     let mut seg_qm_level = [[0u8; MAX_SEGMENTS]; 3];
@@ -1317,7 +1444,11 @@ fn compute_lossless(
             }
         }
     }
-    (lossless_array, coded_lossless, seg_qm_level)
+    LosslessInfo {
+        lossless_array,
+        coded_lossless,
+        seg_qm_level,
+    }
 }
 
 struct TileGrid {
@@ -1365,7 +1496,12 @@ fn tile_info(
     };
 
     let uniform = bits.flag()?;
-    let (tile_cols_log2, tile_rows_log2, mi_col_starts, mi_row_starts) = if uniform {
+    let TileLayout {
+        tile_cols_log2,
+        tile_rows_log2,
+        mi_col_starts,
+        mi_row_starts,
+    } = if uniform {
         uniform_tiles(bits, &grid)?
     } else {
         non_uniform_tiles(bits, &grid)?
@@ -1400,10 +1536,7 @@ fn tile_info(
     })
 }
 
-fn uniform_tiles(
-    bits: &mut Bits,
-    grid: &TileGrid,
-) -> Result<(u32, u32, Vec<u32>, Vec<u32>), Error> {
+fn uniform_tiles(bits: &mut Bits, grid: &TileGrid) -> Result<TileLayout, Error> {
     let mut tile_cols_log2 = grid.min_log2_tile_cols;
     while tile_cols_log2 < grid.max_log2_tile_cols && bits.flag()? {
         tile_cols_log2 += 1;
@@ -1430,13 +1563,15 @@ fn uniform_tiles(
         start_sb += tile_height_sb;
     }
     mi_row_starts.push(grid.mi_rows);
-    Ok((tile_cols_log2, tile_rows_log2, mi_col_starts, mi_row_starts))
+    Ok(TileLayout {
+        tile_cols_log2,
+        tile_rows_log2,
+        mi_col_starts,
+        mi_row_starts,
+    })
 }
 
-fn non_uniform_tiles(
-    bits: &mut Bits,
-    grid: &TileGrid,
-) -> Result<(u32, u32, Vec<u32>, Vec<u32>), Error> {
+fn non_uniform_tiles(bits: &mut Bits, grid: &TileGrid) -> Result<TileLayout, Error> {
     let mut widest_tile_sb = 0u32;
     let mut start_sb = 0u32;
     let mut mi_col_starts = Vec::new();
@@ -1472,7 +1607,12 @@ fn non_uniform_tiles(
     }
     mi_row_starts.push(grid.mi_rows);
     let tile_rows_log2 = tile_log2(1, (mi_row_starts.len() - 1) as u32);
-    Ok((tile_cols_log2, tile_rows_log2, mi_col_starts, mi_row_starts))
+    Ok(TileLayout {
+        tile_cols_log2,
+        tile_rows_log2,
+        mi_col_starts,
+        mi_row_starts,
+    })
 }
 
 /// 5.9.16
@@ -1788,49 +1928,7 @@ fn decode_signed_subexp_with_ref(
     high: i32,
     r: i32,
 ) -> Result<i32, Error> {
-    let x = decode_unsigned_subexp_with_ref(bits, (high - low) as u32, (r - low) as u32)?;
-    Ok(x as i32 + low)
-}
-
-/// 5.9.27
-fn decode_unsigned_subexp_with_ref(bits: &mut Bits, mx: u32, r: u32) -> Result<u32, Error> {
-    let v = decode_subexp(bits, mx)?;
-    if (r << 1) <= mx {
-        Ok(inverse_recenter(r, v))
-    } else {
-        Ok(mx - 1 - inverse_recenter(mx - 1 - r, v))
-    }
-}
-
-/// 5.9.28
-fn decode_subexp(bits: &mut Bits, num_syms: u32) -> Result<u32, Error> {
-    let mut i = 0u32;
-    let mut mk = 0u32;
-    let k = 3u32;
-    loop {
-        let b2 = if i != 0 { k + i - 1 } else { k };
-        let a = 1u32 << b2;
-        if num_syms <= mk + 3 * a {
-            return Ok(bits.ns(num_syms - mk)? + mk);
-        }
-        if bits.flag()? {
-            i += 1;
-            mk += a;
-        } else {
-            return Ok(bits.f(b2)? + mk);
-        }
-    }
-}
-
-/// 5.9.29
-fn inverse_recenter(r: u32, v: u32) -> u32 {
-    if v > 2 * r {
-        v
-    } else if v & 1 != 0 {
-        r - ((v + 1) >> 1)
-    } else {
-        r + (v >> 1)
-    }
+    super::descriptor::decode_signed_subexp_with_ref(low, high, 3, r, |n| bits.f(n))
 }
 
 /// 5.9.30
@@ -1920,16 +2018,18 @@ fn film_grain_params(
     }
     let ar_coeff_shift_minus_6 = bits.f(2)? as u8;
     let grain_scale_shift = bits.f(2)? as u8;
-    let (cb_mult, cb_luma_mult, cb_offset) = if !point_cb_value.is_empty() {
-        (bits.f(8)? as u8, bits.f(8)? as u8, bits.f(9)? as u16)
-    } else {
-        (0, 0, 0)
+    let mut read_chroma_scaling = |present: bool| -> Result<GrainChromaScaling, Error> {
+        if !present {
+            return Ok(GrainChromaScaling::default());
+        }
+        Ok(GrainChromaScaling {
+            mult: bits.f(8)? as u8,
+            luma_mult: bits.f(8)? as u8,
+            offset: bits.f(9)? as u16,
+        })
     };
-    let (cr_mult, cr_luma_mult, cr_offset) = if !point_cr_value.is_empty() {
-        (bits.f(8)? as u8, bits.f(8)? as u8, bits.f(9)? as u16)
-    } else {
-        (0, 0, 0)
-    };
+    let cb = read_chroma_scaling(!point_cb_value.is_empty())?;
+    let cr = read_chroma_scaling(!point_cr_value.is_empty())?;
     let overlap_flag = bits.flag()?;
     let clip_to_restricted_range = bits.flag()?;
     Ok(Some(FilmGrainParams {
@@ -1948,12 +2048,12 @@ fn film_grain_params(
         ar_coeffs_cr_plus_128,
         ar_coeff_shift_minus_6,
         grain_scale_shift,
-        cb_mult,
-        cb_luma_mult,
-        cb_offset,
-        cr_mult,
-        cr_luma_mult,
-        cr_offset,
+        cb_mult: cb.mult,
+        cb_luma_mult: cb.luma_mult,
+        cb_offset: cb.offset,
+        cr_mult: cr.mult,
+        cr_luma_mult: cr.luma_mult,
+        cr_offset: cr.offset,
         overlap_flag,
         clip_to_restricted_range,
     }))

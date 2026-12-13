@@ -384,11 +384,9 @@ mod tests {
         .unwrap();
         assert_eq!(bytes[..], sink.edid[0x80..0x84]);
         let commands: vec::Vec<u8> = sink.seen.iter().map(|r| r[0] >> 4).collect();
-        let (write, status, read) = (
-            I2C_WRITE | I2C_MOT,
-            I2C_WRITE_STATUS | I2C_MOT,
-            I2C_READ | I2C_MOT,
-        );
+        let write = I2C_WRITE | I2C_MOT;
+        let status = I2C_WRITE_STATUS | I2C_MOT;
+        let read = I2C_READ | I2C_MOT;
         assert_eq!(
             commands,
             [

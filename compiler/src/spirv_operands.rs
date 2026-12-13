@@ -31,41 +31,45 @@ pub(crate) struct OpShape {
     pub tail: Tail,
 }
 
-/// `(bit_mask, word_count, is_id)` in ascending bit order.
-pub(crate) type BitParam = (u32, u8, bool);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BitParam {
+    pub bit_mask: u32,
+    pub word_count: u8,
+    pub is_id: bool,
+}
 
 pub(crate) const IMAGE_OPERANDS_PARAMS: &[BitParam] = &[
-    (0x00000001, 1, true),
-    (0x00000002, 1, true),
-    (0x00000004, 2, true),
-    (0x00000008, 1, true),
-    (0x00000010, 1, true),
-    (0x00000020, 1, true),
-    (0x00000040, 1, true),
-    (0x00000080, 1, true),
-    (0x00000100, 1, true),
-    (0x00000200, 1, true),
-    (0x00010000, 1, true),
+    BitParam { bit_mask: 0x00000001, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000002, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000004, word_count: 2, is_id: true },
+    BitParam { bit_mask: 0x00000008, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000010, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000020, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000040, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000080, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000100, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000200, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00010000, word_count: 1, is_id: true },
 ];
 
 pub(crate) const MEMORY_ACCESS_PARAMS: &[BitParam] = &[
-    (0x00000002, 1, false),
-    (0x00000008, 1, true),
-    (0x00000010, 1, true),
-    (0x00010000, 1, true),
-    (0x00020000, 1, true),
+    BitParam { bit_mask: 0x00000002, word_count: 1, is_id: false },
+    BitParam { bit_mask: 0x00000008, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000010, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00010000, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00020000, word_count: 1, is_id: true },
 ];
 
 pub(crate) const TENSOR_OPERANDS_PARAMS: &[BitParam] = &[
-    (0x00000002, 1, true),
-    (0x00000004, 1, true),
-    (0x00000008, 1, true),
+    BitParam { bit_mask: 0x00000002, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000004, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000008, word_count: 1, is_id: true },
 ];
 
 pub(crate) const TENSOR_ADDRESSING_PARAMS: &[BitParam] = &[
-    (0x00000001, 1, true),
-    (0x00000002, 1, true),
-    (0x00000004, 1, true),
+    BitParam { bit_mask: 0x00000001, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000002, word_count: 1, is_id: true },
+    BitParam { bit_mask: 0x00000004, word_count: 1, is_id: true },
 ];
 
 pub(crate) const DECORATION_ID_PARAMS: &[(u32, u8)] = &[

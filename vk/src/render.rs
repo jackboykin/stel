@@ -408,7 +408,9 @@ pub(crate) unsafe extern "system" fn cmd_set_depth_bias(
 ) {
     // SAFETY: this driver's command buffer.
     let b = unsafe { &mut cb(h).state.draw.bias };
-    (b.constant, b.clamp, b.slope) = (constant, clamp, slope);
+    b.constant = constant;
+    b.clamp = clamp;
+    b.slope = slope;
 }
 
 pub(crate) unsafe extern "system" fn cmd_set_blend_constants(
@@ -538,7 +540,10 @@ pub(crate) unsafe extern "system" fn cmd_set_stencil_op(
     compare: VkCompareOp,
 ) {
     stencil(h, faces, |f| {
-        (f.fail, f.pass, f.depth_fail, f.compare) = (fail, pass, depth_fail, compare)
+        f.fail = fail;
+        f.pass = pass;
+        f.depth_fail = depth_fail;
+        f.compare = compare;
     });
 }
 
@@ -900,7 +905,9 @@ mod tests {
             height: 64,
             depth: 1,
         };
-        (ici.mipLevels, ici.arrayLayers, ici.samples) = (1, 1, VK_SAMPLE_COUNT_1_BIT);
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
         ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         let (mut image, mut view) = (0, 0);

@@ -2,7 +2,7 @@ use core::fmt::{self, Write};
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 
-use super::dcn::v4_1_0::{self as dcn4, Aux, Route, Scan};
+use super::dcn::v4_1_0::{self as dcn4, Aux, CursorImage, Route, Scan};
 pub use super::dcn::v4_1_0::{CURSOR_SIDE, Plug, Plugs};
 use super::dcn::v4_1_0_link as link;
 pub use super::dcn::v4_1_0_micro::Probe;
@@ -342,6 +342,13 @@ const IP_FW_TABLE: &[FwStep] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorAt {
+    pub vram_offset: u64,
+    pub x: i32,
+    pub y: i32,
+}
+
 impl<P: Platform> Device<P> {
     pub fn bring_up(platform: P) -> Result<Self, Error> {
         let mut slot = MaybeUninit::uninit();
@@ -507,18 +514,18 @@ impl<P: Platform> Device<P> {
         Ok(self.core.gmc.vram_to_mc(vram_offset))
     }
 
-    pub fn cursor(&mut self, at: Option<(u64, i32, i32)>) -> Result<(), Error> {
+    pub fn cursor(&mut self, at: Option<CursorAt>) -> Result<(), Error> {
         self.live()?;
         let lit = self.lit()?;
         let route = self.core.route()?;
-        let Some((vram_offset, x, y)) = at else {
+        let Some(CursorAt { vram_offset, x, y }) = at else {
             return dcn4::cursor(&self.core.platform, &self.core.props.ips, route, None);
         };
         let side = u64::from(CURSOR_SIDE);
         // Page aligned, as amdgpu's cursor buffers always are.
         let mc_addr = self.scanned("a cursor in vram", vram_offset, 4096, side * side * 4)?;
         let active = [lit.timing.h.active, lit.timing.v.active];
-        let shown = dcn4::place(x, y, active).map(|(at, hot)| (mc_addr, at, hot));
+        let shown = dcn4::place(x, y, active).map(|(at, hot)| CursorImage { mc_addr, at, hot });
         dcn4::cursor(&self.core.platform, &self.core.props.ips, route, shown)
     }
 

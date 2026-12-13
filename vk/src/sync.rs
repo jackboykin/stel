@@ -473,18 +473,15 @@ pub(crate) unsafe extern "system" fn wait_semaphores(
     info: *const VkSemaphoreWaitInfo,
     timeout_ns: u64,
 ) -> VkResult {
-    // SAFETY: this driver's device; valid info naming its semaphores, each
-    // with its value.
-    let (dev, info, awaited) = unsafe {
+    // SAFETY: this driver's device.
+    let dev = unsafe { dispatchable::<Device>(h) };
+    // SAFETY: valid info naming this driver's semaphores, each with its value.
+    let (info, awaited) = unsafe {
         let i = &*info;
         let semaphores = slice(i.pSemaphores, i.semaphoreCount);
         let values = slice(i.pValues, i.semaphoreCount);
         let owned = semaphores.iter().map(|&s| own::<Semaphore>(s));
-        (
-            dispatchable::<Device>(h),
-            i,
-            owned.zip(values.iter().copied()).collect::<Vec<_>>(),
-        )
+        (i, owned.zip(values.iter().copied()).collect::<Vec<_>>())
     };
     let lies = |i: usize| awaited[i].0.lies(awaited[i].1);
     let all = info.flags & VK_SEMAPHORE_WAIT_ANY_BIT == 0;
@@ -587,11 +584,10 @@ pub(crate) unsafe extern "system" fn signal_semaphore(
     h: VkDevice,
     info: *const VkSemaphoreSignalInfo,
 ) -> VkResult {
-    // SAFETY: this driver's device; valid info naming its semaphore.
-    let (dev, s, value) = unsafe {
-        let s = shared::<Semaphore>((*info).semaphore);
-        (dispatchable::<Device>(h), s, (*info).value)
-    };
+    // SAFETY: this driver's device.
+    let dev = unsafe { dispatchable::<Device>(h) };
+    // SAFETY: valid info naming this driver's semaphore.
+    let (s, value) = unsafe { (shared::<Semaphore>((*info).semaphore), (*info).value) };
     s.signal(Some(value));
     dev.signalled().err().unwrap_or(VK_SUCCESS)
 }

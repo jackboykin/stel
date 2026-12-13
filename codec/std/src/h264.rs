@@ -2,8 +2,9 @@ use stel_codec::h264::{
     PicOrderCntType, PicParameterSet, ScalingList, ScalingMatrix, SeqParameterSet,
 };
 use stel_vk_defs::{
-    StdVideoH264LevelIdc, StdVideoH264PictureParameterSet, StdVideoH264PpsFlags,
-    StdVideoH264ScalingLists, StdVideoH264SequenceParameterSet, StdVideoH264SpsFlags,
+    StdVideoH264LevelIdc, StdVideoH264PictureParameterSet, StdVideoH264PocType,
+    StdVideoH264PpsFlags, StdVideoH264ScalingLists, StdVideoH264SequenceParameterSet,
+    StdVideoH264SpsFlags,
 };
 
 /// Each `StdVideoH264LevelIdc` in turn, as a stream's `level_idc` writes it.
@@ -79,29 +80,52 @@ pub fn matrix(l: &StdVideoH264ScalingLists) -> ScalingMatrix {
     }
 }
 
+struct PicOrderCntFields<'a> {
+    poc_type: StdVideoH264PocType,
+    log2_max_lsb_minus4: u8,
+    delta_always_zero: bool,
+    offset_for_non_ref_pic: i32,
+    offset_for_top_to_bottom_field: i32,
+    offset_for_ref_frame: &'a [i32],
+}
+
 /// None for a level the Std structures have no name for. The offsets of a
 /// type 1 order count are pointed at where `s` holds them, so the set is read
 /// only while `s` stands. Its scaling lists are [`lists`] of the sequence's
 /// matrix, for the one who hands the set on to point it at.
 pub fn sps(s: &SeqParameterSet) -> Option<StdVideoH264SequenceParameterSet> {
-    let (poc, lsb, always_zero, non_ref, top_to_bottom, cycle) = match &s.pic_order_cnt_type {
+    let poc = match &s.pic_order_cnt_type {
         PicOrderCntType::Type0 {
             log2_max_pic_order_cnt_lsb_minus4,
-        } => (0, *log2_max_pic_order_cnt_lsb_minus4, false, 0, 0, &[][..]),
+        } => PicOrderCntFields {
+            poc_type: 0,
+            log2_max_lsb_minus4: *log2_max_pic_order_cnt_lsb_minus4,
+            delta_always_zero: false,
+            offset_for_non_ref_pic: 0,
+            offset_for_top_to_bottom_field: 0,
+            offset_for_ref_frame: &[],
+        },
         PicOrderCntType::Type1 {
             delta_pic_order_always_zero_flag,
             offset_for_non_ref_pic,
             offset_for_top_to_bottom_field,
             offset_for_ref_frame,
-        } => (
-            1,
-            0,
-            *delta_pic_order_always_zero_flag,
-            *offset_for_non_ref_pic,
-            *offset_for_top_to_bottom_field,
-            &offset_for_ref_frame[..],
-        ),
-        PicOrderCntType::Type2 => (2, 0, false, 0, 0, &[][..]),
+        } => PicOrderCntFields {
+            poc_type: 1,
+            log2_max_lsb_minus4: 0,
+            delta_always_zero: *delta_pic_order_always_zero_flag,
+            offset_for_non_ref_pic: *offset_for_non_ref_pic,
+            offset_for_top_to_bottom_field: *offset_for_top_to_bottom_field,
+            offset_for_ref_frame: &offset_for_ref_frame[..],
+        },
+        PicOrderCntType::Type2 => PicOrderCntFields {
+            poc_type: 2,
+            log2_max_lsb_minus4: 0,
+            delta_always_zero: false,
+            offset_for_non_ref_pic: 0,
+            offset_for_top_to_bottom_field: 0,
+            offset_for_ref_frame: &[],
+        },
     };
     let crop = s.frame_cropping;
     let [set0, set1, set2, set3, set4, set5] = s.constraint_set_flags;
@@ -116,7 +140,7 @@ pub fn sps(s: &SeqParameterSet) -> Option<StdVideoH264SequenceParameterSet> {
             .with_direct_8x8_inference_flag(s.direct_8x8_inference_flag)
             .with_mb_adaptive_frame_field_flag(s.mb_adaptive_frame_field_flag)
             .with_frame_mbs_only_flag(s.frame_mbs_only_flag)
-            .with_delta_pic_order_always_zero_flag(always_zero)
+            .with_delta_pic_order_always_zero_flag(poc.delta_always_zero)
             .with_separate_colour_plane_flag(s.separate_colour_plane_flag)
             .with_gaps_in_frame_num_value_allowed_flag(s.gaps_in_frame_num_value_allowed_flag)
             .with_qpprime_y_zero_transform_bypass_flag(s.qpprime_y_zero_transform_bypass_flag)
@@ -129,11 +153,11 @@ pub fn sps(s: &SeqParameterSet) -> Option<StdVideoH264SequenceParameterSet> {
         bit_depth_luma_minus8: s.bit_depth_luma_minus8,
         bit_depth_chroma_minus8: s.bit_depth_chroma_minus8,
         log2_max_frame_num_minus4: s.log2_max_frame_num_minus4,
-        pic_order_cnt_type: poc,
-        offset_for_non_ref_pic: non_ref,
-        offset_for_top_to_bottom_field: top_to_bottom,
-        log2_max_pic_order_cnt_lsb_minus4: lsb,
-        num_ref_frames_in_pic_order_cnt_cycle: cycle.len() as u8,
+        pic_order_cnt_type: poc.poc_type,
+        offset_for_non_ref_pic: poc.offset_for_non_ref_pic,
+        offset_for_top_to_bottom_field: poc.offset_for_top_to_bottom_field,
+        log2_max_pic_order_cnt_lsb_minus4: poc.log2_max_lsb_minus4,
+        num_ref_frames_in_pic_order_cnt_cycle: poc.offset_for_ref_frame.len() as u8,
         max_num_ref_frames: s.max_num_ref_frames as u8,
         reserved1: 0,
         pic_width_in_mbs_minus1: s.pic_width_in_mbs_minus1,
@@ -143,10 +167,10 @@ pub fn sps(s: &SeqParameterSet) -> Option<StdVideoH264SequenceParameterSet> {
         frame_crop_top_offset: crop.map_or(0, |c| c.frame_crop_top_offset),
         frame_crop_bottom_offset: crop.map_or(0, |c| c.frame_crop_bottom_offset),
         reserved2: 0,
-        pOffsetForRefFrame: if cycle.is_empty() {
+        pOffsetForRefFrame: if poc.offset_for_ref_frame.is_empty() {
             core::ptr::null()
         } else {
-            cycle.as_ptr()
+            poc.offset_for_ref_frame.as_ptr()
         },
         pScalingLists: core::ptr::null(),
         pSequenceParameterSetVui: core::ptr::null(),

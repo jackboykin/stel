@@ -179,10 +179,10 @@ use stel_vk_defs::{
     VkDeviceMemory, VkDeviceQueueCreateInfo, VkDeviceQueueInfo2, VkEventCreateInfo,
     VkExportMemoryAllocateInfo, VkExtensionProperties, VkExtent2D, VkExtent3D,
     VkExternalBufferProperties, VkExternalImageFormatProperties, VkFence, VkFenceCreateInfo,
-    VkFormat, VkFramebuffer, VkFramebufferCreateInfo, VkGraphicsPipelineCreateInfo, VkImage,
-    VkImageAspectFlags, VkImageCreateInfo, VkImageFormatListCreateInfo, VkImageFormatProperties2,
-    VkImageLayout, VkImageMemoryBarrier, VkImageSubresource, VkImageSubresourceLayers,
-    VkImageTiling, VkImageUsageFlags, VkImageView, VkImageViewCreateInfo,
+    VkFilter, VkFormat, VkFramebuffer, VkFramebufferCreateInfo, VkGraphicsPipelineCreateInfo,
+    VkImage, VkImageAspectFlags, VkImageCreateInfo, VkImageFormatListCreateInfo,
+    VkImageFormatProperties2, VkImageLayout, VkImageMemoryBarrier, VkImageSubresource,
+    VkImageSubresourceLayers, VkImageTiling, VkImageUsageFlags, VkImageView, VkImageViewCreateInfo,
     VkImageViewUsageCreateInfo, VkImportMemoryFdInfoKHR, VkInstance, VkInstanceCreateInfo,
     VkLineRasterizationMode, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryDedicatedAllocateInfo,
     VkMemoryGetFdInfoKHR, VkMemoryPropertyFlags, VkMemoryRequirements, VkOffset2D, VkOffset3D,
@@ -722,7 +722,9 @@ unsafe fn exercise(vk: &mut Vk, opts: &RunOpts) -> Result<u32, String> {
             cmd!(vk, PFN_vkCreateFence)(vk.device, &fence_ci, null(), &mut vk.fence),
             "fence",
         )?;
-        let (queue, cbuf, fence) = (vk.queue, vk.cbuf, vk.fence);
+        let queue = vk.queue;
+        let cbuf = vk.cbuf;
+        let fence = vk.fence;
 
         if opts.graphics_only {
             failures += graphics_scenes(vk, opts)?;
@@ -1655,11 +1657,17 @@ unsafe fn barrier(vk: &Vk, stages: [VkPipelineStageFlags; 2], access: [VkAccessF
     }
 }
 
+struct HostBuffer {
+    buffer: VkBuffer,
+    memory: VkDeviceMemory,
+    cpu: *mut u8,
+}
+
 unsafe fn host_buffer(
     vk: &Vk,
     bytes: u64,
     usage: VkBufferUsageFlags,
-) -> Result<(VkBuffer, VkDeviceMemory, *mut u8), String> {
+) -> Result<HostBuffer, String> {
     // SAFETY: `vk.device` is live; Vulkan C ABI handles and pointers are valid.
     unsafe {
         let ci = VkBufferCreateInfo {
@@ -1684,22 +1692,21 @@ unsafe fn host_buffer(
             cmd!(vk, PFN_vkBindBufferMemory)(vk.device, b, m, 0),
             "bind buffer",
         )?;
-        Ok((b, m, cpu))
+        Ok(HostBuffer {
+            buffer: b,
+            memory: m,
+            cpu,
+        })
     }
 }
 
-unsafe fn storage_sets(
-    vk: &Vk,
-    bindings: u32,
-    sets: u32,
-) -> Result<
-    (
-        VkDescriptorSetLayout,
-        VkDescriptorPool,
-        Vec<VkDescriptorSet>,
-    ),
-    String,
-> {
+struct StorageSets {
+    layout: VkDescriptorSetLayout,
+    pool: VkDescriptorPool,
+    sets: Vec<VkDescriptorSet>,
+}
+
+unsafe fn storage_sets(vk: &Vk, bindings: u32, sets: u32) -> Result<StorageSets, String> {
     // SAFETY: `vk.device` is live; descriptor layout, pool, and set arrays match the counts.
     unsafe {
         let d = vk.device;
@@ -1754,7 +1761,11 @@ unsafe fn storage_sets(
             cmd!(vk, PFN_vkAllocateDescriptorSets)(d, &ai, out.as_mut_ptr()),
             "descriptor sets",
         )?;
-        Ok((dsl, pool, out))
+        Ok(StorageSets {
+            layout: dsl,
+            pool,
+            sets: out,
+        })
     }
 }
 
@@ -1986,7 +1997,11 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
         let buf1 = buffer(vk, mem, 16 << 10, 16 << 10)?;
         let buf2 = buffer(vk, mem, 32 << 10, 16 << 10)?;
 
-        let (dsl, dpool, dsets) = storage_sets(vk, 2, 3)?;
+        let StorageSets {
+            layout: dsl,
+            pool: dpool,
+            sets: dsets,
+        } = storage_sets(vk, 2, 3)?;
         for (set, [from, to]) in [[&buf0, &buf1], [&buf1, &buf2], [&buf0, &buf2]]
             .into_iter()
             .enumerate()
@@ -2051,8 +2066,11 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
         // A store dispatched with its three counts read from memory, and a
         // shader that stores the counts it is told of, dispatched both ways.
         let grid = compute_pipeline(vk, spv!("grid_store"), dsl, 0)?;
-        let (counts, counts_mem, counts_cpu) =
-            host_buffer(vk, 64, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)?;
+        let HostBuffer {
+            buffer: counts,
+            memory: counts_mem,
+            cpu: counts_cpu,
+        } = host_buffer(vk, 64, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)?;
         core::ptr::copy_nonoverlapping([4u32, 1, 1].as_ptr(), counts_cpu.add(16).cast(), 3);
         let from_memory = |p: &Pipe| {
             let (cb, point) = (vk.cbuf, VK_PIPELINE_BIND_POINT_COMPUTE);
@@ -2060,11 +2078,38 @@ unsafe fn compute_shaders(vk: &Vk) -> Result<u32, String> {
             cmd!(vk, PFN_vkCmdBindDescriptorSets)(cb, point, p.layout, 0, 1, &dsets[0], 0, null());
             cmd!(vk, PFN_vkCmdDispatchIndirect)(cb, counts, 16);
         };
-        for (name, pipe, want, direct) in [
-            ("const_store from memory", &konst, 0xdead_beef_u32, false),
-            ("grid_store", &grid, 0x0004_0101, true),
-            ("grid_store from memory", &grid, 0x0004_0101, false),
+        struct DispatchCase<'a> {
+            name: &'a str,
+            pipe: &'a Pipe,
+            want: u32,
+            direct: bool,
+        }
+        for case in [
+            DispatchCase {
+                name: "const_store from memory",
+                pipe: &konst,
+                want: 0xdead_beef_u32,
+                direct: false,
+            },
+            DispatchCase {
+                name: "grid_store",
+                pipe: &grid,
+                want: 0x0004_0101,
+                direct: true,
+            },
+            DispatchCase {
+                name: "grid_store from memory",
+                pipe: &grid,
+                want: 0x0004_0101,
+                direct: false,
+            },
         ] {
+            let DispatchCase {
+                name,
+                pipe,
+                want,
+                direct,
+            } = case;
             for i in 0..256usize {
                 buf0.cpu.add(i).write_volatile(0);
             }
@@ -2242,7 +2287,11 @@ unsafe fn mailbox(vk: &Vk, spv: &[u8], block: &str) -> Result<u32, String> {
         let mem = alloc_for(vk, &req, coherent, true, null())?;
         let buf = buffer(vk, mem, 0, req.size)?;
         let mb = buf.cpu.cast::<Mailbox>();
-        let (dsl, dpool, dsets) = storage_sets(vk, 1, 1)?;
+        let StorageSets {
+            layout: dsl,
+            pool: dpool,
+            sets: dsets,
+        } = storage_sets(vk, 1, 1)?;
         write_ssbo(vk, dsets[0], 0, buf.buffer);
         let pipe = compute_pipeline(vk, spv, dsl, 4)?;
         mb.write_bytes(0, 1);
@@ -2295,14 +2344,20 @@ unsafe fn stress_compute(vk: &Vk, stress_secs: u64) -> Result<u32, String> {
         let out = buffer(vk, mem, 0, bytes)?;
         out.cpu.write_volatile(0);
 
-        let (dsl, dpool, dsets) = storage_sets(vk, 1, 1)?;
+        let StorageSets {
+            layout: dsl,
+            pool: dpool,
+            sets: dsets,
+        } = storage_sets(vk, 1, 1)?;
         write_ssbo(vk, dsets[0], 0, out.buffer);
         let pipe = compute_pipeline(vk, spv!("stress_fma"), dsl, 16)?;
 
         // Keep values bounded in ~[0.1, 2.0] across 8192 FMAs so results stay
         // finite, non-denormal, and easy to verify on the CPU. `a` is 1 - 1/2048, exact.
         let iters = 8192u32;
-        let (a, b, c) = (0.999_511_7f32, 0.000_5f32, 0.000_75f32);
+        let a = 0.999_511_7f32;
+        let b = 0.000_5f32;
+        let c = 0.000_75f32;
         let constants = [iters, a.to_bits(), b.to_bits(), c.to_bits()];
         begin(vk, vk.cbuf)?;
         dispatch(vk, &pipe, dsets[0], &constants, workgroups);
@@ -2721,19 +2776,32 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
         // counter-clockwise front face makes its back (`primsrast.adoc`).
         // A fragment given no colour is discarded.
         type Colour = fn(usize, usize) -> Option<[f32; 4]>;
-        let from_the_card: [(&str, &[u8], Colour); 3] = [
-            ("frag_coord", spv!("frag_coord.frag"), |x, y| {
-                Some([(x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0, 0.25, 1.0])
-            }),
-            ("front_face", spv!("front_face.frag"), |_, _| {
-                Some([0.0, 0.5, 1.0, 1.0])
-            }),
-            ("kill_call", spv!("kill_call.frag"), |x, y| {
-                let kept = (x ^ y) & 4 == 0;
-                kept.then_some([(x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0, 0.75, 1.0])
-            }),
+        struct FragCase {
+            name: &'static str,
+            frag: &'static [u8],
+            colour: Colour,
+        }
+        let from_the_card = [
+            FragCase {
+                name: "frag_coord",
+                frag: spv!("frag_coord.frag"),
+                colour: |x, y| Some([(x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0, 0.25, 1.0]),
+            },
+            FragCase {
+                name: "front_face",
+                frag: spv!("front_face.frag"),
+                colour: |_, _| Some([0.0, 0.5, 1.0, 1.0]),
+            },
+            FragCase {
+                name: "kill_call",
+                frag: spv!("kill_call.frag"),
+                colour: |x, y| {
+                    let kept = (x ^ y) & 4 == 0;
+                    kept.then_some([(x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0, 0.75, 1.0])
+                },
+            },
         ];
-        for (name, frag, colour) in from_the_card {
+        for FragCase { name, frag, colour } in from_the_card {
             let shaders = [spv!("tri_solid.vert"), frag];
             let pipe = graphics_pipeline(vk, rp_lin, shaders, 0, &[], &[], &|_| {})?;
             lin.poison();
@@ -2762,13 +2830,45 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
         // A triangle wholly beyond the far plane is clipped away, unless
         // depth is clamped or the pipeline says it is not clipped; one that
         // says both clips what it clamps (`VK_EXT_depth_clip_enable`).
+        struct DepthClipCase {
+            name: &'static str,
+            clamp: bool,
+            clip: Option<bool>,
+            shown: bool,
+        }
         let beyond = [
-            ("beyond_far", false, None, false),
-            ("beyond_far_clamped", true, None, true),
-            ("beyond_far_clamped_and_clipped", true, Some(true), false),
-            ("beyond_far_not_clipped", false, Some(false), true),
+            DepthClipCase {
+                name: "beyond_far",
+                clamp: false,
+                clip: None,
+                shown: false,
+            },
+            DepthClipCase {
+                name: "beyond_far_clamped",
+                clamp: true,
+                clip: None,
+                shown: true,
+            },
+            DepthClipCase {
+                name: "beyond_far_clamped_and_clipped",
+                clamp: true,
+                clip: Some(true),
+                shown: false,
+            },
+            DepthClipCase {
+                name: "beyond_far_not_clipped",
+                clamp: false,
+                clip: Some(false),
+                shown: true,
+            },
         ];
-        for (name, clamp, clip, shown) in beyond {
+        for DepthClipCase {
+            name,
+            clamp,
+            clip,
+            shown,
+        } in beyond
+        {
             if (clamp && !vk.depth_clamp) || (clip.is_some() && !vk.depth_clip) {
                 continue;
             }
@@ -2902,10 +3002,16 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
             ];
             let indices: [u32; 6] = [0, 1, 2, 0, 2, 3];
             let (vb_bytes, ib_bytes) = (size_of_val(&verts), size_of_val(&indices));
-            let (vb, vb_mem, vb_cpu) =
-                host_buffer(vk, vb_bytes as u64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)?;
-            let (ib, ib_mem, ib_cpu) =
-                host_buffer(vk, ib_bytes as u64, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)?;
+            let HostBuffer {
+                buffer: vb,
+                memory: vb_mem,
+                cpu: vb_cpu,
+            } = host_buffer(vk, vb_bytes as u64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)?;
+            let HostBuffer {
+                buffer: ib,
+                memory: ib_mem,
+                cpu: ib_cpu,
+            } = host_buffer(vk, ib_bytes as u64, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)?;
             core::ptr::copy_nonoverlapping(verts.as_ptr().cast::<u8>(), vb_cpu, vb_bytes);
             core::ptr::copy_nonoverlapping(indices.as_ptr().cast::<u8>(), ib_cpu, ib_bytes);
 
@@ -2950,8 +3056,11 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
             // from memory: indexed with a gap between them, then not indexed.
             let indexed_args: [u32; 12] = [3, 1, 0, 0, 0, !0, 3, 1, 0, 1, 0, !0];
             let plain_args: [u32; 8] = [3, 1, 0, 0, 3, 1, 1, 0];
-            let (args, args_mem, args_cpu) =
-                host_buffer(vk, 128, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)?;
+            let HostBuffer {
+                buffer: args,
+                memory: args_mem,
+                cpu: args_cpu,
+            } = host_buffer(vk, 128, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)?;
             core::ptr::copy_nonoverlapping(indexed_args.as_ptr(), args_cpu.cast::<u32>(), 12);
             core::ptr::copy_nonoverlapping(plain_args.as_ptr(), args_cpu.add(64).cast::<u32>(), 8);
             let pictures = |indexed: bool, indirect: bool| -> Result<Option<Vec<u8>>, String> {
@@ -3069,8 +3178,11 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
             )?;
             let opt_view = view(vk, opt_img, RGBA8, COLOR)?;
             let bytes = (W * H * 4) as usize;
-            let (rb_buf, rb_mem, rb_cpu) =
-                host_buffer(vk, bytes as u64, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?;
+            let HostBuffer {
+                buffer: rb_buf,
+                memory: rb_mem,
+                cpu: rb_cpu,
+            } = host_buffer(vk, bytes as u64, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?;
             for i in 0..bytes {
                 rb_cpu.add(i).write_volatile(0xaa);
             }
@@ -3160,8 +3272,11 @@ unsafe fn graphics_scenes(vk: &Vk, opts: &RunOpts) -> Result<u32, String> {
             )?;
             let mv_view = view_layers(vk, mv_img, RGBA8, COLOR, 2)?;
             let layer_bytes = (W * H * 4) as usize;
-            let (rb_buf, rb_mem, rb_cpu) =
-                host_buffer(vk, 2 * layer_bytes as u64, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?;
+            let HostBuffer {
+                buffer: rb_buf,
+                memory: rb_mem,
+                cpu: rb_cpu,
+            } = host_buffer(vk, 2 * layer_bytes as u64, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?;
             for i in 0..2 * layer_bytes {
                 rb_cpu.add(i).write_volatile(0xaa);
             }
@@ -3355,8 +3470,33 @@ unsafe fn divisor_scenes(
         [1.0, 1.0],
         [-1.0, 1.0],
     ];
-    // Divisor, first instance, instances.
-    const DRAWS: [(u32, u32, u32); 4] = [(1, 0, 4), (2, 0, 4), (3, 1, 3), (0, 2, 2)];
+    struct DivisorDraw {
+        divisor: u32,
+        first: u32,
+        count: u32,
+    }
+    const DRAWS: [DivisorDraw; 4] = [
+        DivisorDraw {
+            divisor: 1,
+            first: 0,
+            count: 4,
+        },
+        DivisorDraw {
+            divisor: 2,
+            first: 0,
+            count: 4,
+        },
+        DivisorDraw {
+            divisor: 3,
+            first: 1,
+            count: 3,
+        },
+        DivisorDraw {
+            divisor: 0,
+            first: 2,
+            count: 2,
+        },
+    ];
     const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
     if !vk.divisor {
         return Ok(0);
@@ -3366,9 +3506,16 @@ unsafe fn divisor_scenes(
     unsafe {
         let (d, cb) = (vk.device, vk.cbuf);
         let usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-        let (square, square_mem, square_cpu) = host_buffer(vk, size_of_val(&SQUARE) as u64, usage)?;
-        let (colours, colours_mem, colours_cpu) =
-            host_buffer(vk, size_of_val(&COLOURS) as u64, usage)?;
+        let HostBuffer {
+            buffer: square,
+            memory: square_mem,
+            cpu: square_cpu,
+        } = host_buffer(vk, size_of_val(&SQUARE) as u64, usage)?;
+        let HostBuffer {
+            buffer: colours,
+            memory: colours_mem,
+            cpu: colours_cpu,
+        } = host_buffer(vk, size_of_val(&COLOURS) as u64, usage)?;
         core::ptr::copy_nonoverlapping(SQUARE.as_ptr(), square_cpu.cast(), SQUARE.len());
         core::ptr::copy_nonoverlapping(COLOURS.as_ptr(), colours_cpu.cast(), COLOURS.len());
         let bindings = [
@@ -3397,7 +3544,12 @@ unsafe fn divisor_scenes(
                 offset: 0,
             },
         ];
-        for (divisor, first, count) in DRAWS {
+        for DivisorDraw {
+            divisor,
+            first,
+            count,
+        } in DRAWS
+        {
             let name = format!("divisor_{divisor}_from_{first}");
             let step = VkVertexInputBindingDivisorDescription {
                 binding: 1,
@@ -3557,10 +3709,22 @@ unsafe fn xfb_scenes(vk: &Vk, rp_lin: VkRenderPass, fb_lin: VkFramebuffer) -> Re
     unsafe {
         let d = vk.device;
         let usage = VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
-        let (pos_buf, pos_mem, pos) = host_buffer(vk, u64::from(WIDE) * 16, usage)?;
-        let (colour_buf, colour_mem, colour) = host_buffer(vk, u64::from(WIDE) * 32, usage)?;
+        let HostBuffer {
+            buffer: pos_buf,
+            memory: pos_mem,
+            cpu: pos,
+        } = host_buffer(vk, u64::from(WIDE) * 16, usage)?;
+        let HostBuffer {
+            buffer: colour_buf,
+            memory: colour_mem,
+            cpu: colour,
+        } = host_buffer(vk, u64::from(WIDE) * 32, usage)?;
         let counted = VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
-        let (counter_buf, counter_mem, counters) = host_buffer(vk, 16, counted)?;
+        let HostBuffer {
+            buffer: counter_buf,
+            memory: counter_mem,
+            cpu: counters,
+        } = host_buffer(vk, 16, counted)?;
         core::ptr::write_bytes(counters, POISON, 16);
         let cap = Capture {
             pos,
@@ -3584,8 +3748,9 @@ unsafe fn xfb_scenes(vk: &Vk, rp_lin: VkRenderPass, fb_lin: VkFramebuffer) -> Re
                 begin_pass(vk, rp_lin, fb_lin, AREA, &[clear_color([0.0; 4])]);
                 let graphics = VK_PIPELINE_BIND_POINT_GRAPHICS;
                 cmd!(vk, PFN_vkCmdBindPipeline)(cb, graphics, pipes[strip as usize].pipe);
-                let (buffers, offsets, sizes) =
-                    ([pos_buf, colour_buf], [0, 0], [room, VK_WHOLE_SIZE]);
+                let buffers = [pos_buf, colour_buf];
+                let offsets = [0, 0];
+                let sizes = [room, VK_WHOLE_SIZE];
                 let bind = cmd!(vk, PFN_vkCmdBindTransformFeedbackBuffersEXT);
                 bind(cb, 0, 2, buffers.as_ptr(), offsets.as_ptr(), sizes.as_ptr());
                 let (counter_bufs, counter_offsets) = ([counter_buf; 2], [0, 4]);
@@ -3774,25 +3939,33 @@ unsafe fn line_scenes(
         [[30.6875, 44.5], [60.6875, 54.5]],
     ];
     type Rule = fn(Line, usize, usize) -> Option<bool>;
-    let mut scenes: Vec<(&str, Option<VkLineRasterizationMode>, Rule)> =
-        vec![("lines", None, diamond_rule)];
+    struct LineScene {
+        name: &'static str,
+        mode: Option<VkLineRasterizationMode>,
+        rule: Rule,
+    }
+    let mut scenes = vec![LineScene {
+        name: "lines",
+        mode: None,
+        rule: diamond_rule,
+    }];
     if vk.line_modes {
-        scenes.push((
-            "lines_bresenham",
-            Some(VK_LINE_RASTERIZATION_MODE_BRESENHAM),
-            diamond_rule,
-        ));
-        scenes.push((
-            "lines_rectangular",
-            Some(VK_LINE_RASTERIZATION_MODE_RECTANGULAR),
-            rectangle_rule,
-        ));
+        scenes.push(LineScene {
+            name: "lines_bresenham",
+            mode: Some(VK_LINE_RASTERIZATION_MODE_BRESENHAM),
+            rule: diamond_rule,
+        });
+        scenes.push(LineScene {
+            name: "lines_rectangular",
+            mode: Some(VK_LINE_RASTERIZATION_MODE_RECTANGULAR),
+            rule: rectangle_rule,
+        });
     }
     let mut failures = 0;
     // SAFETY: `vk`, `lin`, `rp_lin`, and `fb_lin` are live; all Vulkan C ABI structs live for each call.
     unsafe {
         let cb = vk.cbuf;
-        for (name, mode, rule) in scenes {
+        for LineScene { name, mode, rule } in scenes {
             let mut said: VkPipelineRasterizationLineStateCreateInfo = core::mem::zeroed();
             said.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO;
             said.lineRasterizationMode = mode.unwrap_or_default();
@@ -3997,10 +4170,28 @@ unsafe fn depth_sampled_scenes(
             gp.layout = one.layout;
             gp.pInputAssemblyState = &ia;
         })?;
+        struct DepthReadSpec {
+            how: &'static str,
+            frag: &'static [u8],
+            filter: VkFilter,
+        }
+        struct DepthRead {
+            how: &'static str,
+            pipe: Pipe,
+            sampler: VkSampler,
+        }
         let mut reads = Vec::new();
-        for (how, frag, filter) in [
-            ("nearest", spv!("depth_read.frag"), VK_FILTER_NEAREST),
-            ("between", spv!("depth_between.frag"), VK_FILTER_LINEAR),
+        for DepthReadSpec { how, frag, filter } in [
+            DepthReadSpec {
+                how: "nearest",
+                frag: spv!("depth_read.frag"),
+                filter: VK_FILTER_NEAREST,
+            },
+            DepthReadSpec {
+                how: "between",
+                frag: spv!("depth_between.frag"),
+                filter: VK_FILTER_LINEAR,
+            },
         ] {
             let shaders = [spv!("quad_solid.vert"), frag];
             let pipe = graphics_pipeline(vk, rp_lin, shaders, 0, &[], &[], &|gp| {
@@ -4019,7 +4210,7 @@ unsafe fn depth_sampled_scenes(
                 cmd!(vk, PFN_vkCreateSampler)(d, &sci, null(), &mut sampler),
                 "depth sampler",
             )?;
-            reads.push((how, pipe, sampler));
+            reads.push(DepthRead { how, pipe, sampler });
         }
         let mut tested: VkPipelineDepthStencilStateCreateInfo = core::mem::zeroed();
         tested.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
@@ -4048,10 +4239,31 @@ unsafe fn depth_sampled_scenes(
         ];
         let both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         let graphics = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        for (format_name, depth, stencil) in [
-            ("d32", VK_FORMAT_D32_SFLOAT, false),
-            ("d16", VK_FORMAT_D16_UNORM, false),
-            ("d32s8", VK_FORMAT_D32_SFLOAT_S8_UINT, true),
+        struct DepthFormatCase {
+            name: &'static str,
+            depth: VkFormat,
+            stencil: bool,
+        }
+        for DepthFormatCase {
+            name: format_name,
+            depth,
+            stencil,
+        } in [
+            DepthFormatCase {
+                name: "d32",
+                depth: VK_FORMAT_D32_SFLOAT,
+                stencil: false,
+            },
+            DepthFormatCase {
+                name: "d16",
+                depth: VK_FORMAT_D16_UNORM,
+                stencil: false,
+            },
+            DepthFormatCase {
+                name: "d32s8",
+                depth: VK_FORMAT_D32_SFLOAT_S8_UINT,
+                stencil: true,
+            },
         ] {
             let aspects = if stencil {
                 VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
@@ -4115,12 +4327,32 @@ unsafe fn depth_sampled_scenes(
                 true => Some(view(vk, img, depth, VK_IMAGE_ASPECT_STENCIL_BIT)?),
                 false => None,
             };
-            let planes = reads
-                .iter()
-                .map(|(how, read, sampler)| (*how, read, *sampler, d_view));
-            let nearest = reads[0].2;
-            let stencil_plane = s_view.map(|v| ("stencil", &stencil_read, nearest, v));
-            for (how, read, sampler, plane) in planes.chain(stencil_plane) {
+            struct PlaneRead<'a> {
+                how: &'static str,
+                read: &'a Pipe,
+                sampler: VkSampler,
+                plane: VkImageView,
+            }
+            let planes = reads.iter().map(|r| PlaneRead {
+                how: r.how,
+                read: &r.pipe,
+                sampler: r.sampler,
+                plane: d_view,
+            });
+            let nearest = reads[0].sampler;
+            let stencil_plane = s_view.map(|plane| PlaneRead {
+                how: "stencil",
+                read: &stencil_read,
+                sampler: nearest,
+                plane,
+            });
+            for PlaneRead {
+                how,
+                read,
+                sampler,
+                plane,
+            } in planes.chain(stencil_plane)
+            {
                 let name = format!("depth_{format_name}_{how}");
                 write_sampler(vk, one.set, sampler, plane);
                 lin.poison();
@@ -4183,7 +4415,7 @@ unsafe fn depth_sampled_scenes(
             cmd!(vk, PFN_vkFreeMemory)(d, mem, null());
         }
         destroy_pipe(vk, stencil_read);
-        for (_, pipe, sampler) in reads {
+        for DepthRead { pipe, sampler, .. } in reads {
             destroy_pipe(vk, pipe);
             cmd!(vk, PFN_vkDestroySampler)(d, sampler, null());
         }
@@ -4220,7 +4452,11 @@ unsafe fn border_scenes(
             "bind texture",
         )?;
         let img_view = view(vk, img, RGBA8, VK_IMAGE_ASPECT_COLOR_BIT)?;
-        let (up_buf, up_mem, up_cpu) = host_buffer(vk, 64, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)?;
+        let HostBuffer {
+            buffer: up_buf,
+            memory: up_mem,
+            cpu: up_cpu,
+        } = host_buffer(vk, 64, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)?;
         for k in 0..16 {
             for (c, v) in texel(k % 4, k / 4).into_iter().enumerate() {
                 up_cpu.add(k * 4 + c).write_volatile(v);
@@ -4286,17 +4522,22 @@ unsafe fn border_scenes(
             )?;
             Ok(s)
         };
+        struct BorderScene {
+            name: &'static str,
+            sampler: VkSampler,
+            border: [f32; 4],
+        }
         let mut scenes = vec![
-            (
-                "border_transparent_black",
-                sampler(VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, None)?,
-                [0.0; 4],
-            ),
-            (
-                "border_opaque_white",
-                sampler(VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, None)?,
-                [1.0; 4],
-            ),
+            BorderScene {
+                name: "border_transparent_black",
+                sampler: sampler(VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, None)?,
+                border: [0.0; 4],
+            },
+            BorderScene {
+                name: "border_opaque_white",
+                sampler: sampler(VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, None)?,
+                border: [1.0; 4],
+            },
         ];
         if vk.custom_borders {
             let own = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
@@ -4304,10 +4545,19 @@ unsafe fn border_scenes(
                 ("border_own", [0.25, 0.5, 0.75, 1.0]),
                 ("border_own_second", [1.0, 0.0, 0.5, 1.0]),
             ] {
-                scenes.push((name, sampler(own, Some(colour))?, colour));
+                scenes.push(BorderScene {
+                    name,
+                    sampler: sampler(own, Some(colour))?,
+                    border: colour,
+                });
             }
         }
-        for &(name, s, border) in &scenes {
+        for &BorderScene {
+            name,
+            sampler: s,
+            border,
+        } in &scenes
+        {
             write_sampler(vk, set, s, img_view);
             lin.poison();
             let graphics = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -4337,7 +4587,7 @@ unsafe fn border_scenes(
                 judged(name, [W, H], &lin.read(), &want, &mut failures);
             }
         }
-        for (_, s, _) in scenes {
+        for BorderScene { sampler: s, .. } in scenes {
             cmd!(vk, PFN_vkDestroySampler)(d, s, null());
         }
         destroy_pipe(vk, pipe);
@@ -4366,6 +4616,18 @@ fn within(corners: [[f32; 2]; 3], x: usize, y: usize) -> Option<bool> {
     Some(sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0))
 }
 
+struct OffPixel {
+    x: usize,
+    y: usize,
+    rgba: [u8; 4],
+}
+
+impl std::fmt::Debug for OffPixel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({}, {})={:?}", self.x, self.y, self.rgba)
+    }
+}
+
 /// Judge a picture of 8-bit rgba rows against the spec's image, `want` at
 /// each pixel or nothing where the spec leaves it open: each channel one of
 /// the two 8-bit values nearest f x 255 (`fundamentals.adoc`).
@@ -4385,9 +4647,14 @@ fn judged(
                 .is_some_and(|f| (0..4).any(|c| (f32::from(got[c]) - f[c] * 255.0).abs() >= 1.0))
         })
         .collect();
-    let first = off
-        .first()
-        .map(|&(x, y)| (x, y, &px[(y * w + x) * 4..][..4]));
+    let first = off.first().map(|&(x, y)| {
+        let p = &px[(y * w + x) * 4..][..4];
+        OffPixel {
+            x,
+            y,
+            rgba: [p[0], p[1], p[2], p[3]],
+        }
+    });
     check(
         off.is_empty(),
         &format!(
@@ -4422,8 +4689,11 @@ unsafe fn sized_scene(vk: &Vk, name: &str, [w, h]: [u32; 2], strip: bool) -> Res
         )?;
         let img_view = view(vk, img, RGBA8, COLOR)?;
         let bytes = (w * h * 4) as usize;
-        let (rb_buf, rb_mem, rb_cpu) =
-            host_buffer(vk, bytes as u64, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?;
+        let HostBuffer {
+            buffer: rb_buf,
+            memory: rb_mem,
+            cpu: rb_cpu,
+        } = host_buffer(vk, bytes as u64, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?;
         for i in 0..bytes {
             rb_cpu.add(i).write_volatile(0xaa);
         }
@@ -4691,7 +4961,9 @@ fn covered(x: usize, y: usize, flipped: bool) -> bool {
 /// floating-point to normalized fixed-point; round to nearest is only a
 /// should).
 fn judge(name: &str, px: &[u8], flipped: bool, failures: &mut u32) {
-    let (mut off, mut first, mut rows) = (0, None, (H as usize, 0));
+    let mut off = 0;
+    let mut first = None;
+    let mut rows = (H as usize, 0);
     for y in 0..H as usize {
         for x in 0..W as usize {
             let want = if covered(x, y, flipped) {
@@ -4705,7 +4977,11 @@ fn judge(name: &str, px: &[u8], flipped: bool, failures: &mut u32) {
             }
             if (0..4).any(|c| (f32::from(got[c]) - want[c] * 255.0).abs() >= 1.0) {
                 off += 1;
-                first.get_or_insert((x, y, got.to_vec()));
+                first.get_or_insert(OffPixel {
+                    x,
+                    y,
+                    rgba: [got[0], got[1], got[2], got[3]],
+                });
             }
         }
     }
@@ -4943,8 +5219,11 @@ unsafe fn floor_scenes(
             })?;
             let indices: [u32; 6] = [0, 0, 0, 0, 1, 2];
             let bytes = size_of_val(&indices);
-            let (ib, ib_mem, ib_cpu) =
-                host_buffer(vk, bytes as u64, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)?;
+            let HostBuffer {
+                buffer: ib,
+                memory: ib_mem,
+                cpu: ib_cpu,
+            } = host_buffer(vk, bytes as u64, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)?;
             core::ptr::copy_nonoverlapping(indices.as_ptr().cast::<u8>(), ib_cpu, bytes);
             let name =
                 "maintenance5: scene 1 from stages with no module, indices bound with a size";
@@ -5102,38 +5381,52 @@ unsafe fn floor_scenes(
             pNext: null(),
             usage: VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
         };
+        struct TargetCase<'a> {
+            extension: &'static CStr,
+            name: &'static str,
+            ci: &'a VkImageCreateInfo,
+            view_next: *const c_void,
+            place: Place,
+        }
         let made = [
-            (
-                VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
-                "image_format_list: a mutable sRGB image listing unorm, drawn as unorm",
-                &listed,
-                null(),
-                Place::Alone,
-            ),
-            (
-                VK_KHR_MAINTENANCE_2_EXTENSION_NAME,
-                "maintenance2: an extended-usage image's view, its usage only colour, drawn",
-                &extended,
-                (&raw const attachment_only).cast(),
-                Place::Alone,
-            ),
-            (
-                VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
-                "bind_memory2: an image vkBindImageMemory2KHR binds past the start, drawn",
-                &unorm,
-                null(),
-                Place::Offset,
-            ),
-            (
-                VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
-                "dedicated_allocation: an image in memory of its own, drawn",
-                &unorm,
-                null(),
-                Place::Dedicated,
-            ),
+            TargetCase {
+                extension: VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
+                name: "image_format_list: a mutable sRGB image listing unorm, drawn as unorm",
+                ci: &listed,
+                view_next: null(),
+                place: Place::Alone,
+            },
+            TargetCase {
+                extension: VK_KHR_MAINTENANCE_2_EXTENSION_NAME,
+                name: "maintenance2: an extended-usage image's view, its usage only colour, drawn",
+                ci: &extended,
+                view_next: (&raw const attachment_only).cast(),
+                place: Place::Alone,
+            },
+            TargetCase {
+                extension: VK_KHR_BIND_MEMORY_2_EXTENSION_NAME,
+                name: "bind_memory2: an image vkBindImageMemory2KHR binds past the start, drawn",
+                ci: &unorm,
+                view_next: null(),
+                place: Place::Offset,
+            },
+            TargetCase {
+                extension: VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,
+                name: "dedicated_allocation: an image in memory of its own, drawn",
+                ci: &unorm,
+                view_next: null(),
+                place: Place::Dedicated,
+            },
         ];
         let pipe = graphics_pipeline(vk, rp_lin, scene1, 0, &[], &[], &|_| {})?;
-        for (extension, name, ci, view_next, place) in made {
+        for TargetCase {
+            extension,
+            name,
+            ci,
+            view_next,
+            place,
+        } in made
+        {
             if !vk.has(extension) {
                 continue;
             }
@@ -5148,8 +5441,16 @@ unsafe fn floor_scenes(
         // A null storage buffer reads as zeros (`descriptorsets.adoc`), over
         // a value that is not.
         if vk.null_descriptor {
-            let (dsl, pool, sets) = storage_sets(vk, 2, 1)?;
-            let (out, out_mem, out_cpu) = host_buffer(vk, 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?;
+            let StorageSets {
+                layout: dsl,
+                pool,
+                sets,
+            } = storage_sets(vk, 2, 1)?;
+            let HostBuffer {
+                buffer: out,
+                memory: out_mem,
+                cpu: out_cpu,
+            } = host_buffer(vk, 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?;
             write_ssbo(vk, sets[0], 0, 0);
             write_ssbo(vk, sets[0], 1, out);
             let pipe = compute_pipeline(vk, spv!("null_read"), dsl, 0)?;

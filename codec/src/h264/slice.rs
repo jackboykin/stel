@@ -99,15 +99,15 @@ pub enum MemoryManagementControlOperation {
     },
 }
 
+impl SliceType {
+    fn from_code(code: u8) -> Self {
+        [Self::P, Self::B, Self::I, Self::Sp, Self::Si][usize::from(code % 5)]
+    }
+}
+
 impl SliceHeader {
     pub fn slice_type(&self) -> SliceType {
-        [
-            SliceType::P,
-            SliceType::B,
-            SliceType::I,
-            SliceType::Sp,
-            SliceType::Si,
-        ][usize::from(self.slice_type % 5)]
+        SliceType::from_code(self.slice_type)
     }
 
     pub fn field_pic_flag(&self) -> bool {
@@ -134,13 +134,8 @@ pub(super) fn slice_header<'a>(
     let pic_parameter_set_id = ue_to(rbsp, 255, "7.4.3: pic_parameter_set_id is over 255")? as u8;
     let (pps, sps) = parameter_sets(pic_parameter_set_id)?;
     let idr_pic_flag = nal_unit_type == 5;
-    let (p, b, sp, si, intra) = match slice_type % 5 {
-        0 => (true, false, false, false, false),
-        1 => (false, true, false, false, false),
-        2 => (false, false, false, false, true),
-        3 => (false, false, true, false, false),
-        _ => (false, false, false, true, true),
-    };
+    let kind = SliceType::from_code(slice_type);
+    let intra = matches!(kind, SliceType::I | SliceType::Si);
     if idr_pic_flag && !intra {
         return Err(Error::Invalid(
             "7.4.3: a slice of an IDR picture that is not I or SI",
@@ -216,15 +211,19 @@ pub(super) fn slice_header<'a>(
         0
     };
 
-    let direct_spatial_mv_pred_flag = if b { Some(rbsp.flag()?) } else { None };
+    let direct_spatial_mv_pred_flag = if kind == SliceType::B {
+        Some(rbsp.flag()?)
+    } else {
+        None
+    };
     let mut num_ref_idx_active_minus1 = [None; 2];
-    if p || sp || b {
+    if !intra {
         let num_ref_idx_active_override_flag = rbsp.flag()?;
         let defaults = [
             pps.num_ref_idx_l0_default_active_minus1,
             pps.num_ref_idx_l1_default_active_minus1,
         ];
-        for x in 0..1 + usize::from(b) {
+        for x in 0..1 + usize::from(kind == SliceType::B) {
             let value = if num_ref_idx_active_override_flag {
                 rbsp.ue()?
             } else {
@@ -252,16 +251,18 @@ pub(super) fn slice_header<'a>(
                 ref_pic_list_modification_of(rbsp, num_ref_idx_active_minus1, max_pic_num)?;
         }
     }
-    let pred_weight_table =
-        if pps.weighted_pred_flag && (p || sp) || pps.weighted_bipred_idc == 1 && b {
-            Some(pred_weight_table(
-                rbsp,
-                sps.chroma_array_type() != 0,
-                num_ref_idx_active_minus1,
-            )?)
-        } else {
-            None
-        };
+    let pred_weight_table = if pps.weighted_pred_flag
+        && matches!(kind, SliceType::P | SliceType::Sp)
+        || pps.weighted_bipred_idc == 1 && kind == SliceType::B
+    {
+        Some(pred_weight_table(
+            rbsp,
+            sps.chroma_array_type() != 0,
+            num_ref_idx_active_minus1,
+        )?)
+    } else {
+        None
+    };
     let dec_ref_pic_marking = if nal_ref_idc != 0 {
         Some(dec_ref_pic_marking(rbsp, idr_pic_flag, sps)?)
     } else {
@@ -280,8 +281,12 @@ pub(super) fn slice_header<'a>(
         51 - slice_qp_y,
         "7.4.3: SliceQPY is outside -QpBdOffsetY to 51",
     )?;
-    let sp_for_switch_flag = if sp { Some(rbsp.flag()?) } else { None };
-    let slice_qs_delta = if sp || si {
+    let sp_for_switch_flag = if kind == SliceType::Sp {
+        Some(rbsp.flag()?)
+    } else {
+        None
+    };
+    let slice_qs_delta = if matches!(kind, SliceType::Sp | SliceType::Si) {
         let qs_y = 26 + i32::from(pps.pic_init_qs_minus26);
         Some(se_within(
             rbsp,

@@ -39,7 +39,9 @@ pub(crate) fn f16_of_f32(x: f32) -> u16 {
     if exp == 0 || shift > 25 {
         return sign;
     }
-    let (kept, lost, half) = (m >> shift, m & ((1 << shift) - 1), 1 << (shift - 1));
+    let kept = m >> shift;
+    let lost = m & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
     let up = lost > half || (lost == half && kept & 1 == 1);
     // A normal half's leading one adds to an exponent field one less; a
     // carry out of the fraction rounds into the exponent, up to infinity.
@@ -624,23 +626,23 @@ mod tests {
         let near = |bits: u64, e: u64| bits & !(0x7ff << 52) | (e & 0x7ff) << 52;
         for round in 0..300_000 {
             let [a, b, c, e] = [(); 4].map(|()| next());
-            let (a, b, c) = match round % 4 {
-                0 => (a, b, c),
-                1 => (
+            let bits = match round % 4 {
+                0 => [a, b, c],
+                1 => [
                     near(a, 1023 + e % 8),
                     near(b, 1023 + (e >> 8) % 8),
                     near(c, 1023 + (e >> 16) % 24),
-                ),
-                2 => (
+                ],
+                2 => [
                     near(a, 1 + e % 60),
                     near(b, 1023 - (e >> 8) % 60),
                     near(c, (e >> 16) % 60),
-                ),
-                _ => (
+                ],
+                _ => [
                     near(a, 2046 - e % 4),
                     near(b, 1023 + (e >> 8) % 4),
                     near(c, 2046 - (e >> 16) % 4),
-                ),
+                ],
             };
             let few = |x: u64| {
                 if e >> 40 & 1 == 0 {
@@ -649,11 +651,9 @@ mod tests {
                     x & !((1 << (e >> 44 & 63).min(52)) - 1)
                 }
             };
-            let (a, b, c) = (
-                f64::from_bits(few(a)),
-                f64::from_bits(few(b)),
-                f64::from_bits(few(c)),
-            );
+            let a = f64::from_bits(few(bits[0]));
+            let b = f64::from_bits(few(bits[1]));
+            let c = f64::from_bits(few(bits[2]));
             assert!(
                 same_f64(fma_f64(a, b, c), a.mul_add(b, c)),
                 "fma({:#x}, {:#x}, {:#x}): got {:#x} want {:#x}",
@@ -689,11 +689,11 @@ mod tests {
                 same_f64(round_ties_even_f64(x), x.round_ties_even()),
                 "{x:?}"
             );
-            for (a, b, c) in [
-                (x, x, -x * x),
-                (x, 1.0, -x),
-                (x, -0.0, 0.0),
-                (x, f64::MIN_POSITIVE, 5e-324),
+            for [a, b, c] in [
+                [x, x, -x * x],
+                [x, 1.0, -x],
+                [x, -0.0, 0.0],
+                [x, f64::MIN_POSITIVE, 5e-324],
             ] {
                 assert!(
                     same_f64(fma_f64(a, b, c), a.mul_add(b, c)),
@@ -715,19 +715,19 @@ mod tests {
         let b_trap = (1.0f32 - f32::from_bits(0x3400_0000)) * f32::from_bits(0x3980_0000);
         let c_trap = f32::from_bits(0x3f80_0001);
         let traps = [
-            (a_trap, b_trap, c_trap),
-            (a_trap, -b_trap, c_trap),
-            (-a_trap, b_trap, -c_trap),
-            (-a_trap, -b_trap, -c_trap),
-            (0.0, -0.0, -0.0),
-            (0.0, 0.0, -0.0),
-            (-0.0, 0.0, -0.0),
-            (1.0, -1.0, 1.0),
-            (f32::MAX, f32::MAX, -f32::MAX),
-            (f32::INFINITY, 0.0, 1.0),
-            (f32::INFINITY, 1.0, f32::NEG_INFINITY),
+            [a_trap, b_trap, c_trap],
+            [a_trap, -b_trap, c_trap],
+            [-a_trap, b_trap, -c_trap],
+            [-a_trap, -b_trap, -c_trap],
+            [0.0, -0.0, -0.0],
+            [0.0, 0.0, -0.0],
+            [-0.0, 0.0, -0.0],
+            [1.0, -1.0, 1.0],
+            [f32::MAX, f32::MAX, -f32::MAX],
+            [f32::INFINITY, 0.0, 1.0],
+            [f32::INFINITY, 1.0, f32::NEG_INFINITY],
         ];
-        for (a, b, c) in traps {
+        for [a, b, c] in traps {
             assert!(
                 same_f32(fma_f32(a, b, c), a.mul_add(b, c)),
                 "fma trap ({:#x}, {:#x}, {:#x}): got {:#x} want {:#x}",
@@ -747,11 +747,9 @@ mod tests {
             (z ^ (z >> 31)) as u32
         };
         for _ in 0..100_000 {
-            let (a, b, c) = (
-                f32::from_bits(next_u32()),
-                f32::from_bits(next_u32()),
-                f32::from_bits(next_u32()),
-            );
+            let a = f32::from_bits(next_u32());
+            let b = f32::from_bits(next_u32());
+            let c = f32::from_bits(next_u32());
             assert!(
                 same_f32(fma_f32(a, b, c), a.mul_add(b, c)),
                 "fma({:#x}, {:#x}, {:#x}): got {:#x} want {:#x}",

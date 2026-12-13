@@ -233,9 +233,9 @@ fn plane(
     (weight_h, weight_v): (i32, i32),
     bit_depth: u8,
 ) -> Result<[[i32; 16]; 16], Error> {
-    let (Some(above), Some(left), Some(corner)) = (p.above, p.left, p.corner) else {
-        return Err(NOT_AVAILABLE);
-    };
+    let above = p.above.ok_or(NOT_AVAILABLE)?;
+    let left = p.left.ok_or(NOT_AVAILABLE)?;
+    let corner = p.corner.ok_or(NOT_AVAILABLE)?;
     let gradient = |edge: &[i32; 16], length: usize| {
         let half = length / 2;
         let before = |at: usize| at.checked_sub(1).map_or(corner, |at| edge[at]);

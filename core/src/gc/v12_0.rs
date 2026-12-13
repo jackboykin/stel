@@ -29,10 +29,10 @@ use super::v12_0_regs::{
     DEFAULT_SH_MEM_CONFIG, GB_ADDR_CONFIG, GFX12_CS_EXTENTS, GOLDEN_SETTINGS_GC_12_0,
     GOLDEN_SETTINGS_GC_12_0_REV0, GRBM_CNTL, GRBM_CNTL_READ_TIMEOUT, GRBM_GFX_CNTL,
     GRBM_GFX_CNTL_MEID, GRBM_GFX_CNTL_PIPEID, GRBM_GFX_CNTL_QUEUEID, GRBM_GFX_CNTL_VMID,
-    GRBM_STATUS, GRBM_STATUS2, GRBM_STATUS3, RLC_CSIB_ADDR_HI, RLC_CSIB_ADDR_LO, RLC_CSIB_LENGTH,
-    RLC_RLCS_BOOTLOAD_STATUS, RLC_RLCS_BOOTLOAD_STATUS_BOOTLOAD_COMPLETE, RLC_SRM_CNTL,
-    RLC_SRM_CNTL_AUTO_INCR_ADDR, RLC_SRM_CNTL_SRM_ENABLE, SH_MEM_BASES, SH_MEM_BASES_PRIVATE_BASE,
-    SH_MEM_BASES_SHARED_BASE, SH_MEM_CONFIG,
+    GRBM_STATUS, GRBM_STATUS2, GRBM_STATUS3, GoldenSetting, RLC_CSIB_ADDR_HI, RLC_CSIB_ADDR_LO,
+    RLC_CSIB_LENGTH, RLC_RLCS_BOOTLOAD_STATUS, RLC_RLCS_BOOTLOAD_STATUS_BOOTLOAD_COMPLETE,
+    RLC_SRM_CNTL, RLC_SRM_CNTL_AUTO_INCR_ADDR, RLC_SRM_CNTL_SRM_ENABLE, SH_MEM_BASES,
+    SH_MEM_BASES_PRIVATE_BASE, SH_MEM_BASES_SHARED_BASE, SH_MEM_CONFIG,
 };
 
 /// Gate gfx clocks as amdgpu does for GC 12.0.1 at late init
@@ -68,22 +68,29 @@ pub(crate) fn enable_clock_gating<P: Platform>(
         ));
     }
 
+    struct CoarseGate {
+        ctrl: Reg,
+        threshold: super::super::reg::Field,
+        cg_en: super::super::reg::Field,
+        delay: super::super::reg::Field,
+        ls_en: super::super::reg::Field,
+    }
     // Coarse grain, 2D and 3D: idle threshold 0x36, light-sleep delay 0xf.
     let cg = [
-        (
-            r::RLC_CGCG_CGLS_CTRL,
-            r::RLC_CGCG_CGLS_CTRL_CGCG_GFX_IDLE_THRESHOLD,
-            r::RLC_CGCG_CGLS_CTRL_CGCG_EN,
-            r::RLC_CGCG_CGLS_CTRL_CGLS_REP_COMPANSAT_DELAY,
-            r::RLC_CGCG_CGLS_CTRL_CGLS_EN,
-        ),
-        (
-            r::RLC_CGCG_CGLS_CTRL_3D,
-            r::RLC_CGCG_CGLS_CTRL_3D_CGCG_GFX_IDLE_THRESHOLD,
-            r::RLC_CGCG_CGLS_CTRL_3D_CGCG_EN,
-            r::RLC_CGCG_CGLS_CTRL_3D_CGLS_REP_COMPANSAT_DELAY,
-            r::RLC_CGCG_CGLS_CTRL_3D_CGLS_EN,
-        ),
+        CoarseGate {
+            ctrl: r::RLC_CGCG_CGLS_CTRL,
+            threshold: r::RLC_CGCG_CGLS_CTRL_CGCG_GFX_IDLE_THRESHOLD,
+            cg_en: r::RLC_CGCG_CGLS_CTRL_CGCG_EN,
+            delay: r::RLC_CGCG_CGLS_CTRL_CGLS_REP_COMPANSAT_DELAY,
+            ls_en: r::RLC_CGCG_CGLS_CTRL_CGLS_EN,
+        },
+        CoarseGate {
+            ctrl: r::RLC_CGCG_CGLS_CTRL_3D,
+            threshold: r::RLC_CGCG_CGLS_CTRL_3D_CGCG_GFX_IDLE_THRESHOLD,
+            cg_en: r::RLC_CGCG_CGLS_CTRL_3D_CGCG_EN,
+            delay: r::RLC_CGCG_CGLS_CTRL_3D_CGLS_REP_COMPANSAT_DELAY,
+            ls_en: r::RLC_CGCG_CGLS_CTRL_3D_CGLS_EN,
+        },
     ];
     let ov = reg(r::RLC_CGTT_MGCG_OVERRIDE)?;
     clear_bits(
@@ -93,13 +100,13 @@ pub(crate) fn enable_clock_gating<P: Platform>(
             | r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_CGLS_OVERRIDE.mask()
             | r::RLC_CGTT_MGCG_OVERRIDE_GFXIP_GFX3D_CG_OVERRIDE.mask(),
     );
-    for (ctrl, threshold, cg_en, delay, ls_en) in cg {
-        let ctrl = reg(ctrl)?;
+    for g in cg {
+        let ctrl = reg(g.ctrl)?;
         let mut v = rreg32(p, ctrl);
-        v = field_set(v, threshold, 0x36);
-        v = field_set(v, cg_en, 1);
-        v = field_set(v, delay, 0xf);
-        v = field_set(v, ls_en, 1);
+        v = field_set(v, g.threshold, 0x36);
+        v = field_set(v, g.cg_en, 1);
+        v = field_set(v, g.delay, 0xf);
+        v = field_set(v, g.ls_en, 1);
         wreg32(p, ctrl, v);
     }
     let poll = reg(r::CP_RB_WPTR_POLL_CNTL)?;
@@ -249,9 +256,9 @@ pub(crate) fn init_golden_and_constants<P: Platform>(
 fn apply_golden_table<P: Platform>(
     p: &P,
     ips: &IpTable,
-    table: &[(Reg, u32, u32)],
+    table: &[GoldenSetting],
 ) -> Result<(), Error> {
-    for &(reg, mask, value) in table {
+    for &GoldenSetting { reg, mask, value } in table {
         let off = ips.reg_offset(GC_HWID, reg)?;
         let cur = rreg32(p, off);
         wreg32(p, off, (cur & !mask) | (value & mask));

@@ -55,7 +55,7 @@ impl Position {
         (max_w, max_h): (i32, i32),
         in_slice: impl Fn(usize) -> bool,
         is_frame: impl Fn(usize) -> bool,
-    ) -> Option<(usize, usize, usize)> {
+    ) -> Option<NeighbourLocation> {
         if self.mbaff_frame_flag {
             return self.neighbouring_location_mbaff(
                 (x_n, y_n),
@@ -68,7 +68,13 @@ impl Position {
         let mb_addr_n = match (x_n, y_n) {
             (_, y_n) if y_n >= max_h => None,
             (x_n, 0..) if x_n >= max_w => None,
-            (0.., 0..) => return Some((curr, x_n as usize, y_n as usize)),
+            (0.., 0..) => {
+                return Some(NeighbourLocation {
+                    mb_addr: curr,
+                    x: x_n as usize,
+                    y: y_n as usize,
+                });
+            }
             (..0, 0..) => curr.checked_sub(1).filter(|_| !curr.is_multiple_of(width)),
             (..0, ..0) => curr
                 .checked_sub(width + 1)
@@ -79,11 +85,11 @@ impl Position {
                 .filter(|_| !(curr + 1).is_multiple_of(width)),
         };
         let mb_addr_n = mb_addr_n.filter(|&mb_addr_n| in_slice(mb_addr_n))?;
-        Some((
-            mb_addr_n,
-            ((x_n + max_w) % max_w) as usize,
-            ((y_n + max_h) % max_h) as usize,
-        ))
+        Some(NeighbourLocation {
+            mb_addr: mb_addr_n,
+            x: ((x_n + max_w) % max_w) as usize,
+            y: ((y_n + max_h) % max_h) as usize,
+        })
     }
 
     fn neighbouring_location_mbaff(
@@ -92,13 +98,17 @@ impl Position {
         (max_w, max_h): (i32, i32),
         in_slice: impl Fn(usize) -> bool,
         is_frame: impl Fn(usize) -> bool,
-    ) -> Option<(usize, usize, usize)> {
+    ) -> Option<NeighbourLocation> {
         if y_n >= max_h || (x_n >= max_w && y_n >= 0) {
             return None;
         }
         let curr = self.curr_mb_addr;
         if x_n >= 0 && y_n >= 0 {
-            return Some((curr, x_n as usize, y_n as usize));
+            return Some(NeighbourLocation {
+                mb_addr: curr,
+                x: x_n as usize,
+                y: y_n as usize,
+            });
         }
         let (pair, width) = (curr / 2, self.pic_width_in_mbs);
         let curr_frame = is_frame(curr);
@@ -172,11 +182,11 @@ impl Position {
                 (false, false) => (mb_c()? + 1, y_n),
             }
         };
-        Some((
-            mb_addr_n,
-            x_n.rem_euclid(max_w) as usize,
-            y_m.rem_euclid(max_h) as usize,
-        ))
+        Some(NeighbourLocation {
+            mb_addr: mb_addr_n,
+            x: x_n.rem_euclid(max_w) as usize,
+            y: y_m.rem_euclid(max_h) as usize,
+        })
     }
 
     pub(super) fn mb(
@@ -187,7 +197,7 @@ impl Position {
     ) -> Option<usize> {
         let (x_d, y_d) = n.difference();
         self.neighbouring_location((x_d, y_d), (16, 16), in_slice, is_frame)
-            .map(|(mb_addr_n, _, _)| mb_addr_n)
+            .map(|loc| loc.mb_addr)
     }
 
     pub(super) fn luma8x8(
@@ -202,9 +212,8 @@ impl Position {
             (luma8x8_blk_idx / 2 * 8) as i32,
         );
         let (x_d, y_d) = n.difference();
-        let (mb_addr_n, x_w, y_w) =
-            self.neighbouring_location((x + x_d, y + y_d), (16, 16), in_slice, is_frame)?;
-        Some((mb_addr_n, 2 * (y_w / 8) + x_w / 8))
+        let loc = self.neighbouring_location((x + x_d, y + y_d), (16, 16), in_slice, is_frame)?;
+        Some((loc.mb_addr, 2 * (loc.y / 8) + loc.x / 8))
     }
 
     pub(super) fn luma4x4(
@@ -216,10 +225,10 @@ impl Position {
     ) -> Option<(usize, usize)> {
         let (x, y) = luma4x4_location(luma4x4_blk_idx);
         let (x_d, y_d) = n.difference();
-        let (mb_addr_n, x_w, y_w) =
-            self.neighbouring_location((x + x_d, y + y_d), (16, 16), in_slice, is_frame)?;
-        let luma4x4_blk_idx_n = 8 * (y_w / 8) + 4 * (x_w / 8) + 2 * (y_w % 8 / 4) + x_w % 8 / 4;
-        Some((mb_addr_n, luma4x4_blk_idx_n))
+        let loc = self.neighbouring_location((x + x_d, y + y_d), (16, 16), in_slice, is_frame)?;
+        let luma4x4_blk_idx_n =
+            8 * (loc.y / 8) + 4 * (loc.x / 8) + 2 * (loc.y % 8 / 4) + loc.x % 8 / 4;
+        Some((loc.mb_addr, luma4x4_blk_idx_n))
     }
 
     pub(super) fn chroma4x4(
@@ -232,10 +241,16 @@ impl Position {
     ) -> Option<(usize, usize)> {
         let (x, y) = chroma4x4_location(chroma4x4_blk_idx);
         let (x_d, y_d) = n.difference();
-        let (mb_addr_n, x_w, y_w) =
-            self.neighbouring_location((x + x_d, y + y_d), mb_size_c, in_slice, is_frame)?;
-        Some((mb_addr_n, 2 * (y_w / 4) + x_w / 4))
+        let loc = self.neighbouring_location((x + x_d, y + y_d), mb_size_c, in_slice, is_frame)?;
+        Some((loc.mb_addr, 2 * (loc.y / 4) + loc.x / 4))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NeighbourLocation {
+    pub(super) mb_addr: usize,
+    pub(super) x: usize,
+    pub(super) y: usize,
 }
 
 fn mbaff_left(
@@ -262,7 +277,11 @@ fn mbaff_left(
 
 #[cfg(test)]
 mod tests {
-    use super::{Neighbour, Position, luma4x4_location};
+    use super::{Neighbour, NeighbourLocation, Position, luma4x4_location};
+
+    const fn loc(mb_addr: usize, x: usize, y: usize) -> NeighbourLocation {
+        NeighbourLocation { mb_addr, x, y }
+    }
 
     #[test]
     fn the_4x4_luma_blocks_scan_as_figure_6_10() {
@@ -284,11 +303,11 @@ mod tests {
         };
         let at =
             |x_n, y_n| position.neighbouring_location((x_n, y_n), (16, 16), |_| true, |_| true);
-        assert_eq!(at(3, 7), Some((5, 3, 7)));
-        assert_eq!(at(-1, 7), Some((4, 15, 7)));
-        assert_eq!(at(3, -1), Some((1, 3, 15)));
-        assert_eq!(at(-1, -1), Some((0, 15, 15)));
-        assert_eq!(at(16, -1), Some((2, 0, 15)));
+        assert_eq!(at(3, 7), Some(loc(5, 3, 7)));
+        assert_eq!(at(-1, 7), Some(loc(4, 15, 7)));
+        assert_eq!(at(3, -1), Some(loc(1, 3, 15)));
+        assert_eq!(at(-1, -1), Some(loc(0, 15, 15)));
+        assert_eq!(at(16, -1), Some(loc(2, 0, 15)));
         assert_eq!(at(16, 0), None);
         assert_eq!(at(0, 16), None);
         let in_slice = |mb_addr| mb_addr >= 1;
@@ -347,19 +366,19 @@ mod tests {
         let is_frame = |mb| !matches!(mb, 6 | 7);
         assert_eq!(
             pos(8).neighbouring_location((-1, 0), (16, 16), |_| true, is_frame),
-            Some((6, 15, 0))
+            Some(loc(6, 15, 0))
         );
         assert_eq!(
             pos(8).neighbouring_location((-1, 3), (16, 16), |_| true, is_frame),
-            Some((7, 15, 1))
+            Some(loc(7, 15, 1))
         );
         assert_eq!(
             pos(9).neighbouring_location((-1, -1), (16, 16), |_| true, is_frame),
-            Some((7, 15, 7))
+            Some(loc(7, 15, 7))
         );
         assert_eq!(
             pos(9).neighbouring_location((4, -1), (16, 16), |_| true, is_frame),
-            Some((8, 4, 15))
+            Some(loc(8, 4, 15))
         );
         assert_eq!(
             pos(9).neighbouring_location((16, -1), (16, 16), |_| true, is_frame),
@@ -368,19 +387,19 @@ mod tests {
         let is_frame = |mb| !matches!(mb, 8 | 9);
         assert_eq!(
             pos(8).neighbouring_location((0, -1), (16, 16), |_| true, is_frame),
-            Some((3, 0, 14))
+            Some(loc(3, 0, 14))
         );
         assert_eq!(
             pos(8).neighbouring_location((-1, 5), (16, 16), |_| true, is_frame),
-            Some((6, 15, 10))
+            Some(loc(6, 15, 10))
         );
         assert_eq!(
             pos(8).neighbouring_location((-1, 9), (16, 16), |_| true, is_frame),
-            Some((7, 15, 2))
+            Some(loc(7, 15, 2))
         );
         assert_eq!(
             pos(9).neighbouring_location((0, -1), (16, 16), |_| true, is_frame),
-            Some((3, 0, 15))
+            Some(loc(3, 0, 15))
         );
     }
 }

@@ -3,7 +3,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::ir::{
-    Bank, BinOp, Block, BlockId, CmpOp, Function, Inst, Op, Part, Term, TernOp, UnOp, Val, ValInfo,
+    Bank, BinOp, Block, BlockId, CmpOp, Function, GlobalAddrMut, Inst, Op, Part, Term, TernOp,
+    UnOp, Val, ValInfo,
 };
 
 pub fn optimize(func: &mut Function) {
@@ -712,7 +713,9 @@ fn global_addresses(func: &mut Function) {
             let x = x.map(scalar);
             match konst(y).and_then(|c| offset.checked_add(i32::try_from(c).ok()?)) {
                 Some(o) if o < 1 << 23 => {
-                    (root, sum, offset) = (Some(x), halves(x[0], x[1]), o);
+                    root = Some(x);
+                    sum = halves(x[0], x[1]);
+                    offset = o;
                 }
                 _ if uniform(x[0]) && uniform(x[1]) => {
                     return Some(Address {
@@ -734,10 +737,18 @@ fn global_addresses(func: &mut Function) {
     let mut splans = Vec::new();
     for (b, blk) in func.blocks.iter_mut().enumerate() {
         for (i, inst) in blk.insts.iter_mut().enumerate() {
-            if let Some((None, &mut addr, &mut offset)) = inst.op.global_address()
+            if let Some(GlobalAddrMut {
+                base: None,
+                addr: &mut addr,
+                offset: &mut offset,
+            }) = inst.op.global_address()
                 && let Some(at) = found(addr, offset)
             {
-                plans.push((b, i, at));
+                plans.push(AddressPlan {
+                    block: b,
+                    inst: i,
+                    address: at,
+                });
             } else if let Op::SLoad {
                 base,
                 soffset: None,
@@ -750,17 +761,40 @@ fn global_addresses(func: &mut Function) {
                 && at.root.iter().all(|&v| uniform(v))
                 && at.word.is_none_or(uniform)
             {
-                splans.push((b, i, at));
+                splans.push(AddressPlan {
+                    block: b,
+                    inst: i,
+                    address: at,
+                });
             }
         }
     }
     readdressed(func, plans, splans);
 }
 
+struct AddressPlan {
+    block: usize,
+    inst: usize,
+    address: Address,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct MadeKey {
+    block: usize,
+    scalar: bool,
+    parts: Vec<Val>,
+}
+
+struct PendingInsert {
+    block: usize,
+    inst_idx: usize,
+    inst: Inst,
+}
+
 #[derive(Default)]
 struct Made {
-    vals: BTreeMap<(usize, bool, Vec<Val>), Val>,
-    inserts: Vec<(usize, usize, Inst)>,
+    vals: BTreeMap<MadeKey, Val>,
+    inserts: Vec<PendingInsert>,
 }
 
 impl Made {
@@ -773,7 +807,11 @@ impl Made {
     ) -> Val {
         *self
             .vals
-            .entry((b, scalar, parts.clone()))
+            .entry(MadeKey {
+                block: b,
+                scalar,
+                parts: parts.clone(),
+            })
             .or_insert_with(|| {
                 let width = parts.len().max(1) as u8;
                 let v = func.new_val(if scalar {
@@ -786,20 +824,39 @@ impl Made {
                     [one] => Op::Copy(one),
                     _ => Op::Combine(parts),
                 };
-                self.inserts.push((b, i, Inst { dst: Some(v), op }));
+                self.inserts.push(PendingInsert {
+                    block: b,
+                    inst_idx: i,
+                    inst: Inst { dst: Some(v), op },
+                });
                 v
             })
     }
 }
 
-fn readdressed(
-    func: &mut Function,
-    plans: Vec<(usize, usize, Address)>,
-    splans: Vec<(usize, usize, Address)>,
-) {
+fn readdressed(func: &mut Function, plans: Vec<AddressPlan>, splans: Vec<AddressPlan>) {
+    struct GlobalEdit {
+        block: usize,
+        inst: usize,
+        base: Option<Val>,
+        addr: Val,
+        offset: i32,
+    }
+    struct SLoadEdit {
+        block: usize,
+        inst: usize,
+        base: Val,
+        soffset: Option<Val>,
+        offset: i32,
+    }
     let mut made = Made::default();
     let mut edits = Vec::new();
-    for (b, i, at) in plans {
+    for AddressPlan {
+        block: b,
+        inst: i,
+        address: at,
+    } in plans
+    {
         let bank = |func: &Function, v: Val| func.values[v.0 as usize].bank;
         let root = at.root.to_vec();
         let (base, addr) = match at.word {
@@ -818,32 +875,55 @@ fn readdressed(
             ),
             None => (None, made.of(func, (b, i), false, root)),
         };
-        edits.push((b, i, base, addr, at.offset));
+        edits.push(GlobalEdit {
+            block: b,
+            inst: i,
+            base,
+            addr,
+            offset: at.offset,
+        });
     }
     let mut sedits = Vec::new();
-    for (b, i, at) in splans {
+    for AddressPlan {
+        block: b,
+        inst: i,
+        address: at,
+    } in splans
+    {
         let base = made.of(func, (b, i), true, at.root.to_vec());
-        sedits.push((b, i, base, at.word, at.offset));
+        sedits.push(SLoadEdit {
+            block: b,
+            inst: i,
+            base,
+            soffset: at.word,
+            offset: at.offset,
+        });
     }
-    for (b, i, new_base, new_addr, new_offset) in edits {
-        if let Some((base, addr, offset)) = func.blocks[b].insts[i].op.global_address() {
-            (*base, *addr, *offset) = (new_base, new_addr, new_offset);
+    for edit in edits {
+        if let Some(GlobalAddrMut { base, addr, offset }) =
+            func.blocks[edit.block].insts[edit.inst].op.global_address()
+        {
+            *base = edit.base;
+            *addr = edit.addr;
+            *offset = edit.offset;
         }
     }
-    for (b, i, new_base, new_soff, new_offset) in sedits {
+    for edit in sedits {
         if let Op::SLoad {
             base,
             soffset,
             offset,
             ..
-        } = &mut func.blocks[b].insts[i].op
+        } = &mut func.blocks[edit.block].insts[edit.inst].op
         {
-            (*base, *soffset, *offset) = (new_base, new_soff, new_offset);
+            *base = edit.base;
+            *soffset = edit.soffset;
+            *offset = edit.offset;
         }
     }
-    made.inserts.sort_by_key(|&(b, i, _)| (b, i));
-    for (b, i, inst) in made.inserts.into_iter().rev() {
-        func.blocks[b].insts.insert(i, inst);
+    made.inserts.sort_by_key(|ins| (ins.block, ins.inst_idx));
+    for ins in made.inserts.into_iter().rev() {
+        func.blocks[ins.block].insts.insert(ins.inst_idx, ins.inst);
     }
 }
 
@@ -978,7 +1058,14 @@ fn part_bytes(part: Part, width: u8) -> u32 {
 }
 
 fn load_info(op: &Op) -> Option<LoadInfo> {
-    let (key, offset, part, width) = match *op {
+    let make = |key: LoadKey, offset: i64, part: Part, width: u8| LoadInfo {
+        key,
+        offset,
+        bytes: part_bytes(part, width),
+        part,
+        width,
+    };
+    match *op {
         Op::GlobalLoad {
             base,
             addr,
@@ -986,7 +1073,7 @@ fn load_info(op: &Op) -> Option<LoadInfo> {
             width,
             part,
             coherent,
-        } => (
+        } => Some(make(
             LoadKey::Global {
                 base,
                 addr,
@@ -995,7 +1082,7 @@ fn load_info(op: &Op) -> Option<LoadInfo> {
             i64::from(offset),
             part,
             width,
-        ),
+        )),
         Op::BufferLoad {
             rsrc,
             voff,
@@ -1003,7 +1090,7 @@ fn load_info(op: &Op) -> Option<LoadInfo> {
             width,
             part,
             coherent,
-        } => (
+        } => Some(make(
             LoadKey::Buffer {
                 rsrc,
                 voff,
@@ -1012,19 +1099,24 @@ fn load_info(op: &Op) -> Option<LoadInfo> {
             i64::from(offset),
             part,
             width,
-        ),
+        )),
         Op::DsLoad {
             vaddr,
             offset,
             width,
             part,
-        } => (LoadKey::Ds { vaddr }, i64::from(offset), part, width),
+        } => Some(make(LoadKey::Ds { vaddr }, i64::from(offset), part, width)),
         Op::ScratchLoad {
             voff,
             offset,
             width,
             part,
-        } => (LoadKey::Scratch { voff }, i64::from(offset), part, width),
+        } => Some(make(
+            LoadKey::Scratch { voff },
+            i64::from(offset),
+            part,
+            width,
+        )),
         Op::SLoad {
             base,
             soffset,
@@ -1032,7 +1124,7 @@ fn load_info(op: &Op) -> Option<LoadInfo> {
             width,
             part: Part::Dwords,
             coherent,
-        } if width <= 4 => (
+        } if width <= 4 => Some(make(
             LoadKey::SLoad {
                 base,
                 soffset,
@@ -1041,16 +1133,9 @@ fn load_info(op: &Op) -> Option<LoadInfo> {
             i64::from(offset),
             Part::Dwords,
             width,
-        ),
-        _ => return None,
-    };
-    Some(LoadInfo {
-        key,
-        offset,
-        bytes: part_bytes(part, width),
-        part,
-        width,
-    })
+        )),
+        _ => None,
+    }
 }
 
 fn no_straddle(run: &[(usize, LoadInfo)], start: i64) -> bool {
@@ -1215,7 +1300,9 @@ fn emit_widened_load(
 }
 
 pub(crate) fn single_of_half(h: u32) -> u32 {
-    let (sign, exp, frac) = ((h & 0x8000) << 16, (h >> 10) & 31, h & 0x3ff);
+    let sign = (h & 0x8000) << 16;
+    let exp = (h >> 10) & 31;
+    let frac = h & 0x3ff;
     sign | match (exp, frac) {
         (0, 0) => 0,
         // A subnormal half is `frac * 2^-24`; shifted up until its top bit
@@ -1743,11 +1830,18 @@ fn fits_vop3(ops: [Val; 3], values: &[ValInfo], konst: &[Option<u32>]) -> bool {
     sgpr_count + lit_count <= 2
 }
 
+#[derive(Clone, Copy)]
+struct BinDef {
+    op: BinOp,
+    lhs: Val,
+    rhs: Val,
+}
+
 struct ValuInfo {
     uses: Vec<u32>,
     konst: Vec<Option<u32>>,
     u24: Vec<bool>,
-    bin: Vec<Option<(BinOp, Val, Val)>>,
+    bin: Vec<Option<BinDef>>,
 }
 
 impl ValuInfo {
@@ -1774,8 +1868,8 @@ impl ValuInfo {
                 if is_u24_op(&inst.op, &info.u24, &info.konst) {
                     info.u24[d.0 as usize] = true;
                 }
-                if let Op::Bin(op, a, b) = inst.op {
-                    info.bin[d.0 as usize] = Some((op, a, b));
+                if let Op::Bin(op, lhs, rhs) = inst.op {
+                    info.bin[d.0 as usize] = Some(BinDef { op, lhs, rhs });
                 }
             }
             blk.term.visit_uses(|u| info.uses[u.0 as usize] += 1);
@@ -1783,7 +1877,7 @@ impl ValuInfo {
         info
     }
 
-    fn single_bin(&self, v: Val) -> Option<(BinOp, Val, Val)> {
+    fn single_bin(&self, v: Val) -> Option<BinDef> {
         (self.uses[v.0 as usize] == 1)
             .then(|| self.bin[v.0 as usize])
             .flatten()
@@ -1791,7 +1885,7 @@ impl ValuInfo {
 
     fn fuse_add(&self, values: &[ValInfo], x: Val, y: Val) -> Option<Op> {
         for (s, other) in [(x, y), (y, x)] {
-            let Some((op, a, b)) = self.single_bin(s) else {
+            let Some(BinDef { op, lhs: a, rhs: b }) = self.single_bin(s) else {
                 continue;
             };
             match op {
@@ -1825,7 +1919,7 @@ impl ValuInfo {
 
     fn fuse_or(&self, values: &[ValInfo], x: Val, y: Val) -> Option<Op> {
         for (s, other) in [(x, y), (y, x)] {
-            let Some((op, a, b)) = self.single_bin(s) else {
+            let Some(BinDef { op, lhs: a, rhs: b }) = self.single_bin(s) else {
                 continue;
             };
             let tern = match op {
@@ -1856,10 +1950,16 @@ fn fuse_valu_ops(func: &mut Function) {
             let fused = match op {
                 BinOp::Add => info.fuse_add(&func.values, x, y),
                 BinOp::Or => info.fuse_or(&func.values, x, y),
-                BinOp::Shl => info.single_bin(x).and_then(|(inner, a, b)| {
-                    (inner == BinOp::Add && fits_vop3([a, b, y], &func.values, &info.konst))
-                        .then_some(Op::VTern(TernOp::AddLshl, a, b, y))
-                }),
+                BinOp::Shl => info.single_bin(x).and_then(
+                    |BinDef {
+                         op: inner,
+                         lhs: a,
+                         rhs: b,
+                     }| {
+                        (inner == BinOp::Add && fits_vop3([a, b, y], &func.values, &info.konst))
+                            .then_some(Op::VTern(TernOp::AddLshl, a, b, y))
+                    },
+                ),
                 BinOp::Mul if info.u24[x.0 as usize] && info.u24[y.0 as usize] => {
                     Some(Op::Bin(BinOp::MulU24, x, y))
                 }
@@ -2013,7 +2113,14 @@ enum StoreKey {
     },
 }
 
-fn narrow_store(inst: &Inst) -> Option<(StoreKey, i64, Val)> {
+#[derive(Clone, Copy)]
+struct NarrowStore {
+    key: StoreKey,
+    offset: i64,
+    data: Val,
+}
+
+fn narrow_store(inst: &Inst) -> Option<NarrowStore> {
     match inst.op {
         Op::BufferStore {
             rsrc,
@@ -2023,15 +2130,15 @@ fn narrow_store(inst: &Inst) -> Option<(StoreKey, i64, Val)> {
             width: 1,
             part: Part::Dwords,
             coherent,
-        } => Some((
-            StoreKey::Buffer {
+        } => Some(NarrowStore {
+            key: StoreKey::Buffer {
                 rsrc,
                 voff,
                 coherent,
             },
-            i64::from(offset),
+            offset: i64::from(offset),
             data,
-        )),
+        }),
         Op::GlobalStore {
             base,
             addr,
@@ -2040,22 +2147,26 @@ fn narrow_store(inst: &Inst) -> Option<(StoreKey, i64, Val)> {
             width: 1,
             part: Part::Dwords,
             coherent,
-        } => Some((
-            StoreKey::Global {
+        } => Some(NarrowStore {
+            key: StoreKey::Global {
                 base,
                 addr,
                 coherent,
             },
-            i64::from(offset),
+            offset: i64::from(offset),
             data,
-        )),
+        }),
         Op::ScratchStore {
             voff,
             data,
             offset,
             width: 1,
             part: Part::Dwords,
-        } => Some((StoreKey::Scratch { voff }, i64::from(offset), data)),
+        } => Some(NarrowStore {
+            key: StoreKey::Scratch { voff },
+            offset: i64::from(offset),
+            data,
+        }),
         _ => None,
     }
 }
@@ -2066,7 +2177,12 @@ fn widen_stores(func: &mut Function) {
         let mut out: Vec<Inst> = Vec::with_capacity(old.len());
         let mut i = 0;
         while i < old.len() {
-            let Some((key, offset, first)) = narrow_store(&old[i]) else {
+            let Some(NarrowStore {
+                key,
+                offset,
+                data: first,
+            }) = narrow_store(&old[i])
+            else {
                 out.push(old[i].clone());
                 i += 1;
                 continue;
@@ -2074,7 +2190,11 @@ fn widen_stores(func: &mut Function) {
             let mut vals = vec![first];
             for inst in old[i + 1..].iter().take(3) {
                 match narrow_store(inst) {
-                    Some((k, o, v)) if k == key && o == offset + vals.len() as i64 * 4 => {
+                    Some(NarrowStore {
+                        key: k,
+                        offset: o,
+                        data: v,
+                    }) if k == key && o == offset + vals.len() as i64 * 4 => {
                         vals.push(v);
                     }
                     _ => break,

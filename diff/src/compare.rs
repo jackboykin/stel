@@ -58,7 +58,7 @@ fn leaves(t: &Ty, at: u32, limit: u32, out: &mut Vec<(u32, Leaf)>) {
         }
         Ty::Struct(m) => m
             .iter()
-            .for_each(|(o, mt, _)| leaves(mt, at + o, limit, out)),
+            .for_each(|f| leaves(&f.ty, at + f.offset, limit, out)),
         _ => {}
     }
 }

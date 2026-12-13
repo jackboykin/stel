@@ -10,7 +10,8 @@
 use std::collections::VecDeque;
 
 use stel_vk_defs::{
-    VK_NOT_READY, VK_SUCCESS, VK_TIMEOUT, VkBufferCopy, VkFence, VkResult, VkSemaphore,
+    VK_NOT_READY, VK_SUCCESS, VK_TIMEOUT, VkBufferCopy, VkCommandBuffer, VkFence, VkResult,
+    VkSemaphore,
 };
 
 use crate::Verdict;
@@ -460,6 +461,11 @@ impl Live {
     }
 
     fn submit(&mut self, gpu: &mut Gpu, batches: &[Batch], fence: Option<usize>) -> Found {
+        struct OwnedBatch {
+            waits: Vec<(VkSemaphore, u64)>,
+            commands: Option<VkCommandBuffer>,
+            signals: Vec<(VkSemaphore, u64)>,
+        }
         let named = |list: &[(usize, u64)]| -> Vec<(VkSemaphore, u64)> {
             list.iter().map(|&(s, v)| (self.semaphores[s], v)).collect()
         };
@@ -473,14 +479,18 @@ impl Live {
             self.submitted += 1;
             let mut signals = named(&b.signals);
             signals.push((self.progress, self.submitted));
-            lists.push((named(&b.waits), commands, signals));
+            lists.push(OwnedBatch {
+                waits: named(&b.waits),
+                commands,
+                signals,
+            });
         }
         let batches: Vec<vk::Batch> = lists
             .iter()
-            .map(|(waits, commands, signals)| vk::Batch {
-                waits,
-                commands: *commands,
-                signals,
+            .map(|b| vk::Batch {
+                waits: &b.waits,
+                commands: b.commands,
+                signals: &b.signals,
             })
             .collect();
         let r = gpu.submit(&batches, fence.map(|f| self.fences[f]));

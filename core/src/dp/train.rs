@@ -492,15 +492,32 @@ mod tests {
 
     #[test]
     fn a_sink_equalizes_on_the_last_pattern_it_knows() {
-        for (at, caps, pattern) in [
-            (0x002, 0x84, Pattern::Two),
-            (0x002, 0xc4, Pattern::Three),
-            (0x003, 0x81, Pattern::Four),
+        struct CapCase {
+            at: u32,
+            caps: u8,
+            pattern: Pattern,
+        }
+        for case in [
+            CapCase {
+                at: 0x002,
+                caps: 0x84,
+                pattern: Pattern::Two,
+            },
+            CapCase {
+                at: 0x002,
+                caps: 0xc4,
+                pattern: Pattern::Three,
+            },
+            CapCase {
+                at: 0x003,
+                caps: 0x81,
+                pattern: Pattern::Four,
+            },
         ] {
             let never = Bench::new(drive(0, 4));
-            never.rig().sink.dpcd.insert(at, caps);
+            never.rig().sink.dpcd.insert(case.at, case.caps);
             assert!(never.train(HBR_4).is_err());
-            assert_eq!(never.rig().sends, Some(pattern));
+            assert_eq!(never.rig().sends, Some(case.pattern));
         }
     }
 

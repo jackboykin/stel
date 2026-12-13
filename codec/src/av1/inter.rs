@@ -152,6 +152,80 @@ fn rounding_variables(bit_depth: u8, is_compound: bool) -> RoundVars {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct InterRegion {
+    pub(super) plane: usize,
+    pub(super) x: usize,
+    pub(super) y: usize,
+    pub(super) w: usize,
+    pub(super) h: usize,
+    pub(super) cand_row: usize,
+    pub(super) cand_col: usize,
+}
+
+#[derive(Clone, Copy)]
+struct BlockRect {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+}
+
+struct SingleRefArgs<'a> {
+    rv: &'a RoundVars,
+    plane: usize,
+    ref_list: usize,
+    rect: BlockRect,
+    cand: (usize, usize),
+}
+
+#[derive(Clone, Copy)]
+struct InterBlockTarget {
+    plane: usize,
+    ref_idx: isize,
+    w: usize,
+    h: usize,
+}
+
+#[derive(Clone, Copy)]
+struct WarpBlockArgs {
+    plane: usize,
+    x: usize,
+    y: usize,
+    row_8: usize,
+    col_8: usize,
+    w: usize,
+    h: usize,
+}
+
+#[derive(Clone, Copy)]
+struct ObmcTarget {
+    plane: usize,
+    w: usize,
+    h: usize,
+}
+
+#[derive(Clone, Copy)]
+struct OverlapArgs {
+    plane: usize,
+    pass: usize,
+    x4: usize,
+    y4: usize,
+    pred_w: usize,
+    pred_h: usize,
+    cand_idx: usize,
+}
+
+#[derive(Clone, Copy)]
+struct MaskBlendRect {
+    plane: usize,
+    stride: usize,
+    dst_x: usize,
+    dst_y: usize,
+    w: usize,
+    h: usize,
+}
+
 /// 7.11.3.1
 pub(super) fn predict_inter(
     sequence: &SequenceHeader,
@@ -160,9 +234,17 @@ pub(super) fn predict_inter(
     state: &mut FrameDecodeState,
     block: &InterBlockParams<'_>,
     pred_state: &mut InterPredState,
-    region: (usize, usize, usize, usize, usize, usize, usize),
+    region: InterRegion,
 ) -> Result<(), Error> {
-    let (plane, x, y, w, h, cand_row, cand_col) = region;
+    let InterRegion {
+        plane,
+        x,
+        y,
+        w,
+        h,
+        cand_row,
+        cand_col,
+    } = region;
     let cand_idx = cand_row * state.stride + cand_col;
     let cand_refs = state.ref_frames[cand_idx];
     let is_compound = cand_refs[1] > INTRA_FRAME;
@@ -189,7 +271,13 @@ pub(super) fn predict_inter(
             state,
             block,
             pred_state,
-            (&rv, plane, ref_list, (x, y, w, h), (cand_row, cand_col)),
+            SingleRefArgs {
+                rv: &rv,
+                plane,
+                ref_list,
+                rect: BlockRect { x, y, w, h },
+                cand: (cand_row, cand_col),
+            },
         )?;
     }
 
@@ -250,23 +338,29 @@ pub(super) fn predict_inter(
             block,
             rv.post_round,
             &mut state.curr_frame[plane],
-            (plane, stride, x, y, w, h),
+            MaskBlendRect {
+                plane,
+                stride,
+                dst_x: x,
+                dst_y: y,
+                w,
+                h,
+            },
         );
     }
 
     if block.motion_mode == OBMC {
-        overlapped_motion_compensation(sequence, header, refs, state, block, (plane, w, h))?;
+        overlapped_motion_compensation(
+            sequence,
+            header,
+            refs,
+            state,
+            block,
+            ObmcTarget { plane, w, h },
+        )?;
     }
     Ok(())
 }
-
-type SingleRefArgs<'a> = (
-    &'a RoundVars,
-    usize,
-    usize,
-    (usize, usize, usize, usize),
-    (usize, usize),
-);
 
 fn predict_single_ref(
     sequence: &SequenceHeader,
@@ -277,7 +371,13 @@ fn predict_single_ref(
     pred_state: &InterPredState,
     args: SingleRefArgs<'_>,
 ) -> Result<Vec<i32>, Error> {
-    let (rv, plane, ref_list, (x, y, w, h), (cand_row, cand_col)) = args;
+    let SingleRefArgs {
+        rv,
+        plane,
+        ref_list,
+        rect: BlockRect { x, y, w, h },
+        cand: (cand_row, cand_col),
+    } = args;
     let cand_idx = cand_row * state.stride + cand_col;
     let ref_frame = state.ref_frames[cand_idx][ref_list];
     let mv_raw = state.mvs[cand_idx][ref_list];
@@ -348,7 +448,15 @@ fn predict_single_ref(
                     warp_params,
                     rv,
                     &mut pred,
-                    (plane, x, y, i8, j8, w, h),
+                    WarpBlockArgs {
+                        plane,
+                        x,
+                        y,
+                        row_8: i8,
+                        col_8: j8,
+                        w,
+                        h,
+                    },
                 );
                 j8 += 1;
             }
@@ -362,7 +470,12 @@ fn predict_single_ref(
             state,
             rv,
             (&pred_dims, &scaling),
-            (plane, ref_idx, w, h),
+            InterBlockTarget {
+                plane,
+                ref_idx,
+                w,
+                h,
+            },
             state.interp_filters[cand_idx],
         ))
     }
@@ -428,9 +541,15 @@ fn block_inter_prediction(
     state: &FrameDecodeState,
     rv: &RoundVars,
     (dims, scaling): (&RefDims, &ScalingResult),
-    (plane, ref_idx, w, h): (usize, isize, usize, usize),
+    target: InterBlockTarget,
     interp_filters: [u8; 2],
 ) -> Vec<i32> {
+    let InterBlockTarget {
+        plane,
+        ref_idx,
+        w,
+        h,
+    } = target;
     let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
     let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
     let last_x = (((dims.upscaled_w as usize + sub_x) >> sub_x) as i32) - 1;
@@ -505,9 +624,17 @@ fn block_warp(
     warp_params: &[i32; 6],
     rv: &RoundVars,
     pred: &mut [i32],
-    args: (usize, usize, usize, usize, usize, usize, usize),
+    args: WarpBlockArgs,
 ) {
-    let (plane, x, y, i8, j8, w, h) = args;
+    let WarpBlockArgs {
+        plane,
+        x,
+        y,
+        row_8: i8,
+        col_8: j8,
+        w,
+        h,
+    } = args;
     let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
     let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
     let ref_plane = &slot.planes[plane];
@@ -704,8 +831,9 @@ fn overlapped_motion_compensation(
     refs: &ReferenceStore,
     state: &mut FrameDecodeState,
     block: &InterBlockParams<'_>,
-    (plane, w, h): (usize, usize, usize),
+    target: ObmcTarget,
 ) -> Result<(), Error> {
+    let ObmcTarget { plane, w, h } = target;
     let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
     let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
     let rv = rounding_variables(sequence.color_config.bit_depth, false);
@@ -731,7 +859,15 @@ fn overlapped_motion_compensation(
                     refs,
                     state,
                     &rv,
-                    (plane, 0, x4, block.mi_row, pred_w, pred_h, cand_idx),
+                    OverlapArgs {
+                        plane,
+                        pass: 0,
+                        x4,
+                        y4: block.mi_row,
+                        pred_w,
+                        pred_h,
+                        cand_idx,
+                    },
                 )?;
             }
             x4 += step4;
@@ -759,7 +895,15 @@ fn overlapped_motion_compensation(
                     refs,
                     state,
                     &rv,
-                    (plane, 1, block.mi_col, y4, pred_w, pred_h, cand_idx),
+                    OverlapArgs {
+                        plane,
+                        pass: 1,
+                        x4: block.mi_col,
+                        y4,
+                        pred_w,
+                        pred_h,
+                        cand_idx,
+                    },
                 )?;
             }
             y4 += step4;
@@ -774,9 +918,17 @@ fn predict_overlap(
     refs: &ReferenceStore,
     state: &mut FrameDecodeState,
     rv: &RoundVars,
-    args: (usize, usize, usize, usize, usize, usize, usize),
+    args: OverlapArgs,
 ) -> Result<(), Error> {
-    let (plane, pass, x4, y4, pred_w, pred_h, cand_idx) = args;
+    let OverlapArgs {
+        plane,
+        pass,
+        x4,
+        y4,
+        pred_w,
+        pred_h,
+        cand_idx,
+    } = args;
     let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
     let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
     let mv_raw = state.mvs[cand_idx][0];
@@ -797,7 +949,12 @@ fn predict_overlap(
         state,
         rv,
         (&dims, &scaling),
-        (plane, ref_idx as isize, pred_w, pred_h),
+        InterBlockTarget {
+            plane,
+            ref_idx: ref_idx as isize,
+            w: pred_w,
+            h: pred_h,
+        },
         state.interp_filters[cand_idx],
     );
     let bit_depth = sequence.color_config.bit_depth;
@@ -940,9 +1097,16 @@ fn mask_blend(
     block: &InterBlockParams<'_>,
     post_round: u32,
     dst: &mut [u16],
-    args: (usize, usize, usize, usize, usize, usize),
+    rect: MaskBlendRect,
 ) {
-    let (plane, stride, dst_x, dst_y, w, h) = args;
+    let MaskBlendRect {
+        plane,
+        stride,
+        dst_x,
+        dst_y,
+        w,
+        h,
+    } = rect;
     let sub_x = plane > 0 && sequence.color_config.subsampling_x;
     let sub_y = plane > 0 && sequence.color_config.subsampling_y;
     let direct = (!sub_x && !sub_y) || (block.interintra && !block.wedge_interintra);

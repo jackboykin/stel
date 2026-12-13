@@ -213,6 +213,21 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy)]
+    struct TestPic {
+        idr: bool,
+        reference: bool,
+        value: u32,
+    }
+
+    const fn pic(idr: bool, reference: bool, value: u32) -> TestPic {
+        TestPic {
+            idr,
+            reference,
+            value,
+        }
+    }
+
     #[test]
     fn type_0_wraps_its_least_significant_bits() {
         let sps = sps(PicOrderCntType::Type0 {
@@ -220,15 +235,19 @@ mod tests {
         });
         let mut carried = Carried::default();
         let pictures = [
-            (true, true, 0),
-            (false, true, 6),
-            (false, true, 12),
-            (false, true, 2),
+            pic(true, true, 0),
+            pic(false, true, 6),
+            pic(false, true, 12),
+            pic(false, true, 2),
         ];
         let mut counts = [0; 4];
-        for ((idr, reference, lsb), count) in pictures.into_iter().zip(&mut counts) {
-            let (order_cnt, next) =
-                pic_order_cnt(&sps, &frame(idr, reference, 0, lsb), &carried).unwrap();
+        for (p, count) in pictures.into_iter().zip(&mut counts) {
+            let (order_cnt, next) = pic_order_cnt(
+                &sps,
+                &frame(p.idr, p.reference, 0, p.value as u16),
+                &carried,
+            )
+            .unwrap();
             (*count, carried) = (order_cnt[0], next);
             assert_eq!(order_cnt[1], order_cnt[0] + 1);
         }
@@ -244,15 +263,15 @@ mod tests {
         let sps = sps(PicOrderCntType::Type2);
         let mut carried = Carried::default();
         let pictures = [
-            (true, true, 0),
-            (false, true, 15),
-            (false, false, 0),
-            (false, true, 0),
+            pic(true, true, 0),
+            pic(false, true, 15),
+            pic(false, false, 0),
+            pic(false, true, 0),
         ];
         let mut counts = [0; 4];
-        for ((idr, reference, frame_num), count) in pictures.into_iter().zip(&mut counts) {
+        for (p, count) in pictures.into_iter().zip(&mut counts) {
             let (order_cnt, next) =
-                pic_order_cnt(&sps, &frame(idr, reference, frame_num, 0), &carried).unwrap();
+                pic_order_cnt(&sps, &frame(p.idr, p.reference, p.value, 0), &carried).unwrap();
             (*count, carried) = (order_cnt[0], next);
         }
         assert_eq!(counts, [0, 30, 31, 32]);
@@ -268,15 +287,15 @@ mod tests {
         });
         let mut carried = Carried::default();
         let pictures = [
-            (true, true, 0),
-            (false, true, 1),
-            (false, true, 2),
-            (false, false, 3),
+            pic(true, true, 0),
+            pic(false, true, 1),
+            pic(false, true, 2),
+            pic(false, false, 3),
         ];
         let mut counts = [0; 4];
-        for ((idr, reference, frame_num), count) in pictures.into_iter().zip(&mut counts) {
+        for (p, count) in pictures.into_iter().zip(&mut counts) {
             let (order_cnt, next) =
-                pic_order_cnt(&sps, &frame(idr, reference, frame_num, 0), &carried).unwrap();
+                pic_order_cnt(&sps, &frame(p.idr, p.reference, p.value, 0), &carried).unwrap();
             (*count, carried) = (order_cnt[0], next);
             assert_eq!(order_cnt[1], order_cnt[0] + 1);
         }

@@ -92,19 +92,29 @@ impl Picture<'_> {
         let mi = |samples: u32| 2 * samples.div_ceil(8);
         let sbs = |samples: u32| mi(samples).div_ceil(1 << shift);
         let t = self.frame.tile_info;
+        struct TileAxis<'a> {
+            whole: u32,
+            count: u32,
+            sizes: &'a [u16],
+        }
         let axes = [
-            (
-                sbs(self.frame_width()),
-                u32::from(t.TileCols),
-                self.frame.tile_sbs.0,
-            ),
-            (
-                sbs(self.extent.1),
-                u32::from(t.TileRows),
-                self.frame.tile_sbs.1,
-            ),
+            TileAxis {
+                whole: sbs(self.frame_width()),
+                count: u32::from(t.TileCols),
+                sizes: self.frame.tile_sbs.0,
+            },
+            TileAxis {
+                whole: sbs(self.extent.1),
+                count: u32::from(t.TileRows),
+                sizes: self.frame.tile_sbs.1,
+            },
         ];
-        axes.map(|(whole, count, sizes)| {
+        axes.map(|axis| {
+            let TileAxis {
+                whole,
+                count,
+                sizes,
+            } = axis;
             if t.flags.uniform_tile_spacing_flag() {
                 // The spacing the log2 of `count` tiles gives; any log2 that
                 // gives `count` tiles gives this spacing.
@@ -448,7 +458,9 @@ fn segmentation(p: &Picture<'_>, message: &mut [u8], a: usize) {
         .segmentation
         .filter(|_| p.frame.info.flags.segmentation_enabled())
         .unwrap_or(&none);
-    let (mut lossless, mut last_active, mut preskip) = (0, 0, false);
+    let mut lossless = 0;
+    let mut last_active = 0;
+    let mut preskip = false;
     let tables = Codec::Av1.tables_at();
     let features = elements(vcn::AV1_FEATURE_DATA).zip(elements(vcn::AV1_FEATURE_MASK));
     for (segment, ((row, _), mask)) in features.enumerate() {
@@ -457,13 +469,13 @@ fn segmentation(p: &Picture<'_>, message: &mut [u8], a: usize) {
         put(
             message,
             tables,
-            (vcn::AV1_SEG_FG_SEG_FEATURE_MASK.0 + segment, 1),
+            (vcn::AV1_SEG_FG_SEG_FEATURE_MASK.offset + segment, 1),
             enabled.into(),
         );
         for (j, &data) in s.FeatureData[segment].iter().enumerate() {
             put(message, a + row, (4 * j, 4), i32::from(data) as u32);
             let table = (
-                vcn::AV1_SEG_FG_SEG_FEATURE_DATA.0 + 2 * (8 * segment + j),
+                vcn::AV1_SEG_FG_SEG_FEATURE_DATA.offset + 2 * (8 * segment + j),
                 2,
             );
             put(message, tables, table, data as u32);
@@ -494,33 +506,40 @@ fn film_grain(
     message: &mut [u8],
     at: usize,
 ) {
-    for (places, count, values, scaling, n) in [
-        (
-            vcn::AV1_FG_SCALING_POINTS_Y,
-            vcn::AV1_FG_NUM_Y_POINTS,
-            &g.point_y_value[..],
-            &g.point_y_scaling[..],
-            g.num_y_points,
-        ),
-        (
-            vcn::AV1_FG_SCALING_POINTS_CB,
-            vcn::AV1_FG_NUM_CB_POINTS,
-            &g.point_cb_value[..],
-            &g.point_cb_scaling[..],
-            g.num_cb_points,
-        ),
-        (
-            vcn::AV1_FG_SCALING_POINTS_CR,
-            vcn::AV1_FG_NUM_CR_POINTS,
-            &g.point_cr_value[..],
-            &g.point_cr_scaling[..],
-            g.num_cr_points,
-        ),
+    struct ScalingPoints<'a> {
+        places: vcn::ArrayField,
+        count: (usize, usize),
+        values: &'a [u8],
+        scaling: &'a [u8],
+        n: u8,
+    }
+    for sp in [
+        ScalingPoints {
+            places: vcn::AV1_FG_SCALING_POINTS_Y,
+            count: vcn::AV1_FG_NUM_Y_POINTS,
+            values: &g.point_y_value[..],
+            scaling: &g.point_y_scaling[..],
+            n: g.num_y_points,
+        },
+        ScalingPoints {
+            places: vcn::AV1_FG_SCALING_POINTS_CB,
+            count: vcn::AV1_FG_NUM_CB_POINTS,
+            values: &g.point_cb_value[..],
+            scaling: &g.point_cb_scaling[..],
+            n: g.num_cb_points,
+        },
+        ScalingPoints {
+            places: vcn::AV1_FG_SCALING_POINTS_CR,
+            count: vcn::AV1_FG_NUM_CR_POINTS,
+            values: &g.point_cr_value[..],
+            scaling: &g.point_cr_scaling[..],
+            n: g.num_cr_points,
+        },
     ] {
-        let n = usize::from(n).min(values.len());
-        put(message, at, count, n as u32);
-        let points = values.iter().zip(scaling).take(n);
-        for (place, (&v, &s)) in elements(places).zip(points) {
+        let n = usize::from(sp.n).min(sp.values.len());
+        put(message, at, sp.count, n as u32);
+        let points = sp.values.iter().zip(sp.scaling).take(n);
+        for (place, (&v, &s)) in elements(sp.places).zip(points) {
             put(message, at, place, u32::from(v) | u32::from(s) << 8);
         }
     }
@@ -574,15 +593,37 @@ fn film_grain(
     );
     let buf = Codec::Av1.tables_at() + vcn::AV1_SEG_FG_FG_BUF.0;
     let sample = |v: i32| u32::from(v as u16);
-    for (place, (grain, first, side)) in [
-        (vcn::AV1_FG_BUF_LUMA_GRAIN_BLOCK, (&tables.grain[0], 9, 64)),
-        (vcn::AV1_FG_BUF_CB_GRAIN_BLOCK, (&tables.grain[1], 6, 32)),
-        (vcn::AV1_FG_BUF_CR_GRAIN_BLOCK, (&tables.grain[2], 6, 32)),
+    struct GrainWindow {
+        place: (usize, usize),
+        plane: usize,
+        first: usize,
+        side: usize,
+    }
+    for win in [
+        GrainWindow {
+            place: vcn::AV1_FG_BUF_LUMA_GRAIN_BLOCK,
+            plane: 0,
+            first: 9,
+            side: 64,
+        },
+        GrainWindow {
+            place: vcn::AV1_FG_BUF_CB_GRAIN_BLOCK,
+            plane: 1,
+            first: 6,
+            side: 32,
+        },
+        GrainWindow {
+            place: vcn::AV1_FG_BUF_CR_GRAIN_BLOCK,
+            plane: 2,
+            first: 6,
+            side: 32,
+        },
     ] {
-        let rows = grain[first..first + side].iter();
-        let window = rows.flat_map(|row| &row[first..first + side]);
+        let grain = &tables.grain[win.plane];
+        let rows = grain[win.first..win.first + win.side].iter();
+        let window = rows.flat_map(|row| &row[win.first..win.first + win.side]);
         for (n, &v) in window.enumerate() {
-            put(message, buf + place.0, (2 * n, 2), sample(v));
+            put(message, buf + win.place.0, (2 * n, 2), sample(v));
         }
     }
     for (place, lut) in [
@@ -641,7 +682,11 @@ pub fn default_contexts() -> Vec<u8> {
 /// uniform CDF of so many symbols, as libaom fills it. The spec never
 /// decodes a symbol with one.
 fn default_context(q: usize, c: &mut [u8]) {
-    let one = |(at, bytes): (usize, usize)| (at, bytes, 1);
+    let one = |(offset, bytes): (usize, usize)| vcn::ArrayField {
+        offset,
+        bytes,
+        count: 1,
+    };
     fill(
         c,
         vcn::AV1_CDF_TXB_SKIP_CDF,
@@ -1052,11 +1097,12 @@ fn empty(times: usize) -> impl Iterator<Item = Cdf<'static>> {
     core::iter::repeat_n(Cdf::Empty, times)
 }
 
-fn fill<'a>(
-    context: &mut [u8],
-    (at, slot, count): (usize, usize, usize),
-    cdfs: impl Iterator<Item = Cdf<'a>>,
-) {
+fn fill<'a>(context: &mut [u8], field: vcn::ArrayField, cdfs: impl Iterator<Item = Cdf<'a>>) {
+    let vcn::ArrayField {
+        offset: at,
+        bytes: slot,
+        count,
+    } = field;
     let mut n = 0;
     for (cdf, to) in cdfs.zip(context[at..at + slot * count].chunks_exact_mut(slot)) {
         n += 1;

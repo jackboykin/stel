@@ -251,7 +251,9 @@ impl LowerCtx<'_> {
                 self.bin(blk, info, BinOp::Lshr, t, s)
             }
             DivPlan::HighAdd { m, s } => {
-                let (m, one, s) = (k(m), k(1), k(s - 1));
+                let m = k(m);
+                let one = k(1);
+                let s = k(s - 1);
                 let t = self.bin(blk, info, BinOp::MulHiU, a, m);
                 let rest = self.bin(blk, info, BinOp::Sub, a, t);
                 let half = self.bin(blk, info, BinOp::Lshr, rest, one);
@@ -477,7 +479,9 @@ impl LowerCtx<'_> {
             let lo = self.get_val(blk, args[1])?.as_components()?;
             let hi = self.get_val(blk, args[2])?.as_components()?;
             for i in 0..n {
-                let (x, l, h) = (a[i], lo[i.min(lo.len() - 1)], hi[i.min(hi.len() - 1)]);
+                let x = a[i];
+                let l = lo[i.min(lo.len() - 1)];
+                let h = hi[i.min(hi.len() - 1)];
                 let t = self.bin(blk, V, max, x, l);
                 out.push(self.bin(blk, V, min, t, h));
             }
@@ -491,7 +495,9 @@ impl LowerCtx<'_> {
             let y = self.get_val(blk, args[1])?.as_components()?;
             let t = self.get_val(blk, args[2])?.as_components()?;
             for i in 0..n {
-                let (x, y, t) = (a[i], y[i.min(y.len() - 1)], t[i.min(t.len() - 1)]);
+                let x = a[i];
+                let y = y[i.min(y.len() - 1)];
+                let t = t[i.min(t.len() - 1)];
                 let d = self.bin(blk, V, BinOp::SubF, y, x);
                 out.push(self.fma(blk, d, t, x));
             }
@@ -544,15 +550,44 @@ impl LowerCtx<'_> {
                 "a derivative outside a pixel shader running in whole quads",
             ));
         }
+        struct DerivKind {
+            fine: bool,
+            x: bool,
+            y: bool,
+        }
         // ACO's quad permutes: the lane subtracted, then the lane spread. A
         // plain derivative is the coarse one.
-        let (fine, x, y) = match inst.opcode {
-            spv::OPDPDX | spv::OPDPDXCOARSE => (false, true, false),
-            spv::OPDPDY | spv::OPDPDYCOARSE => (false, false, true),
-            spv::OPFWIDTH | spv::OPFWIDTHCOARSE => (false, true, true),
-            spv::OPDPDXFINE => (true, true, false),
-            spv::OPDPDYFINE => (true, false, true),
-            _ => (true, true, true),
+        let DerivKind { fine, x, y } = match inst.opcode {
+            spv::OPDPDX | spv::OPDPDXCOARSE => DerivKind {
+                fine: false,
+                x: true,
+                y: false,
+            },
+            spv::OPDPDY | spv::OPDPDYCOARSE => DerivKind {
+                fine: false,
+                x: false,
+                y: true,
+            },
+            spv::OPFWIDTH | spv::OPFWIDTHCOARSE => DerivKind {
+                fine: false,
+                x: true,
+                y: true,
+            },
+            spv::OPDPDXFINE => DerivKind {
+                fine: true,
+                x: true,
+                y: false,
+            },
+            spv::OPDPDYFINE => DerivKind {
+                fine: true,
+                x: false,
+                y: true,
+            },
+            _ => DerivKind {
+                fine: true,
+                x: true,
+                y: true,
+            },
         };
         let perms = |along_x: bool| match (fine, along_x) {
             (false, true) => (0x00, 0x55),
@@ -599,13 +634,46 @@ impl LowerCtx<'_> {
         ops: &[u32],
     ) -> Result<LoweredVal, CompileError> {
         const V: ValInfo = ValInfo::V1;
-        let (a_signed, b_signed, sat) = match op {
-            spv::OPSDOT => (true, true, false),
-            spv::OPUDOT => (false, false, false),
-            spv::OPSUDOT => (true, false, false),
-            spv::OPSDOTACCSAT => (true, true, true),
-            spv::OPUDOTACCSAT => (false, false, true),
-            _ => (true, false, true),
+        struct DotKind {
+            a_signed: bool,
+            b_signed: bool,
+            sat: bool,
+        }
+        let DotKind {
+            a_signed,
+            b_signed,
+            sat,
+        } = match op {
+            spv::OPSDOT => DotKind {
+                a_signed: true,
+                b_signed: true,
+                sat: false,
+            },
+            spv::OPUDOT => DotKind {
+                a_signed: false,
+                b_signed: false,
+                sat: false,
+            },
+            spv::OPSUDOT => DotKind {
+                a_signed: true,
+                b_signed: false,
+                sat: false,
+            },
+            spv::OPSDOTACCSAT => DotKind {
+                a_signed: true,
+                b_signed: true,
+                sat: true,
+            },
+            spv::OPUDOTACCSAT => DotKind {
+                a_signed: false,
+                b_signed: false,
+                sat: true,
+            },
+            _ => DotKind {
+                a_signed: true,
+                b_signed: false,
+                sat: true,
+            },
         };
         let dot = match self.packed_pair(blk, ops)? {
             Some([a, b]) => {
@@ -784,7 +852,9 @@ impl LowerCtx<'_> {
             };
             return self.emit_const_s(blk, c);
         }
-        let (src, offset, width) = (x, offset as u8, bits as u8);
+        let src = x;
+        let offset = offset as u8;
+        let width = bits as u8;
         let op = if signed {
             Op::BfeI32 { src, offset, width }
         } else {

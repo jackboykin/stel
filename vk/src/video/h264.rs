@@ -127,8 +127,21 @@ pub struct Scaling {
 }
 
 const _: () = assert!(
-    matches!(vcn::AVC_ITS_SCALING_LIST_4X4, (_, 16, 6))
-        && matches!(vcn::AVC_ITS_SCALING_LIST_8X8, (_, 64, 2))
+    matches!(
+        vcn::AVC_ITS_SCALING_LIST_4X4,
+        vcn::ArrayField {
+            bytes: 16,
+            count: 6,
+            ..
+        }
+    ) && matches!(
+        vcn::AVC_ITS_SCALING_LIST_8X8,
+        vcn::ArrayField {
+            bytes: 64,
+            count: 2,
+            ..
+        }
+    )
 );
 
 impl Scaling {
@@ -191,7 +204,7 @@ pub fn decode(
     let (sps, pps) = (picture.sps, picture.pps);
     let dpb_size = u32::from(sps.max_num_ref_frames).min(16);
     // The block lists as many as a picture may refer to, and is told no more.
-    let refs = &picture.refs[..picture.refs.len().min(vcn::AVC_REF_FRAME_LIST.2)];
+    let refs = &picture.refs[..picture.refs.len().min(vcn::AVC_REF_FRAME_LIST.count)];
     let at_each = refs.iter().map(|r| r.va);
     let package = super::decode(
         session,

@@ -251,6 +251,19 @@ struct DeviceFeatures {
     decodes: Option<u32>,
 }
 
+struct PhysicalPick {
+    phys: VkPhysicalDevice,
+    family: u32,
+    decodes: Option<u32>,
+    host_memory: u32,
+}
+
+struct CreatedDevice {
+    device: VkDevice,
+    get_device: PFN_vkGetDeviceProcAddr,
+    features: DeviceFeatures,
+}
+
 pub(crate) struct Gpu {
     destroy_instance: PFN_vkDestroyInstance,
     format_properties: PFN_vkGetPhysicalDeviceFormatProperties,
@@ -336,10 +349,18 @@ impl Gpu {
             let destroy_instance: PFN_vkDestroyInstance =
                 entry(of(c"vkDestroyInstance"), c"vkDestroyInstance")?;
             let made = Self::on(instance, &of).inspect_err(|_| destroy_instance(instance, null()));
-            let (phys, family, decodes, host_memory) = made?;
+            let PhysicalPick {
+                phys,
+                family,
+                decodes,
+                host_memory,
+            } = made?;
             let made = Self::device(phys, family, decodes, &of);
-            let (device, get_device, feat) =
-                made.inspect_err(|_| destroy_instance(instance, null()))?;
+            let CreatedDevice {
+                device,
+                get_device,
+                features: feat,
+            } = made.inspect_err(|_| destroy_instance(instance, null()))?;
             let timelines = if feat.timelines {
                 let of = |name: &CStr| get_device(device, name.as_ptr());
                 Some(Timelines {
@@ -417,7 +438,7 @@ impl Gpu {
     unsafe fn on(
         instance: VkInstance,
         of: &dyn Fn(&CStr) -> *const c_void,
-    ) -> Result<(VkPhysicalDevice, u32, Option<u32>, u32), String> {
+    ) -> Result<PhysicalPick, String> {
         // SAFETY: the calls follow the API, counts before arrays.
         unsafe {
             let enumerate: PFN_vkEnumeratePhysicalDevices = entry(
@@ -459,7 +480,12 @@ impl Gpu {
             let types = &m.memoryTypes[..m.memoryTypeCount as usize];
             let host = types.iter().position(|t| t.propertyFlags & want == want);
             let host = host.ok_or("no memory type is host-visible and coherent")?;
-            Ok((phys, family as u32, decodes, host as u32))
+            Ok(PhysicalPick {
+                phys,
+                family: family as u32,
+                decodes,
+                host_memory: host as u32,
+            })
         }
     }
 
@@ -550,7 +576,7 @@ impl Gpu {
         family: u32,
         decodes: Option<u32>,
         of: &dyn Fn(&CStr) -> *const c_void,
-    ) -> Result<(VkDevice, PFN_vkGetDeviceProcAddr, DeviceFeatures), String> {
+    ) -> Result<CreatedDevice, String> {
         // SAFETY: the calls follow the API.
         unsafe {
             let create: PFN_vkCreateDevice = entry(of(c"vkCreateDevice"), c"vkCreateDevice")?;
@@ -619,16 +645,16 @@ impl Gpu {
             };
             let mut device = null_mut();
             ok(create(phys, &info, null(), &mut device), "vkCreateDevice")?;
-            Ok((
+            Ok(CreatedDevice {
                 device,
-                get,
-                DeviceFeatures {
+                get_device: get,
+                features: DeviceFeatures {
                     timelines,
                     sharing,
                     dynamic,
                     decodes,
                 },
-            ))
+            })
         }
     }
 
@@ -1921,7 +1947,9 @@ pub(crate) mod video {
 
     impl Drop for Video<'_> {
         fn drop(&mut self) {
-            let (d, f, device) = (&self.gpu.d, &self.q.f, self.gpu.device);
+            let d = &self.gpu.d;
+            let f = &self.q.f;
+            let device = self.gpu.device;
             // SAFETY: the live device, idle before what this made of it goes.
             unsafe {
                 (d.wait_idle)(device);
@@ -2384,7 +2412,9 @@ pub(crate) mod video {
                 flags: 0,
                 pInheritanceInfo: null(),
             };
-            let (d, f, cmd) = (&self.gpu.d, &self.q.f, self.q.cmd);
+            let d = &self.gpu.d;
+            let f = &self.q.f;
+            let cmd = self.q.cmd;
             // SAFETY: the calls follow the API on the live command buffer,
             // whose last work has ended; every structure outlives them.
             unsafe {

@@ -39,8 +39,12 @@ fn vectors_sit_at_any_multiple_of_four_bytes() {
 
     // The block's 18 floats: word k holds k + 1.
     let block: Vec<f32> = (1..=18u8).map(f32::from).collect();
-    let (f, v, arr) = (block[0], &block[1..4], [&block[4..7], &block[7..10]]);
-    let (sa, sb, w) = (block[10], &block[11..14], &block[14..18]);
+    let f = block[0];
+    let v = &block[1..4];
+    let arr = [&block[4..7], &block[7..10]];
+    let sa = block[10];
+    let sb = &block[11..14];
+    let w = &block[14..18];
     let d = Dispatch {
         groups: [1, 1, 1],
         buffers: vec![

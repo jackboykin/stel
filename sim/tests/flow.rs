@@ -161,7 +161,9 @@ fn truth_values_equal_and_unequal() {
     for [u, v] in [[0, 0], [1, 0], [7, 9]] {
         check("truth", [u, v], |x| {
             let bit = |k: u32| x >> k & 1 != 0;
-            let (a, u, v) = (bit(0), u != 0, v != 0);
+            let a = bit(0);
+            let u = u != 0;
+            let v = v != 0;
             let held = bit(2) && bit(3);
             let said = [
                 a == bit(1),
@@ -625,7 +627,9 @@ fn halves_computed_with() {
             let r = |v: f64| half(to_half(v));
             let bits = |v: f64| if v.is_nan() { to_half(7.0) } else { to_half(v) };
             let single = |v: f64| v as f32;
-            let (a, b, k) = (half(x & 0xffff), half(x >> 16), r(f64::from(pu0)));
+            let a = half(x & 0xffff);
+            let b = half(x >> 16);
+            let k = r(f64::from(pu0));
             let step = |h: u32, t: u32| h.wrapping_mul(31).wrapping_add(t);
             let sum = |ts: &[u32]| {
                 let weighed = ts.iter().zip([1, 3, 5, 7]).map(|(&t, w)| t.wrapping_mul(w));
@@ -989,7 +993,9 @@ fn narrow_integers_computed_with() {
             let (c, uc) = ((x >> 8) as i8, (x >> 24) as u8);
             let (d, ud) = (b | 1, ub | 1);
             let by = u32::from(uc & 15);
-            let (s, s8, z) = (|v: i16| v as u32, |v: i8| v as u32, u32::from);
+            let s = |v: i16| v as u32;
+            let s8 = |v: i8| v as u32;
+            let z = u32::from;
             let step = |h: u32, t: u32| h.wrapping_mul(31).wrapping_add(t);
             let mut h = s(a.wrapping_mul(b).wrapping_add(c.into()));
             let rem = if a == i16::MIN && d == -1 {
@@ -1051,11 +1057,9 @@ fn narrow_carries_products_and_dot_products() {
             a.iter().zip(b).map(|(&a, &b)| f(a) * g(b)).sum()
         };
         let (va, vb) = (x.to_le_bytes(), y.to_le_bytes());
-        let (sdot, udot, sudot) = (
-            dot(s, s, &va, &vb),
-            dot(u, u, &va, &vb),
-            dot(s, u, &va, &vb),
-        );
+        let sdot = dot(s, s, &va, &vb);
+        let udot = dot(u, u, &va, &vb);
+        let sudot = dot(s, u, &va, &vb);
         let ends = if x >> 8 & 1 != 0 { 0x7fff_ff00 } else { 0 };
         let acc = i64::from(((y & 0x8000_00ff) ^ ends) as i32);
         let sat32 = (acc + sdot).clamp(i32::MIN.into(), i32::MAX.into());
@@ -1339,19 +1343,30 @@ fn ulps(got: f64, want: f64) -> u64 {
 /// quotient, which is rounded twice and may be one off.
 #[test]
 fn doubles_divided_and_rooted() {
+    #[derive(Clone, Copy)]
+    struct ExpRange {
+        ea: u32,
+        eb: u32,
+        spread: u32,
+    }
+    impl ExpRange {
+        const fn new(ea: u32, eb: u32, spread: u32) -> Self {
+            Self { ea, eb, spread }
+        }
+    }
     let ranges = [
-        (1023, 1023, 0),
-        (1000, 1040, 6),
-        (0, 0, 11),
-        (0, 1023, 1),
-        (1023, 0, 1),
-        (2040, 3, 3),
-        (3, 2040, 3),
-        (0, 0, 2),
-        (900, 5, 7),
-        (1, 1500, 9),
+        ExpRange::new(1023, 1023, 0),
+        ExpRange::new(1000, 1040, 6),
+        ExpRange::new(0, 0, 11),
+        ExpRange::new(0, 1023, 1),
+        ExpRange::new(1023, 0, 1),
+        ExpRange::new(2040, 3, 3),
+        ExpRange::new(3, 2040, 3),
+        ExpRange::new(0, 0, 2),
+        ExpRange::new(900, 5, 7),
+        ExpRange::new(1, 1500, 9),
     ];
-    for (round, (ea, eb, spread)) in (0..100).zip(ranges.into_iter().cycle()) {
+    for (round, ExpRange { ea, eb, spread }) in (0..100).zip(ranges.into_iter().cycle()) {
         let push = [round, ea | eb << 11 | spread << 22];
         for spv in ["doublediv.spv", "doublediv_o.spv"] {
             let ou = outputs(spv, push);

@@ -325,11 +325,13 @@ impl OracleState {
                 msg::RADEON_VCN_ENGINE_TYPE_COMMON,
                 Some(msg::RADEON_VCN_IB_COMMON_OP_WRITEMEMORY),
             ) => {
-                let (Some(lo), Some(hi), Some(data)) = (
-                    field(BODY_AT, msg::WRITE_MEMORY_DEST_ADDR_LO),
-                    field(BODY_AT, msg::WRITE_MEMORY_DEST_ADDR_HI),
-                    field(BODY_AT, msg::WRITE_MEMORY_DATA),
-                ) else {
+                let Some(lo) = field(BODY_AT, msg::WRITE_MEMORY_DEST_ADDR_LO) else {
+                    return Err(Some("a write to memory too short"));
+                };
+                let Some(hi) = field(BODY_AT, msg::WRITE_MEMORY_DEST_ADDR_HI) else {
+                    return Err(Some("a write to memory too short"));
+                };
+                let Some(data) = field(BODY_AT, msg::WRITE_MEMORY_DATA) else {
                     return Err(Some("a write to memory too short"));
                 };
                 let at = through(

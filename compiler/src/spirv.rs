@@ -316,10 +316,10 @@ fn walk_bitmask(
 ) {
     let mask = get(*i);
     *i += 1;
-    for &(bit, count, is_id) in params {
-        if (mask & bit) != 0 {
-            let end = (*i + usize::from(count)).min(len);
-            if is_id {
+    for param in params {
+        if (mask & param.bit_mask) != 0 {
+            let end = (*i + usize::from(param.word_count)).min(len);
+            if param.is_id {
                 for idx in *i..end {
                     on_id(idx);
                 }
@@ -786,7 +786,11 @@ impl SpvModule {
         if cur_fn.is_some() {
             return Err(CompileError::new("unterminated OpFunction in spir-v"));
         }
-        let (mut module, spec_ops, local_size_ids) = compact(m)?;
+        let Compacted {
+            mut module,
+            spec_ops,
+            local_size_ids,
+        } = compact(m)?;
         for inst in spec_ops {
             let (Some(ty), Some(id)) = (inst.ty, inst.result) else {
                 continue;
@@ -1066,29 +1070,49 @@ impl SpvModule {
         Lay { matrix, step: None }
     }
 
-    pub fn stride_into(&self, ty: u32, lay: Lay) -> Result<(u32, u32, Lay), CompileError> {
+    pub fn stride_into(&self, ty: u32, lay: Lay) -> Result<ElemStride, CompileError> {
         match self.ty(ty) {
             Some(&(SpvType::Array { elem, .. } | SpvType::RuntimeArray { elem })) => {
-                Ok((self.array_stride(ty, elem)?, elem, lay))
+                Ok(ElemStride {
+                    stride: self.array_stride(ty, elem)?,
+                    elem_ty: elem,
+                    lay,
+                })
             }
             Some(&SpvType::Matrix { column, .. }) => match lay.matrix {
                 Some(MatrixLay {
                     stride,
                     row_major: true,
                 }) => {
-                    let (scalar, ..) = self.stride_into(column, Lay::default())?;
+                    let scalar = self.stride_into(column, Lay::default())?.stride;
                     let rows = Lay {
                         matrix: None,
                         step: Some(stride),
                     };
-                    Ok((scalar, column, rows))
+                    Ok(ElemStride {
+                        stride: scalar,
+                        elem_ty: column,
+                        lay: rows,
+                    })
                 }
-                Some(MatrixLay { stride, .. }) => Ok((stride, column, Lay::default())),
-                None => Ok((self.type_size_bytes(column)?, column, Lay::default())),
+                Some(MatrixLay { stride, .. }) => Ok(ElemStride {
+                    stride,
+                    elem_ty: column,
+                    lay: Lay::default(),
+                }),
+                None => Ok(ElemStride {
+                    stride: self.type_size_bytes(column)?,
+                    elem_ty: column,
+                    lay: Lay::default(),
+                }),
             },
             Some(&SpvType::Vector { elem, .. }) => {
                 let scalar = self.type_size_bytes(elem)?;
-                Ok((lay.step.unwrap_or(scalar), elem, Lay::default()))
+                Ok(ElemStride {
+                    stride: lay.step.unwrap_or(scalar),
+                    elem_ty: elem,
+                    lay: Lay::default(),
+                })
             }
             other => Err(CompileError::new(format!(
                 "cannot index into type {ty}: {other:?}"
@@ -1109,7 +1133,11 @@ impl SpvModule {
             })
         };
         let each = |n: u32, out: &mut Vec<Leaf>| {
-            let (stride, of, within) = self.stride_into(ty, lay)?;
+            let ElemStride {
+                stride,
+                elem_ty: of,
+                lay: within,
+            } = self.stride_into(ty, lay)?;
             let mut at = at;
             for _ in 0..n {
                 self.leaves(of, within, at, out)?;
@@ -1133,7 +1161,11 @@ impl SpvModule {
             }
             Some(&SpvType::Matrix { count, .. }) => each(count, out),
             Some(&SpvType::Vector { count, .. }) => {
-                let (stride, elem, _) = self.stride_into(ty, lay)?;
+                let ElemStride {
+                    stride,
+                    elem_ty: elem,
+                    ..
+                } = self.stride_into(ty, lay)?;
                 self.components(ty)?;
                 let elem_size = self.type_size_bytes(elem)?;
                 let elem_words = elem_size / 4;
@@ -1269,7 +1301,18 @@ impl RawModule {
     }
 }
 
-type Compacted = (SpvModule, Vec<SpvInst>, Vec<(u32, [u32; 3])>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ElemStride {
+    pub stride: u32,
+    pub elem_ty: u32,
+    pub lay: Lay,
+}
+
+struct Compacted {
+    module: SpvModule,
+    spec_ops: Vec<SpvInst>,
+    local_size_ids: Vec<(u32, [u32; 3])>,
+}
 
 fn compact(raw: RawModule) -> Result<Compacted, CompileError> {
     let mut id_map: BTreeMap<u32, u32> = BTreeMap::new();
@@ -1446,7 +1489,11 @@ fn compact(raw: RawModule) -> Result<Compacted, CompileError> {
         globals,
         functions,
     };
-    Ok((module, spec_ops, local_size_ids))
+    Ok(Compacted {
+        module,
+        spec_ops,
+        local_size_ids,
+    })
 }
 
 fn remap_type(t: SpvType, remap: impl Fn(u32) -> u32) -> SpvType {

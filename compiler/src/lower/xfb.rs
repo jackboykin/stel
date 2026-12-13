@@ -608,16 +608,32 @@ impl LowerCtx<'_> {
         let pair = self.bin(blk, V, BinOp::Shl, lane, three);
         let two = self.emit_const_s(blk, 2);
         let word = self.bin(blk, V, BinOp::Shl, lane, two);
-        for (op, voff, data, offset) in [
-            (BufAtomic::AddU32, pair, back, 4),
-            (BufAtomic::MaxU32, word, end, STATE_ENDS),
+        struct StateAtomicUpdate {
+            op: BufAtomic,
+            voff: Val,
+            data: Val,
+            offset: i32,
+        }
+        for update in [
+            StateAtomicUpdate {
+                op: BufAtomic::AddU32,
+                voff: pair,
+                data: back,
+                offset: 4,
+            },
+            StateAtomicUpdate {
+                op: BufAtomic::MaxU32,
+                voff: word,
+                data: end,
+                offset: STATE_ENDS,
+            },
         ] {
             let op = Op::GlobalAtomic {
-                op: Atomic::Dword(op),
+                op: Atomic::Dword(update.op),
                 base: Some(feed.state),
-                addr: voff,
-                data,
-                offset,
+                addr: update.voff,
+                data: update.data,
+                offset: update.offset,
             };
             self.func.emit_void(blk, op);
         }

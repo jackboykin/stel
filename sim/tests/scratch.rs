@@ -221,8 +221,10 @@ fn vgpr_spilling_preserves_values_across_loops_and_divergence() {
 #[test]
 fn vgpr_spilling_survives_a_rotation_inside_a_nested_divergent_loop() {
     const M: usize = 64;
-    let (mut decls, mut rot, mut inner, mut reduce) =
-        (String::new(), String::new(), String::new(), String::new());
+    let mut decls = String::new();
+    let mut rot = String::new();
+    let mut inner = String::new();
+    let mut reduce = String::new();
     for k in 0..M {
         decls += &format!(
             "uvec4 v{k} = uvec4(i * {}u + {k}u, i + {k}u, {k}u, i ^ {k}u);\n",

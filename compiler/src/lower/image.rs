@@ -162,7 +162,9 @@ impl LowerCtx<'_> {
             this.select(blk, V, when, yes, no)
         };
         let [ax, ay, az] = [x, y, z].map(|c| un(self, UnOp::AbsF, c));
-        let (zero, one, two) = (k(self, 0.0), k(self, 1.0), k(self, 2.0));
+        let zero = k(self, 0.0);
+        let one = k(self, 1.0);
+        let two = k(self, 2.0);
         let longer_xy = pick(self, CmpOp::GeF, ay, ax, ay, ax);
         let of_xy = |this: &mut Self, y, x| pick(this, CmpOp::GeF, ay, ax, y, x);
         let of = |this: &mut Self, z, y, x| {
@@ -573,14 +575,14 @@ impl LowerCtx<'_> {
         if let LoweredVal::Ptr(Ptr::Subpass { rsrc, ms }) = self.get_val(blk, img_id)? {
             return self.subpass_read(blk, inst, rsrc, ms);
         }
-        let (rsrc, dim, coherent) = match self.get_val(blk, img_id)? {
-            LoweredVal::Ptr(Ptr::Image {
-                rsrc,
-                dim,
-                coherent,
-                ..
-            }) => (rsrc, dim, coherent),
-            _ => return Err(CompileError::new("OpImageRead operand 0 is not an image")),
+        let LoweredVal::Ptr(Ptr::Image {
+            rsrc,
+            dim,
+            coherent,
+            ..
+        }) = self.get_val(blk, img_id)?
+        else {
+            return Err(CompileError::new("OpImageRead operand 0 is not an image"));
         };
         let raw_coords = self.get_val(blk, coord_id)?.as_components()?;
         let mut coords: Vec<Val> = raw_coords
@@ -694,14 +696,14 @@ impl LowerCtx<'_> {
         let img_id = need_op(&inst.operands, 0, "OpImageWrite")?;
         let coord_id = need_op(&inst.operands, 1, "OpImageWrite")?;
         let texel_id = need_op(&inst.operands, 2, "OpImageWrite")?;
-        let (rsrc, dim, coherent) = match self.get_val(blk, img_id)? {
-            LoweredVal::Ptr(Ptr::Image {
-                rsrc,
-                dim,
-                coherent,
-                ..
-            }) => (rsrc, dim, coherent),
-            _ => return Err(CompileError::new("OpImageWrite operand 0 is not an image")),
+        let LoweredVal::Ptr(Ptr::Image {
+            rsrc,
+            dim,
+            coherent,
+            ..
+        }) = self.get_val(blk, img_id)?
+        else {
+            return Err(CompileError::new("OpImageWrite operand 0 is not an image"));
         };
         let mut coords: Vec<Val> = self
             .get_val(blk, coord_id)?

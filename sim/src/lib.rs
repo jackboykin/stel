@@ -180,6 +180,11 @@ fn descriptors(d: &Dispatch, vas: &[u64], views: &[ImageView]) -> Vec<Desc> {
 }
 
 fn map_sets(l: &mut Layout, descs: &[Desc]) -> Vec<u64> {
+    struct BindingSpan {
+        binding: u32,
+        offset: usize,
+        stride: usize,
+    }
     let nsets = descs.iter().map(|x| x.set as usize + 1).max().unwrap_or(0);
     (0..nsets as u32)
         .map(|s| {
@@ -192,15 +197,19 @@ fn map_sets(l: &mut Layout, descs: &[Desc]) -> Vec<u64> {
             for &n in &bindings {
                 let e = || mine.iter().filter(move |x| x.binding == n);
                 let stride = e().map(|x| x.slots * SLOT).max().unwrap_or(0);
-                at.push((n, bytes, stride));
+                at.push(BindingSpan {
+                    binding: n,
+                    offset: bytes,
+                    stride,
+                });
                 bytes += e().map(|x| x.element as usize + 1).max().unwrap_or(0) * stride;
             }
             let mut set = vec![0u8; bytes];
             for x in &mine {
                 let (base, stride) = at
                     .iter()
-                    .find(|a| a.0 == x.binding)
-                    .map_or((0, 0), |a| (a.1, a.2));
+                    .find(|a| a.binding == x.binding)
+                    .map_or((0, 0), |a| (a.offset, a.stride));
                 let off = base + x.element as usize * stride;
                 for (k, w) in x.words.iter().enumerate() {
                     set[off + 4 * k..off + 4 * k + 4].copy_from_slice(&w.to_le_bytes());

@@ -580,7 +580,19 @@ def generate_file(
                 lines.append(f"pub const {r_name}: {ty} = {fmt_hex(val, ty)};")
         lines.append("")
 
-    # Golden register tables: &[(register, mask, value)]
+    # Golden register tables: &[GoldenSetting]
+    if entry.get("golden"):
+        lines.extend(
+            [
+                "#[derive(Clone, Copy)]",
+                "pub struct GoldenSetting {",
+                "    pub reg: Reg,",
+                "    pub mask: u32,",
+                "    pub value: u32,",
+                "}",
+                "",
+            ]
+        )
     for group in entry.get("golden", []):
         reg_env = load(group["reg_header"])
         src_path = linux_dir / group["header"]
@@ -590,10 +602,11 @@ def generate_file(
             c_arr = item["c"]
             r_name = item["rust"]
             entries = parse_golden_table(src_path, c_arr, reg_env)
-            lines.append(f"pub const {r_name}: &[(Reg, u32, u32)] = &[")
+            lines.append(f"pub const {r_name}: &[GoldenSetting] = &[")
             for _reg_c, base_idx, off, mask, val in entries:
                 lines.append(
-                    f"    (Reg::extracted({base_idx}, 0x{off:04x}), 0x{mask:08x}, 0x{val:08x}),"
+                    f"    GoldenSetting {{ reg: Reg::extracted({base_idx}, 0x{off:04x}), "
+                    f"mask: 0x{mask:08x}, value: 0x{val:08x} }},"
                 )
             lines.append("];")
         lines.append("")

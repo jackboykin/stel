@@ -688,13 +688,10 @@ impl LowerCtx<'_> {
             // samples of its iteration, from its own on
             // (`ac_nir_lower_sample_mask_in`).
             spv::BUILTIN_SAMPLEMASK => {
-                let (Some(coverage), Some(ancillary), Some(iter)) =
-                    (self.ps_coverage, self.ps_ancillary, self.ps_iter_mask)
-                else {
-                    return Err(CompileError::new(
-                        "SampleMask read outside a fragment shader",
-                    ));
-                };
+                let outside = || CompileError::new("SampleMask read outside a fragment shader");
+                let coverage = self.ps_coverage.ok_or_else(outside)?;
+                let ancillary = self.ps_ancillary.ok_or_else(outside)?;
+                let iter = self.ps_iter_mask.ok_or_else(outside)?;
                 let sample = self.func.emit(
                     blk,
                     ValInfo::V1,

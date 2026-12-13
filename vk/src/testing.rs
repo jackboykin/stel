@@ -11,12 +11,23 @@ pub(crate) fn navi48() -> DeviceProps {
     props
 }
 
-pub(crate) fn packets(dw: &[u32]) -> Vec<(u32, u32, &[u32])> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Packet<'a> {
+    pub header: u32,
+    pub op: u32,
+    pub body: &'a [u32],
+}
+
+pub(crate) fn packets(dw: &[u32]) -> Vec<Packet<'_>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < dw.len() {
         let n = ((dw[i] >> 16) & 0x3fff) as usize + 1;
-        out.push((dw[i], (dw[i] >> 8) & 0xff, &dw[i + 1..i + 1 + n]));
+        out.push(Packet {
+            header: dw[i],
+            op: (dw[i] >> 8) & 0xff,
+            body: &dw[i + 1..i + 1 + n],
+        });
         i += 1 + n;
     }
     out

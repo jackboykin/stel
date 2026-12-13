@@ -122,6 +122,25 @@ pub struct BitstreamRestriction {
     pub max_dec_frame_buffering: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HrdDelayLengths {
+    initial_cpb_removal: u8,
+    cpb_removal: u8,
+    dpb_output: u8,
+    time_offset: u8,
+}
+
+impl HrdParameters {
+    fn delay_lengths(&self) -> HrdDelayLengths {
+        HrdDelayLengths {
+            initial_cpb_removal: self.initial_cpb_removal_delay_length_minus1,
+            cpb_removal: self.cpb_removal_delay_length_minus1,
+            dpb_output: self.dpb_output_delay_length_minus1,
+            time_offset: self.time_offset_length,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HrdParameters {
     pub bit_rate_scale: u8,
@@ -540,17 +559,7 @@ fn vui_parameters(rbsp: &mut Rbsp) -> Result<VuiParameters, Error> {
         None
     };
     if let (Some(nal), Some(vcl)) = (&nal_hrd_parameters, &vcl_hrd_parameters)
-        && (
-            nal.initial_cpb_removal_delay_length_minus1,
-            nal.cpb_removal_delay_length_minus1,
-            nal.dpb_output_delay_length_minus1,
-            nal.time_offset_length,
-        ) != (
-            vcl.initial_cpb_removal_delay_length_minus1,
-            vcl.cpb_removal_delay_length_minus1,
-            vcl.dpb_output_delay_length_minus1,
-            vcl.time_offset_length,
-        )
+        && nal.delay_lengths() != vcl.delay_lengths()
     {
         return Err(Error::Invalid(
             "E.2.2: the two hrd_parameters differ in a length",

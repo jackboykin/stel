@@ -176,7 +176,7 @@ pub fn create(session: &Session, context: u64, at: u64, message: &mut [u8]) -> P
     );
     index(
         message,
-        vcn::HEADER_INDEX.0,
+        vcn::HEADER_INDEX.offset,
         vcn::RDECODE_MESSAGE_CREATE,
         vcn::HEADER_BYTES,
         vcn::CREATE_BYTES,
@@ -209,7 +209,7 @@ fn decode(
     );
     index(
         message,
-        vcn::HEADER_INDEX.0,
+        vcn::HEADER_INDEX.offset,
         vcn::RDECODE_MESSAGE_DECODE,
         DECODE_AT,
         vcn::DECODE_BYTES,
@@ -231,7 +231,7 @@ fn decode(
         (BITSTREAM, at.bitstream),
         (TARGET, at.target),
     ];
-    let flags = buffers.iter().fold(0, |f, &((flag, ..), _)| f | flag);
+    let flags = buffers.iter().fold(0, |f, &(place, _)| f | place.flag);
 
     let d = DECODE_AT;
     put(message, d, vcn::DECODE_STREAM_TYPE, codec.stream());
@@ -332,43 +332,48 @@ fn index(message: &mut [u8], at: usize, id: u32, offset: usize, bytes: usize) {
     put(message, at, vcn::INDEX_SIZE, bytes as u32);
 }
 
-type Place = (u32, (usize, usize), (usize, usize));
+#[derive(Clone, Copy)]
+struct Place {
+    flag: u32,
+    hi: (usize, usize),
+    lo: (usize, usize),
+}
 
-const SESSION: Place = (
-    vcn::RDECODE_CMDBUF_FLAGS_SESSION_CONTEXT_BUFFER,
-    vcn::DECODE_BUFFER_SESSION_CONTEX_BUFFER_ADDRESS_HI,
-    vcn::DECODE_BUFFER_SESSION_CONTEX_BUFFER_ADDRESS_LO,
-);
-const MESSAGE: Place = (
-    vcn::RDECODE_CMDBUF_FLAGS_MSG_BUFFER,
-    vcn::DECODE_BUFFER_MSG_BUFFER_ADDRESS_HI,
-    vcn::DECODE_BUFFER_MSG_BUFFER_ADDRESS_LO,
-);
-const CONTEXT: Place = (
-    vcn::RDECODE_CMDBUF_FLAGS_CONTEXT_BUFFER,
-    vcn::DECODE_BUFFER_CONTEXT_BUFFER_ADDRESS_HI,
-    vcn::DECODE_BUFFER_CONTEXT_BUFFER_ADDRESS_LO,
-);
-const SCALING: Place = (
-    vcn::RDECODE_CMDBUF_FLAGS_IT_SCALING_BUFFER,
-    vcn::DECODE_BUFFER_IT_SCLR_TABLE_BUFFER_ADDRESS_HI,
-    vcn::DECODE_BUFFER_IT_SCLR_TABLE_BUFFER_ADDRESS_LO,
-);
-const BITSTREAM: Place = (
-    vcn::RDECODE_CMDBUF_FLAGS_BITSTREAM_BUFFER,
-    vcn::DECODE_BUFFER_BITSTREAM_BUFFER_ADDRESS_HI,
-    vcn::DECODE_BUFFER_BITSTREAM_BUFFER_ADDRESS_LO,
-);
-const PROB_TBL: Place = (
-    vcn::RDECODE_CMDBUF_FLAGS_PROB_TBL_BUFFER,
-    vcn::DECODE_BUFFER_PROB_TBL_BUFFER_ADDRESS_HI,
-    vcn::DECODE_BUFFER_PROB_TBL_BUFFER_ADDRESS_LO,
-);
-const TARGET: Place = (
-    vcn::RDECODE_CMDBUF_FLAGS_DECODING_TARGET_BUFFER,
-    vcn::DECODE_BUFFER_TARGET_BUFFER_ADDRESS_HI,
-    vcn::DECODE_BUFFER_TARGET_BUFFER_ADDRESS_LO,
-);
+const SESSION: Place = Place {
+    flag: vcn::RDECODE_CMDBUF_FLAGS_SESSION_CONTEXT_BUFFER,
+    hi: vcn::DECODE_BUFFER_SESSION_CONTEX_BUFFER_ADDRESS_HI,
+    lo: vcn::DECODE_BUFFER_SESSION_CONTEX_BUFFER_ADDRESS_LO,
+};
+const MESSAGE: Place = Place {
+    flag: vcn::RDECODE_CMDBUF_FLAGS_MSG_BUFFER,
+    hi: vcn::DECODE_BUFFER_MSG_BUFFER_ADDRESS_HI,
+    lo: vcn::DECODE_BUFFER_MSG_BUFFER_ADDRESS_LO,
+};
+const CONTEXT: Place = Place {
+    flag: vcn::RDECODE_CMDBUF_FLAGS_CONTEXT_BUFFER,
+    hi: vcn::DECODE_BUFFER_CONTEXT_BUFFER_ADDRESS_HI,
+    lo: vcn::DECODE_BUFFER_CONTEXT_BUFFER_ADDRESS_LO,
+};
+const SCALING: Place = Place {
+    flag: vcn::RDECODE_CMDBUF_FLAGS_IT_SCALING_BUFFER,
+    hi: vcn::DECODE_BUFFER_IT_SCLR_TABLE_BUFFER_ADDRESS_HI,
+    lo: vcn::DECODE_BUFFER_IT_SCLR_TABLE_BUFFER_ADDRESS_LO,
+};
+const BITSTREAM: Place = Place {
+    flag: vcn::RDECODE_CMDBUF_FLAGS_BITSTREAM_BUFFER,
+    hi: vcn::DECODE_BUFFER_BITSTREAM_BUFFER_ADDRESS_HI,
+    lo: vcn::DECODE_BUFFER_BITSTREAM_BUFFER_ADDRESS_LO,
+};
+const PROB_TBL: Place = Place {
+    flag: vcn::RDECODE_CMDBUF_FLAGS_PROB_TBL_BUFFER,
+    hi: vcn::DECODE_BUFFER_PROB_TBL_BUFFER_ADDRESS_HI,
+    lo: vcn::DECODE_BUFFER_PROB_TBL_BUFFER_ADDRESS_LO,
+};
+const TARGET: Place = Place {
+    flag: vcn::RDECODE_CMDBUF_FLAGS_DECODING_TARGET_BUFFER,
+    hi: vcn::DECODE_BUFFER_TARGET_BUFFER_ADDRESS_HI,
+    lo: vcn::DECODE_BUFFER_TARGET_BUFFER_ADDRESS_LO,
+};
 
 fn package(buffers: &[(Place, u64)]) -> Package {
     let mut w = framed(
@@ -376,18 +381,18 @@ fn package(buffers: &[(Place, u64)]) -> Package {
         vcn::RDECODE_IB_PARAM_DECODE_BUFFER,
     );
     let mut valid = 0;
-    for &((flag, hi, lo), va) in buffers {
-        set(&mut w, BODY_AT, hi, (va >> 32) as u32);
-        set(&mut w, BODY_AT, lo, va as u32);
-        valid |= flag;
+    for &(place, va) in buffers {
+        set(&mut w, BODY_AT, place.hi, (va >> 32) as u32);
+        set(&mut w, BODY_AT, place.lo, va as u32);
+        valid |= place.flag;
     }
     set(&mut w, BODY_AT, vcn::DECODE_BUFFER_VALID_BUF_FLAG, valid);
     w
 }
 
 /// The place of each element of an array, which the block has no more of.
-fn elements((offset, bytes, count): (usize, usize, usize)) -> impl Iterator<Item = (usize, usize)> {
-    (0..count).map(move |n| (offset + n * bytes, bytes))
+fn elements(field: vcn::ArrayField) -> impl Iterator<Item = (usize, usize)> {
+    (0..field.count).map(move |n| (field.offset + n * field.bytes, field.bytes))
 }
 
 fn put(m: &mut [u8], at: usize, (offset, bytes): (usize, usize), value: u32) {

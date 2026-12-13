@@ -126,13 +126,25 @@ struct Site {
     at: usize,
 }
 
-fn insts(m: &[u32]) -> impl Iterator<Item = (usize, usize, u16)> + '_ {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RawInst {
+    pc: usize,
+    count: usize,
+    op: u16,
+}
+
+fn insts(m: &[u32]) -> impl Iterator<Item = RawInst> + '_ {
     let mut pc = 5;
     core::iter::from_fn(move || {
         let w = *m.get(pc)?;
         let at = pc;
-        pc += (w >> 16) as usize;
-        Some((at, (w >> 16) as usize, w as u16))
+        let count = (w >> 16) as usize;
+        pc += count;
+        Some(RawInst {
+            pc: at,
+            count,
+            op: w as u16,
+        })
     })
 }
 
@@ -142,7 +154,7 @@ fn decode(m: &[u32], pc: usize, count: usize, op: u16) -> SpvInst {
 
 fn sites(m: &[u32]) -> Vec<Site> {
     let mut types = vec![None; m[3] as usize];
-    for (pc, _, op) in insts(m) {
+    for RawInst { pc, op, .. } in insts(m) {
         let shape = op_shape(op).unwrap();
         if shape.has_type && shape.has_result && op != spv::OPFUNCTION {
             types[m[pc + 2] as usize] = Some(m[pc + 1]);
@@ -150,7 +162,7 @@ fn sites(m: &[u32]) -> Vec<Site> {
     }
     let mut out = Vec::new();
     let (mut in_block, mut prev) = (false, (0, 0));
-    for (pc, count, op) in insts(m) {
+    for RawInst { pc, count, op } in insts(m) {
         match op {
             spv::OPLABEL => in_block = true,
             spv::OPFUNCTIONEND => in_block = false,
@@ -180,7 +192,7 @@ fn copied(m: &[u32], sites: &[Site]) -> Vec<u32> {
     let mut next = m[3];
     let (mut made, mut taken) = (0, 0);
     let mut given = BTreeMap::new();
-    for (pc, count, op) in insts(m) {
+    for RawInst { pc, count, op } in insts(m) {
         let before = sites[made..].iter().take_while(|s| s.at == pc);
         for s in before {
             v.extend([4 << 16 | u32::from(spv::OPCOPYOBJECT), s.ty, next, s.id]);

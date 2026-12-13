@@ -171,7 +171,9 @@ fn check_one(model: u32, words: &[u32], l: &PipelineLayoutDesc) -> CheckOutcome 
 
 pub(crate) fn check(paths: &[String]) -> Result<u32, String> {
     std::panic::set_hook(Box::new(|_| {}));
-    let (mut ok, mut failed, mut total) = (0u32, 0u32, 0u32);
+    let mut ok = 0u32;
+    let mut failed = 0u32;
+    let mut total = 0u32;
     for p in case::spv_files(paths) {
         total += 1;
         let name = p.file_stem().unwrap_or_default().to_string_lossy();

@@ -61,7 +61,9 @@ impl SpvModule {
 
     fn plan_at(&self, f: &SpvFunc, h: usize, blk: &SpvBlock) -> Option<Plan> {
         let lm = blk.insts.iter().find(|i| i.opcode == spv::OPLOOPMERGE)?;
-        let (merge, cont, control) = (lm.operands[0], lm.operands[1], lm.operands[2]);
+        let merge = lm.operands[0];
+        let cont = lm.operands[1];
+        let control = lm.operands[2];
         let term = blk.insts.last()?;
         if term.opcode != spv::OPBRANCHCONDITIONAL
             || term.operands[2] != merge
@@ -83,9 +85,30 @@ impl SpvModule {
         }
         let blocks = loop_blocks(f, h, body, merge)?;
         let inside = |l: u32| blocks.iter().any(|&b| f.blocks[b].label == l);
-        let (init, preheader, next, latch) = match phi.operands[..] {
-            [a, pa, b, pb] if inside(pb) && !inside(pa) => (a, pa, b, pb),
-            [b, pb, a, pa] if inside(pb) && !inside(pa) => (a, pa, b, pb),
+        struct LoopPhiIncoming {
+            init: u32,
+            preheader: u32,
+            next: u32,
+            latch: u32,
+        }
+        let LoopPhiIncoming {
+            init,
+            preheader,
+            next,
+            latch,
+        } = match phi.operands[..] {
+            [a, pa, b, pb] if inside(pb) && !inside(pa) => LoopPhiIncoming {
+                init: a,
+                preheader: pa,
+                next: b,
+                latch: pb,
+            },
+            [b, pb, a, pa] if inside(pb) && !inside(pa) => LoopPhiIncoming {
+                init: a,
+                preheader: pa,
+                next: b,
+                latch: pb,
+            },
             _ => return None,
         };
         let latch_blk = blocks
@@ -164,12 +187,24 @@ impl SpvModule {
 
     fn lay_out(&mut self, f: &mut SpvFunc, plan: &Plan) {
         let hlabel = f.blocks[plan.header].label;
-        let phis: Vec<(u32, u32, u32)> = (f.blocks[plan.header].insts.iter())
+        #[derive(Clone, Copy)]
+        struct HeaderPhi {
+            dst: u32,
+            preheader_val: u32,
+            latch_val: u32,
+        }
+        let phis: Vec<HeaderPhi> = (f.blocks[plan.header].insts.iter())
             .filter(|i| i.opcode == spv::OPPHI)
             .filter_map(|p| {
-                let (a, pa, b) = (p.operands[0], p.operands[1], p.operands[2]);
-                let (pre, latch) = if pa == plan.preheader { (a, b) } else { (b, a) };
-                Some((p.result?, pre, latch))
+                let a = p.operands[0];
+                let pa = p.operands[1];
+                let b = p.operands[2];
+                let (preheader_val, latch_val) = if pa == plan.preheader { (a, b) } else { (b, a) };
+                Some(HeaderPhi {
+                    dst: p.result?,
+                    preheader_val,
+                    latch_val,
+                })
             })
             .collect();
         let headers: Vec<u32> = (0..=plan.trips).map(|_| self.fresh_like(hlabel)).collect();
@@ -183,7 +218,12 @@ impl SpvModule {
                 &plan.blocks[..]
             };
             let before = core::mem::take(&mut map);
-            for &(phi, pre, latch) in &phis {
+            for &HeaderPhi {
+                dst: phi,
+                preheader_val: pre,
+                latch_val: latch,
+            } in &phis
+            {
                 let v = if k == 0 {
                     pre
                 } else {

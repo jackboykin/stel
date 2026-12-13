@@ -1,5 +1,6 @@
 use super::super::Error;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ByteStreamNalUnit<'a> {
     pub at: usize,
     pub zero_byte: bool,
@@ -58,15 +59,10 @@ impl<'a> Iterator for NalUnits<'a> {
 mod tests {
     use alloc::vec::Vec;
 
-    use super::nal_units;
+    use super::{ByteStreamNalUnit, nal_units};
 
-    fn split(stream: &[u8]) -> Option<Vec<(usize, bool, &[u8])>> {
-        nal_units(stream)
-            .map(|unit| {
-                unit.ok()
-                    .map(|unit| (unit.at, unit.zero_byte, unit.nal_unit))
-            })
-            .collect()
+    fn split(stream: &[u8]) -> Option<Vec<ByteStreamNalUnit<'_>>> {
+        nal_units(stream).map(Result::ok).collect()
     }
 
     #[test]
@@ -77,9 +73,21 @@ mod tests {
         assert_eq!(
             split(&stream),
             Some(Vec::from([
-                (1, true, &[0x67, 0x42][..]),
-                (7, false, &[0x68, 0, 0, 3][..]),
-                (16, true, &[0x65, 0x88][..]),
+                ByteStreamNalUnit {
+                    at: 1,
+                    zero_byte: true,
+                    nal_unit: &[0x67, 0x42],
+                },
+                ByteStreamNalUnit {
+                    at: 7,
+                    zero_byte: false,
+                    nal_unit: &[0x68, 0, 0, 3],
+                },
+                ByteStreamNalUnit {
+                    at: 16,
+                    zero_byte: true,
+                    nal_unit: &[0x65, 0x88],
+                },
             ]))
         );
         assert_eq!(split(&[]), Some(Vec::new()));

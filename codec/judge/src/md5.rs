@@ -66,8 +66,11 @@ fn block_step(state: [u32; 4], block: &[u8; 64]) -> [u32; 4] {
         // RFC 1321, 3.4: T[i] is the integer part of 4294967296 * abs(sin(i)).
         let t = (f64::from(i as u32 + 1).sin().abs() * 4_294_967_296.0) as u32;
         let sum = a.wrapping_add(f).wrapping_add(t).wrapping_add(x[g]);
-        (a, d, c) = (d, c, b);
+        let next_a = d;
+        d = c;
+        c = b;
         b = b.wrapping_add(sum.rotate_left(shift));
+        a = next_a;
     }
     [
         state[0].wrapping_add(a),

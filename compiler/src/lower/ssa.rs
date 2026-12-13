@@ -1,7 +1,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use super::{LocalVarInfo, LowerCtx, LoweredVal, Ptr, Rows, insts};
+use super::{IncompletePhi, LocalVarInfo, LowerCtx, LoweredVal, Ptr, Rows, VarDefKey, insts};
 use crate::ir::{Bank, BlockId, Op, Phi, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::{SpvFunc, SpvType};
@@ -33,7 +33,14 @@ impl LowerCtx<'_> {
                 }
                 None => self.func.emit(blk, ValInfo { bank, width: 1 }, Op::Undef),
             };
-            self.var_defs.insert((blk, slot, c), v);
+            self.var_defs.insert(
+                VarDefKey {
+                    block: blk,
+                    slot,
+                    comp: c,
+                },
+                v,
+            );
         }
         slot
     }
@@ -42,7 +49,9 @@ impl LowerCtx<'_> {
         let mut within = Vec::from([var]);
         for inst in insts(&self.analysis.funcs) {
             let chain = matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN);
-            if let (true, Some(res), Some(base)) = (chain, inst.result, inst.operands.first())
+            if chain
+                && let Some(res) = inst.result
+                && let Some(base) = inst.operands.first()
                 && within.contains(base)
             {
                 within.push(res);
@@ -236,7 +245,14 @@ impl LowerCtx<'_> {
             let (row, lane) = self.row_of(blk, rows, comp);
             self.func.emit_void(blk, Op::RowStore { row, lane, data });
         } else {
-            self.var_defs.insert((blk, slot, comp), data);
+            self.var_defs.insert(
+                VarDefKey {
+                    block: blk,
+                    slot,
+                    comp,
+                },
+                data,
+            );
         }
     }
 
@@ -258,7 +274,11 @@ impl LowerCtx<'_> {
             let (row, lane) = self.row_of(blk, rows, comp);
             return self.func.emit(blk, ValInfo::S1, Op::RowLoad { row, lane });
         }
-        if let Some(&v) = self.var_defs.get(&(blk, slot, comp)) {
+        if let Some(&v) = self.var_defs.get(&VarDefKey {
+            block: blk,
+            slot,
+            comp,
+        }) {
             return current(&self.replaced, v);
         }
         self.read_var_recursive(blk, slot, comp)
@@ -266,12 +286,21 @@ impl LowerCtx<'_> {
 
     fn read_var_recursive(&mut self, blk: BlockId, slot: usize, comp: usize) -> Val {
         let bank = self.local_vars[slot].bank;
+        let key = VarDefKey {
+            block: blk,
+            slot,
+            comp,
+        };
         let val = if !self.sealed.contains(&blk) {
             let phi_dst = self.func.new_val(ValInfo { bank, width: 1 });
             self.incomplete_phis
                 .entry(blk)
                 .or_default()
-                .push((phi_dst, slot, comp));
+                .push(IncompletePhi {
+                    dst: phi_dst,
+                    slot,
+                    comp,
+                });
             phi_dst
         } else {
             let preds = self.var_preds(blk, bank);
@@ -281,7 +310,7 @@ impl LowerCtx<'_> {
                 self.func.emit(blk, ValInfo { bank, width: 1 }, Op::Undef)
             } else {
                 let phi_dst = self.func.new_val(ValInfo { bank, width: 1 });
-                self.var_defs.insert((blk, slot, comp), phi_dst);
+                self.var_defs.insert(key, phi_dst);
                 let mut incoming = Vec::with_capacity(preds.len());
                 for p in preds {
                     let v = self.read_var(p, slot, comp);
@@ -290,7 +319,7 @@ impl LowerCtx<'_> {
                 self.try_trivial_phi(blk, phi_dst, incoming)
             }
         };
-        self.var_defs.insert((blk, slot, comp), val);
+        self.var_defs.insert(key, val);
         val
     }
 
@@ -310,7 +339,12 @@ impl LowerCtx<'_> {
             return;
         }
         if let Some(incomp) = self.incomplete_phis.remove(&blk) {
-            for (phi_dst, slot, comp) in incomp {
+            for IncompletePhi {
+                dst: phi_dst,
+                slot,
+                comp,
+            } in incomp
+            {
                 let preds = self.var_preds(blk, self.local_vars[slot].bank);
                 let mut incoming = Vec::with_capacity(preds.len());
                 for &p in &preds {

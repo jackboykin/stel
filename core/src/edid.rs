@@ -45,7 +45,13 @@ fn descriptors(edid: &[u8]) -> impl Iterator<Item = &[u8; DESCRIPTOR]> {
     })
 }
 
-fn displayid_blocks(edid: &[u8]) -> impl Iterator<Item = (u8, u8, &[u8])> {
+struct DisplayIdBlock<'a> {
+    tag: u8,
+    revision: u8,
+    payload: &'a [u8],
+}
+
+fn displayid_blocks(edid: &[u8]) -> impl Iterator<Item = DisplayIdBlock<'_>> {
     let (blocks, _) = edid.as_chunks::<BLOCK>();
     let sections = blocks
         .iter()
@@ -63,7 +69,11 @@ fn displayid_blocks(edid: &[u8]) -> impl Iterator<Item = (u8, u8, &[u8])> {
             let (&[tag, revision, size], after) = rest.split_first_chunk()?;
             let (payload, next) = after.split_at_checked(size.into())?;
             rest = next;
-            Some((tag, revision, payload))
+            Some(DisplayIdBlock {
+                tag,
+                revision,
+                payload,
+            })
         })
     })
 }
@@ -98,21 +108,27 @@ fn displayid_detailed(d: &[u8; 20], unit_hz: u32) -> Option<Mode> {
 }
 
 fn displayid_modes(edid: &[u8]) -> impl Iterator<Item = Mode> {
-    displayid_blocks(edid).flat_map(|(tag, revision, payload)| {
-        let kind = match tag {
+    displayid_blocks(edid).flat_map(|block| {
+        let kind = match block.tag {
             TYPE_I => Some((20, 10_000)),
-            TYPE_VII => Some((20 + usize::from(revision >> 4 & 7), 1_000)),
+            TYPE_VII => Some((20 + usize::from(block.revision >> 4 & 7), 1_000)),
             _ => None,
         };
         kind.into_iter().flat_map(move |(size, unit_hz)| {
-            payload
+            block
+                .payload
                 .chunks_exact(size)
                 .filter_map(move |d| displayid_detailed(d.first_chunk()?, unit_hz))
         })
     })
 }
 
-fn displayid_range((tag, revision, payload): (u8, u8, &[u8])) -> Option<Range> {
+fn displayid_range(block: DisplayIdBlock<'_>) -> Option<Range> {
+    let DisplayIdBlock {
+        tag,
+        revision,
+        payload,
+    } = block;
     let clock = |c: [u8; 3], unit_hz: u32| {
         (u32::from(c[0]) | u32::from(c[1]) << 8 | u32::from(c[2]) << 16)
             .saturating_add(1)
@@ -323,7 +339,9 @@ mod tests {
     fn a_range_past_255_hz_has_its_offset_flags() {
         let mut edid = XFA240_EDID.to_vec();
         let limits = DESCRIPTORS + 2 * DESCRIPTOR;
-        (edid[limits + 4], edid[limits + 5], edid[limits + 6]) = (2, 48, 105);
+        edid[limits + 4] = 2;
+        edid[limits + 5] = 48;
+        edid[limits + 6] = 105;
         assert_eq!(range(&edid).map(|r| (r.min_hz, r.max_hz)), Some((48, 360)));
         edid[limits + 4] = 3;
         assert_eq!(range(&edid).map(|r| (r.min_hz, r.max_hz)), Some((303, 360)));

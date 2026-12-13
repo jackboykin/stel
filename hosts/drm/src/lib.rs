@@ -55,7 +55,14 @@ fn os_err(what: &'static str, err: &io::Error) -> Error {
     ErrorKind::PlatformIo.at(what, 0u8, err.raw_os_error().unwrap_or(EIO) as u32)
 }
 
-pub fn probe_version(fd: RawFd) -> Result<(String, i32, i32), i32> {
+#[derive(Debug, Clone)]
+pub struct Version {
+    pub name: String,
+    pub major: i32,
+    pub minor: i32,
+}
+
+pub fn probe_version(fd: RawFd) -> Result<Version, i32> {
     let mut name_buf = [0u8; 32];
     let mut ver = DrmVersion {
         version_major: 0,
@@ -72,7 +79,11 @@ pub fn probe_version(fd: RawFd) -> Result<(String, i32, i32), i32> {
     unsafe { ioctl_retry(fd, DRM_IOCTL_VERSION, &mut ver) }?;
     let len = ver.name_len.min(name_buf.len());
     let name = String::from_utf8_lossy(&name_buf[..len]).into_owned();
-    Ok((name, ver.version_major, ver.version_minor))
+    Ok(Version {
+        name,
+        major: ver.version_major,
+        minor: ver.version_minor,
+    })
 }
 
 pub struct DrmCard {
@@ -118,7 +129,7 @@ impl DrmCard {
             .open(path)
             .map_err(|e| os_err("open drm device", &e))?;
         let fd = file.as_raw_fd();
-        let (name, major, minor) = probe_version(fd)
+        let Version { name, major, minor } = probe_version(fd)
             .map_err(|e| ErrorKind::PlatformIo.at("drm version", 0u8, e as u32))?;
         if name != "stel" {
             return Err(ErrorKind::UnsupportedHardware.at("drm driver name", 0u8, 0u8));
@@ -648,7 +659,7 @@ pub fn find_stel_node() -> Option<PathBuf> {
     }
     for p in candidate_nodes() {
         if let Ok(f) = OpenOptions::new().read(true).write(true).open(&p)
-            && let Ok((name, _, _)) = probe_version(f.as_raw_fd())
+            && let Ok(Version { name, .. }) = probe_version(f.as_raw_fd())
             && name == "stel"
         {
             return Some(p);

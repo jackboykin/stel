@@ -216,7 +216,9 @@ const fn toward(goal: State) -> [Option<Action>; 256] {
             let mut i = 0;
             while dist[s] == u8::MAX && i < RULES.len() {
                 if RULES[i].allowed(now) && dist[RULES[i].apply(now).0 as usize] == d {
-                    (dist[s], first[s], grew) = (d + 1, Some(RULES[i].action), true);
+                    dist[s] = d + 1;
+                    first[s] = Some(RULES[i].action);
+                    grew = true;
                 }
                 i += 1;
             }

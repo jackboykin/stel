@@ -149,36 +149,45 @@ impl Micro {
             trace_bytes,
         )?;
         window(DMUB_WINDOW_6_FW_STATE, DMUB_CW6_BASE, state_at, state_bytes)?;
-        for (offset, high, top, (field, enable), at, bytes) in [
-            (
-                r::DMCUB_REGION5_OFFSET,
-                r::DMCUB_REGION5_OFFSET_HIGH,
-                r::DMCUB_REGION5_TOP_ADDRESS,
-                (
-                    r::DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_TOP_ADDRESS,
-                    r::DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_ENABLE,
-                ),
-                trace_at,
-                trace_bytes,
-            ),
-            (
-                r::DMCUB_REGION6_OFFSET,
-                r::DMCUB_REGION6_OFFSET_HIGH,
-                r::DMCUB_REGION6_TOP_ADDRESS,
-                (
-                    r::DMCUB_REGION6_TOP_ADDRESS_DMCUB_REGION6_TOP_ADDRESS,
-                    r::DMCUB_REGION6_TOP_ADDRESS_DMCUB_REGION6_ENABLE,
-                ),
-                shared_at,
-                shared_bytes,
-            ),
+        struct RegionWindow {
+            offset: Reg,
+            high: Reg,
+            top: Reg,
+            field: super::super::reg::Field,
+            enable: super::super::reg::Field,
+            at: u64,
+            bytes: u32,
+        }
+        for w in [
+            RegionWindow {
+                offset: r::DMCUB_REGION5_OFFSET,
+                high: r::DMCUB_REGION5_OFFSET_HIGH,
+                top: r::DMCUB_REGION5_TOP_ADDRESS,
+                field: r::DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_TOP_ADDRESS,
+                enable: r::DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_ENABLE,
+                at: trace_at,
+                bytes: trace_bytes,
+            },
+            RegionWindow {
+                offset: r::DMCUB_REGION6_OFFSET,
+                high: r::DMCUB_REGION6_OFFSET_HIGH,
+                top: r::DMCUB_REGION6_TOP_ADDRESS,
+                field: r::DMCUB_REGION6_TOP_ADDRESS_DMCUB_REGION6_TOP_ADDRESS,
+                enable: r::DMCUB_REGION6_TOP_ADDRESS_DMCUB_REGION6_ENABLE,
+                at: shared_at,
+                bytes: shared_bytes,
+            },
         ] {
-            let [lo, hi] = mc(at);
-            regs.write(offset, lo)?;
-            regs.write(high, hi)?;
+            let [lo, hi] = mc(w.at);
+            regs.write(w.offset, lo)?;
+            regs.write(w.high, hi)?;
             regs.write(
-                top,
-                field_set(field_set(0, field, bytes.saturating_sub(1)), enable, 1),
+                w.top,
+                field_set(
+                    field_set(0, w.field, w.bytes.saturating_sub(1)),
+                    w.enable,
+                    1,
+                ),
             )?;
         }
         let trace_entries = DMUB_REGION5_BASE + TRACE_BUFFER_ENTRY_OFFSET;

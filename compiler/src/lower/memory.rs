@@ -7,6 +7,12 @@ use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{Lay, SpvInst, SpvType};
 use crate::{WAVE_SIZE, spirv_defs as spv};
 
+pub(super) struct MemRun {
+    pub addr: AddrExpr,
+    pub count: usize,
+    pub part: Part,
+}
+
 impl LowerCtx<'_> {
     fn descriptor(&mut self, at: Slot, skip: u32, dwords: u8) -> Result<Val, CompileError> {
         if let Some(&v) = self.descriptors.get(&(at, skip)) {
@@ -355,7 +361,9 @@ impl LowerCtx<'_> {
                         ValInfo::S1
                     };
                     idx = self.bin(blk, info, BinOp::Add, rows, this);
-                    (stride, count, pointee_ty) = (step, count * inner, part);
+                    stride = step;
+                    count *= inner;
+                    pointee_ty = part;
                 }
                 Ok(Ptr::LocalElem {
                     slot,
@@ -525,7 +533,11 @@ impl LowerCtx<'_> {
             let next = (next_ty, self.spv.member_lay(ty_id, idx));
             return Ok((self.add_const_addr(cur, off), next));
         }
-        let (stride, next_ty, next_lay) = self.spv.stride_into(ty_id, lay)?;
+        let crate::spirv::ElemStride {
+            stride,
+            elem_ty: next_ty,
+            lay: next_lay,
+        } = self.spv.stride_into(ty_id, lay)?;
         let next = if let Some(c) = self.known(idx_id) {
             self.add_const_addr(cur, c.wrapping_mul(stride))
         } else {
@@ -1091,7 +1103,12 @@ impl LowerCtx<'_> {
                 mem, offset, lay, ..
             } => {
                 let mut vs = Vec::with_capacity(width);
-                for (at, count, part) in self.runs(res_ty, lay, &offset)? {
+                for MemRun {
+                    addr: at,
+                    count,
+                    part,
+                } in self.runs(res_ty, lay, &offset)?
+                {
                     vs.extend(self.load_run(blk, mem, at, count, part)?);
                 }
                 Ok(LoweredVal::from_components(vs))
@@ -1099,12 +1116,7 @@ impl LowerCtx<'_> {
         }
     }
 
-    fn runs(
-        &self,
-        ty: u32,
-        lay: Lay,
-        at: &AddrExpr,
-    ) -> Result<Vec<(AddrExpr, usize, Part)>, CompileError> {
+    fn runs(&self, ty: u32, lay: Lay, at: &AddrExpr) -> Result<Vec<MemRun>, CompileError> {
         let mut leaves = Vec::new();
         self.spv.leaves(ty, lay, 0, &mut leaves)?;
         let mut runs = Vec::with_capacity(leaves.len());
@@ -1116,16 +1128,28 @@ impl LowerCtx<'_> {
                 _ => None,
             };
             if let Some(part) = narrow {
-                runs.extend((0..leaf.count).map(|k| (at(k), 1, part)));
+                runs.extend((0..leaf.count).map(|k| MemRun {
+                    addr: at(k),
+                    count: 1,
+                    part,
+                }));
             } else if leaf.stride == leaf.size {
                 let mut pos = 0u32;
                 while pos < leaf.count {
                     let take = (leaf.count - pos).min(4);
-                    runs.push((at(pos), take as usize, Part::Dwords));
+                    runs.push(MemRun {
+                        addr: at(pos),
+                        count: take as usize,
+                        part: Part::Dwords,
+                    });
                     pos += take;
                 }
             } else {
-                runs.extend((0..leaf.count).map(|k| (at(k), 1, Part::Dwords)));
+                runs.extend((0..leaf.count).map(|k| MemRun {
+                    addr: at(k),
+                    count: 1,
+                    part: Part::Dwords,
+                }));
             }
         }
         Ok(runs)
@@ -1454,7 +1478,12 @@ impl LowerCtx<'_> {
                 let mut rest = comps.as_slice();
                 let runs = self.runs(pointee_ty, lay, &offset)?;
                 self.without_helpers(blk, |this| {
-                    for (at, count, part) in runs {
+                    for MemRun {
+                        addr: at,
+                        count,
+                        part,
+                    } in runs
+                    {
                         let Some((run, after)) = rest.split_at_checked(count) else {
                             return Err(CompileError::new(
                                 "a store of fewer components than its target holds",

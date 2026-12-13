@@ -108,7 +108,9 @@ impl SpvModule {
                 )
             }
             spv::OPSELECT => {
-                let (c, t, f) = (words(0)?, words(1)?, words(2)?);
+                let c = words(0)?;
+                let t = words(1)?;
+                let f = words(2)?;
                 (0..n)
                     .map(|k| {
                         Some(if *c.get(k * c.len() / n)? != 0 {
@@ -248,7 +250,9 @@ fn half_of(x: f64) -> u64 {
         return sign;
     }
     let m = frac | 1 << 52;
-    let (kept, lost, half) = (m >> shift, m & ((1 << shift) - 1), 1 << (shift - 1));
+    let kept = m >> shift;
+    let lost = m & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
     let up = lost > half || (lost == half && kept & 1 == 1);
     let base = if e >= 1 { (e as u64 - 1) << 10 } else { 0 };
     sign | (base + kept + u64::from(up))

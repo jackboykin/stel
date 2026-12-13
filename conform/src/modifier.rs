@@ -89,8 +89,13 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
         ones.push(made.map_err(|why| format!("{why}, importing a plane of {what}"))?);
     }
 
+    struct ReadbackCheck {
+        buffer: Buffer,
+        expected: Vec<u8>,
+        label: String,
+    }
     let mut record: Vec<Command> = Vec::new();
-    let mut checks: Vec<(Buffer, Vec<u8>, String)> = Vec::new();
+    let mut checks: Vec<ReadbackCheck> = Vec::new();
     for (k, p) in planes.iter().enumerate() {
         let e = extent_of(&desc, p);
         let bytes = e[0] as usize * e[1] as usize * p.block;
@@ -110,22 +115,39 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
         record.push(to(x, first, p.aspect));
         let y = gpu.buffer(bytes)?;
         record.push(back(whole, p.aspect, y));
-        checks.push((y, written.clone(), format!("plane {k} read whole")));
+        checks.push(ReadbackCheck {
+            buffer: y,
+            expected: written.clone(),
+            label: format!("plane {k} read whole"),
+        });
         if let Some(one) = ones.get(k) {
             let z = gpu.buffer(bytes)?;
             record.push(back(*one, VK_IMAGE_ASPECT_COLOR_BIT, z));
-            checks.push((z, written, format!("plane {k} read alone")));
+            checks.push(ReadbackCheck {
+                buffer: z,
+                expected: written,
+                label: format!("plane {k} read alone"),
+            });
         }
         let w = gpu.buffer(bytes)?;
         gpu.write(w, &rewritten);
         record.push(to(w, whole, p.aspect));
         let v = gpu.buffer(bytes)?;
         record.push(back(first, p.aspect, v));
-        checks.push((v, rewritten, format!("plane {k} written whole")));
+        checks.push(ReadbackCheck {
+            buffer: v,
+            expected: rewritten,
+            label: format!("plane {k} written whole"),
+        });
     }
     gpu.run(&record)
         .map_err(|why| format!("{why}, copying through {what}"))?;
-    for (b, want, how) in checks {
+    for ReadbackCheck {
+        buffer: b,
+        expected: want,
+        label: how,
+    } in checks
+    {
         let got = gpu.read(b);
         if let Some(at) = got.iter().zip(&want).position(|(g, w)| g != w) {
             let wrong = got.iter().zip(&want).filter(|(g, w)| g != w).count();

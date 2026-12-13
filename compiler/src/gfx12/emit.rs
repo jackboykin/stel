@@ -76,7 +76,12 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
 pub fn emit_compute(lc: &LoweredCompute, ra: &RegAlloc) -> Result<ComputeShader, CompileError> {
     let func = &lc.func;
     let scratch_bytes_per_wave = func.scratch_bytes_per_wave()?;
-    let (code, exec_size, num_sgprs, num_vgprs) = emit_raw(func, ra)?;
+    let EmittedCode {
+        code,
+        exec_size,
+        num_sgprs,
+        num_vgprs,
+    } = emit_raw(func, ra)?;
     let rsrc = compute_pgm_rsrc(&ComputeRsrcConfig {
         num_vgprs,
         user_sgprs: lc.user_data.count as u32,
@@ -104,7 +109,12 @@ pub fn emit_compute(lc: &LoweredCompute, ra: &RegAlloc) -> Result<ComputeShader,
 
 pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, CompileError> {
     let scratch_bytes_per_wave = lv.func.scratch_bytes_per_wave()?;
-    let (code, exec_size, num_sgprs, num_vgprs) = emit_raw(&lv.func, ra)?;
+    let EmittedCode {
+        code,
+        exec_size,
+        num_sgprs,
+        num_vgprs,
+    } = emit_raw(&lv.func, ra)?;
     let user_sgprs = lv.user_data.count as u32;
     let rsrc = gs_pgm_rsrc(
         num_vgprs,
@@ -130,7 +140,12 @@ pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, Co
 
 pub fn emit_pixel(lp: &LoweredPixel, ra: &RegAlloc) -> Result<PixelShader, CompileError> {
     let scratch_bytes_per_wave = lp.func.scratch_bytes_per_wave()?;
-    let (code, exec_size, num_sgprs, num_vgprs) = emit_raw(&lp.func, ra)?;
+    let EmittedCode {
+        code,
+        exec_size,
+        num_sgprs,
+        num_vgprs,
+    } = emit_raw(&lp.func, ra)?;
     let rsrc = ps_pgm_rsrc(
         num_vgprs,
         lp.user_data.count as u32,
@@ -159,7 +174,14 @@ pub fn emit_pixel(lp: &LoweredPixel, ra: &RegAlloc) -> Result<PixelShader, Compi
     })
 }
 
-fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<(Vec<u32>, usize, u32, u32), CompileError> {
+struct EmittedCode {
+    code: Vec<u32>,
+    exec_size: usize,
+    num_sgprs: u32,
+    num_vgprs: u32,
+}
+
+fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<EmittedCode, CompileError> {
     let n = func.blocks.len();
     let mut seed_wait = vec![WaitState::default(); n];
     let mut seed_reads: Option<Vec<u64>> = None;
@@ -206,7 +228,12 @@ fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<(Vec<u32>, usize, u32, u32
             "gfx12 emit: SGPR count {num_sgprs} exceeds hardware limit {MAX_SGPRS}"
         )));
     }
-    Ok((code, exec_size, num_sgprs, num_vgprs))
+    Ok(EmittedCode {
+        code,
+        exec_size,
+        num_sgprs,
+        num_vgprs,
+    })
 }
 
 struct Emitter<'a> {
@@ -539,7 +566,7 @@ impl<'a> Emitter<'a> {
     /// Put each output in the vgpr the tail expects, registers as one
     /// parallel copy and constants after, then jump to `pc`.
     fn emit_tail_jump(&mut self, pc: Val, outputs: &[(u8, Val)]) -> Result<(), CompileError> {
-        let mut reg_moves: Vec<(PhysLoc, PhysLoc, u8)> = Vec::new();
+        let mut reg_moves: Vec<regalloc::ParallelMove<PhysLoc, u8>> = Vec::new();
         let mut const_moves: Vec<(u8, u32)> = Vec::new();
         for &(dst_v, val) in outputs {
             if let Some(c) = self.inline_consts[val.0 as usize] {
@@ -549,7 +576,11 @@ impl<'a> Emitter<'a> {
             let src_loc = self.ra.get(val)?;
             let dst_loc = PhysLoc::Vgpr(dst_v);
             if src_loc != dst_loc {
-                reg_moves.push((dst_loc, src_loc, 1));
+                reg_moves.push(regalloc::ParallelMove {
+                    dst: dst_loc,
+                    src: src_loc,
+                    payload: 1,
+                });
             }
         }
         let ordered = regalloc::order_parallel_copies(
@@ -872,7 +903,11 @@ impl<'a> Emitter<'a> {
                     } else {
                         self.wait.wait_sgpr(&mut self.asm, r, 1);
                     }
-                    moves.push((reg(r), self.src_of(ev)?, ()));
+                    moves.push(regalloc::ParallelMove {
+                        dst: reg(r),
+                        src: self.src_of(ev)?,
+                        payload: (),
+                    });
                 }
                 let (scratch, used) = if vector {
                     (self.ra.scratch_vgpr, &mut self.used_scratch_vgpr)
@@ -883,7 +918,10 @@ impl<'a> Emitter<'a> {
                     *used = true;
                     Ok(reg(scratch))
                 })?;
-                for (to, from, ()) in ordered {
+                for regalloc::ParallelMove {
+                    dst: to, src: from, ..
+                } in ordered
+                {
                     match to {
                         Src::Vgpr(r) => self.emit_v_mov(r, from),
                         Src::Sgpr(r) => self.emit_s_mov(Sdst::Sgpr(r), from),
@@ -1107,8 +1145,10 @@ impl<'a> Emitter<'a> {
             }
             Op::AddU64(a, b) => {
                 let d = Self::need_dst(dst, "AddU64")?;
-                let [x, y, h, g] = [a[0], b[0], a[1], b[1]].map(|v| self.src_of(v));
-                let (x, y, h, g) = (x?, y?, h?, g?);
+                let x = self.src_of(a[0])?;
+                let y = self.src_of(b[0])?;
+                let h = self.src_of(a[1])?;
+                let g = self.src_of(b[1])?;
                 if self.func.info(d).bank == Bank::Vgpr {
                     let vd = self.vdst_of(d)?;
                     // The high add reads its sources after the low sum lands.
@@ -1180,7 +1220,9 @@ impl<'a> Emitter<'a> {
                 );
             }
             Op::VTern(op, a, b, c) => {
-                let (sa, sb, sc) = (self.src_of(a)?, self.src_of(b)?, self.src_of(c)?);
+                let sa = self.src_of(a)?;
+                let sb = self.src_of(b)?;
+                let sc = self.src_of(c)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "VTern")?)?;
                 let hw = match op {
                     crate::ir::TernOp::Add3 => d::OP_V_ADD3_U32,
@@ -1203,7 +1245,9 @@ impl<'a> Emitter<'a> {
                 self.asm.vop3p(d::OP_V_DOT4_I32_IU8, vd, src, mods);
             }
             Op::Wmma { a, b, acc, of } => {
-                let (va, vb, vc) = (self.vgpr_num(a)?, self.vgpr_num(b)?, self.vgpr_num(acc)?);
+                let va = self.vgpr_num(a)?;
+                let vb = self.vgpr_num(b)?;
+                let vc = self.vgpr_num(acc)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "Wmma")?)?;
                 self.settle_wmma([va, vb], of.dwords());
                 let src = [va, vb, vc].map(Src::Vgpr);
@@ -1221,7 +1265,9 @@ impl<'a> Emitter<'a> {
                 (self.wmma_from, self.wmma_wrote) = (self.asm.dwords().len(), Some(vd));
             }
             Op::VFma(a, b, c) => {
-                let (sa, sb, sc) = (self.src_of(a)?, self.src_of(b)?, self.src_of(c)?);
+                let sa = self.src_of(a)?;
+                let sb = self.src_of(b)?;
+                let sc = self.src_of(c)?;
                 let d = Self::need_dst(dst, "VFma")?;
                 let vd = self.vdst_of(d)?;
                 let op = match self.func.info(d).width {

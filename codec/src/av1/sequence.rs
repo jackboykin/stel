@@ -264,6 +264,13 @@ pub(super) fn sequence_header_obu(bits: &mut Bits) -> Result<SequenceHeader, Err
     })
 }
 
+#[derive(Clone, Copy)]
+struct ColorDescription {
+    primaries: u8,
+    transfer: u8,
+    matrix: u8,
+}
+
 /// 5.5.2
 fn color_config(bits: &mut Bits, seq_profile: u8) -> Result<ColorConfig, Error> {
     let high_bitdepth = bits.flag()?;
@@ -277,12 +284,22 @@ fn color_config(bits: &mut Bits, seq_profile: u8) -> Result<ColorConfig, Error> 
     };
     let mono_chrome = seq_profile != 1 && bits.flag()?;
     let color_description_present_flag = bits.flag()?;
-    let (color_primaries, transfer_characteristics, matrix_coefficients) =
-        if color_description_present_flag {
-            (bits.f(8)? as u8, bits.f(8)? as u8, bits.f(8)? as u8)
-        } else {
-            (CP_UNSPECIFIED, TC_UNSPECIFIED, MC_UNSPECIFIED)
-        };
+    let desc = if color_description_present_flag {
+        ColorDescription {
+            primaries: bits.f(8)? as u8,
+            transfer: bits.f(8)? as u8,
+            matrix: bits.f(8)? as u8,
+        }
+    } else {
+        ColorDescription {
+            primaries: CP_UNSPECIFIED,
+            transfer: TC_UNSPECIFIED,
+            matrix: MC_UNSPECIFIED,
+        }
+    };
+    let color_primaries = desc.primaries;
+    let transfer_characteristics = desc.transfer;
+    let matrix_coefficients = desc.matrix;
 
     let color_range;
     let subsampling_x;

@@ -316,12 +316,16 @@ impl Pictures {
                     "7.4.3: two IDR pictures one after the other with one idr_pic_id",
                 ));
             }
-            let size = |sps: &SeqParameterSet| {
-                (
-                    sps.pic_width_in_mbs(),
-                    sps.frame_height_in_mbs(),
-                    sps.max_dec_frame_buffering(),
-                )
+            #[derive(PartialEq, Eq)]
+            struct SequenceShape {
+                width_in_mbs: u32,
+                height_in_mbs: u32,
+                max_dec_frame_buffering: u32,
+            }
+            let size = |sps: &SeqParameterSet| SequenceShape {
+                width_in_mbs: sps.pic_width_in_mbs(),
+                height_in_mbs: sps.frame_height_in_mbs(),
+                max_dec_frame_buffering: sps.max_dec_frame_buffering(),
             };
             let no_output_of_prior_pics_flag = matches!(
                 header.dec_ref_pic_marking,

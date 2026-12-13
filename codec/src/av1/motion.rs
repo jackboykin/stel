@@ -983,20 +983,32 @@ fn has_newmv(mode: u8) -> bool {
     )
 }
 
+fn clamp_mv_axis(pos: usize, block: usize, total: usize, mvec: i32, border: i32) -> i32 {
+    let to_start = -((pos as i32 * MI_SIZE) * 8);
+    let to_end = ((total as i32 - block as i32 - pos as i32) * MI_SIZE) * 8;
+    mvec.clamp(to_start - border, to_end + border)
+}
+
 /// 5.11.53
 fn clamp_mv_row(ctx: &BlockContext<'_>, mvec: i32, border: i32) -> i32 {
-    let bh4 = tables_defs::NUM_4X4_BLOCKS_HIGH[ctx.mi_size] as i32;
-    let mb_to_top = -((ctx.mi_row as i32 * MI_SIZE) * 8);
-    let mb_to_bottom = ((ctx.frame.mi_rows as i32 - bh4 - ctx.mi_row as i32) * MI_SIZE) * 8;
-    mvec.clamp(mb_to_top - border, mb_to_bottom + border)
+    clamp_mv_axis(
+        ctx.mi_row,
+        tables_defs::NUM_4X4_BLOCKS_HIGH[ctx.mi_size],
+        ctx.frame.mi_rows,
+        mvec,
+        border,
+    )
 }
 
 /// 5.11.54
 fn clamp_mv_col(ctx: &BlockContext<'_>, mvec: i32, border: i32) -> i32 {
-    let bw4 = tables_defs::NUM_4X4_BLOCKS_WIDE[ctx.mi_size] as i32;
-    let mb_to_left = -((ctx.mi_col as i32 * MI_SIZE) * 8);
-    let mb_to_right = ((ctx.frame.mi_cols as i32 - bw4 - ctx.mi_col as i32) * MI_SIZE) * 8;
-    mvec.clamp(mb_to_left - border, mb_to_right + border)
+    clamp_mv_axis(
+        ctx.mi_col,
+        tables_defs::NUM_4X4_BLOCKS_WIDE[ctx.mi_size],
+        ctx.frame.mi_cols,
+        mvec,
+        border,
+    )
 }
 
 /// 7.10.3

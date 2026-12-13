@@ -395,7 +395,9 @@ impl<'a> Builder<'a> {
         s: &Scope,
         items: &mut Vec<Item>,
     ) -> Result<Step, CompileError> {
-        let (cond, t, f) = (op(term, 0)?, op(term, 1)?, op(term, 2)?);
+        let cond = op(term, 0)?;
+        let t = op(term, 1)?;
+        let f = op(term, 2)?;
         let (merge, inner) = self.merge_of(m, s)?;
         self.merges.push(m);
         let mut arm = |to: u32, taken: bool| match (self.known)(cond) {
@@ -422,7 +424,9 @@ impl<'a> Builder<'a> {
         s: &Scope,
         items: &mut Vec<Item>,
     ) -> Result<Step, CompileError> {
-        let (cond, t, f) = (op(term, 0)?, op(term, 1)?, op(term, 2)?);
+        let cond = op(term, 0)?;
+        let t = op(term, 1)?;
+        let f = op(term, 2)?;
         if t == f {
             return self.branch(lbl, t, s);
         }
@@ -435,9 +439,22 @@ impl<'a> Builder<'a> {
             Dest::Chain => None,
         };
         let (dt, df) = (dest(self.classify(t, s)?), dest(self.classify(f, s)?));
-        let (when, to, rest) = match (dt, df) {
-            (Some(x), _) => (true, x, f),
-            (None, Some(y)) => (false, y, t),
+        struct CondJumpChoice {
+            when: bool,
+            to: Target,
+            rest: u32,
+        }
+        let CondJumpChoice { when, to, rest } = match (dt, df) {
+            (Some(x), _) => CondJumpChoice {
+                when: true,
+                to: x,
+                rest: f,
+            },
+            (None, Some(y)) => CondJumpChoice {
+                when: false,
+                to: y,
+                rest: t,
+            },
             (None, None) => {
                 return Err(CompileError::new(format!(
                     "conditional branch in %{lbl} to %{t} and %{f} without a merge"
@@ -527,25 +544,38 @@ impl<'a> Builder<'a> {
         let id = self.next_id;
         self.next_id += 1;
         inner.sw = Some((id, m));
+        struct PendingCase {
+            label: u32,
+            lits: Vec<u32>,
+            default: bool,
+        }
         // Default first, then the literal targets: OpSwitch operand order.
-        let mut order: Vec<(u32, Vec<u32>, bool)> = vec![(op(term, 1)?, Vec::new(), true)];
+        let mut order: Vec<PendingCase> = vec![PendingCase {
+            label: op(term, 1)?,
+            lits: Vec::new(),
+            default: true,
+        }];
         for pair in term.operands[2..].chunks(2) {
             let [lit, target] = pair else {
                 return Err(CompileError::new(format!(
                     "OpSwitch in %{lbl}: odd operand list"
                 )));
             };
-            match order.iter_mut().find(|c| c.0 == *target) {
-                Some(c) => c.1.push(*lit),
-                None => order.push((*target, vec![*lit], false)),
+            match order.iter_mut().find(|c| c.label == *target) {
+                Some(c) => c.lits.push(*lit),
+                None => order.push(PendingCase {
+                    label: *target,
+                    lits: vec![*lit],
+                    default: false,
+                }),
             }
         }
         let (mut merge_lits, mut merge_default) = (Vec::new(), false);
-        order.retain(|(t, lits, d)| {
-            let to_merge = *t == m;
+        order.retain(|c| {
+            let to_merge = c.label == m;
             if to_merge {
-                merge_lits.extend(lits);
-                merge_default |= *d;
+                merge_lits.extend(&c.lits);
+                merge_default |= c.default;
             }
             !to_merge
         });
@@ -553,15 +583,15 @@ impl<'a> Builder<'a> {
         if let Some(v) = known {
             let mask = u32::MAX >> (32 - bits);
             let hit = |lits: &[u32]| lits.iter().any(|&l| l & mask == v & mask);
-            let taken = (order.iter().position(|c| hit(&c.1)))
-                .or_else(|| (!hit(&merge_lits)).then(|| order.iter().position(|c| c.2))?);
+            let taken = (order.iter().position(|c| hit(&c.lits)))
+                .or_else(|| (!hit(&merge_lits)).then(|| order.iter().position(|c| c.default))?);
             // Only the taken case is entered: the ones before it are never
             // reached, and the ones after it only while each falls into the
             // next.
             order.drain(..taken.unwrap_or(order.len()));
-            for (k, (_, lits, default)) in order.iter_mut().enumerate() {
-                lits.clear();
-                *default = k == 0;
+            for (k, case) in order.iter_mut().enumerate() {
+                case.lits.clear();
+                case.default = k == 0;
             }
             merge_lits.clear();
             merge_default = order.is_empty();
@@ -569,9 +599,13 @@ impl<'a> Builder<'a> {
         self.merges.push(m);
         let mut cases = Vec::with_capacity(order.len());
         for k in 0..order.len() {
-            let (label, ref lits, default) = order[k];
+            let PendingCase {
+                label,
+                ref lits,
+                default,
+            } = order[k];
             let scope = Scope {
-                fall: order.get(k + 1).map(|c| c.0),
+                fall: order.get(k + 1).map(|c| c.label),
                 ..inner
             };
             let body = self.region(label, Some(lbl), scope, false)?;

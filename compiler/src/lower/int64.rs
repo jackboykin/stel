@@ -37,9 +37,22 @@ impl LowerCtx<'_> {
     ) -> Result<BlockId, CompileError> {
         let what = "a 64-bit integer instruction";
         let res = need_result(inst, what)?;
-        let (op, glsl, ids) = match inst.opcode {
-            spv::OPEXTINST => (0, need_op(&inst.operands, 1, what)?, &inst.operands[2..]),
-            op => (op, 0, &inst.operands[..]),
+        struct LongOpSpec<'a> {
+            op: u16,
+            glsl: u32,
+            ids: &'a [u32],
+        }
+        let LongOpSpec { op, glsl, ids } = match inst.opcode {
+            spv::OPEXTINST => LongOpSpec {
+                op: 0,
+                glsl: need_op(&inst.operands, 1, what)?,
+                ids: &inst.operands[2..],
+            },
+            op => LongOpSpec {
+                op,
+                glsl: 0,
+                ids: &inst.operands[..],
+            },
         };
         let mut args = Vec::with_capacity(ids.len());
         for &id in ids {
@@ -382,15 +395,52 @@ impl LowerCtx<'_> {
         a: Long,
         b: Long,
     ) -> Result<Val, CompileError> {
-        let (high, low, both) = match op {
-            spv::OPIEQUAL => (op, op, spv::OPLOGICALAND),
-            spv::OPINOTEQUAL => (op, op, spv::OPLOGICALOR),
-            spv::OPULESSTHAN | spv::OPULESSTHANEQUAL => (spv::OPULESSTHAN, op, 0),
-            spv::OPUGREATERTHAN | spv::OPUGREATERTHANEQUAL => (spv::OPUGREATERTHAN, op, 0),
-            spv::OPSLESSTHAN => (op, spv::OPULESSTHAN, 0),
-            spv::OPSLESSTHANEQUAL => (spv::OPSLESSTHAN, spv::OPULESSTHANEQUAL, 0),
-            spv::OPSGREATERTHAN => (op, spv::OPUGREATERTHAN, 0),
-            spv::OPSGREATERTHANEQUAL => (spv::OPSGREATERTHAN, spv::OPUGREATERTHANEQUAL, 0),
+        struct Cmp64Ops {
+            high: u16,
+            low: u16,
+            both: u16,
+        }
+        let Cmp64Ops { high, low, both } = match op {
+            spv::OPIEQUAL => Cmp64Ops {
+                high: op,
+                low: op,
+                both: spv::OPLOGICALAND,
+            },
+            spv::OPINOTEQUAL => Cmp64Ops {
+                high: op,
+                low: op,
+                both: spv::OPLOGICALOR,
+            },
+            spv::OPULESSTHAN | spv::OPULESSTHANEQUAL => Cmp64Ops {
+                high: spv::OPULESSTHAN,
+                low: op,
+                both: 0,
+            },
+            spv::OPUGREATERTHAN | spv::OPUGREATERTHANEQUAL => Cmp64Ops {
+                high: spv::OPUGREATERTHAN,
+                low: op,
+                both: 0,
+            },
+            spv::OPSLESSTHAN => Cmp64Ops {
+                high: op,
+                low: spv::OPULESSTHAN,
+                both: 0,
+            },
+            spv::OPSLESSTHANEQUAL => Cmp64Ops {
+                high: spv::OPSLESSTHAN,
+                low: spv::OPULESSTHANEQUAL,
+                both: 0,
+            },
+            spv::OPSGREATERTHAN => Cmp64Ops {
+                high: op,
+                low: spv::OPUGREATERTHAN,
+                both: 0,
+            },
+            spv::OPSGREATERTHANEQUAL => Cmp64Ops {
+                high: spv::OPSGREATERTHAN,
+                low: spv::OPUGREATERTHANEQUAL,
+                both: 0,
+            },
             _ => return Err(unsupported(op)),
         };
         let high = self.lower_bin_elem(blk, high, a[1], b[1])?;
@@ -405,13 +455,17 @@ impl LowerCtx<'_> {
 
     fn divide64(&mut self, blk: BlockId, op: u16, n: Long, d: Long) -> (BlockId, Long) {
         if matches!(op, spv::OPUDIV | spv::OPUMOD) {
-            let (blk, quo, rem) = self.divide_u64(blk, n, d);
-            return (blk, if op == spv::OPUDIV { quo } else { rem });
+            let DivU64Result { done, quo, rem } = self.divide_u64(blk, n, d);
+            return (done, if op == spv::OPUDIV { quo } else { rem });
         }
         let (sn, sd) = (self.sign64(blk, n), self.sign64(blk, d));
         let un = self.negated_where64(blk, n, sn);
         let ud = self.negated_where64(blk, d, sd);
-        let (blk, quo, rem) = self.divide_u64(blk, un, ud);
+        let DivU64Result {
+            done: blk,
+            quo,
+            rem,
+        } = self.divide_u64(blk, un, ud);
         if op == spv::OPSDIV {
             let differ = self.dword(blk, BinOp::Xor, sn, sd);
             return (blk, self.negated_where64(blk, quo, differ));
@@ -434,7 +488,7 @@ impl LowerCtx<'_> {
 
     /// The quotient and remainder of `n` by `d`, unsigned, by 64 rounds of
     /// shift and subtract.
-    fn divide_u64(&mut self, blk: BlockId, n: Long, d: Long) -> (BlockId, Long, Long) {
+    fn divide_u64(&mut self, blk: BlockId, n: Long, d: Long) -> DivU64Result {
         let info = self.like(&[n[0], n[1], d[0], d[1]]);
         let [hdr, body, done] = [(); 3].map(|()| self.func.new_block());
         for (from, to) in [(blk, hdr), (hdr, body), (hdr, done), (body, hdr)] {
@@ -497,6 +551,16 @@ impl LowerCtx<'_> {
         for b in [hdr, body, done] {
             self.enter(b);
         }
-        (done, [ql, qh], [rl, rh])
+        DivU64Result {
+            done,
+            quo: [ql, qh],
+            rem: [rl, rh],
+        }
     }
+}
+
+struct DivU64Result {
+    done: BlockId,
+    quo: Long,
+    rem: Long,
 }

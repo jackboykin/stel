@@ -7,7 +7,7 @@ use super::dcn::micro_defs::{
 use super::dcn::v4_1_0::{Plug, Scan, Seen};
 use super::dcn::v4_1_0_regs as dcn;
 use super::dcn::v4_1_0_regs::{DCN_1_0__SRCID__DC_HPD1_INT, DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT};
-use super::device::{CURSOR_SIDE, Device, Work};
+use super::device::{CURSOR_SIDE, CursorAt, Device, Work};
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{DMU_HWID, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
 use super::dp::edid::{self, BLOCK};
@@ -460,11 +460,21 @@ fn the_lit_pipe_draws_a_cursor_only_from_vram() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
     let vram = dev.props().vram_size_bytes;
     let bytes = u64::from(CURSOR_SIDE).pow(2) * 4;
-    dev.cursor(Some((vram - bytes, -5, 7))).unwrap();
+    dev.cursor(Some(CursorAt {
+        vram_offset: vram - bytes,
+        x: -5,
+        y: 7,
+    }))
+    .unwrap();
     dev.cursor(None).unwrap();
     for at in [vram - bytes + 4096, 256, u64::MAX - 4095] {
         assert_eq!(
-            dev.cursor(Some((at, 0, 0))).map_err(|e| e.kind),
+            dev.cursor(Some(CursorAt {
+                vram_offset: at,
+                x: 0,
+                y: 0,
+            }))
+            .map_err(|e| e.kind),
             Err(ErrorKind::InvalidArgument),
             "a cursor at {at:#x}"
         );
@@ -749,18 +759,28 @@ fn heard(dev: &Device<MockPlatform>, irq: &mut IrqHandler) -> Vec<Plug> {
         .collect()
 }
 
-fn watching() -> (Device<MockPlatform>, IrqHandler, Sink) {
+struct Watching {
+    dev: Device<MockPlatform>,
+    irq: IrqHandler,
+    monitor: Sink,
+}
+
+fn watching() -> Watching {
     let card = MockPlatform::new(false, true);
     let monitor = Sink::monitor(Sink::edid_of(2));
     card.plug(0, 2, Some(monitor.clone()));
     let dev = Device::bring_up(card).expect("bring-up");
     let irq = dev.irq_handler();
-    (dev, irq, monitor)
+    Watching { dev, irq, monitor }
 }
 
 #[test]
 fn a_connectors_line_is_heard_as_it_settles_through_its_filter() {
-    let (dev, mut irq, monitor) = watching();
+    let Watching {
+        dev,
+        mut irq,
+        monitor,
+    } = watching();
     let p = dev.platform();
     let line = |connector, up| Plug::Line { connector, up };
     assert_eq!(heard(&dev, &mut irq), []);
@@ -812,7 +832,7 @@ fn a_sinks_short_pulses_are_heard_each_on_its_connector() {
 
 #[test]
 fn detectors_no_longer_watched_raise_nothing() {
-    let (dev, mut irq, _) = watching();
+    let Watching { dev, mut irq, .. } = watching();
     let plugs = dev.plugs();
     let io = PlatformIrqIo(dev.platform());
     plugs.watch(&io, false);
@@ -836,7 +856,7 @@ fn detectors_no_longer_watched_raise_nothing() {
 
 #[test]
 fn an_event_is_taken_only_for_a_connectors_detector() {
-    let (dev, _, _) = watching();
+    let Watching { dev, .. } = watching();
     let plugs = dev.plugs();
     let io = PlatformIrqIo(dev.platform());
     let event = |client_id, src_id, context| IrqEvent {
@@ -853,34 +873,93 @@ fn an_event_is_taken_only_for_a_connectors_detector() {
     });
     let hpd = DCN_1_0__SRCID__DC_HPD1_INT;
     assert_eq!(plugs.take(&io, &event(SOC15_IH_CLIENTID_DCE, hpd, 2)), line);
-    for (client, src, context) in [
-        (SOC15_IH_CLIENTID_DCE, hpd, 4),
-        (SOC15_IH_CLIENTID_DCE, hpd, 10),
-        (SOC15_IH_CLIENTID_DCE, hpd, 0x102),
-        (
-            SOC15_IH_CLIENTID_DCE,
-            DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT,
-            2,
-        ),
-        (SOC15_IH_CLIENTID_DCE + 1, hpd, 2),
+    struct IrqCase {
+        client: u8,
+        src: u8,
+        context: u32,
+    }
+    for c in [
+        IrqCase {
+            client: SOC15_IH_CLIENTID_DCE,
+            src: hpd,
+            context: 4,
+        },
+        IrqCase {
+            client: SOC15_IH_CLIENTID_DCE,
+            src: hpd,
+            context: 10,
+        },
+        IrqCase {
+            client: SOC15_IH_CLIENTID_DCE,
+            src: hpd,
+            context: 0x102,
+        },
+        IrqCase {
+            client: SOC15_IH_CLIENTID_DCE,
+            src: DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT,
+            context: 2,
+        },
+        IrqCase {
+            client: SOC15_IH_CLIENTID_DCE + 1,
+            src: hpd,
+            context: 2,
+        },
     ] {
-        assert_eq!(plugs.take(&io, &event(client, src, context)), None);
+        assert_eq!(plugs.take(&io, &event(c.client, c.src, c.context)), None);
     }
 }
 
 #[test]
 fn bring_up_reads_how_the_board_is_wired_from_its_rom() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Wiring {
+        kind: ConnectorKind,
+        phy: u8,
+        hpd: u8,
+        aux: u8,
+        max_mhz: u32,
+    }
     let dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
     let found: Vec<_> = (dev.props().connectors.as_slice().iter())
-        .map(|c| (c.kind, c.phy, c.hpd, c.aux, c.max_mhz))
+        .map(|c| Wiring {
+            kind: c.kind,
+            phy: c.phy,
+            hpd: c.hpd,
+            aux: c.aux,
+            max_mhz: c.max_mhz,
+        })
         .collect();
     assert_eq!(
         found,
         [
-            (ConnectorKind::DisplayPort, 0, 0, 2, 13500),
-            (ConnectorKind::DisplayPort, 1, 1, 1, 13500),
-            (ConnectorKind::DisplayPort, 2, 2, 0, 13500),
-            (ConnectorKind::HdmiA, 3, 3, 3, 12000),
+            Wiring {
+                kind: ConnectorKind::DisplayPort,
+                phy: 0,
+                hpd: 0,
+                aux: 2,
+                max_mhz: 13500,
+            },
+            Wiring {
+                kind: ConnectorKind::DisplayPort,
+                phy: 1,
+                hpd: 1,
+                aux: 1,
+                max_mhz: 13500,
+            },
+            Wiring {
+                kind: ConnectorKind::DisplayPort,
+                phy: 2,
+                hpd: 2,
+                aux: 0,
+                max_mhz: 13500,
+            },
+            Wiring {
+                kind: ConnectorKind::HdmiA,
+                phy: 3,
+                hpd: 3,
+                aux: 3,
+                max_mhz: 12000,
+            },
         ]
     );
 }
@@ -921,14 +1000,14 @@ fn mode1_reset_restores_rebar_before_bars_with_memory_decode_off() {
     let mock = MockPlatform::new(true, false);
     mock.set_rebar_drift_writable_on_mode1(true);
     let dev = Device::bring_up(mock).expect("direct-host ReBAR restore should succeed");
-    let (writes, mem_on, after_bar0) = dev.platform().rebar_restore_stats();
-    assert_eq!(writes, 1, "drifted ReBAR BAR0 must be restored once");
+    let stats = dev.platform().rebar_restore_stats();
+    assert_eq!(stats.writes, 1, "drifted ReBAR BAR0 must be restored once");
     assert!(
-        !mem_on,
+        !stats.written_with_mem_on,
         "ReBAR control must only be written with PCI_COMMAND.MEMORY off"
     );
     assert!(
-        !after_bar0,
+        !stats.written_after_bar0,
         "ReBAR control must be written BEFORE BARs (drivers/pci/pci.c:1873-1881)"
     );
     dev.shutdown().unwrap();
@@ -1545,6 +1624,12 @@ fn video_jobs_wait_their_turn() {
 
     let p = dev.platform().clone();
     let mut irq = dev.irq_handler();
+    #[derive(Debug, PartialEq, Eq)]
+    struct VideoStep {
+        a: u64,
+        b: u64,
+        traps: usize,
+    }
     let mut done = Vec::new();
     while dev.pump_video().unwrap() {
         p.run_gpu();
@@ -1552,11 +1637,22 @@ fn video_jobs_wait_their_turn() {
             .iter()
             .filter(|e| e.is_video_trap())
             .count();
-        done.push((a.completed(&p), b.completed(&p), traps));
+        done.push(VideoStep {
+            a: a.completed(&p),
+            b: b.completed(&p),
+            traps,
+        });
     }
+    let step = |a, b, traps| VideoStep { a, b, traps };
     assert_eq!(
         done,
-        [(1, 0, 1), (1, 1, 1), (2, 1, 1), (3, 1, 1), (3, 2, 1)]
+        [
+            step(1, 0, 1),
+            step(1, 1, 1),
+            step(2, 1, 1),
+            step(3, 1, 1),
+            step(3, 2, 1),
+        ]
     );
 
     assert_eq!(dev.submit_video(&mut a, &[]).unwrap(), 4);
@@ -1661,27 +1757,37 @@ fn gfx12_surface_layouts_match_addrlib() {
             levels: c.levels,
         })
         .unwrap();
-        let what = (
-            c.swizzle, c.resource, c.samples, c.bpe, c.width, c.height, c.layers, c.levels,
+        let what = std::format!(
+            "swizzle={} resource={} samples={} bpe={} {}x{}x{} levels={}",
+            c.swizzle,
+            c.resource,
+            c.samples,
+            c.bpe,
+            c.width,
+            c.height,
+            c.layers,
+            c.levels,
         );
-        assert_eq!(
-            (l.bytes, l.layer_bytes, l.align, l.first_in_tail),
-            (c.bytes, c.slice, c.align, c.first_in_tail),
-            "{what:?}"
-        );
-        for (i, &(offset, pitch, height)) in c.mips.iter().enumerate() {
+        assert_eq!(l.bytes, c.bytes, "{what}");
+        assert_eq!(l.layer_bytes, c.slice, "{what}");
+        assert_eq!(l.align, c.align, "{what}");
+        assert_eq!(l.first_in_tail, c.first_in_tail, "{what}");
+        for (i, mip) in c.mips.iter().enumerate() {
             let got = l.levels[i];
-            assert_eq!(
-                (got.offset, got.pitch, got.height),
-                (offset, pitch, height),
-                "{what:?} level {i}"
-            );
+            assert_eq!(got.offset, mip.offset, "{what} level {i}");
+            assert_eq!(got.pitch, mip.pitch, "{what} level {i}");
+            assert_eq!(got.height, mip.height, "{what} level {i}");
         }
-        for &(level, slice, x, y, sample, at) in c.texels {
+        for t in c.texels {
             assert_eq!(
-                l.texel(level, slice, x, y, sample),
-                Some(at),
-                "{what:?} level {level} slice {slice} ({x}, {y}) sample {sample}"
+                l.texel(t.level, t.slice, t.x, t.y, t.sample),
+                Some(t.byte),
+                "{what} level {} slice {} ({}, {}) sample {}",
+                t.level,
+                t.slice,
+                t.x,
+                t.y,
+                t.sample
             );
         }
         for level in 0..c.levels {
@@ -2703,12 +2809,9 @@ fn a_reset_cards_display_is_lit_from_nothing() {
     assert_eq!(dev.settle_display(Some((&SVGA_72, shown))), Ok(true));
     let lit = dev.props().display;
     assert_eq!(lit.timing, SVGA_72.timing);
-    let surface = (
-        lit.surface.vram_offset,
-        lit.surface.width,
-        lit.surface.height,
-    );
-    assert_eq!(surface, (vram_offset, 800, 600));
+    assert_eq!(lit.surface.vram_offset, vram_offset);
+    assert_eq!(lit.surface.width, 800);
+    assert_eq!(lit.surface.height, 600);
     assert!(dev.scan().is_some());
     assert_eq!(card.take_refused(), None);
     card.assert_never_violated();

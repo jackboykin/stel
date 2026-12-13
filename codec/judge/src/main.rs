@@ -69,12 +69,28 @@ enum Outcome {
     Wrong(String),
 }
 
+struct CliArgs<'a> {
+    suite: &'a str,
+    directory: &'a str,
+    list: &'a str,
+    flag: &'a str,
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let (suite, directory, list, flag) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..]
-    {
-        [suite, directory, list] => (suite, directory, list, ""),
-        [suite, directory, list, flag @ ("--strike" | "--part")] => (suite, directory, list, flag),
+    let cli = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [suite, directory, list] => CliArgs {
+            suite,
+            directory,
+            list,
+            flag: "",
+        },
+        [suite, directory, list, flag @ ("--strike" | "--part")] => CliArgs {
+            suite,
+            directory,
+            list,
+            flag,
+        },
         _ => {
             eprintln!(
                 "usage: stel-codec-judge av1|argon|h264 <directory> <list> [--strike|--part]"
@@ -82,8 +98,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (strike, part) = (flag == "--strike", flag == "--part");
-    match judge(suite, Path::new(directory), Path::new(list), strike, part) {
+    let (strike, part) = (cli.flag == "--strike", cli.flag == "--part");
+    match judge(
+        cli.suite,
+        Path::new(cli.directory),
+        Path::new(cli.list),
+        strike,
+        part,
+    ) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(why) => {
@@ -497,17 +519,23 @@ fn h264_outcome(stream: &[u8], expected: Option<&[u8]>) -> Outcome {
     Outcome::Pass
 }
 
+struct ExpectedFrame<'a> {
+    sum: &'a str,
+    width: usize,
+    height: usize,
+}
+
 fn vectors_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
     let mut expected = sums.lines().map(|line| {
         let (sum, name) = line.split_once("  ")?;
         let mut parts = name.rsplit('-');
         let (_number, size) = (parts.next()?, parts.next()?);
         let (width, height) = size.split_once('x')?;
-        Some((
+        Some(ExpectedFrame {
             sum,
-            width.parse::<usize>().ok()?,
-            height.parse::<usize>().ok()?,
-        ))
+            width: width.parse::<usize>().ok()?,
+            height: height.parse::<usize>().ok()?,
+        })
     });
     let mut decoder = av1::Decoder::new(0);
     let mut given = 0;
@@ -523,18 +551,17 @@ fn vectors_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
                     "picture {given} is one more than the suite has"
                 )));
             };
-            let (sum, width, height) =
-                line.ok_or("a checksum line is not as the suite writes them")?;
+            let frame = line.ok_or("a checksum line is not as the suite writes them")?;
             let luma = picture.planes.first().ok_or("a picture with no plane")?;
-            if (luma.width, luma.height) != (width, height) {
+            if (luma.width, luma.height) != (frame.width, frame.height) {
                 return Ok(Outcome::Wrong(format!(
-                    "picture {given} is {}x{}, the suite's {width}x{height}",
-                    luma.width, luma.height
+                    "picture {given} is {}x{}, the suite's {}x{}",
+                    luma.width, luma.height, frame.width, frame.height
                 )));
             }
             let mut md5 = Md5::new();
             md5.update(&bytes(&picture));
-            if md5.finish() != sum {
+            if md5.finish() != frame.sum {
                 return Ok(Outcome::Wrong(format!(
                     "picture {given} differs from the suite's"
                 )));

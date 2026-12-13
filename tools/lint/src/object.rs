@@ -28,7 +28,9 @@ pub(crate) fn check(dir: &str) -> Result<Vec<String>, String> {
     let mut frames = BTreeMap::new();
     for line in tool("llvm-readelf", &["--stack-sizes", &module])?.lines() {
         let mut words = line.split_whitespace();
-        if let (Some(size), Some(function), None) = (words.next(), words.next(), words.next())
+        if let Some(size) = words.next()
+            && let Some(function) = words.next()
+            && words.next().is_none()
             && let Ok(size) = size.parse::<u64>()
         {
             frames.insert(function.to_owned(), size);

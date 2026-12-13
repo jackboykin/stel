@@ -26,10 +26,8 @@ pub fn lower_vertex(
     let mut sgprs = UserSgprs::default();
     let mut uses_instance_index = false;
     let mut uses_view_index = false;
-    // (loc, gid, comps)
-    let mut input_locs: Vec<(u8, u32, usize)> = Vec::new();
-    // (loc, gid, comps)
-    let mut output_locs: Vec<(u8, u32, usize)> = Vec::new();
+    let mut input_locs: Vec<VertexLocSpec> = Vec::new();
+    let mut output_locs: Vec<VertexLocSpec> = Vec::new();
 
     for gvar in spv.globals.iter().flatten() {
         let gid = gvar.id;
@@ -57,7 +55,11 @@ pub fn lower_vertex(
                         )));
                     }
                     let comps = spv_scalar_count(spv, pointee)?;
-                    input_locs.push((loc as u8, gid, comps));
+                    input_locs.push(VertexLocSpec {
+                        location: loc as u8,
+                        gid,
+                        comps,
+                    });
                 }
             }
             spv::STORAGE_OUTPUT => {
@@ -70,19 +72,23 @@ pub fn lower_vertex(
                         )));
                     }
                     let comps = spv_scalar_count(spv, pointee)?;
-                    output_locs.push((loc as u8, gid, comps));
+                    output_locs.push(VertexLocSpec {
+                        location: loc as u8,
+                        gid,
+                        comps,
+                    });
                 }
             }
             _ => {}
         }
     }
-    input_locs.sort_by_key(|&(loc, _, _)| loc);
-    output_locs.sort_by_key(|&(loc, _, _)| loc);
+    input_locs.sort_by_key(|spec| spec.location);
+    output_locs.sort_by_key(|spec| spec.location);
 
     let inputs_mask = input_locs
         .iter()
-        .fold(0u32, |m, &(loc, _, _)| m | (1u32 << loc));
-    let outputs: Vec<u8> = output_locs.iter().map(|&(loc, _, _)| loc).collect();
+        .fold(0u32, |m, spec| m | (1u32 << spec.location));
+    let outputs: Vec<u8> = output_locs.iter().map(|spec| spec.location).collect();
     let has_inputs = inputs_mask != 0;
     let has_outputs = !outputs.is_empty();
     let uses_instance_id = uses_instance_index || has_inputs;
@@ -143,6 +149,21 @@ pub fn lower_vertex(
     })
 }
 
+#[derive(Clone, Copy)]
+struct VertexLocSpec {
+    location: u8,
+    gid: u32,
+    comps: usize,
+}
+
+#[derive(Clone, Copy)]
+struct VertexAttrRsrc {
+    gid: u32,
+    comps: usize,
+    rsrc: Val,
+    step: Val,
+}
+
 impl LowerCtx<'_> {
     /// The index an attribute is fetched at (the spec's vertex input
     /// address calculation): the vertex's, or for one that steps per
@@ -157,7 +178,10 @@ impl LowerCtx<'_> {
         base: Val,
     ) -> Val {
         let mut word = |k| self.func.emit(blk, ValInfo::S1, Op::Extract(step, k));
-        let (multiplier, increment, shift, per_instance) = (word(0), word(1), word(2), word(3));
+        let multiplier = word(0);
+        let increment = word(1);
+        let shift = word(2);
+        let per_instance = word(3);
         let mut bin = |op, a, b| self.func.emit(blk, ValInfo::V1, Op::Bin(op, a, b));
         let n = bin(BinOp::Add, iid, increment);
         let q = bin(BinOp::MulHiU, n, multiplier);
@@ -184,8 +208,8 @@ impl LowerCtx<'_> {
     fn lower_vertex_entry(
         &mut self,
         ud: &VertexUserData,
-        input_locs: &[(u8, u32, usize)],
-        output_locs: &[(u8, u32, usize)],
+        input_locs: &[VertexLocSpec],
+        output_locs: &[VertexLocSpec],
         cap: &Capture,
     ) -> Result<(), CompileError> {
         let entry = self.func.new_block();
@@ -242,9 +266,14 @@ impl LowerCtx<'_> {
         self.register_common_globals()?;
 
         // Each location's entry: its descriptor, then how it steps.
-        let mut vtx_rsrcs: Vec<(u32, usize, Val, Val)> = Vec::with_capacity(input_locs.len());
+        let mut vtx_rsrcs: Vec<VertexAttrRsrc> = Vec::with_capacity(input_locs.len());
         if let Some(vt_va) = vtx_table_va {
-            for &(loc, gid, comps) in input_locs {
+            for &VertexLocSpec {
+                location: loc,
+                gid,
+                comps,
+            } in input_locs
+            {
                 let at = i32::from(loc) * VERTEX_ENTRY_DWORDS as i32 * 4;
                 let mut load = |offset| {
                     self.func.emit(
@@ -262,7 +291,12 @@ impl LowerCtx<'_> {
                 };
                 let rsrc = load(at);
                 let step = load(at + 16);
-                vtx_rsrcs.push((gid, comps, rsrc, step));
+                vtx_rsrcs.push(VertexAttrRsrc {
+                    gid,
+                    comps,
+                    rsrc,
+                    step,
+                });
             }
         }
 
@@ -311,7 +345,13 @@ impl LowerCtx<'_> {
             self.vs_instance_index = Some(self.func.emit(es_setup_blk, ValInfo::V1, v));
         }
 
-        for (gid, comps, rsrc, step) in vtx_rsrcs {
+        for VertexAttrRsrc {
+            gid,
+            comps,
+            rsrc,
+            step,
+        } in vtx_rsrcs
+        {
             let idx = match (raw_iid, base_instance_sgpr) {
                 (Some(iid), Some(base)) => {
                     self.attribute_index(es_setup_blk, step, vtx_idx, iid, base)
@@ -364,7 +404,7 @@ impl LowerCtx<'_> {
         }
 
         let mut out_slots: Vec<(usize, usize)> = Vec::with_capacity(output_locs.len());
-        for &(_loc, gid, comps) in output_locs {
+        for &VertexLocSpec { gid, comps, .. } in output_locs {
             let slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, comps, Some(0));
             let pointee = match self.spv.global(gid).and_then(|g| self.spv.ty(g.ptr_ty)) {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
@@ -573,14 +613,14 @@ impl LowerCtx<'_> {
         &mut self,
         exit: BlockId,
         cap: &Capture,
-        output_locs: &[(u8, u32, usize)],
+        output_locs: &[VertexLocSpec],
         out_slots: &[(usize, usize)],
     ) -> Result<Vec<Val>, CompileError> {
         let mut vals = Vec::with_capacity(cap.dwords.len());
         for d in &cap.dwords {
             let (slot, comp) = match d.from {
                 Source::Var { var, comp } => {
-                    let at = output_locs.iter().position(|&(_, gid, _)| gid == var);
+                    let at = output_locs.iter().position(|spec| spec.gid == var);
                     let at = at.ok_or_else(|| {
                         CompileError::new(format!("captured output {var} has no location"))
                     })?;

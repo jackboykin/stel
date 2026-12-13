@@ -781,16 +781,28 @@ impl Asm {
     /// and after a conditional one a jump over it is put first. Returns
     /// whether one was put, which may leave another out of reach.
     fn shorten(&mut self) -> Result<bool, AsmError> {
+        struct FarFixup {
+            index: usize,
+            pos: usize,
+            rel: isize,
+        }
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct IslandSite {
+            preferred: bool,
+            dist: isize,
+            at: usize,
+            over: usize,
+        }
         const REACH: isize = i16::MAX as isize;
         let mut far = None;
         for (i, &(pos, label)) in self.fixups.iter().enumerate() {
             let rel = self.rel(pos, label)?;
             if i16::try_from(rel).is_err() {
-                far = Some((i, pos, rel));
+                far = Some(FarFixup { index: i, pos, rel });
                 break;
             }
         }
-        let Some((i, pos, rel)) = far else {
+        let Some(FarFixup { index: i, pos, rel }) = far else {
             return Ok(false);
         };
         let jump = sopp(d::OP_S_BRANCH, 0);
@@ -804,14 +816,14 @@ impl Asm {
                 at as isize - pos as isize - 2
             };
             let on_the_way = gone != 0 && gone.signum() == rel.signum() && gone.abs() < rel.abs();
-            (on_the_way && gone.abs() <= REACH).then_some((
-                over == 0 && 2 * gone.abs() > REACH,
-                gone.abs(),
+            (on_the_way && gone.abs() <= REACH).then_some(IslandSite {
+                preferred: over == 0 && 2 * gone.abs() > REACH,
+                dist: gone.abs(),
                 at,
                 over,
-            ))
+            })
         });
-        let Some((.., at, over)) = sites.max() else {
+        let Some(IslandSite { at, over, .. }) = sites.max() else {
             return Err(AsmError(format!("branch offset {rel} exceeds i16")));
         };
         let n = 1 + over;
@@ -928,7 +940,9 @@ mod tests {
     #[test]
     fn a_branch_out_of_reach_goes_by_way_of_nearer_ones() {
         let mut a = Asm::new();
-        let (top, bottom, mut near) = (a.new_label(), a.new_label(), a.new_label());
+        let top = a.new_label();
+        let bottom = a.new_label();
+        let mut near = a.new_label();
         a.bind(top);
         a.sopp(d::OP_S_NOP, 1);
         a.sopp_branch(d::OP_S_CBRANCH_SCC0, bottom);

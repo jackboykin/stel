@@ -98,12 +98,16 @@ impl OracleState {
         let hex = |word: &str| u32::from_str_radix(word.trim_start_matches("0x"), 16);
         for line in read.lines() {
             let mut words = line.split(' ');
-            let (Some(base), Some(offset), Some(_name), Some(value)) =
-                (words.next(), words.next(), words.next(), words.next())
-            else {
+            let (Some(base), Some(offset)) = (words.next(), words.next()) else {
                 panic!("a display read's line is not four words: {line}");
             };
-            let (Ok(base), Ok(offset), Ok(value)) = (hex(base), hex(offset), hex(value)) else {
+            let (Some(_name), Some(value)) = (words.next(), words.next()) else {
+                panic!("a display read's line is not four words: {line}");
+            };
+            let (Ok(base), Ok(offset)) = (hex(base), hex(offset)) else {
+                panic!("a display read's line has a number not in hex: {line}");
+            };
+            let Ok(value) = hex(value) else {
                 panic!("a display read's line has a number not in hex: {line}");
             };
             self.regs.insert(BASE_DMU[base as usize] + offset, value);
@@ -1259,9 +1263,13 @@ impl OracleState {
                     }
                 }
                 PACKET3_RELEASE_MEM if count >= 7 => {
-                    let (Some(data), Some(fence_va), Some(val)) =
-                        (dw(self, 2), qw(self, 3), qw(self, 5))
-                    else {
+                    let Some(data) = dw(self, 2) else {
+                        return rptr;
+                    };
+                    let Some(fence_va) = qw(self, 3) else {
+                        return rptr;
+                    };
+                    let Some(val) = qw(self, 5) else {
                         return rptr;
                     };
                     // DATA_SEL (AMD's gfx12 pm4 table): 0 writes nothing, 1
@@ -1293,17 +1301,23 @@ impl OracleState {
                     }
                 }
                 PACKET3_EVENT_WRITE if count == 3 => {
-                    let (Some(ev), Some(lo), Some(hi)) = (dw(self, 1), dw(self, 2), dw(self, 3))
-                    else {
+                    let Some(ev) = dw(self, 1) else {
+                        return rptr;
+                    };
+                    let Some(lo) = dw(self, 2) else {
+                        return rptr;
+                    };
+                    let Some(hi) = dw(self, 3) else {
                         return rptr;
                     };
                     self.event_write_stat(root, ev, lo, hi);
                 }
                 // `nvd.h:166-215`: poll memory until `(*addr & mask) <op> ref`.
                 PACKET3_WAIT_REG_MEM if count == 6 => {
-                    let (Some(ctrl), Some(addr), Some(reference), Some(mask)) =
-                        (dw(self, 1), qw(self, 2), dw(self, 4), dw(self, 5))
-                    else {
+                    let (Some(ctrl), Some(addr)) = (dw(self, 1), qw(self, 2)) else {
+                        return rptr;
+                    };
+                    let (Some(reference), Some(mask)) = (dw(self, 4), dw(self, 5)) else {
                         return rptr;
                     };
                     let mem_space = (ctrl >> 4) & 3;
@@ -1358,9 +1372,10 @@ impl OracleState {
                 }
                 // nvd.h: control, src or data, src hi, dst lo, dst hi, command | byte count.
                 PACKET3_DMA_DATA if count == 6 => {
-                    let (Some(control), Some(src), Some(dst), Some(dw6)) =
-                        (dw(self, 1), qw(self, 2), qw(self, 4), dw(self, 6))
-                    else {
+                    let (Some(control), Some(src)) = (dw(self, 1), qw(self, 2)) else {
+                        return rptr;
+                    };
+                    let (Some(dst), Some(dw6)) = (qw(self, 4), dw(self, 6)) else {
                         return rptr;
                     };
                     let fill = (control >> PACKET3_DMA_DATA_SRC_SEL_SHIFT) & 3 == 2;
@@ -1398,22 +1413,29 @@ impl OracleState {
 /// tables, a page at a time, into vram or host memory. It lives for one
 /// packet, over which the tables do not change, so the last page it walked to
 /// is kept.
+#[derive(Clone, Copy)]
+struct CachedPage {
+    va: u64,
+    need: u64,
+    target: Target,
+}
+
 struct Through<'a> {
     st: &'a mut OracleState,
     root: u64,
-    last: core::cell::Cell<Option<(u64, u64, Target)>>,
+    last: core::cell::Cell<Option<CachedPage>>,
 }
 
 impl Through<'_> {
     fn page(&self, va: u64, need: u64) -> Option<Target> {
-        if let Some((at, asked, target)) = self.last.get()
-            && at == va
-            && asked == need
+        if let Some(c) = self.last.get()
+            && c.va == va
+            && c.need == need
         {
-            return Some(target);
+            return Some(c.target);
         }
         let target = self.st.translate_va(self.root, va, need)?;
-        self.last.set(Some((va, need, target)));
+        self.last.set(Some(CachedPage { va, need, target }));
         Some(target)
     }
 
@@ -1446,15 +1468,21 @@ impl super::GpuMemory for Through<'_> {
     /// Every page is translated before any is written, so a write that
     /// faults writes nothing.
     fn write(&mut self, va: u64, data: &[u8]) -> Result<(), u64> {
+        struct PageWrite {
+            target: Target,
+            from: usize,
+            len: usize,
+        }
         let mut at = std::vec::Vec::with_capacity(data.len().div_ceil(0x1000) + 1);
         self.pages(
             va,
             data.len(),
             AMDGPU_PTE_WRITEABLE,
-            |_, target, from, n| at.push((target, from, n)),
+            |_, target, from, len| at.push(PageWrite { target, from, len }),
         )?;
-        for (target, from, n) in at {
-            self.st.write_target_bytes(target, &data[from..from + n]);
+        for w in at {
+            self.st
+                .write_target_bytes(w.target, &data[w.from..w.from + w.len]);
         }
         Ok(())
     }

@@ -86,6 +86,12 @@ const FLIP: Event = Event {
     src: dcn::DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT,
 };
 
+struct FrameTiming {
+    lines: u64,
+    steps: u64,
+    vstartup: u64,
+}
+
 impl OracleState {
     pub(super) fn dmu_at(reg: Reg) -> u32 {
         let Some(at) = reg.at(BASE_DMU) else {
@@ -174,7 +180,7 @@ impl OracleState {
         }
     }
 
-    fn frame(&self) -> (u64, u64, u64) {
+    fn frame(&self) -> FrameTiming {
         let lines = field_get(
             self.reg(reg_addr!(BASE_DMU, dcn::OTG0_OTG_V_TOTAL)),
             dcn::OTG0_OTG_V_TOTAL_OTG_V_TOTAL,
@@ -196,7 +202,11 @@ impl OracleState {
             dcn::OTG0_OTG_VSTARTUP_PARAM_VSTARTUP_START,
         );
         let vstartup = (lines + blank_end + 1 - start) % lines;
-        (lines.into(), (pixels / (div + 1)).into(), vstartup.into())
+        FrameTiming {
+            lines: lines.into(),
+            steps: (pixels / (div + 1)).into(),
+            vstartup: vstartup.into(),
+        }
     }
 
     /// The cpu waits `us` microseconds. Generator 0 keeps the cpu's time:
@@ -209,7 +219,9 @@ impl OracleState {
         if to < self.scan_due {
             return;
         }
-        let (lines, _, vstartup) = self.frame();
+        let FrameTiming {
+            lines, vstartup, ..
+        } = self.frame();
         let frame_us = self.frame_us();
         let reach = vstartup * frame_us / lines;
         let times = (from / frame_us..=to / frame_us + 1)
@@ -253,13 +265,10 @@ impl OracleState {
                 - field_get(v_blank, dcn::OTG0_OTG_V_BLANK_START_END_OTG_V_BLANK_END),
         ];
         let covered = CRC_WINDOWS.iter().any(|window| {
-            window
-                .iter()
-                .zip(active)
-                .all(|(&(reg, start, end), active)| {
-                    let extent = self.dmu_reg(reg);
-                    field_get(extent, start) == 0 && field_get(extent, end) == active
-                })
+            window.iter().zip(active).all(|(w, active)| {
+                let extent = self.dmu_reg(w.reg);
+                field_get(extent, w.start) == 0 && field_get(extent, w.end) == active
+            })
         });
         let either = field_get(control, dcn::OTG0_OTG_CRC_CNTL_OTG_CRC0_SELECT) == 0;
         let mode = field_get(
@@ -308,7 +317,7 @@ impl OracleState {
         if at != POSITION || !self.scanning() {
             return None;
         }
-        let (lines, steps, _) = self.frame();
+        let FrameTiming { lines, steps, .. } = self.frame();
         let frame_us = self.frame_us();
         let into = self.scanned_us % frame_us;
         let line = into * lines / frame_us;

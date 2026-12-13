@@ -32,11 +32,24 @@ fn product() -> Matrix {
 fn halves_laid_out_by_rows_or_columns_multiply_onto_floats() {
     let want = product();
     type At = fn(usize, usize) -> usize;
+    struct MatrixLayout {
+        name: &'static str,
+        slots: usize,
+        at: At,
+    }
     let layouts = [
-        ("rows", 4 + 16 * 20, (|r, c| 4 + r * 20 + c) as At),
-        ("columns", 16 * 20, |r, c| c * 20 + r),
+        MatrixLayout {
+            name: "rows",
+            slots: 4 + 16 * 20,
+            at: |r, c| 4 + r * 20 + c,
+        },
+        MatrixLayout {
+            name: "columns",
+            slots: 16 * 20,
+            at: |r, c| c * 20 + r,
+        },
     ];
-    for (name, slots, at) in layouts {
+    for MatrixLayout { name, slots, at } in layouts {
         let got = run(name, slots);
         for (r, c) in (0..16).flat_map(|r| (0..16).map(move |c| (r, c))) {
             assert_eq!(got[at(r, c)], want[r][c], "{name} row {r} column {c}");

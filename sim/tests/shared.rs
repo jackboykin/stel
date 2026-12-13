@@ -23,7 +23,9 @@ fn bytes_and_halves_through_workgroup_memory() {
         let m = LANES - 1 - i;
         let s8 = (m * 5 + 200) as u8;
         let s16 = (m as i32 * -700) as i16;
-        let (a, b, c) = ((m + 1) as u8, m * 0x0101_0101, -(m as i16));
+        let a = (m + 1) as u8;
+        let b = m * 0x0101_0101;
+        let c = -(m as i16);
         let want = u32::from(s8)
             ^ (i32::from(s16) as u32).wrapping_mul(3)
             ^ u32::from(a) << 24

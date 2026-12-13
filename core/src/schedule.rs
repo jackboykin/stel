@@ -282,18 +282,22 @@ impl World {
 
     /// Every choice the program's own steps made: its number, the step, and
     /// what it decided.
-    pub(super) fn program(&self) -> Vec<(u64, u64, Choice)> {
+    pub(super) fn program(&self) -> Vec<ProgramChoice> {
         let choices = self.dev.platform().choices();
         let mut parts = self.began.iter().peekable();
         let mut step = None;
         let mut program = Vec::new();
-        for (n, &choice) in (0..).zip(&choices) {
-            while let Some(&&(_, next)) = parts.peek().filter(|part| part.0 <= n) {
+        for (number, &choice) in (0..).zip(&choices) {
+            while let Some(&&(_, next)) = parts.peek().filter(|part| part.0 <= number) {
                 step = Some(next);
                 parts.next();
             }
             if let Some(step) = step {
-                program.push((n, step, choice));
+                program.push(ProgramChoice {
+                    number,
+                    step,
+                    choice,
+                });
             }
         }
         program
@@ -313,14 +317,12 @@ impl World {
             return self.open(step);
         }
         let c = live[pick("client", live.len())];
-        let (mems, host_mems, queues) = {
-            let client = self.clients[c].as_ref().expect("live");
-            (
-                client.mems.len(),
-                client.host_mems.len(),
-                client.queues.len(),
-            )
-        };
+        let client = self.clients[c].as_ref().expect("live");
+        let [mems, host_mems, queues] = [
+            client.mems.len(),
+            client.host_mems.len(),
+            client.queues.len(),
+        ];
         match kind {
             3 => self.close(c, step),
             4..=8 => {
@@ -418,26 +420,46 @@ impl World {
     }
 
     fn close(&mut self, c: usize, step: u64) {
-        // (lost, queues, mappings, host mappings) of the client, as each teardown leaves it.
+        struct ClientLeft {
+            lost: bool,
+            queues: usize,
+            mems: usize,
+            host_mems: usize,
+        }
         let has = |world: &World| {
             let client = world.clients[c].as_ref().expect("live");
-            (
-                client.cut || world.dead,
-                client.queues.len(),
-                client.mems.len(),
-                client.host_mems.len(),
-            )
+            ClientLeft {
+                lost: client.cut || world.dead,
+                queues: client.queues.len(),
+                mems: client.mems.len(),
+                host_mems: client.host_mems.len(),
+            }
         };
-        while let (false, 1.., _, _) = has(self) {
+        while let ClientLeft {
+            lost: false,
+            queues: 1..,
+            ..
+        } = has(self)
+        {
             self.unqueue(c, step, 0);
         }
-        while let (false, _, 1.., _) = has(self) {
+        while let ClientLeft {
+            lost: false,
+            mems: 1..,
+            ..
+        } = has(self)
+        {
             self.free(c, step, 0, false);
         }
-        while let (false, _, _, 1..) = has(self) {
+        while let ClientLeft {
+            lost: false,
+            host_mems: 1..,
+            ..
+        } = has(self)
+        {
             self.free_bus(c, step, 0);
         }
-        if has(self).0 {
+        if has(self).lost {
             return;
         }
         let client = self.clients[c].take().expect("live");
@@ -1394,10 +1416,22 @@ pub(super) fn run_until_closed(seed: u64, other: Option<(Which, u64)>) -> Result
         .map_err(|broken| format!("closing: {broken}\n{log}"))
 }
 
+pub(super) struct ProgramChoice {
+    pub number: u64,
+    pub step: u64,
+    pub choice: Choice,
+}
+
+pub(super) struct ShutDown {
+    pub platform: MockPlatform,
+    pub log: String,
+    pub down: Result<(), String>,
+}
+
 impl World {
     /// Shut the card down, and hand back the model, the log, and how the
     /// shutdown went. A card still there holds what bring-up set until then.
-    pub(super) fn shut_down(mut self) -> (MockPlatform, String, Result<(), String>) {
+    pub(super) fn shut_down(mut self) -> ShutDown {
         let mut p = self.dev.platform().clone();
         if !p.gone() {
             p.assert_all_hardware_invariants();
@@ -1409,11 +1443,11 @@ impl World {
             }
         }
         p.assert_never_violated();
-        (
-            p,
-            self.log,
-            down.map(drop).map_err(|e| format!("shutdown: {e}")),
-        )
+        ShutDown {
+            platform: p,
+            log: self.log,
+            down: down.map(drop).map_err(|e| format!("shutdown: {e}")),
+        }
     }
 }
 
@@ -1461,7 +1495,11 @@ fn run(seed: u64) -> Result<String, String> {
             world.log
         ));
     }
-    let (p, mut log, down) = world.shut_down();
+    let ShutDown {
+        platform: p,
+        mut log,
+        down,
+    } = world.shut_down();
     down?;
     log += &format!("trace {:x}\n", draw(0, &p.trace(), 0));
     Ok(log)

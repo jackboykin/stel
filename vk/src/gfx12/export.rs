@@ -40,7 +40,9 @@ fn export_format_to_hw(f: ExportFormat) -> u32 {
 /// blend, and the one and two channel exports carry no alpha.
 fn choose_export_format(t: &ColorTarget, blends: bool, alpha: bool) -> ExportFormat {
     use ExportFormat as X;
-    let (f, n, sw) = (t.format.format, t.format.number, t.format.swap);
+    let f = t.format.format;
+    let n = t.format.number;
+    let sw = t.format.swap;
     let sixteen = match n {
         e::NUMBER_UINT => X::Uint16Abgr,
         e::NUMBER_SINT => X::Sint16Abgr,

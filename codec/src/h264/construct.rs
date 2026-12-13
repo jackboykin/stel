@@ -173,6 +173,27 @@ pub(super) struct Construction {
     decoded_4x4: u16,
 }
 
+#[derive(Clone, Copy)]
+struct NeighboursAbc {
+    a: NeighbourMotion,
+    b: NeighbourMotion,
+    c: NeighbourMotion,
+}
+
+#[derive(Clone, Copy)]
+struct ColocatedBlock {
+    block: ColBlock,
+    scale: VertMvScale,
+    first_ref_l1: Stored,
+}
+
+#[derive(Clone, Copy)]
+struct ColocatedLocation {
+    mb_addr: usize,
+    y: usize,
+    scale: VertMvScale,
+}
+
 impl Construction {
     pub(super) fn begin_picture(&mut self, slice: &Slice, sps: &SeqParameterSet, plane_id: usize) {
         let header = &slice.header;
@@ -492,16 +513,15 @@ impl Construction {
         let in_slice = |mb_addr: usize| self.macroblocks[mb_addr].slice == slice;
         let is_frame = |mb_addr: usize| !self.macroblocks[mb_addr].mb_field_decoding_flag;
         let max = (mb_size.0 as i32, mb_size.1 as i32);
-        let (mb_addr_n, x_w, y_w) =
-            position.neighbouring_location(location, max, in_slice, is_frame)?;
+        let loc = position.neighbouring_location(location, max, in_slice, is_frame)?;
         if self.constrained_intra_pred_flag {
-            let nbr = &self.macroblocks[mb_addr_n];
+            let nbr = &self.macroblocks[loc.mb_addr];
             if !nbr.mb_type.is_intra() || (nbr.mb_type == MbType::Si && curr_type != MbType::Si) {
                 return None;
             }
         }
-        let (x_m, rows) = self.mb_origin_rows(mb_addr_n, component);
-        Some(frame.sample(self.frame_plane(component), rows, x_m + x_w, y_w))
+        let (x_m, rows) = self.mb_origin_rows(loc.mb_addr, component);
+        Some(frame.sample(self.frame_plane(component), rows, x_m + loc.x, loc.y))
     }
 
     fn neighbouring(
@@ -895,16 +915,15 @@ impl Construction {
         let slice = self.macroblocks[curr_mb_addr].slice;
         let in_slice = |mb_addr: usize| self.macroblocks[mb_addr].slice == slice;
         let is_frame = |mb_addr: usize| !self.macroblocks[mb_addr].mb_field_decoding_flag;
-        let Some((mb_addr_n, x_w, y_w)) =
-            position.neighbouring_location(location, (16, 16), in_slice, is_frame)
+        let Some(loc) = position.neighbouring_location(location, (16, 16), in_slice, is_frame)
         else {
             return NeighbourMotion::UNAVAILABLE;
         };
-        let blk = (y_w / 4) * 4 + (x_w / 4);
-        if mb_addr_n == curr_mb_addr && (self.decoded_4x4 & (1 << blk)) == 0 {
+        let blk = (loc.y / 4) * 4 + (loc.x / 4);
+        if loc.mb_addr == curr_mb_addr && (self.decoded_4x4 & (1 << blk)) == 0 {
             return NeighbourMotion::UNAVAILABLE;
         }
-        let mb = &self.macroblocks[mb_addr_n];
+        let mb = &self.macroblocks[loc.mb_addr];
         let mut ref_idx = mb.ref_idx[blk][list];
         if ref_idx < 0 {
             return NeighbourMotion {
@@ -942,14 +961,14 @@ impl Construction {
         (x_o, y_o): (i32, i32),
         pred_part_width: i32,
         list: usize,
-    ) -> (NeighbourMotion, NeighbourMotion, NeighbourMotion) {
+    ) -> NeighboursAbc {
         let a = self.neighbour_motion(curr_mb_addr, (x_o - 1, y_o), list);
         let b = self.neighbour_motion(curr_mb_addr, (x_o, y_o - 1), list);
         let mut c = self.neighbour_motion(curr_mb_addr, (x_o + pred_part_width, y_o - 1), list);
         if !c.available {
             c = self.neighbour_motion(curr_mb_addr, (x_o - 1, y_o - 1), list);
         }
-        (a, b, c)
+        NeighboursAbc { a, b, c }
     }
 
     fn colocated_block(
@@ -958,7 +977,7 @@ impl Construction {
         curr_mb_addr: usize,
         mb_part_idx: usize,
         sub_mb_part_idx: usize,
-    ) -> Result<(ColBlock, VertMvScale, Stored), Error> {
+    ) -> Result<ColocatedBlock, Error> {
         let slice_idx = self.macroblocks[curr_mb_addr].slice as usize - 1;
         let first_ref_l1 = self.slices[slice_idx].ref_pic_list[1]
             .first()
@@ -988,21 +1007,25 @@ impl Construction {
         };
         let (x_col, y_col) = luma4x4_location(luma4x4_blk_idx);
         let (x_col, y_col) = (x_col as usize, y_col as usize);
-        let (mb_addr_col, y_m, scale) = self.colocated_location(
+        let loc = self.colocated_location(
             curr_mb_addr,
             y_col,
             (col_is_frame, col_slot.mbaff),
             col_mbs,
             nearer_field,
         );
-        let blk_col = (y_m / 4) * 4 + (x_col / 4);
+        let blk_col = (loc.y / 4) * 4 + (x_col / 4);
         let col = col_mbs
-            .get(mb_addr_col)
+            .get(loc.mb_addr)
             .map_or(ColBlock::INTRA, |mb| mb.blocks[blk_col]);
         let ref_l1_0 = self
             .resolve_ref_pic(curr_mb_addr, 1, 0)
             .unwrap_or(first_ref_l1);
-        Ok((col, scale, ref_l1_0))
+        Ok(ColocatedBlock {
+            block: col,
+            scale: loc.scale,
+            first_ref_l1: ref_l1_0,
+        })
     }
 
     fn colocated_location(
@@ -1012,7 +1035,7 @@ impl Construction {
         (col_is_frame, col_mbaff): (bool, bool),
         col_mbs: &[ColMb],
         nearer_field: usize,
-    ) -> (usize, usize, VertMvScale) {
+    ) -> ColocatedLocation {
         let width = self.pic_width_in_mbs;
         let curr_field_mb = self.macroblocks[curr_mb_addr].mb_field_decoding_flag;
         let col_afrm = col_is_frame && col_mbaff;
@@ -1022,50 +1045,68 @@ impl Construction {
             col_is_frame,
             col_afrm,
         ) {
-            (true, _, false, _) => (curr_mb_addr, y_col, VertMvScale::OneToOne),
-            (true, _, true, false) => (
-                2 * width * (curr_mb_addr / width) + (curr_mb_addr % width) + width * (y_col / 8),
-                (2 * y_col) % 16,
-                VertMvScale::FrmToFld,
-            ),
-            (true, _, true, true) if col_mbs.get(2 * curr_mb_addr).is_some_and(|m| m.field) => (
-                2 * curr_mb_addr + usize::from(self.bottom_field_flag == Some(true)),
-                y_col,
-                VertMvScale::OneToOne,
-            ),
-            (true, _, true, true) => (
-                2 * curr_mb_addr + (y_col / 8),
-                (2 * y_col) % 16,
-                VertMvScale::FrmToFld,
-            ),
-            (false, false, true, _) => (curr_mb_addr, y_col, VertMvScale::OneToOne),
-            (false, false, false, _) => (
-                width * (curr_mb_addr / (2 * width)) + (curr_mb_addr % width),
-                8 * ((curr_mb_addr / width) % 2) + 4 * (y_col / 8),
-                VertMvScale::FldToFrm,
-            ),
-            (false, true, false, _) if curr_field_mb => {
-                (curr_mb_addr / 2, y_col, VertMvScale::OneToOne)
+            (true, _, false, _) => ColocatedLocation {
+                mb_addr: curr_mb_addr,
+                y: y_col,
+                scale: VertMvScale::OneToOne,
+            },
+            (true, _, true, false) => ColocatedLocation {
+                mb_addr: 2 * width * (curr_mb_addr / width)
+                    + (curr_mb_addr % width)
+                    + width * (y_col / 8),
+                y: (2 * y_col) % 16,
+                scale: VertMvScale::FrmToFld,
+            },
+            (true, _, true, true) if col_mbs.get(2 * curr_mb_addr).is_some_and(|m| m.field) => {
+                ColocatedLocation {
+                    mb_addr: 2 * curr_mb_addr + usize::from(self.bottom_field_flag == Some(true)),
+                    y: y_col,
+                    scale: VertMvScale::OneToOne,
+                }
             }
-            (false, true, false, _) => (
-                curr_mb_addr / 2,
-                8 * (curr_mb_addr % 2) + 4 * (y_col / 8),
-                VertMvScale::FldToFrm,
-            ),
+            (true, _, true, true) => ColocatedLocation {
+                mb_addr: 2 * curr_mb_addr + (y_col / 8),
+                y: (2 * y_col) % 16,
+                scale: VertMvScale::FrmToFld,
+            },
+            (false, false, true, _) => ColocatedLocation {
+                mb_addr: curr_mb_addr,
+                y: y_col,
+                scale: VertMvScale::OneToOne,
+            },
+            (false, false, false, _) => ColocatedLocation {
+                mb_addr: width * (curr_mb_addr / (2 * width)) + (curr_mb_addr % width),
+                y: 8 * ((curr_mb_addr / width) % 2) + 4 * (y_col / 8),
+                scale: VertMvScale::FldToFrm,
+            },
+            (false, true, false, _) if curr_field_mb => ColocatedLocation {
+                mb_addr: curr_mb_addr / 2,
+                y: y_col,
+                scale: VertMvScale::OneToOne,
+            },
+            (false, true, false, _) => ColocatedLocation {
+                mb_addr: curr_mb_addr / 2,
+                y: 8 * (curr_mb_addr % 2) + 4 * (y_col / 8),
+                scale: VertMvScale::FldToFrm,
+            },
             (false, true, true, _) => {
                 let col_field_mb = col_mbs.get(curr_mb_addr).is_some_and(|m| m.field);
                 match (curr_field_mb, col_field_mb) {
-                    (false, false) | (true, true) => (curr_mb_addr, y_col, VertMvScale::OneToOne),
-                    (false, true) => (
-                        2 * (curr_mb_addr / 2) + nearer_field,
-                        8 * (curr_mb_addr % 2) + 4 * (y_col / 8),
-                        VertMvScale::FldToFrm,
-                    ),
-                    (true, false) => (
-                        2 * (curr_mb_addr / 2) + (y_col / 8),
-                        (2 * y_col) % 16,
-                        VertMvScale::FrmToFld,
-                    ),
+                    (false, false) | (true, true) => ColocatedLocation {
+                        mb_addr: curr_mb_addr,
+                        y: y_col,
+                        scale: VertMvScale::OneToOne,
+                    },
+                    (false, true) => ColocatedLocation {
+                        mb_addr: 2 * (curr_mb_addr / 2) + nearer_field,
+                        y: 8 * (curr_mb_addr % 2) + 4 * (y_col / 8),
+                        scale: VertMvScale::FldToFrm,
+                    },
+                    (true, false) => ColocatedLocation {
+                        mb_addr: 2 * (curr_mb_addr / 2) + (y_col / 8),
+                        y: (2 * y_col) % 16,
+                        scale: VertMvScale::FrmToFld,
+                    },
                 }
             }
         }
@@ -1080,7 +1121,7 @@ impl Construction {
     ) -> ([i8; 2], [[i32; 2]; 2]) {
         let nb = [0, 1].map(|list| self.neighbours_abc(curr_mb_addr, (0, 0), 16, list));
         let mut ref_idx =
-            nb.map(|(a, b, c)| min_positive(a.ref_idx, min_positive(b.ref_idx, c.ref_idx)));
+            nb.map(|n| min_positive(n.a.ref_idx, min_positive(n.b.ref_idx, n.c.ref_idx)));
         let direct_zero = ref_idx[0] < 0 && ref_idx[1] < 0;
         if direct_zero {
             ref_idx = [0, 0];
@@ -1094,8 +1135,8 @@ impl Construction {
             if direct_zero || ref_idx[list] < 0 || (ref_idx[list] == 0 && col_zero) {
                 continue;
             }
-            let (a, b, c) = nb[list];
-            mv[list] = median_mv_pred(a, b, c, ref_idx[list]);
+            let n = nb[list];
+            mv[list] = median_mv_pred(n.a, n.b, n.c, ref_idx[list]);
         }
         (ref_idx, mv)
     }
@@ -1175,25 +1216,31 @@ impl Construction {
         part: Partition,
     ) -> Result<([i8; 2], [[i32; 2]; 2]), Error> {
         if macroblock.mb_type == MbType::PSkip {
-            let (a, b, c) = self.neighbours_abc(curr_mb_addr, (0, 0), 16, 0);
-            let mv_l0 = if !a.available
-                || !b.available
-                || (a.ref_idx == 0 && a.mv == [0, 0])
-                || (b.ref_idx == 0 && b.mv == [0, 0])
+            let nb = self.neighbours_abc(curr_mb_addr, (0, 0), 16, 0);
+            let mv_l0 = if !nb.a.available
+                || !nb.b.available
+                || (nb.a.ref_idx == 0 && nb.a.mv == [0, 0])
+                || (nb.b.ref_idx == 0 && nb.b.mv == [0, 0])
             {
                 [0, 0]
             } else {
-                median_mv_pred(a, b, c, 0)
+                median_mv_pred(nb.a, nb.b, nb.c, 0)
             };
             return Ok(([0, -1], [mv_l0, [0, 0]]));
         }
         let Some(pred_mode) = part.mode else {
-            let (col, scale, first_ref_l1) =
+            let col =
                 self.colocated_block(refs, curr_mb_addr, part.mb_part_idx, part.sub_mb_part_idx)?;
             if self.direct_spatial_mv_pred_flag {
-                return Ok(self.spatial_direct(refs, curr_mb_addr, col, first_ref_l1));
+                return Ok(self.spatial_direct(refs, curr_mb_addr, col.block, col.first_ref_l1));
             }
-            return self.temporal_direct(refs, curr_mb_addr, col, scale, first_ref_l1);
+            return self.temporal_direct(
+                refs,
+                curr_mb_addr,
+                col.block,
+                col.scale,
+                col.first_ref_l1,
+            );
         };
         let mut ref_idx = [-1i8; 2];
         let mut mv = [[0i32; 2]; 2];
@@ -1203,13 +1250,20 @@ impl Construction {
                 continue;
             }
             ref_idx[list] = macroblock.ref_idx[list][part.mb_part_idx] as i8;
-            let (a, b, c) = self.neighbours_abc(
+            let nb = self.neighbours_abc(
                 curr_mb_addr,
                 (x_o as i32, y_o as i32),
                 part.size.0 as i32,
                 list,
             );
-            let mvp = luma_mv_pred(macroblock.mb_type, part.mb_part_idx, a, b, c, ref_idx[list]);
+            let mvp = luma_mv_pred(
+                macroblock.mb_type,
+                part.mb_part_idx,
+                nb.a,
+                nb.b,
+                nb.c,
+                ref_idx[list],
+            );
             let mvd = macroblock.mvd[list][part.mb_part_idx][part.sub_mb_part_idx];
             mv[list] = [mvp[0] + i32::from(mvd[0]), mvp[1] + i32::from(mvd[1])];
         }

@@ -23,6 +23,13 @@ impl From<String> for Failed {
     }
 }
 
+#[derive(Default)]
+struct StreamTally {
+    taken: usize,
+    pictures: usize,
+    wrong: usize,
+}
+
 pub fn streams(
     card: &mut dyn Interface,
     streams: impl IntoIterator<Item = (String, Result<Vec<u8>, String>)>,
@@ -30,14 +37,15 @@ pub fn streams(
     let queue = card
         .create_queue(Engine::Video)
         .map_err(|e| format!("video queue: {e}"))?;
-    let (mut taken, mut pictures, mut wrong) = (0, 0, 0);
+    let mut tally = StreamTally::default();
     for (n, (name, bytes)) in streams.into_iter().enumerate() {
         let handle = 0x5354_0000 + n as u32;
         let bytes = bytes.map_err(Failed::Stream);
         match bytes.and_then(|b| stream(card, &queue, &b, handle)) {
             Ok(Some(judged)) => {
-                (taken, pictures) = (taken + 1, pictures + judged.pictures);
-                wrong += usize::from(judged.right != judged.pictures);
+                tally.taken += 1;
+                tally.pictures += judged.pictures;
+                tally.wrong += usize::from(judged.right != judged.pictures);
                 println!(
                     "{name}: {} of {} pictures right",
                     judged.right, judged.pictures
@@ -48,11 +56,11 @@ pub fn streams(
             }
             Ok(None) => println!("{name}: passed over"),
             Err(Failed::Stream(e)) => {
-                wrong += 1;
+                tally.wrong += 1;
                 println!("{name}: {e}");
             }
             Err(Failed::Card(e)) => {
-                wrong += 1;
+                tally.wrong += 1;
                 println!("{name}: {e}");
                 break;
             }
@@ -60,10 +68,13 @@ pub fn streams(
     }
     card.destroy_queue(queue)
         .map_err(|e| format!("queue's end: {e}"))?;
-    println!("{taken} streams decoded, {pictures} pictures; {wrong} streams wrong");
-    match wrong {
+    println!(
+        "{} streams decoded, {} pictures; {} streams wrong",
+        tally.taken, tally.pictures, tally.wrong
+    );
+    match tally.wrong {
         0 => Ok(()),
-        _ => Err(format!("{wrong} streams wrong")),
+        wrong => Err(format!("{wrong} streams wrong")),
     }
 }
 

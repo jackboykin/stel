@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use stel_compiler::PushLoc;
 use stel_core::iface::IndirectBuffer;
 use stel_core::mem::BLOCK_SIZE;
-use stel_core::pm4::{FenceSignal, MAX_IB_DWORDS, Pm4Builder, release_mem_fence64};
+use stel_core::pm4::{DmaCopy, FenceSignal, MAX_IB_DWORDS, Pm4Builder, release_mem_fence64};
 
 use super::decode::{self, Coded, Coding, Decode, Parameters, Picture, VideoSession};
 use super::descriptor::{self, Set};
@@ -248,19 +248,34 @@ impl CommandBuffer {
     }
 
     fn upload_on(&mut self, bytes: u64, align: u64) -> Result<(u64, *mut u8), VkResult> {
+        struct UploadSpan {
+            offset: u64,
+            va: u64,
+            cpu: *mut u8,
+        }
         let at = self.upload_used.next_multiple_of(align);
-        let (at, va, cpu) = match self.upload.last() {
-            Some(c) if at + bytes <= c.bytes() => (at, c.va, c.cpu),
+        let span = match self.upload.last() {
+            Some(c) if at + bytes <= c.bytes() => UploadSpan {
+                offset: at,
+                va: c.va,
+                cpu: c.cpu,
+            },
             _ => {
                 let chunk = self.device().alloc(bytes.max(UPLOAD_CHUNK), PAGE)?;
-                let start = (0, chunk.va, chunk.cpu);
+                let start = UploadSpan {
+                    offset: 0,
+                    va: chunk.va,
+                    cpu: chunk.cpu,
+                };
                 self.upload.push(chunk);
                 start
             }
         };
-        self.upload_used = at + bytes;
-        // SAFETY: `at + bytes` lies inside the chunk.
-        Ok((va + at, unsafe { cpu.add(at as usize) }))
+        self.upload_used = span.offset + bytes;
+        // SAFETY: `span.offset + bytes` lies inside the chunk.
+        Ok((span.va + span.offset, unsafe {
+            span.cpu.add(span.offset as usize)
+        }))
     }
 
     pub(crate) fn upload_words(&mut self, words: &[u32]) -> Result<u64, VkResult> {
@@ -519,7 +534,12 @@ pub(crate) unsafe extern "system" fn cmd_fill_buffer(
     let chunks = (0..size).step_by(DMA_MAX as usize);
     let fills = chunks.map(|done| {
         let n = (size - done).min(DMA_MAX);
-        (b.va + offset + done, data as u64, n as u32, true)
+        DmaCopy {
+            dst: b.va + offset + done,
+            src: data as u64,
+            bytes: n as u32,
+            fill: true,
+        }
     });
     c.emit(|p| p.cp_dma(fills));
 }
@@ -531,15 +551,21 @@ pub(crate) unsafe extern "system" fn cmd_copy_buffer(
     n: u32,
     regions: *const VkBufferCopy,
 ) {
-    // SAFETY: this driver's objects; `regions` holds `n` copies.
-    let (c, s, d) = unsafe { (cb(h), handle::<Buffer>(src), handle::<Buffer>(dst)) };
+    // SAFETY: this driver's command buffer.
+    let c = unsafe { cb(h) };
+    // SAFETY: this driver's buffers.
+    let (s, d) = unsafe { (handle::<Buffer>(src), handle::<Buffer>(dst)) };
     // SAFETY: `regions` holds `n` copies.
     let regions = unsafe { slice(regions, n) };
     let copies = regions.iter().flat_map(|r| {
         (0..r.size).step_by(DMA_MAX as usize).map(move |done| {
             let len = (r.size - done).min(DMA_MAX);
-            let (from, to) = (s.va + r.srcOffset + done, d.va + r.dstOffset + done);
-            (to, from, len as u32, false)
+            DmaCopy {
+                dst: d.va + r.dstOffset + done,
+                src: s.va + r.srcOffset + done,
+                bytes: len as u32,
+                fill: false,
+            }
         })
     });
     c.emit(|p| p.cp_dma(copies));
@@ -591,7 +617,14 @@ pub(crate) unsafe extern "system" fn cmd_update_buffer(
         Err(r) => return c.fail(r, "no memory for buffer update data"),
     };
     let to = b.va + offset;
-    c.emit(|p| p.cp_dma([(to, from, size as u32, false)]));
+    c.emit(|p| {
+        p.cp_dma([DmaCopy {
+            dst: to,
+            src: from,
+            bytes: size as u32,
+            fill: false,
+        }])
+    });
 }
 
 /// Emit a GFX12 pipeline barrier: fast compute barrier for pure compute/transfer
@@ -1025,13 +1058,12 @@ unsafe fn decode_video(c: &mut CommandBuffer, coding: Coding, i: &VkVideoDecodeI
         };
         let slots = slice(i.pReferenceSlots, i.referenceSlotCount);
         let refs: Option<Vec<(u8, Picture)>> = slots.iter().map(slot).collect();
-        let (Some(target), Some(setup), Some(refs)) =
-            (picture_of(&i.dstPictureResource), setup, refs)
-        else {
-            return c.fail(
-                VK_ERROR_UNKNOWN,
-                "a decode naming a picture that is not nv12, or a slot past the last",
-            );
+        let invalid = "a decode naming a picture that is not nv12, or a slot past the last";
+        let Some(target) = picture_of(&i.dstPictureResource) else {
+            return c.fail(VK_ERROR_UNKNOWN, invalid);
+        };
+        let (Some(setup), Some(refs)) = (setup, refs) else {
+            return c.fail(VK_ERROR_UNKNOWN, invalid);
         };
         let coded = match codec {
             Codec::H264 => {

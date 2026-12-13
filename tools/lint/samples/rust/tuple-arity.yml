@@ -1,0 +1,19 @@
+id: tuple-arity
+valid:
+  - "type Pair = (u32, u64);"
+  - "type PairTrail = (u32, u64,);"
+  - "struct Pair(pub u32, pub u64,);"
+  - "struct PairNested((u32, u32), (u32, u32),);"
+  - "enum Op { Bin(u8, u32, u32) }"
+  - "fn f() -> (u32, bool) { (1, true) }"
+  - "fn g(a: u8, b: u8, c: u8) -> u8 { match (a, b, c) { (0, 0, x) => x, _ => 0 } }"
+invalid:
+  - "type Triple = (u32, u32, u32);"
+  - "type TripleTrail = (u32, u32, u32,);"
+  - "type Quad = (u32, u32, u32, u32);"
+  - "struct Triple(u32, u32, u32);"
+  - "pub struct Quad<T>(pub T, pub(crate) u32, u32, u32,);"
+  - "fn f() { let x = (1, 2, 3); }"
+  - "fn f() { let x = (1, 2, 3,); }"
+  - "fn f() { let x = (1, 2, 3, 4); }"
+  - "fn g(a: u8, b: u8) { match a { 0 => { let _ = (1, 2, 3); } _ => {} } }"

@@ -44,8 +44,9 @@ pub(crate) fn profile(
         _ => return Err(VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR),
     };
     let depth = VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR;
-    if (p.chromaSubsampling, p.lumaBitDepth, p.chromaBitDepth)
-        != (VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR, depth, depth)
+    if p.chromaSubsampling != VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR
+        || p.lumaBitDepth != depth
+        || p.chromaBitDepth != depth
     {
         return Err(VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR);
     }
@@ -214,13 +215,23 @@ impl Parameters {
         });
     }
 
-    fn sets(&self, info: &StdVideoDecodeH264PictureInfo) -> Option<(&Sps, &Pps, Scaling)> {
+    fn sets(&self, info: &StdVideoDecodeH264PictureInfo) -> Option<H264Sets<'_>> {
         let seq = self.seqs.get(&info.seq_parameter_set_id)?;
         let key = (info.seq_parameter_set_id, info.pic_parameter_set_id);
         let pic = self.pics.get(&key)?;
         let scaling = Scaling::of(seq.lists.as_ref(), pic.lists.as_ref());
-        Some((&seq.sps, &pic.pps, scaling))
+        Some(H264Sets {
+            sps: &seq.sps,
+            pps: &pic.pps,
+            scaling,
+        })
     }
+}
+
+struct H264Sets<'a> {
+    sps: &'a Sps,
+    pps: &'a Pps,
+    scaling: Scaling,
 }
 
 static HANDLES: AtomicU32 = AtomicU32::new(1);
@@ -403,6 +414,12 @@ fn references(
     refs
 }
 
+struct PlacedDecode {
+    slot: u8,
+    picture: Picture,
+    dpb: Layout,
+}
+
 /// A decode that sets up no reference still has the block write one: into
 /// the session's scratch picture, in a slot nothing is bound to or refers to.
 fn placed(
@@ -410,7 +427,7 @@ fn placed(
     setup: Option<(u8, Picture)>,
     refs: &[(u8, Picture)],
     bound: u32,
-) -> Result<(u8, Picture, Layout), &'static str> {
+) -> Result<PlacedDecode, &'static str> {
     let context = s
         .memory
         .ok_or("a decode before the session's memory is bound")?;
@@ -433,7 +450,7 @@ fn placed(
     if setup.is_none() && dpb.bytes() > scratch.layout.bytes() {
         return Err("references larger than the session's pictures");
     }
-    Ok((slot, picture, dpb))
+    Ok(PlacedDecode { slot, picture, dpb })
 }
 
 pub(crate) fn decode(
@@ -443,7 +460,11 @@ pub(crate) fn decode(
     va: u64,
     message: &mut [u8],
 ) -> Result<Package, &'static str> {
-    let (slot, setup, dpb) = placed(s, d.setup, d.refs, d.bound)?;
+    let PlacedDecode {
+        slot,
+        picture: setup,
+        dpb,
+    } = placed(s, d.setup, d.refs, d.bound)?;
     let at = Buffers {
         context: s.memory.unwrap_or_default(),
         message: va,
@@ -455,7 +476,7 @@ pub(crate) fn decode(
     let layouts = (&dpb, &d.target.layout);
     match &d.coded {
         Coded::H264(info, infos) => {
-            let (sps, pps, scaling) = params
+            let H264Sets { sps, pps, scaling } = params
                 .sets(info)
                 .ok_or("a picture naming a parameter set the session's parameters lack")?;
             let picture = card::Picture {

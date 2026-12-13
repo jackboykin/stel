@@ -27,10 +27,19 @@ struct Tail {
     moves: Vec<Move>,
 }
 
+#[derive(Clone, Copy)]
 struct Move {
     slot: i32,
     width: u8,
     src: Src,
+}
+
+#[derive(Clone, Copy)]
+struct PhiIncomingSite {
+    block: usize,
+    phi: usize,
+    incoming: usize,
+    pred: BlockId,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -91,20 +100,19 @@ impl Tail {
         for &(r, slot) in &self.loads {
             load_into(func, out, r, slot, unspillable);
         }
-        let mut left: Vec<(i32, u8, Src)> =
-            (self.moves.iter().map(|m| (m.slot, m.width, m.src))).collect();
+        let mut left: Vec<Move> = self.moves.clone();
         while !left.is_empty() {
-            let read = |slot: i32| left.iter().any(|m| m.2 == Src::Slot(slot));
-            let Some(free) = left.iter().position(|m| !read(m.0)) else {
+            let read = |slot: i32| left.iter().any(|m| m.src == Src::Slot(slot));
+            let Some(free) = left.iter().position(|m| !read(m.slot)) else {
                 // Every slot left is read by another move: a cycle. One slot
                 // waits in a register for the move that reads it.
-                let (slot, width, _) = left[0];
+                let Move { slot, width, .. } = left[0];
                 let held = emit_scratch_load(func, out, slot, width, unspillable);
-                let reads = left.iter_mut().filter(|m| m.2 == Src::Slot(slot));
-                reads.for_each(|m| m.2 = Src::Val(held));
+                let reads = left.iter_mut().filter(|m| m.src == Src::Slot(slot));
+                reads.for_each(|m| m.src = Src::Val(held));
                 continue;
             };
-            let (slot, width, src) = left.remove(free);
+            let Move { slot, width, src } = left.remove(free);
             let data = match src {
                 Src::Val(v) => v,
                 Src::Slot(from) => emit_scratch_load(func, out, from, width, unspillable),
@@ -311,24 +319,29 @@ impl Spiller {
     fn rematerialize_const(&mut self, func: &mut Function, v: Val, c: u32) {
         self.resource(v, Src::Const(c));
         let unspillable = &mut self.unspillable;
-        let mut phi_reloads: Vec<(usize, usize, usize, BlockId)> = Vec::new();
+        let mut phi_reloads: Vec<PhiIncomingSite> = Vec::new();
         for (bi, blk) in func.blocks.iter().enumerate() {
             for (pi, phi) in blk.phis.iter().enumerate() {
                 for (ii, &(pred, iv)) in phi.incoming.iter().enumerate() {
                     if iv == v {
-                        phi_reloads.push((bi, pi, ii, pred));
+                        phi_reloads.push(PhiIncomingSite {
+                            block: bi,
+                            phi: pi,
+                            incoming: ii,
+                            pred,
+                        });
                     }
                 }
             }
         }
-        for (bi, pi, ii, pred) in phi_reloads {
+        for site in phi_reloads {
             let r = func.new_val(ValInfo::V1);
             unspillable.push(true);
-            func.blocks[pred.0].insts.push(Inst {
+            func.blocks[site.pred.0].insts.push(Inst {
                 dst: Some(r),
                 op: Op::Const(c),
             });
-            func.blocks[bi].phis[pi].incoming[ii].1 = r;
+            func.blocks[site.block].phis[site.phi].incoming[site.incoming].1 = r;
         }
         for bi in 0..func.blocks.len() {
             let old = core::mem::take(&mut func.blocks[bi].insts);
@@ -379,7 +392,7 @@ impl Spiller {
         skip_phi: Option<(usize, usize)>,
     ) {
         self.resource(v, Src::Slot(slot));
-        let mut phi_uses: Vec<(usize, usize, usize, BlockId)> = Vec::new();
+        let mut phi_uses: Vec<PhiIncomingSite> = Vec::new();
         for (bi, blk) in func.blocks.iter().enumerate() {
             for (pi, phi) in blk.phis.iter().enumerate() {
                 if skip_phi == Some((bi, pi)) {
@@ -387,16 +400,21 @@ impl Spiller {
                 }
                 for (ii, &(pred, iv)) in phi.incoming.iter().enumerate() {
                     if iv == v {
-                        phi_uses.push((bi, pi, ii, pred));
+                        phi_uses.push(PhiIncomingSite {
+                            block: bi,
+                            phi: pi,
+                            incoming: ii,
+                            pred,
+                        });
                     }
                 }
             }
         }
-        for (bi, pi, ii, pred) in phi_uses {
+        for site in phi_uses {
             let r = func.new_val(ValInfo::vgpr(width));
             self.unspillable.push(true);
-            self.tail(pred).loads.push((r, slot));
-            func.blocks[bi].phis[pi].incoming[ii].1 = r;
+            self.tail(site.pred).loads.push((r, slot));
+            func.blocks[site.block].phis[site.phi].incoming[site.incoming].1 = r;
         }
         let unspillable = &mut self.unspillable;
         for bi in 0..func.blocks.len() {

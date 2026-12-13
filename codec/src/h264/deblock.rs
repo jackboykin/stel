@@ -207,52 +207,59 @@ impl Construction {
         &self,
         frame: &mut Frame,
         (p_addr, q_addr): (usize, usize),
-        (component, vertical_edge_flag, mixed_mode): (usize, bool, bool),
-        (rows, x, y): (Rows, usize, usize),
-        (p_across, q_across, mb_edge): (usize, usize, bool),
+        spec: EdgeSpec,
+        origin: EdgeOrigin,
+        blocks: EdgeBlocks,
     ) {
         let p = &self.macroblocks[p_addr];
         let q = &self.macroblocks[q_addr];
         let slice = &self.slices[q.slice as usize - 1];
-        let chroma_edge_flag = component > 0;
+        let chroma_edge_flag = spec.component > 0;
         let luma_like = !chroma_edge_flag || self.chroma_array_type == 3;
-        let (mb_width, mb_height) = self.mb_size(component);
-        let seg_len = if vertical_edge_flag {
-            mb_height
-        } else {
-            mb_width
-        } / 4;
-        let (samples, q0, [in_row, in_column]) =
-            frame.samples_at(self.frame_plane(component), rows, x, y);
-        let (across_step, along_step) = match vertical_edge_flag {
+        let (mb_width, mb_height) = self.mb_size(spec.component);
+        let seg_len = if spec.vertical { mb_height } else { mb_width } / 4;
+        let dst = frame.samples_at(
+            self.frame_plane(spec.component),
+            origin.rows,
+            origin.x,
+            origin.y,
+        );
+        let [in_row, in_column] = dst.stride;
+        let (across_step, along_step) = match spec.vertical {
             true => (in_row, in_column),
             false => (in_column, in_row),
         };
         for blk_along in 0..4 {
-            let (blk_p, blk_q) = if vertical_edge_flag {
-                (blk_along * 4 + p_across, blk_along * 4 + q_across)
+            let (blk_p, blk_q) = if spec.vertical {
+                (
+                    blk_along * 4 + blocks.p_across,
+                    blk_along * 4 + blocks.q_across,
+                )
             } else {
-                (p_across * 4 + blk_along, q_across * 4 + blk_along)
+                (
+                    blocks.p_across * 4 + blk_along,
+                    blocks.q_across * 4 + blk_along,
+                )
             };
             let b_s = self.b_s(
                 (p_addr, q_addr),
                 (blk_p, blk_q),
-                mb_edge,
-                vertical_edge_flag,
-                mixed_mode,
+                blocks.mb_edge,
+                spec.vertical,
+                spec.mixed_mode,
             );
             if b_s == 0 {
                 continue;
             }
             let edge = Edge::new(
                 b_s,
-                (p.qp[component].into(), q.qp[component].into()),
+                (p.qp[spec.component].into(), q.qp[spec.component].into()),
                 (slice.filter_offset_a, slice.filter_offset_b),
                 !luma_like,
                 self.bit_depth[usize::from(chroma_edge_flag)],
             );
             for k in blk_along * seg_len..(blk_along + 1) * seg_len {
-                edge.filter_at(samples, q0 + k * along_step, across_step);
+                edge.filter_at(dst.samples, dst.at + k * along_step, across_step);
             }
         }
     }
@@ -274,8 +281,8 @@ impl Construction {
         let q_field = q.mb_field_decoding_flag;
         let position = self.position(curr_mb_addr);
         let is_frame = |mb_addr: usize| !self.macroblocks[mb_addr].mb_field_decoding_flag;
-        let (samples, q0, [across_step, along_step]) =
-            frame.samples_at(self.frame_plane(component), rows, x_p, 0);
+        let dst = frame.samples_at(self.frame_plane(component), rows, x_p, 0);
+        let [across_step, along_step] = dst.stride;
         for k in 0..mb_height {
             // 8.7.2: 4:2:0 frame chroma row k belongs to field k % 2, so its
             // same-field luma row is 4 * (k / 2) + (k % 2).
@@ -284,18 +291,24 @@ impl Construction {
             } else {
                 sub_h * k
             };
-            let Some((p_addr, _, y_w)) =
+            let Some(loc) =
                 position.neighbouring_location((-1, y_l as i32), (16, 16), |_| true, is_frame)
             else {
                 continue;
             };
-            let blk_p = (y_w / 4) * 4 + 3;
+            let blk_p = (loc.y / 4) * 4 + 3;
             let blk_q = (y_l / 4) * 4;
-            let b_s = self.b_s((p_addr, curr_mb_addr), (blk_p, blk_q), true, true, true);
+            let b_s = self.b_s(
+                (loc.mb_addr, curr_mb_addr),
+                (blk_p, blk_q),
+                true,
+                true,
+                true,
+            );
             if b_s == 0 {
                 continue;
             }
-            let p = &self.macroblocks[p_addr];
+            let p = &self.macroblocks[loc.mb_addr];
             let edge = Edge::new(
                 b_s,
                 (p.qp[component].into(), q.qp[component].into()),
@@ -303,7 +316,7 @@ impl Construction {
                 !luma_like,
                 self.bit_depth[usize::from(chroma_edge_flag)],
             );
-            edge.filter_at(samples, q0 + k * along_step, across_step);
+            edge.filter_at(dst.samples, dst.at + k * along_step, across_step);
         }
     }
 
@@ -329,9 +342,13 @@ impl Construction {
             self.filter_edge_line(
                 frame,
                 (p_addr, curr_mb_addr),
-                (component, true, false),
-                (rows, x_p, 0),
-                (3, 0, true),
+                EdgeSpec {
+                    component,
+                    vertical: true,
+                    mixed_mode: false,
+                },
+                EdgeOrigin { rows, x: x_p, y: 0 },
+                EdgeBlocks::MB_BOUNDARY,
             );
             return;
         }
@@ -350,9 +367,13 @@ impl Construction {
             self.filter_edge_line(
                 frame,
                 (p_addr, curr_mb_addr),
-                (component, true, false),
-                (rows, x_p, 0),
-                (3, 0, true),
+                EdgeSpec {
+                    component,
+                    vertical: true,
+                    mixed_mode: false,
+                },
+                EdgeOrigin { rows, x: x_p, y: 0 },
+                EdgeBlocks::MB_BOUNDARY,
             );
         }
     }
@@ -379,9 +400,13 @@ impl Construction {
             self.filter_edge_line(
                 frame,
                 (p_addr, curr_mb_addr),
-                (component, false, false),
-                (rows, x_p, 0),
-                (3, 0, true),
+                EdgeSpec {
+                    component,
+                    vertical: false,
+                    mixed_mode: false,
+                },
+                EdgeOrigin { rows, x: x_p, y: 0 },
+                EdgeBlocks::MB_BOUNDARY,
             );
             return;
         }
@@ -389,9 +414,13 @@ impl Construction {
             self.filter_edge_line(
                 frame,
                 (curr_mb_addr - 1, curr_mb_addr),
-                (component, false, false),
-                (rows, x_p, 0),
-                (3, 0, true),
+                EdgeSpec {
+                    component,
+                    vertical: false,
+                    mixed_mode: false,
+                },
+                EdgeOrigin { rows, x: x_p, y: 0 },
+                EdgeBlocks::MB_BOUNDARY,
             );
             return;
         }
@@ -410,9 +439,17 @@ impl Construction {
                 self.filter_edge_line(
                     frame,
                     (above_pair + parity, curr_mb_addr),
-                    (component, false, true),
-                    (edge_rows, x_p, 0),
-                    (3, 0, true),
+                    EdgeSpec {
+                        component,
+                        vertical: false,
+                        mixed_mode: true,
+                    },
+                    EdgeOrigin {
+                        rows: edge_rows,
+                        x: x_p,
+                        y: 0,
+                    },
+                    EdgeBlocks::MB_BOUNDARY,
                 );
             }
         } else if q.mb_field_decoding_flag && above_field {
@@ -420,18 +457,26 @@ impl Construction {
             self.filter_edge_line(
                 frame,
                 (p_addr, curr_mb_addr),
-                (component, false, false),
-                (rows, x_p, 0),
-                (3, 0, true),
+                EdgeSpec {
+                    component,
+                    vertical: false,
+                    mixed_mode: false,
+                },
+                EdgeOrigin { rows, x: x_p, y: 0 },
+                EdgeBlocks::MB_BOUNDARY,
             );
         } else {
             let mixed = q.mb_field_decoding_flag != above_field;
             self.filter_edge_line(
                 frame,
                 (above_pair + 1, curr_mb_addr),
-                (component, false, mixed),
-                (rows, x_p, 0),
-                (3, 0, true),
+                EdgeSpec {
+                    component,
+                    vertical: false,
+                    mixed_mode: mixed,
+                },
+                EdgeOrigin { rows, x: x_p, y: 0 },
+                EdgeBlocks::MB_BOUNDARY,
             );
         }
     }
@@ -476,12 +521,49 @@ impl Construction {
             self.filter_edge_line(
                 frame,
                 (curr_mb_addr, curr_mb_addr),
-                (component, vertical_edge_flag, false),
-                (rows, x, y),
-                (q_across - 1, q_across, false),
+                EdgeSpec {
+                    component,
+                    vertical: vertical_edge_flag,
+                    mixed_mode: false,
+                },
+                EdgeOrigin { rows, x, y },
+                EdgeBlocks {
+                    p_across: q_across - 1,
+                    q_across,
+                    mb_edge: false,
+                },
             );
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct EdgeSpec {
+    component: usize,
+    vertical: bool,
+    mixed_mode: bool,
+}
+
+#[derive(Clone, Copy)]
+struct EdgeOrigin {
+    rows: Rows,
+    x: usize,
+    y: usize,
+}
+
+#[derive(Clone, Copy)]
+struct EdgeBlocks {
+    p_across: usize,
+    q_across: usize,
+    mb_edge: bool,
+}
+
+impl EdgeBlocks {
+    const MB_BOUNDARY: Self = Self {
+        p_across: 3,
+        q_across: 0,
+        mb_edge: true,
+    };
 }
 
 #[cfg(test)]

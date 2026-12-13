@@ -9,13 +9,14 @@
 
 use alloc::vec::Vec;
 
-use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result, need_ty};
+use super::memory::MemRun;
+use super::{LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result, need_ty};
 use crate::ir::{BinOp, BlockId, Factors, Op, Part, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::{Coop, SpvInst, SpvType};
 use crate::spirv_defs as spv;
 
-type Runs = Vec<(AddrExpr, usize, Part)>;
+type Runs = Vec<MemRun>;
 
 impl LowerCtx<'_> {
     pub(super) fn lower_coop(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
@@ -70,7 +71,12 @@ impl LowerCtx<'_> {
                 coherent(&mut ptr, ops.get(3), spv::MEM_ACCESS_MAKEPOINTERVISIBLE);
                 let (mem, runs) = self.coop_runs(blk, coop, ptr, &ops[1..])?;
                 let mut comps = Vec::with_capacity(Coop::PER_LANE);
-                for (at, count, part) in runs {
+                for MemRun {
+                    addr: at,
+                    count,
+                    part,
+                } in runs
+                {
                     let run = self.load_run(blk, mem, at, count, part)?;
                     comps.extend(match part {
                         Part::Dwords => self.unpacked(blk, coop.bits, &run),
@@ -87,11 +93,16 @@ impl LowerCtx<'_> {
                 coherent(&mut ptr, ops.get(4), spv::MEM_ACCESS_MAKEPOINTERAVAILABLE);
                 let (mem, runs) = self.coop_runs(blk, coop, ptr, &ops[2..])?;
                 let mut comps = self.get_val(blk, obj)?.as_components()?;
-                if runs.first().is_some_and(|r| r.2 == Part::Dwords) {
+                if runs.first().is_some_and(|r| r.part == Part::Dwords) {
                     comps = self.packed(blk, coop.bits, &comps);
                 }
                 let mut rest = comps.as_slice();
-                for (at, count, part) in runs {
+                for MemRun {
+                    addr: at,
+                    count,
+                    part,
+                } in runs
+                {
                     let (run, after) = rest.split_at(count);
                     self.store_run(blk, mem, at, run, part)?;
                     rest = after;
@@ -149,10 +160,31 @@ impl LowerCtx<'_> {
         let line = self.bin(blk, ValInfo::V1, BinOp::And, lane, low);
         let upper = self.bin(blk, ValInfo::V1, BinOp::Lshr, lane, four);
         let per = Coop::PER_LANE as u32;
-        let (stepped, steps, along, run) = if on_end {
-            (line, 1, upper, per)
+        struct CoopAxis {
+            stepped: Val,
+            steps: u32,
+            along: Val,
+            run: u32,
+        }
+        let CoopAxis {
+            stepped,
+            steps,
+            along,
+            run,
+        } = if on_end {
+            CoopAxis {
+                stepped: line,
+                steps: 1,
+                along: upper,
+                run: per,
+            }
         } else {
-            (upper, per, line, 1)
+            CoopAxis {
+                stepped: upper,
+                steps: per,
+                along: line,
+                run: 1,
+            }
         };
         let known = self.known(stride).map(|k| k.wrapping_mul(step));
         let (pitch, stepped) = match known {
@@ -175,7 +207,11 @@ impl LowerCtx<'_> {
             let words = Coop::PER_LANE as u32 * coop.bits / 32;
             let runs = (0..words).step_by(4).map(|k| {
                 let n = (words - k).min(4) as usize;
-                (self.add_const_addr(at.clone(), 4 * k), n, Part::Dwords)
+                MemRun {
+                    addr: self.add_const_addr(at.clone(), 4 * k),
+                    count: n,
+                    part: Part::Dwords,
+                }
             });
             return Ok((mem, runs.collect()));
         }
@@ -194,7 +230,11 @@ impl LowerCtx<'_> {
                 }
                 (None, None) => at.clone(),
             };
-            runs.push((at, 1, part));
+            runs.push(MemRun {
+                addr: at,
+                count: 1,
+                part,
+            });
         }
         Ok((mem, runs))
     }

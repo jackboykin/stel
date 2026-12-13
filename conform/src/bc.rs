@@ -427,109 +427,118 @@ fn bc7(b: &[u8], t: usize) -> [u8; 4] {
     out.map(|v| v as u8)
 }
 
-/// BC6H's modes (tables 121 and 122): the mode, whether endpoints past
+/// A BC6H mode (tables 121 and 122): the mode, whether endpoints past
 /// the first are offsets from it, the endpoint bits, the offset bits of R,
 /// G and B, and its fields from bit 2 or 5 on, as the table writes them.
 /// `x[a:b]` lays the next bits into bits b to a of x, the first in b.
-const MODES_6: [(u32, bool, u32, [u32; 3], &str); 14] = [
-    (
-        0,
-        true,
-        10,
-        [5, 5, 5],
-        "g2[4] b2[4] b3[4] r0[9:0] g0[9:0] b0[9:0] r1[4:0] g3[4] g2[3:0] g1[4:0] b3[0] g3[3:0] b1[4:0] b3[1] b2[3:0] r2[4:0] b3[2] r3[4:0] b3[3] d[4:0]",
-    ),
-    (
-        1,
-        true,
-        7,
-        [6, 6, 6],
-        "g2[5] g3[4] g3[5] r0[6:0] b3[0] b3[1] b2[4] g0[6:0] b2[5] b3[2] g2[4] b0[6:0] b3[3] b3[5] b3[4] r1[5:0] g2[3:0] g1[5:0] g3[3:0] b1[5:0] b2[3:0] r2[5:0] r3[5:0] d[4:0]",
-    ),
-    (
-        2,
-        true,
-        11,
-        [5, 4, 4],
-        "r0[9:0] g0[9:0] b0[9:0] r1[4:0] r0[10] g2[3:0] g1[3:0] g0[10] b3[0] g3[3:0] b1[3:0] b0[10] b3[1] b2[3:0] r2[4:0] b3[2] r3[4:0] b3[3] d[4:0]",
-    ),
-    (
-        6,
-        true,
-        11,
-        [4, 5, 4],
-        "r0[9:0] g0[9:0] b0[9:0] r1[3:0] r0[10] g3[4] g2[3:0] g1[4:0] g0[10] g3[3:0] b1[3:0] b0[10] b3[1] b2[3:0] r2[3:0] b3[0] b3[2] r3[3:0] g2[4] b3[3] d[4:0]",
-    ),
-    (
-        10,
-        true,
-        11,
-        [4, 4, 5],
-        "r0[9:0] g0[9:0] b0[9:0] r1[3:0] r0[10] b2[4] g2[3:0] g1[3:0] g0[10] b3[0] g3[3:0] b1[4:0] b0[10] b2[3:0] r2[3:0] b3[1] b3[2] r3[3:0] b3[4] b3[3] d[4:0]",
-    ),
-    (
-        14,
-        true,
-        9,
-        [5, 5, 5],
-        "r0[8:0] b2[4] g0[8:0] g2[4] b0[8:0] b3[4] r1[4:0] g3[4] g2[3:0] g1[4:0] b3[0] g3[3:0] b1[4:0] b3[1] b2[3:0] r2[4:0] b3[2] r3[4:0] b3[3] d[4:0]",
-    ),
-    (
-        18,
-        true,
-        8,
-        [6, 5, 5],
-        "r0[7:0] g3[4] b2[4] g0[7:0] b3[2] g2[4] b0[7:0] b3[3] b3[4] r1[5:0] g2[3:0] g1[4:0] b3[0] g3[3:0] b1[4:0] b3[1] b2[3:0] r2[5:0] r3[5:0] d[4:0]",
-    ),
-    (
-        22,
-        true,
-        8,
-        [5, 6, 5],
-        "r0[7:0] b3[0] b2[4] g0[7:0] g2[5] g2[4] b0[7:0] g3[5] b3[4] r1[4:0] g3[4] g2[3:0] g1[5:0] g3[3:0] b1[4:0] b3[1] b2[3:0] r2[4:0] b3[2] r3[4:0] b3[3] d[4:0]",
-    ),
-    (
-        26,
-        true,
-        8,
-        [5, 5, 6],
-        "r0[7:0] b3[1] b2[4] g0[7:0] b2[5] g2[4] b0[7:0] b3[5] b3[4] r1[4:0] g3[4] g2[3:0] g1[4:0] b3[0] g3[3:0] b1[5:0] b2[3:0] r2[4:0] b3[2] r3[4:0] b3[3] d[4:0]",
-    ),
-    (
-        30,
-        false,
-        6,
-        [6, 6, 6],
-        "r0[5:0] g3[4] b3[0] b3[1] b2[4] g0[5:0] g2[5] b2[5] b3[2] g2[4] b0[5:0] g3[5] b3[3] b3[5] b3[4] r1[5:0] g2[3:0] g1[5:0] g3[3:0] b1[5:0] b2[3:0] r2[5:0] r3[5:0] d[4:0]",
-    ),
-    (
-        3,
-        false,
-        10,
-        [10, 10, 10],
-        "r0[9:0] g0[9:0] b0[9:0] r1[9:0] g1[9:0] b1[9:0]",
-    ),
-    (
-        7,
-        true,
-        11,
-        [9, 9, 9],
-        "r0[9:0] g0[9:0] b0[9:0] r1[8:0] r0[10] g1[8:0] g0[10] b1[8:0] b0[10]",
-    ),
-    (
-        11,
-        true,
-        12,
-        [8, 8, 8],
-        "r0[9:0] g0[9:0] b0[9:0] r1[7:0] r0[10:11] g1[7:0] g0[10:11] b1[7:0] b0[10:11]",
-    ),
-    (
-        15,
-        true,
-        16,
-        [4, 4, 4],
-        "r0[9:0] g0[9:0] b0[9:0] r1[3:0] r0[10:15] g1[3:0] g0[10:15] b1[3:0] b0[10:15]",
-    ),
+#[derive(Clone, Copy)]
+struct Mode6 {
+    mode: u32,
+    transformed: bool,
+    epb: u32,
+    delta: [u32; 3],
+    fields: &'static str,
+}
+
+const MODES_6: [Mode6; 14] = [
+    Mode6 {
+        mode: 0,
+        transformed: true,
+        epb: 10,
+        delta: [5, 5, 5],
+        fields: "g2[4] b2[4] b3[4] r0[9:0] g0[9:0] b0[9:0] r1[4:0] g3[4] g2[3:0] g1[4:0] b3[0] g3[3:0] b1[4:0] b3[1] b2[3:0] r2[4:0] b3[2] r3[4:0] b3[3] d[4:0]",
+    },
+    Mode6 {
+        mode: 1,
+        transformed: true,
+        epb: 7,
+        delta: [6, 6, 6],
+        fields: "g2[5] g3[4] g3[5] r0[6:0] b3[0] b3[1] b2[4] g0[6:0] b2[5] b3[2] g2[4] b0[6:0] b3[3] b3[5] b3[4] r1[5:0] g2[3:0] g1[5:0] g3[3:0] b1[5:0] b2[3:0] r2[5:0] r3[5:0] d[4:0]",
+    },
+    Mode6 {
+        mode: 2,
+        transformed: true,
+        epb: 11,
+        delta: [5, 4, 4],
+        fields: "r0[9:0] g0[9:0] b0[9:0] r1[4:0] r0[10] g2[3:0] g1[3:0] g0[10] b3[0] g3[3:0] b1[3:0] b0[10] b3[1] b2[3:0] r2[4:0] b3[2] r3[4:0] b3[3] d[4:0]",
+    },
+    Mode6 {
+        mode: 6,
+        transformed: true,
+        epb: 11,
+        delta: [4, 5, 4],
+        fields: "r0[9:0] g0[9:0] b0[9:0] r1[3:0] r0[10] g3[4] g2[3:0] g1[4:0] g0[10] g3[3:0] b1[3:0] b0[10] b3[1] b2[3:0] r2[3:0] b3[0] b3[2] r3[3:0] g2[4] b3[3] d[4:0]",
+    },
+    Mode6 {
+        mode: 10,
+        transformed: true,
+        epb: 11,
+        delta: [4, 4, 5],
+        fields: "r0[9:0] g0[9:0] b0[9:0] r1[3:0] r0[10] b2[4] g2[3:0] g1[3:0] g0[10] b3[0] g3[3:0] b1[4:0] b0[10] b2[3:0] r2[3:0] b3[1] b3[2] r3[3:0] b3[4] b3[3] d[4:0]",
+    },
+    Mode6 {
+        mode: 14,
+        transformed: true,
+        epb: 9,
+        delta: [5, 5, 5],
+        fields: "r0[8:0] b2[4] g0[8:0] g2[4] b0[8:0] b3[4] r1[4:0] g3[4] g2[3:0] g1[4:0] b3[0] g3[3:0] b1[4:0] b3[1] b2[3:0] r2[4:0] b3[2] r3[4:0] b3[3] d[4:0]",
+    },
+    Mode6 {
+        mode: 18,
+        transformed: true,
+        epb: 8,
+        delta: [6, 5, 5],
+        fields: "r0[7:0] g3[4] b2[4] g0[7:0] b3[2] g2[4] b0[7:0] b3[3] b3[4] r1[5:0] g2[3:0] g1[4:0] b3[0] g3[3:0] b1[4:0] b3[1] b2[3:0] r2[5:0] r3[5:0] d[4:0]",
+    },
+    Mode6 {
+        mode: 22,
+        transformed: true,
+        epb: 8,
+        delta: [5, 6, 5],
+        fields: "r0[7:0] b3[0] b2[4] g0[7:0] g2[5] g2[4] b0[7:0] g3[5] b3[4] r1[4:0] g3[4] g2[3:0] g1[5:0] g3[3:0] b1[4:0] b3[1] b2[3:0] r2[4:0] b3[2] r3[4:0] b3[3] d[4:0]",
+    },
+    Mode6 {
+        mode: 26,
+        transformed: true,
+        epb: 8,
+        delta: [5, 5, 6],
+        fields: "r0[7:0] b3[1] b2[4] g0[7:0] b2[5] g2[4] b0[7:0] b3[5] b3[4] r1[4:0] g3[4] g2[3:0] g1[4:0] b3[0] g3[3:0] b1[5:0] b2[3:0] r2[4:0] b3[2] r3[4:0] b3[3] d[4:0]",
+    },
+    Mode6 {
+        mode: 30,
+        transformed: false,
+        epb: 6,
+        delta: [6, 6, 6],
+        fields: "r0[5:0] g3[4] b3[0] b3[1] b2[4] g0[5:0] g2[5] b2[5] b3[2] g2[4] b0[5:0] g3[5] b3[3] b3[5] b3[4] r1[5:0] g2[3:0] g1[5:0] g3[3:0] b1[5:0] b2[3:0] r2[5:0] r3[5:0] d[4:0]",
+    },
+    Mode6 {
+        mode: 3,
+        transformed: false,
+        epb: 10,
+        delta: [10, 10, 10],
+        fields: "r0[9:0] g0[9:0] b0[9:0] r1[9:0] g1[9:0] b1[9:0]",
+    },
+    Mode6 {
+        mode: 7,
+        transformed: true,
+        epb: 11,
+        delta: [9, 9, 9],
+        fields: "r0[9:0] g0[9:0] b0[9:0] r1[8:0] r0[10] g1[8:0] g0[10] b1[8:0] b0[10]",
+    },
+    Mode6 {
+        mode: 11,
+        transformed: true,
+        epb: 12,
+        delta: [8, 8, 8],
+        fields: "r0[9:0] g0[9:0] b0[9:0] r1[7:0] r0[10:11] g1[7:0] g0[10:11] b1[7:0] b0[10:11]",
+    },
+    Mode6 {
+        mode: 15,
+        transformed: true,
+        epb: 16,
+        delta: [4, 4, 4],
+        fields: "r0[9:0] g0[9:0] b0[9:0] r1[3:0] r0[10:15] g1[3:0] g0[10:15] b1[3:0] b0[10:15]",
+    },
 ];
 
 /// BC6H (section 20.2), as RGBA with alpha one; a reserved mode reads as
@@ -540,7 +549,14 @@ fn bc6h(b: &[u8], t: usize, signed: bool) -> [f32; 4] {
         true => (low, 2),
         false => (read_bits(b, 0, 5) as u32, 5),
     };
-    let Some(&(_, transformed, epb, delta, fields)) = MODES_6.iter().find(|m| m.0 == mode) else {
+    let Some(&Mode6 {
+        transformed,
+        epb,
+        delta,
+        fields,
+        ..
+    }) = MODES_6.iter().find(|m| m.mode == mode)
+    else {
         return [0.0, 0.0, 0.0, 1.0];
     };
     // Endpoints r0 g0 b0 r1 ... b3, then the partition d.

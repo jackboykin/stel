@@ -203,9 +203,16 @@ impl Region {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct CopySide {
+    level: u32,
+    layer: u32,
+    at: [u32; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Pair {
-    from: (u32, u32, [u32; 3]),
-    to: (u32, u32, [u32; 3]),
+    from: CopySide,
+    to: CopySide,
     layers: u32,
     extent: [u32; 3],
 }
@@ -343,17 +350,17 @@ impl World {
                 for l in 0..p.layers {
                     for t in texels(p.extent) {
                         let i = &self.images[from];
-                        let at = i.at(p.from.0, p.from.1 + l, add(p.from.2, t));
-                        moved.extend_from_slice(&i.levels[p.from.0 as usize][at..at + block]);
+                        let at = i.at(p.from.level, p.from.layer + l, add(p.from.at, t));
+                        moved.extend_from_slice(&i.levels[p.from.level as usize][at..at + block]);
                     }
                 }
                 let mut chunks = moved.chunks(block);
                 for l in 0..p.layers {
                     for t in texels(p.extent) {
                         let i = &mut self.images[to];
-                        let at = i.at(p.to.0, p.to.1 + l, add(p.to.2, t));
+                        let at = i.at(p.to.level, p.to.layer + l, add(p.to.at, t));
                         let src = chunks.next().unwrap_or(&[]);
-                        i.levels[p.to.0 as usize][at..at + block].copy_from_slice(src);
+                        i.levels[p.to.level as usize][at..at + block].copy_from_slice(src);
                     }
                 }
             }
@@ -481,8 +488,16 @@ fn draw_pair(s: &mut Seed, a: &ImageDesc, b: &ImageDesc, same: bool) -> Option<P
         }
     }
     Some(Pair {
-        from: (fl, fa, from),
-        to: (tl, ta, to),
+        from: CopySide {
+            level: fl,
+            layer: fa,
+            at: from,
+        },
+        to: CopySide {
+            level: tl,
+            layer: ta,
+            at: to,
+        },
         layers,
         extent,
     })
@@ -734,16 +749,16 @@ fn command(op: &Op, planes: &[Held], images: &[Image], buffers: &[Buffer]) -> Co
         Op::Copy { from, to, p } => {
             let (a, b) = (&planes[from].desc, &planes[to].desc);
             let (ab, bb) = (block_of(a), block_of(b));
-            let texels = level_extent(a, p.from.0);
-            let src = [0, 1, 2].map(|k| span(p.from.2[k], p.extent[k], ab[k], texels[k]));
-            let dst = [0, 1, 2].map(|k| p.to.2[k] * bb[k]);
+            let texels = level_extent(a, p.from.level);
+            let src = [0, 1, 2].map(|k| span(p.from.at[k], p.extent[k], ab[k], texels[k]));
+            let dst = [0, 1, 2].map(|k| p.to.at[k] * bb[k]);
             Command::CopyImage {
                 from: image(from),
                 to: image(to),
                 regions: vec![VkImageCopy {
-                    srcSubresource: layers(p.from.0, p.from.1, p.layers, aspect(from)),
+                    srcSubresource: layers(p.from.level, p.from.layer, p.layers, aspect(from)),
                     srcOffset: offset(src.map(|a| a.0)),
-                    dstSubresource: layers(p.to.0, p.to.1, p.layers, aspect(to)),
+                    dstSubresource: layers(p.to.level, p.to.layer, p.layers, aspect(to)),
                     dstOffset: offset(dst),
                     extent: extent(src.map(|a| a.1)),
                 }],

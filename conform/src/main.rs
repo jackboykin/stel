@@ -40,18 +40,69 @@ pub(crate) enum Verdict {
 type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
 type Cases = fn(&Options) -> u64;
 
-const FAMILIES: [(&str, Family, Cases); 11] = [
-    ("buffer", buffer::case, seeded),
-    ("image", image::case, seeded),
-    ("depth", image::depth, seeded),
-    ("planar", image::planar_case, seeded),
-    ("clear", clear::case, seeded),
-    ("clear_depth", clear::depth, seeded),
-    ("draw", draw::case, drawn),
-    ("bc", bc::case, seeded),
-    ("sync", sync::case, seeded),
-    ("h264", h264::case, streamed),
-    ("modifier", modifier::case, seeded),
+#[derive(Clone, Copy)]
+struct FamilyEntry {
+    name: &'static str,
+    run: Family,
+    cases: Cases,
+}
+
+const FAMILIES: [FamilyEntry; 11] = [
+    FamilyEntry {
+        name: "buffer",
+        run: buffer::case,
+        cases: seeded,
+    },
+    FamilyEntry {
+        name: "image",
+        run: image::case,
+        cases: seeded,
+    },
+    FamilyEntry {
+        name: "depth",
+        run: image::depth,
+        cases: seeded,
+    },
+    FamilyEntry {
+        name: "planar",
+        run: image::planar_case,
+        cases: seeded,
+    },
+    FamilyEntry {
+        name: "clear",
+        run: clear::case,
+        cases: seeded,
+    },
+    FamilyEntry {
+        name: "clear_depth",
+        run: clear::depth,
+        cases: seeded,
+    },
+    FamilyEntry {
+        name: "draw",
+        run: draw::case,
+        cases: drawn,
+    },
+    FamilyEntry {
+        name: "bc",
+        run: bc::case,
+        cases: seeded,
+    },
+    FamilyEntry {
+        name: "sync",
+        run: sync::case,
+        cases: seeded,
+    },
+    FamilyEntry {
+        name: "h264",
+        run: h264::case,
+        cases: streamed,
+    },
+    FamilyEntry {
+        name: "modifier",
+        run: modifier::case,
+        cases: seeded,
+    },
 ];
 
 /// The directory `--streams` names, and its streams.
@@ -86,6 +137,13 @@ fn streams(dir: &str) -> Result<Vec<PathBuf>, String> {
     Ok(all)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WorkerSpec {
+    shard: usize,
+    of: usize,
+    from: usize,
+}
+
 struct Options {
     icd: String,
     jobs: usize,
@@ -95,7 +153,7 @@ struct Options {
     out: String,
     no_draw: bool,
     case: Option<String>,
-    worker: Option<(usize, usize, usize)>,
+    worker: Option<WorkerSpec>,
 }
 
 fn main() -> ExitCode {
@@ -150,7 +208,7 @@ fn options() -> Result<Options, String> {
                 let [shard, of, from] = n[..] else {
                     return Err(format!("--worker takes shard/of/from, not {v}"));
                 };
-                o.worker = Some((shard, of, from));
+                o.worker = Some(WorkerSpec { shard, of, from });
             }
             _ => return Err(format!("unknown argument {a}")),
         }
@@ -164,12 +222,12 @@ fn options() -> Result<Options, String> {
 fn cases(o: &Options) -> Vec<String> {
     let all = FAMILIES
         .iter()
-        .flat_map(|(f, _, cases)| (0..cases(o)).map(move |s| format!("{f}.{s}")));
+        .flat_map(|f| (0..(f.cases)(o)).map(move |s| format!("{}.{s}", f.name)));
     all.filter(|n| n.starts_with(&o.only)).collect()
 }
 
 fn run(o: Options) -> Result<bool, String> {
-    if let Some((shard, of, from)) = o.worker {
+    if let Some(WorkerSpec { shard, of, from }) = o.worker {
         let mine: Vec<String> = cases(&o)
             .into_iter()
             .skip(shard)
@@ -192,7 +250,7 @@ fn run(o: Options) -> Result<bool, String> {
 
 fn one(gpu: &mut Gpu, name: &str) -> (&'static str, Option<String>) {
     let parsed = name.rsplit_once('.').and_then(|(family, seed)| {
-        let f = FAMILIES.iter().find(|(n, ..)| *n == family)?.1;
+        let f = FAMILIES.iter().find(|entry| entry.name == family)?.run;
         Some((f, seed.parse::<u64>().ok()?))
     });
     let Some((family, seed)) = parsed else {
@@ -236,7 +294,17 @@ struct Worker {
     generation: usize,
 }
 
-type Said = (usize, usize, Option<String>);
+struct Said {
+    shard: usize,
+    generation: usize,
+    line: Option<String>,
+}
+
+struct CaseResult {
+    status: String,
+    took: f64,
+    said: String,
+}
 
 fn spawn(
     o: &Options,
@@ -271,11 +339,23 @@ fn spawn(
     let tx = tx.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if tx.send((shard, generation, Some(line))).is_err() {
+            if tx
+                .send(Said {
+                    shard,
+                    generation,
+                    line: Some(line),
+                })
+                .is_err()
+            {
                 return;
             }
         }
-        tx.send((shard, generation, None)).unwrap_or(());
+        tx.send(Said {
+            shard,
+            generation,
+            line: None,
+        })
+        .unwrap_or(());
     });
     Ok(child)
 }
@@ -301,12 +381,24 @@ fn lead(o: &Options) -> Result<bool, String> {
             generation: 0,
         });
     }
-    let mut results: BTreeMap<String, (String, f64, String)> = BTreeMap::new();
+    let mut results: BTreeMap<String, CaseResult> = BTreeMap::new();
     while workers.iter().any(|w| w.alive) {
         match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok((k, g, _)) if g != workers[k].generation => {}
-            Ok((k, _, Some(line))) => heard(&mut workers[k], &line, &mut results),
-            Ok((k, _, None)) => ended(o, k, &mut workers[k], &tx, &mut results, "crash")?,
+            Ok(Said {
+                shard: k,
+                generation: g,
+                ..
+            }) if g != workers[k].generation => {}
+            Ok(Said {
+                shard: k,
+                line: Some(line),
+                ..
+            }) => heard(&mut workers[k], &line, &mut results),
+            Ok(Said {
+                shard: k,
+                line: None,
+                ..
+            }) => ended(o, k, &mut workers[k], &tx, &mut results, "crash")?,
             Err(_) => {}
         }
         for (k, w) in workers.iter_mut().enumerate() {
@@ -323,7 +415,7 @@ fn lead(o: &Options) -> Result<bool, String> {
     write_results(o, &results, start.elapsed())
 }
 
-fn heard(w: &mut Worker, line: &str, results: &mut BTreeMap<String, (String, f64, String)>) {
+fn heard(w: &mut Worker, line: &str, results: &mut BTreeMap<String, CaseResult>) {
     if let Some(name) = line.strip_prefix("> ") {
         w.within = Some((name.to_string(), Instant::now()));
         return;
@@ -332,15 +424,17 @@ fn heard(w: &mut Worker, line: &str, results: &mut BTreeMap<String, (String, f64
         return;
     };
     let mut f = rest.splitn(4, ' ');
-    let (name, status, took) = (
-        f.next().unwrap_or(""),
-        f.next().unwrap_or(""),
-        f.next().unwrap_or(""),
-    );
+    let name = f.next().unwrap_or("");
+    let status = f.next().unwrap_or("");
+    let took = f.next().unwrap_or("");
     let said = f.next().unwrap_or("").to_string();
     results.insert(
         name.into(),
-        (status.into(), took.parse().unwrap_or(0.0), said),
+        CaseResult {
+            status: status.into(),
+            took: took.parse().unwrap_or(0.0),
+            said,
+        },
     );
     w.within = None;
     w.done += 1;
@@ -351,7 +445,7 @@ fn ended(
     k: usize,
     w: &mut Worker,
     tx: &mpsc::Sender<Said>,
-    results: &mut BTreeMap<String, (String, f64, String)>,
+    results: &mut BTreeMap<String, CaseResult>,
     how: &str,
 ) -> Result<(), String> {
     if !w.alive {
@@ -360,7 +454,14 @@ fn ended(
     let status = w.child.wait().map_err(|e| e.to_string())?;
     if let Some((name, t)) = w.within.take() {
         let said = format!("the worker ended: {status}");
-        results.insert(name, (how.into(), t.elapsed().as_secs_f64(), said));
+        results.insert(
+            name,
+            CaseResult {
+                status: how.into(),
+                took: t.elapsed().as_secs_f64(),
+                said,
+            },
+        );
         w.done += 1;
     } else if w.done < w.total {
         return Err(format!(
@@ -378,13 +479,13 @@ fn ended(
 
 fn write_results(
     o: &Options,
-    results: &BTreeMap<String, (String, f64, String)>,
+    results: &BTreeMap<String, CaseResult>,
     wall: Duration,
 ) -> Result<bool, String> {
     let mut csv = String::new();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut busy = 0.0;
-    for (name, (status, took, said)) in results {
+    for (name, CaseResult { status, took, said }) in results {
         csv += &format!("{name},{status},{took:.6},\"{}\"\n", said.replace('"', "'"));
         *counts.entry(status).or_default() += 1;
         busy += took;
@@ -397,5 +498,7 @@ fn write_results(
         wall.as_secs_f64(),
         o.jobs
     );
-    Ok(results.values().all(|(s, _, _)| s == "pass" || s == "skip"))
+    Ok(results
+        .values()
+        .all(|r| r.status == "pass" || r.status == "skip"))
 }

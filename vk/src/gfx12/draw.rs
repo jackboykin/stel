@@ -743,6 +743,11 @@ fn guardband(v: &VkViewport, ra: &Raster) -> Guardband {
         _ if ra.polygon_mode == VK_POLYGON_MODE_LINE => ra.line_width,
         _ => 0.0,
     };
+    struct GuardbandAxis {
+        clip: f32,
+        discard: f32,
+        offset: u32,
+    }
     let axis = |(min, max): (i32, i32)| {
         // gfx11+ aligns the offset to 32 pixels; gfx12 lets it reach 32768.
         let offset = ((min + max) / 2).clamp(0, 32768) as u32 & !31;
@@ -756,14 +761,18 @@ fn guardband(v: &VkViewport, ra: &Raster) -> Guardband {
         let clip = (-lo).min(hi).max(1.0);
         // mesa widens this sum to double.
         let discard = ((1.0 + f64::from(reach) / (2.0 * f64::from(scale))) as f32).min(clip);
-        (clip, discard, offset)
+        GuardbandAxis {
+            clip,
+            discard,
+            offset,
+        }
     };
-    let (cx, dx, ox) = axis(x);
-    let (cy, dy, oy) = axis(y);
+    let gx = axis(x);
+    let gy = axis(y);
     Guardband {
-        clip: [cx, cy],
-        discard: [dx, dy],
-        offset: [ox, oy],
+        clip: [gx.clip, gy.clip],
+        discard: [gx.discard, gy.discard],
+        offset: [gx.offset, gy.offset],
     }
 }
 
@@ -1035,8 +1044,8 @@ mod tests {
         let mut pm4 = Pm4Builder::new(&mut buf);
         emit_inputs(&mut pm4, &ips, 16, st, &st.rendering.unwrap(), draw).unwrap();
         let (mut regs, mut others) = (HashMap::new(), Vec::new());
-        for (_, op, body) in packets(pm4.dwords()) {
-            let start = match op {
+        for pkt in packets(pm4.dwords()) {
+            let start = match pkt.op {
                 PACKET3_SET_CONTEXT_REG => Some(PACKET3_SET_CONTEXT_REG_START),
                 PACKET3_SET_UCONFIG_REG | PACKET3_SET_UCONFIG_REG_INDEX => {
                     Some(PACKET3_SET_UCONFIG_REG_START)
@@ -1045,12 +1054,12 @@ mod tests {
             };
             match start {
                 Some(start) => {
-                    let at = start + (body[0] & 0xffff);
-                    for (k, &v) in body[1..].iter().enumerate() {
+                    let at = start + (pkt.body[0] & 0xffff);
+                    for (k, &v) in pkt.body[1..].iter().enumerate() {
                         assert!(regs.insert(at + k as u32, v).is_none(), "written twice");
                     }
                 }
-                None => others.push((op, body.to_vec())),
+                None => others.push((pkt.op, pkt.body.to_vec())),
             }
         }
         Written {
@@ -1413,24 +1422,31 @@ mod tests {
             area: rect(0, 0, 100, 60),
             view_mask: 0,
         };
-        let check = |area, spec: &ClearSpec, regs: &[(Reg, u32)], fields: &[(Reg, Field, u32)]| {
+        #[derive(Clone, Copy)]
+        struct FieldExpect {
+            reg: Reg,
+            field: Field,
+            want: u32,
+        }
+        let f_exp = |reg, field, want| FieldExpect { reg, field, want };
+        let check = |area, spec: &ClearSpec, regs: &[(Reg, u32)], fields: &[FieldExpect]| {
             let mut draws = Vec::new();
-            clear_draws(&base, area, spec, |r, d, p| draws.push((r, d, p)));
+            clear_draws(&base, area, spec, |clear| draws.push(clear));
             assert_eq!(draws.len(), 1);
-            let (rendering, draw, push) = draws[0];
+            let clear = draws[0];
             let st = State {
-                rendering: Some(rendering),
-                draw,
+                rendering: Some(clear.rendering),
+                draw: clear.draw,
                 ..State::default()
             };
             let w = written(&st, DIRECT_TEST);
             for &(reg, want) in regs {
                 assert_eq!(w.reg(reg), want, "{reg:?}");
             }
-            for &(reg, field, want) in fields {
-                assert_eq!(field_get(w.reg(reg), field), want, "{reg:?}");
+            for &fe in fields {
+                assert_eq!(field_get(w.reg(fe.reg), fe.field), fe.want, "{:?}", fe.reg);
             }
-            push
+            clear.push
         };
 
         check(
@@ -1447,12 +1463,12 @@ mod tests {
                 (r::CB_TARGET_MASK, 0),
             ],
             &[
-                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_ENABLE, 0),
-                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE, 0),
-                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_STENCIL_ENABLE, 1),
-                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_BACKFACE_ENABLE, 1),
-                (r::PA_SC_MODE_CNTL_0, r::PA_SC_MODE_CNTL_0_MSAA_ENABLE, 1),
-                (
+                f_exp(r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_ENABLE, 0),
+                f_exp(r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE, 0),
+                f_exp(r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_STENCIL_ENABLE, 1),
+                f_exp(r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_BACKFACE_ENABLE, 1),
+                f_exp(r::PA_SC_MODE_CNTL_0, r::PA_SC_MODE_CNTL_0_MSAA_ENABLE, 1),
+                f_exp(
                     r::DB_RENDER_OVERRIDE2,
                     r::DB_RENDER_OVERRIDE2_DECOMPRESS_Z_ON_FLUSH,
                     1,
@@ -1468,9 +1484,9 @@ mod tests {
             },
             &[(r::CB_TARGET_MASK, 0)],
             &[
-                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_ENABLE, 1),
-                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE, 1),
-                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_STENCIL_ENABLE, 0),
+                f_exp(r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_ENABLE, 1),
+                f_exp(r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE, 1),
+                f_exp(r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_STENCIL_ENABLE, 0),
             ],
         );
         assert_eq!(push[4], 0.75);
@@ -1493,8 +1509,8 @@ mod tests {
                 (r::PA_SC_VPORT_SCISSOR_0_BR, 0x0022_0027),
             ],
             &[
-                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE, 1),
-                (r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_STENCIL_ENABLE, 1),
+                f_exp(r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE, 1),
+                f_exp(r::DB_DEPTH_CONTROL, r::DB_DEPTH_CONTROL_STENCIL_ENABLE, 1),
             ],
         );
         assert_eq!(push, [0.2, 0.4, 0.6, 0.8, 0.25]);

@@ -148,6 +148,17 @@ def c_structs(mesa, spec, out):
         source = (mesa / spec["functions"]["source"]).read_text()
         lines += [c_function(source, name) for name in spec["functions"]["names"]]
     lines.append("int main(void)\n{")
+    has_array = any("[0]" in f for st in spec.get("structs", []) for f in st["fields"])
+    if has_array and "pub struct ArrayField {" not in out:
+        out += [
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+            "pub struct ArrayField {",
+            "    pub offset: usize,",
+            "    pub bytes: usize,",
+            "    pub count: usize,",
+            "}",
+            "",
+        ]
     for st in spec.get("structs", []):
         c, prefix = st["c"], st["prefix"]
         lines.append(f'   printf("{prefix}_BYTES: usize = %zu\\n", sizeof({c}));')
@@ -160,7 +171,7 @@ def c_structs(mesa, spec, out):
                 lines.append(f'   printf("{rust}: (usize, usize) = (%zu, %zu)\\n", {at}, {one});')
             else:
                 lines.append(
-                    f'   printf("{rust}: (usize, usize, usize) = (%zu, %zu, %zu)\\n", {at}, {one}, '
+                    f'   printf("{rust}: ArrayField = ArrayField {{ offset: %zu, bytes: %zu, count: %zu }}\\n", {at}, {one}, '
                     f"sizeof((({c} *)0)->{whole}) / {one});"
                 )
     for rust, expr, *ty in spec.get("values", []):
@@ -256,10 +267,39 @@ def addrlib_cases(mesa, tool, spec, out):
         "    pub slice: u64,",
         "    pub align: u64,",
         "    pub first_in_tail: u32,",
-        "    pub mips: &'static [(u64, u32, u32)],",
+        "    pub mips: &'static [Mip],",
         "    /// Texels of it: level, slice, x, y and sample, and the byte of",
         "    /// the surface each begins at.",
-        "    pub texels: &'static [(u32, u32, u32, u32, u32, u64)],",
+        "    pub texels: &'static [Texel],",
+        "}",
+        "",
+        "#[derive(Clone, Copy)]",
+        "pub struct Mip {",
+        "    pub offset: u64,",
+        "    pub pitch: u32,",
+        "    pub height: u32,",
+        "}",
+        "",
+        "impl Mip {",
+        "    pub const fn new(offset: u64, pitch: u32, height: u32) -> Self {",
+        "        Self { offset, pitch, height }",
+        "    }",
+        "}",
+        "",
+        "#[derive(Clone, Copy)]",
+        "pub struct Texel {",
+        "    pub level: u32,",
+        "    pub slice: u32,",
+        "    pub x: u32,",
+        "    pub y: u32,",
+        "    pub sample: u32,",
+        "    pub byte: u64,",
+        "}",
+        "",
+        "impl Texel {",
+        "    pub const fn new(level: u32, slice: u32, x: u32, y: u32, sample: u32, byte: u64) -> Self {",
+        "        Self { level, slice, x, y, sample, byte }",
+        "    }",
         "}",
         "",
         "pub const CASES: &[Case] = &[",
@@ -268,10 +308,12 @@ def addrlib_cases(mesa, tool, spec, out):
         v = [int(x) for x in ln.split()]
         at = v[len(v) - len(texels) :]
         v = v[: len(v) - len(texels)]
-        mips = ", ".join(f"({v[i]}, {v[i + 1]}, {v[i + 2]})" for i in range(13, len(v), 3))
+        mips = ", ".join(f"Mip::new({v[i]}, {v[i + 1]}, {v[i + 2]})" for i in range(13, len(v), 3))
         if -1 in at:
             raise SystemExit(f"addrlib places no texel {texels[at.index(-1)]} of case {v[:9]}")
-        places = ", ".join(str((*t, a)) for t, a in zip(texels, at))
+        places = ", ".join(
+            f"Texel::new({t[0]}, {t[1]}, {t[2]}, {t[3]}, {t[4]}, {a})" for t, a in zip(texels, at)
+        )
         out.append(
             f"    Case {{ swizzle: {v[0]}, bpe: {v[1]}, width: {v[2]}, height: {v[3]}, "
             f"layers: {v[4]}, levels: {v[5]}, resource: {v[6]}, samples: {v[7]}, holds: {v[8]}, "
@@ -462,20 +504,38 @@ def preamble(mesa, tool, spec, out):
         + ", ".join(f"`{n}`" for n in spec["omit"])
         + ".",
         "/// Also left out: " + spec["misplaced"]["why"],
+        "#[derive(Clone, Copy)]",
+        "pub struct RegWrite {",
+        "    pub name: &'static str,",
+        "    pub offset: u32,",
+        "    pub value: u32,",
+        "}",
+        "",
+        "#[derive(Clone, Copy)]",
+        "pub struct IndexedRegWrite {",
+        "    pub name: &'static str,",
+        "    pub offset: u32,",
+        "    pub value: u32,",
+        "    pub index: u32,",
+        "}",
+        "",
         "pub struct Part {",
-        "    pub regs: &'static [(&'static str, u32, u32)],",
-        "    pub indexed: &'static [(&'static str, u32, u32, u32)],",
+        "    pub regs: &'static [RegWrite],",
+        "    pub indexed: &'static [IndexedRegWrite],",
         "    pub dwords: &'static [u32],",
         "}",
     ]
     for part, w in parts.items():
         out.append(f"pub const {part.upper()}: Part = Part {{")
         out.append("    regs: &[")
-        out += [f'        ("{name[r]}", 0x{r:05x}, 0x{v[0]:08x}),' for r, v in w["reg"].items()]
+        out += [
+            f'        RegWrite {{ name: "{name[r]}", offset: 0x{r:05x}, value: 0x{v[0]:08x} }},'
+            for r, v in w["reg"].items()
+        ]
         out.append("    ],")
         out.append("    indexed: &[")
         out += [
-            f'        ("{name[r]}", 0x{r:05x}, 0x{v[0]:08x}, {v[1]}),'
+            f'        IndexedRegWrite {{ name: "{name[r]}", offset: 0x{r:05x}, value: 0x{v[0]:08x}, index: {v[1]} }},'
             for r, v in w["regindex"].items()
         ]
         out.append("    ],")

@@ -475,6 +475,12 @@ mod tests {
         info.viewType = VK_IMAGE_VIEW_TYPE_2D;
         info.subresourceRange.levelCount = 1;
         info.subresourceRange.layerCount = 1;
+        #[derive(Debug, PartialEq, Eq)]
+        struct ViewDims {
+            width: u32,
+            height: u32,
+            round_up: u32,
+        }
         let mut seen = |format| {
             info.format = format;
             let d = image_view(&img, &info).unwrap().sampled;
@@ -482,10 +488,28 @@ mod tests {
                 | field_get(d[2], dr::SQ_IMG_RSRC_WORD2_WIDTH_HI) << 2;
             let height = field_get(d[2], dr::SQ_IMG_RSRC_WORD2_HEIGHT);
             let round_up = field_get(d[3], dr::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP);
-            (width + 1, height + 1, round_up)
+            ViewDims {
+                width: width + 1,
+                height: height + 1,
+                round_up,
+            }
         };
-        assert_eq!(seen(VK_FORMAT_BC1_RGBA_UNORM_BLOCK), (1001, 701, 0));
-        assert_eq!(seen(VK_FORMAT_R32G32_UINT), (251, 176, 1));
+        assert_eq!(
+            seen(VK_FORMAT_BC1_RGBA_UNORM_BLOCK),
+            ViewDims {
+                width: 1001,
+                height: 701,
+                round_up: 0,
+            }
+        );
+        assert_eq!(
+            seen(VK_FORMAT_R32G32_UINT),
+            ViewDims {
+                width: 251,
+                height: 176,
+                round_up: 1,
+            }
+        );
     }
 
     /// A view of a depth and stencil image reads one plane. Named in the

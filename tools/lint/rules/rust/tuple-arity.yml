@@ -1,0 +1,46 @@
+# Blind spot: tuples emitted by macros, and enum tuple variants (positional IR/AST nodes like
+# `Op::Bin(BinOp, Val, Val)`).
+id: tuple-arity
+language: rust
+severity: error
+message: >-
+  a tuple with more than two elements hides what its fields mean: define a struct with named fields
+utils:
+  tuple-field:
+    all:
+      - not: { kind: visibility_modifier }
+      - not: { kind: attribute_item }
+      - not: { kind: line_comment }
+      - not: { kind: block_comment }
+      - not: { regex: "^[,()]$" }
+rule:
+  any:
+    - pattern:
+        context: "type _T = ($A, $B, $C);"
+        selector: tuple_type
+    - pattern:
+        context: "type _T = ($A, $B, $C, $$$REST);"
+        selector: tuple_type
+    - all:
+        - kind: ordered_field_declaration_list
+        - inside:
+            kind: struct_item
+        - has:
+            all:
+              - matches: tuple-field
+              - follows:
+                  stopBy: end
+                  all:
+                    - matches: tuple-field
+                    - follows:
+                        stopBy: end
+                        matches: tuple-field
+    - all:
+        - kind: tuple_expression
+        - any:
+            - pattern: "($A, $B, $C)"
+            - pattern: "($A, $B, $C, $$$REST)"
+        - not:
+            inside:
+              kind: match_expression
+              field: value

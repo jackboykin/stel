@@ -486,6 +486,20 @@ fn moves(op: u16) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct VarDefKey {
+    block: BlockId,
+    slot: usize,
+    comp: usize,
+}
+
+#[derive(Clone, Copy)]
+struct IncompletePhi {
+    dst: Val,
+    slot: usize,
+    comp: usize,
+}
+
 struct LowerCtx<'a> {
     spv: &'a SpvModule,
     spv_fn: &'a SpvFunc,
@@ -533,8 +547,8 @@ struct LowerCtx<'a> {
     rows: Option<u8>,
     local_vars: Vec<LocalVarInfo>,
     /// Per `(block, slot, comp)` current SSA value (Braun et al. SSA construction).
-    var_defs: BTreeMap<(BlockId, usize, usize), Val>,
-    incomplete_phis: BTreeMap<BlockId, Vec<(Val, usize, usize)>>,
+    var_defs: BTreeMap<VarDefKey, Val>,
+    incomplete_phis: BTreeMap<BlockId, Vec<IncompletePhi>>,
     replaced: BTreeMap<Val, Val>,
     sealed: BTreeSet<BlockId>,
     /// Linear predecessors: the branches the program takes.

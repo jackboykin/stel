@@ -73,6 +73,19 @@ fn linear(c: f32) -> f32 {
     l as f32
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Blend {
+    a: i32,
+    b: i32,
+    denom: i32,
+}
+
+impl Blend {
+    const fn new(a: i32, b: i32, denom: i32) -> Self {
+        Self { a, b, denom }
+    }
+}
+
 /// A BC1 colour block's texel `i`; `punch` lets an ordered pair of
 /// endpoints pick black with no alpha (BC1), where BC2 and BC3 always
 /// interpolate four colours.
@@ -82,22 +95,22 @@ fn colour(block: u64, i: usize, punch: bool) -> [f32; 4] {
     let four = c0 > c1 || !punch;
     let unpack = |c: u16| {
         [
-            u32::from(c >> 11),
-            u32::from(c >> 5 & 0x3f),
-            u32::from(c & 0x1f),
+            i32::from(c >> 11),
+            i32::from(c >> 5 & 0x3f),
+            i32::from(c & 0x1f),
         ]
     };
     let (a, b) = (unpack(c0), unpack(c1));
-    let (wa, wb, d) = match (code, four) {
-        (0, _) => (1, 0, 1),
-        (1, _) => (0, 1, 1),
-        (2, true) => (2, 1, 3),
-        (3, true) => (1, 2, 3),
-        (2, false) => (1, 1, 2),
+    let w = match (code, four) {
+        (0, _) => Blend::new(1, 0, 1),
+        (1, _) => Blend::new(0, 1, 1),
+        (2, true) => Blend::new(2, 1, 3),
+        (3, true) => Blend::new(1, 2, 3),
+        (2, false) => Blend::new(1, 1, 2),
         _ => return [0.0, 0.0, 0.0, 0.0],
     };
     let max = [31, 63, 31];
-    let ch = |k: usize| (wa * a[k] + wb * b[k]) as f32 / (d * max[k]) as f32;
+    let ch = |k: usize| (w.a * a[k] + w.b * b[k]) as f32 / (w.denom * max[k]) as f32;
     [ch(0), ch(1), ch(2), 1.0]
 }
 
@@ -115,15 +128,15 @@ fn channel(block: u64, i: usize, signed: bool) -> f32 {
         true => raw0 as i8 > raw1 as i8,
         false => raw0 > raw1,
     };
-    let (wa, wb, d) = match (code, ordered) {
-        (0, _) => (1, 0, 1),
-        (1, _) => (0, 1, 1),
-        (c, true) => (8 - c, c - 1, 7),
+    let w = match (code, ordered) {
+        (0, _) => Blend::new(1, 0, 1),
+        (1, _) => Blend::new(0, 1, 1),
+        (c, true) => Blend::new(8 - c, c - 1, 7),
         (6, false) => return if signed { -1.0 } else { 0.0 },
         (7, false) => return 1.0,
-        (c, false) => (6 - c, c - 1, 5),
+        (c, false) => Blend::new(6 - c, c - 1, 5),
     };
-    (wa * r0 + wb * r1) as f32 / (d * max) as f32
+    (w.a * r0 + w.b * r1) as f32 / (w.denom * max) as f32
 }
 
 /// Bits taken from a block lowest first.
@@ -269,34 +282,45 @@ const G3: u8 = 10;
 const B3: u8 = 11;
 const PB: u8 = 12;
 
+/// A bit range `a..=b` (or reversed) of a BC6H field, lowest of the block first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FieldBits {
+    field: u8,
+    a: u32,
+    b: u32,
+}
+
+const fn fb(field: u8, a: u32, b: u32) -> FieldBits {
+    FieldBits { field, a, b }
+}
+
 /// A BC6H mode (tables 121 and 122): its number, whether its endpoints
 /// past the first are offsets from it, its endpoint and offset bits for
-/// R, G and B, and where its fields lie after the mode bits, each as
-/// `(field, a, b)`: bits `a..b` of the field, lowest of the block first.
+/// R, G and B, and where its fields lie after the mode bits.
 struct Mode6 {
     number: u32,
     transformed: bool,
     bits: u32,
     delta: [u32; 3],
-    fields: &'static [(u8, u32, u32)],
+    fields: &'static [FieldBits],
 }
 
 #[rustfmt::skip]
 const MODES_6: [Mode6; 14] = [
-    Mode6 { number: 0, transformed: true, bits: 10, delta: [5, 5, 5], fields: &[(G2, 4, 4), (B2, 4, 4), (B3, 4, 4), (R0, 9, 0), (G0, 9, 0), (B0, 9, 0), (R1, 4, 0), (G3, 4, 4), (G2, 3, 0), (G1, 4, 0), (B3, 0, 0), (G3, 3, 0), (B1, 4, 0), (B3, 1, 1), (B2, 3, 0), (R2, 4, 0), (B3, 2, 2), (R3, 4, 0), (B3, 3, 3), (PB, 4, 0)] },
-    Mode6 { number: 1, transformed: true, bits: 7, delta: [6, 6, 6], fields: &[(G2, 5, 5), (G3, 4, 4), (G3, 5, 5), (R0, 6, 0), (B3, 0, 0), (B3, 1, 1), (B2, 4, 4), (G0, 6, 0), (B2, 5, 5), (B3, 2, 2), (G2, 4, 4), (B0, 6, 0), (B3, 3, 3), (B3, 5, 5), (B3, 4, 4), (R1, 5, 0), (G2, 3, 0), (G1, 5, 0), (G3, 3, 0), (B1, 5, 0), (B2, 3, 0), (R2, 5, 0), (R3, 5, 0), (PB, 4, 0)] },
-    Mode6 { number: 2, transformed: true, bits: 11, delta: [5, 4, 4], fields: &[(R0, 9, 0), (G0, 9, 0), (B0, 9, 0), (R1, 4, 0), (R0, 10, 10), (G2, 3, 0), (G1, 3, 0), (G0, 10, 10), (B3, 0, 0), (G3, 3, 0), (B1, 3, 0), (B0, 10, 10), (B3, 1, 1), (B2, 3, 0), (R2, 4, 0), (B3, 2, 2), (R3, 4, 0), (B3, 3, 3), (PB, 4, 0)] },
-    Mode6 { number: 6, transformed: true, bits: 11, delta: [4, 5, 4], fields: &[(R0, 9, 0), (G0, 9, 0), (B0, 9, 0), (R1, 3, 0), (R0, 10, 10), (G3, 4, 4), (G2, 3, 0), (G1, 4, 0), (G0, 10, 10), (G3, 3, 0), (B1, 3, 0), (B0, 10, 10), (B3, 1, 1), (B2, 3, 0), (R2, 3, 0), (B3, 0, 0), (B3, 2, 2), (R3, 3, 0), (G2, 4, 4), (B3, 3, 3), (PB, 4, 0)] },
-    Mode6 { number: 10, transformed: true, bits: 11, delta: [4, 4, 5], fields: &[(R0, 9, 0), (G0, 9, 0), (B0, 9, 0), (R1, 3, 0), (R0, 10, 10), (B2, 4, 4), (G2, 3, 0), (G1, 3, 0), (G0, 10, 10), (B3, 0, 0), (G3, 3, 0), (B1, 4, 0), (B0, 10, 10), (B2, 3, 0), (R2, 3, 0), (B3, 1, 1), (B3, 2, 2), (R3, 3, 0), (B3, 4, 4), (B3, 3, 3), (PB, 4, 0)] },
-    Mode6 { number: 14, transformed: true, bits: 9, delta: [5, 5, 5], fields: &[(R0, 8, 0), (B2, 4, 4), (G0, 8, 0), (G2, 4, 4), (B0, 8, 0), (B3, 4, 4), (R1, 4, 0), (G3, 4, 4), (G2, 3, 0), (G1, 4, 0), (B3, 0, 0), (G3, 3, 0), (B1, 4, 0), (B3, 1, 1), (B2, 3, 0), (R2, 4, 0), (B3, 2, 2), (R3, 4, 0), (B3, 3, 3), (PB, 4, 0)] },
-    Mode6 { number: 18, transformed: true, bits: 8, delta: [6, 5, 5], fields: &[(R0, 7, 0), (G3, 4, 4), (B2, 4, 4), (G0, 7, 0), (B3, 2, 2), (G2, 4, 4), (B0, 7, 0), (B3, 3, 3), (B3, 4, 4), (R1, 5, 0), (G2, 3, 0), (G1, 4, 0), (B3, 0, 0), (G3, 3, 0), (B1, 4, 0), (B3, 1, 1), (B2, 3, 0), (R2, 5, 0), (R3, 5, 0), (PB, 4, 0)] },
-    Mode6 { number: 22, transformed: true, bits: 8, delta: [5, 6, 5], fields: &[(R0, 7, 0), (B3, 0, 0), (B2, 4, 4), (G0, 7, 0), (G2, 5, 5), (G2, 4, 4), (B0, 7, 0), (G3, 5, 5), (B3, 4, 4), (R1, 4, 0), (G3, 4, 4), (G2, 3, 0), (G1, 5, 0), (G3, 3, 0), (B1, 4, 0), (B3, 1, 1), (B2, 3, 0), (R2, 4, 0), (B3, 2, 2), (R3, 4, 0), (B3, 3, 3), (PB, 4, 0)] },
-    Mode6 { number: 26, transformed: true, bits: 8, delta: [5, 5, 6], fields: &[(R0, 7, 0), (B3, 1, 1), (B2, 4, 4), (G0, 7, 0), (B2, 5, 5), (G2, 4, 4), (B0, 7, 0), (B3, 5, 5), (B3, 4, 4), (R1, 4, 0), (G3, 4, 4), (G2, 3, 0), (G1, 4, 0), (B3, 0, 0), (G3, 3, 0), (B1, 5, 0), (B2, 3, 0), (R2, 4, 0), (B3, 2, 2), (R3, 4, 0), (B3, 3, 3), (PB, 4, 0)] },
-    Mode6 { number: 30, transformed: false, bits: 6, delta: [6, 6, 6], fields: &[(R0, 5, 0), (G3, 4, 4), (B3, 0, 0), (B3, 1, 1), (B2, 4, 4), (G0, 5, 0), (G2, 5, 5), (B2, 5, 5), (B3, 2, 2), (G2, 4, 4), (B0, 5, 0), (G3, 5, 5), (B3, 3, 3), (B3, 5, 5), (B3, 4, 4), (R1, 5, 0), (G2, 3, 0), (G1, 5, 0), (G3, 3, 0), (B1, 5, 0), (B2, 3, 0), (R2, 5, 0), (R3, 5, 0), (PB, 4, 0)] },
-    Mode6 { number: 3, transformed: false, bits: 10, delta: [10, 10, 10], fields: &[(R0, 9, 0), (G0, 9, 0), (B0, 9, 0), (R1, 9, 0), (G1, 9, 0), (B1, 9, 0)] },
-    Mode6 { number: 7, transformed: true, bits: 11, delta: [9, 9, 9], fields: &[(R0, 9, 0), (G0, 9, 0), (B0, 9, 0), (R1, 8, 0), (R0, 10, 10), (G1, 8, 0), (G0, 10, 10), (B1, 8, 0), (B0, 10, 10)] },
-    Mode6 { number: 11, transformed: true, bits: 12, delta: [8, 8, 8], fields: &[(R0, 9, 0), (G0, 9, 0), (B0, 9, 0), (R1, 7, 0), (R0, 10, 11), (G1, 7, 0), (G0, 10, 11), (B1, 7, 0), (B0, 10, 11)] },
-    Mode6 { number: 15, transformed: true, bits: 16, delta: [4, 4, 4], fields: &[(R0, 9, 0), (G0, 9, 0), (B0, 9, 0), (R1, 3, 0), (R0, 10, 15), (G1, 3, 0), (G0, 10, 15), (B1, 3, 0), (B0, 10, 15)] },
+    Mode6 { number: 0, transformed: true, bits: 10, delta: [5, 5, 5], fields: &[fb(G2, 4, 4), fb(B2, 4, 4), fb(B3, 4, 4), fb(R0, 9, 0), fb(G0, 9, 0), fb(B0, 9, 0), fb(R1, 4, 0), fb(G3, 4, 4), fb(G2, 3, 0), fb(G1, 4, 0), fb(B3, 0, 0), fb(G3, 3, 0), fb(B1, 4, 0), fb(B3, 1, 1), fb(B2, 3, 0), fb(R2, 4, 0), fb(B3, 2, 2), fb(R3, 4, 0), fb(B3, 3, 3), fb(PB, 4, 0)] },
+    Mode6 { number: 1, transformed: true, bits: 7, delta: [6, 6, 6], fields: &[fb(G2, 5, 5), fb(G3, 4, 4), fb(G3, 5, 5), fb(R0, 6, 0), fb(B3, 0, 0), fb(B3, 1, 1), fb(B2, 4, 4), fb(G0, 6, 0), fb(B2, 5, 5), fb(B3, 2, 2), fb(G2, 4, 4), fb(B0, 6, 0), fb(B3, 3, 3), fb(B3, 5, 5), fb(B3, 4, 4), fb(R1, 5, 0), fb(G2, 3, 0), fb(G1, 5, 0), fb(G3, 3, 0), fb(B1, 5, 0), fb(B2, 3, 0), fb(R2, 5, 0), fb(R3, 5, 0), fb(PB, 4, 0)] },
+    Mode6 { number: 2, transformed: true, bits: 11, delta: [5, 4, 4], fields: &[fb(R0, 9, 0), fb(G0, 9, 0), fb(B0, 9, 0), fb(R1, 4, 0), fb(R0, 10, 10), fb(G2, 3, 0), fb(G1, 3, 0), fb(G0, 10, 10), fb(B3, 0, 0), fb(G3, 3, 0), fb(B1, 3, 0), fb(B0, 10, 10), fb(B3, 1, 1), fb(B2, 3, 0), fb(R2, 4, 0), fb(B3, 2, 2), fb(R3, 4, 0), fb(B3, 3, 3), fb(PB, 4, 0)] },
+    Mode6 { number: 6, transformed: true, bits: 11, delta: [4, 5, 4], fields: &[fb(R0, 9, 0), fb(G0, 9, 0), fb(B0, 9, 0), fb(R1, 3, 0), fb(R0, 10, 10), fb(G3, 4, 4), fb(G2, 3, 0), fb(G1, 4, 0), fb(G0, 10, 10), fb(G3, 3, 0), fb(B1, 3, 0), fb(B0, 10, 10), fb(B3, 1, 1), fb(B2, 3, 0), fb(R2, 3, 0), fb(B3, 0, 0), fb(B3, 2, 2), fb(R3, 3, 0), fb(G2, 4, 4), fb(B3, 3, 3), fb(PB, 4, 0)] },
+    Mode6 { number: 10, transformed: true, bits: 11, delta: [4, 4, 5], fields: &[fb(R0, 9, 0), fb(G0, 9, 0), fb(B0, 9, 0), fb(R1, 3, 0), fb(R0, 10, 10), fb(B2, 4, 4), fb(G2, 3, 0), fb(G1, 3, 0), fb(G0, 10, 10), fb(B3, 0, 0), fb(G3, 3, 0), fb(B1, 4, 0), fb(B0, 10, 10), fb(B2, 3, 0), fb(R2, 3, 0), fb(B3, 1, 1), fb(B3, 2, 2), fb(R3, 3, 0), fb(B3, 4, 4), fb(B3, 3, 3), fb(PB, 4, 0)] },
+    Mode6 { number: 14, transformed: true, bits: 9, delta: [5, 5, 5], fields: &[fb(R0, 8, 0), fb(B2, 4, 4), fb(G0, 8, 0), fb(G2, 4, 4), fb(B0, 8, 0), fb(B3, 4, 4), fb(R1, 4, 0), fb(G3, 4, 4), fb(G2, 3, 0), fb(G1, 4, 0), fb(B3, 0, 0), fb(G3, 3, 0), fb(B1, 4, 0), fb(B3, 1, 1), fb(B2, 3, 0), fb(R2, 4, 0), fb(B3, 2, 2), fb(R3, 4, 0), fb(B3, 3, 3), fb(PB, 4, 0)] },
+    Mode6 { number: 18, transformed: true, bits: 8, delta: [6, 5, 5], fields: &[fb(R0, 7, 0), fb(G3, 4, 4), fb(B2, 4, 4), fb(G0, 7, 0), fb(B3, 2, 2), fb(G2, 4, 4), fb(B0, 7, 0), fb(B3, 3, 3), fb(B3, 4, 4), fb(R1, 5, 0), fb(G2, 3, 0), fb(G1, 4, 0), fb(B3, 0, 0), fb(G3, 3, 0), fb(B1, 4, 0), fb(B3, 1, 1), fb(B2, 3, 0), fb(R2, 5, 0), fb(R3, 5, 0), fb(PB, 4, 0)] },
+    Mode6 { number: 22, transformed: true, bits: 8, delta: [5, 6, 5], fields: &[fb(R0, 7, 0), fb(B3, 0, 0), fb(B2, 4, 4), fb(G0, 7, 0), fb(G2, 5, 5), fb(G2, 4, 4), fb(B0, 7, 0), fb(G3, 5, 5), fb(B3, 4, 4), fb(R1, 4, 0), fb(G3, 4, 4), fb(G2, 3, 0), fb(G1, 5, 0), fb(G3, 3, 0), fb(B1, 4, 0), fb(B3, 1, 1), fb(B2, 3, 0), fb(R2, 4, 0), fb(B3, 2, 2), fb(R3, 4, 0), fb(B3, 3, 3), fb(PB, 4, 0)] },
+    Mode6 { number: 26, transformed: true, bits: 8, delta: [5, 5, 6], fields: &[fb(R0, 7, 0), fb(B3, 1, 1), fb(B2, 4, 4), fb(G0, 7, 0), fb(B2, 5, 5), fb(G2, 4, 4), fb(B0, 7, 0), fb(B3, 5, 5), fb(B3, 4, 4), fb(R1, 4, 0), fb(G3, 4, 4), fb(G2, 3, 0), fb(G1, 4, 0), fb(B3, 0, 0), fb(G3, 3, 0), fb(B1, 5, 0), fb(B2, 3, 0), fb(R2, 4, 0), fb(B3, 2, 2), fb(R3, 4, 0), fb(B3, 3, 3), fb(PB, 4, 0)] },
+    Mode6 { number: 30, transformed: false, bits: 6, delta: [6, 6, 6], fields: &[fb(R0, 5, 0), fb(G3, 4, 4), fb(B3, 0, 0), fb(B3, 1, 1), fb(B2, 4, 4), fb(G0, 5, 0), fb(G2, 5, 5), fb(B2, 5, 5), fb(B3, 2, 2), fb(G2, 4, 4), fb(B0, 5, 0), fb(G3, 5, 5), fb(B3, 3, 3), fb(B3, 5, 5), fb(B3, 4, 4), fb(R1, 5, 0), fb(G2, 3, 0), fb(G1, 5, 0), fb(G3, 3, 0), fb(B1, 5, 0), fb(B2, 3, 0), fb(R2, 5, 0), fb(R3, 5, 0), fb(PB, 4, 0)] },
+    Mode6 { number: 3, transformed: false, bits: 10, delta: [10, 10, 10], fields: &[fb(R0, 9, 0), fb(G0, 9, 0), fb(B0, 9, 0), fb(R1, 9, 0), fb(G1, 9, 0), fb(B1, 9, 0)] },
+    Mode6 { number: 7, transformed: true, bits: 11, delta: [9, 9, 9], fields: &[fb(R0, 9, 0), fb(G0, 9, 0), fb(B0, 9, 0), fb(R1, 8, 0), fb(R0, 10, 10), fb(G1, 8, 0), fb(G0, 10, 10), fb(B1, 8, 0), fb(B0, 10, 10)] },
+    Mode6 { number: 11, transformed: true, bits: 12, delta: [8, 8, 8], fields: &[fb(R0, 9, 0), fb(G0, 9, 0), fb(B0, 9, 0), fb(R1, 7, 0), fb(R0, 10, 11), fb(G1, 7, 0), fb(G0, 10, 11), fb(B1, 7, 0), fb(B0, 10, 11)] },
+    Mode6 { number: 15, transformed: true, bits: 16, delta: [4, 4, 4], fields: &[fb(R0, 9, 0), fb(G0, 9, 0), fb(B0, 9, 0), fb(R1, 3, 0), fb(R0, 10, 15), fb(G1, 3, 0), fb(G0, 10, 15), fb(B1, 3, 0), fb(B0, 10, 15)] },
 ];
 
 fn extend(v: i32, bits: u32) -> i32 {
@@ -315,14 +339,14 @@ fn six(block: u128, i: usize, signed: bool) -> [f32; 4] {
     };
     let mut s = Bits(block >> mode_bits);
     let mut f = [0i32; 13];
-    for &(field, a, b) in m.fields {
+    for &FieldBits { field, a, b } in m.fields {
         let (lo, hi) = (a.min(b), a.max(b));
         for k in 0..=hi - lo {
             let to = if a >= b { b + k } else { b - k };
             f[field as usize] |= (s.take(1) as i32) << to;
         }
     }
-    let two = m.fields.iter().any(|&(field, ..)| field == PB);
+    let two = m.fields.iter().any(|bits| bits.field == PB);
     let ends = if two { 4 } else { 2 };
     let mut e = [[0i32; 3]; 4];
     for (k, end) in e.iter_mut().enumerate().take(ends) {

@@ -232,10 +232,10 @@ impl Writer<'_> {
             Ty::Struct(m) => {
                 let top = std::mem::replace(&mut self.top, false);
                 let mut members: Vec<_> = m.iter().collect();
-                members.sort_by_key(|x| x.0);
-                for (off, mt, _) in members {
-                    self.top = top && matches!(mt, Ty::Array(_, None, _));
-                    self.ty(mt, at + off, end);
+                members.sort_by_key(|f| f.offset);
+                for f in members {
+                    self.top = top && matches!(f.ty, Ty::Array(_, None, _));
+                    self.ty(&f.ty, at + f.offset, end);
                 }
                 self.top = top;
             }

@@ -28,7 +28,7 @@ use kernel::sync::Mutex;
 use super::platform::{Bars, Kp, Show};
 use super::stel::bits::Bits;
 use super::stel::dcn::v4_1_0::{Scan, Seen};
-use super::stel::device::{CURSOR_SIDE, Device, Plug, Plugs, Work};
+use super::stel::device::{CURSOR_SIDE, CursorAt, Device, Plug, Plugs, Work};
 use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::{Engine, MAX_QUEUES};
 use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
@@ -794,23 +794,32 @@ extern "C" fn stel_card_takes(p: *mut Card, m: *const CMode) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
+    struct SettleWant {
+        mode: Mode,
+        fb_offset: u64,
+        pitch_bytes: u32,
+    }
     // SAFETY: glue.c passes a readable mode, or none for off.
     let want = match unsafe { m.as_ref() } {
         None => None,
         Some(m) => match mode_of(m) {
-            Some(mode) => Some((mode, m.fb_offset, m.pitch_bytes)),
+            Some(mode) => Some(SettleWant {
+                mode,
+                fb_offset: m.fb_offset,
+                pitch_bytes: m.pitch_bytes,
+            }),
             None => return EINVAL.to_errno(),
         },
     };
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
     let r = c.with(|dev, _, _| {
-        let shown = want.as_ref().map(|&(ref mode, vram_offset, pitch_bytes)| {
+        let shown = want.as_ref().map(|w| {
             let scanout = Scanout {
-                vram_offset,
-                pitch_bytes,
+                vram_offset: w.fb_offset,
+                pitch_bytes: w.pitch_bytes,
             };
-            (mode, scanout)
+            (&w.mode, scanout)
         });
         Ok((dev.settle_display(shown).map(|_| ()), dev.scan()))
     });
@@ -855,7 +864,7 @@ extern "C" fn stel_card_cursor(
     x: i32,
     y: i32,
 ) -> c_int {
-    let at = shown.then_some((vram_offset, x, y));
+    let at = shown.then_some(CursorAt { vram_offset, x, y });
     match card(p).with(|dev, _, _| dev.cursor(at)) {
         Ok(()) => 0,
         Err(e) => errno(&e),
@@ -1170,7 +1179,9 @@ pub(crate) fn queue_create(
     file: *mut DrmFile,
     engine: Engine,
 ) -> Result<(u32, u64), Error> {
-    let (mut block, mut map_offset, mut bo_ptr) = (0u32, 0u64, core::ptr::null_mut());
+    let mut block = 0u32;
+    let mut map_offset = 0u64;
+    let mut bo_ptr = core::ptr::null_mut();
     // SAFETY: `file` is the ioctl's open file; outputs are writable.
     let ret = unsafe { stel_glue_fence_bo_create(file, &mut block, &mut map_offset, &mut bo_ptr) };
     if ret != 0 {

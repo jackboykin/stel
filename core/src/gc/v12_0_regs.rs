@@ -638,13 +638,20 @@ pub const SQ_IMG_FILTER_MODE_BLEND: u32 = 0x00000000;
 pub const SQ_IMG_FILTER_MODE_MIN: u32 = 0x00000001;
 pub const SQ_IMG_FILTER_MODE_MAX: u32 = 0x00000002;
 
-pub const GOLDEN_SETTINGS_GC_12_0: &[(Reg, u32, u32)] = &[
-    (Reg::extracted(0, 0x13d2), 0x00008000, 0x00008000),
+#[derive(Clone, Copy)]
+pub struct GoldenSetting {
+    pub reg: Reg,
+    pub mask: u32,
+    pub value: u32,
+}
+
+pub const GOLDEN_SETTINGS_GC_12_0: &[GoldenSetting] = &[
+    GoldenSetting { reg: Reg::extracted(0, 0x13d2), mask: 0x00008000, value: 0x00008000 },
 ];
-pub const GOLDEN_SETTINGS_GC_12_0_REV0: &[(Reg, u32, u32)] = &[
-    (Reg::extracted(0, 0x13d2), 0x0000000f, 0x0000000f),
-    (Reg::extracted(0, 0x1425), 0x03000000, 0x03000000),
-    (Reg::extracted(1, 0x2e19), 0x00000070, 0x00000020),
+pub const GOLDEN_SETTINGS_GC_12_0_REV0: &[GoldenSetting] = &[
+    GoldenSetting { reg: Reg::extracted(0, 0x13d2), mask: 0x0000000f, value: 0x0000000f },
+    GoldenSetting { reg: Reg::extracted(0, 0x1425), mask: 0x03000000, value: 0x03000000 },
+    GoldenSetting { reg: Reg::extracted(1, 0x2e19), mask: 0x00000070, value: 0x00000020 },
 ];
 
 pub const GFX12_CS_EXTENTS: &[(u32, u32)] = &[

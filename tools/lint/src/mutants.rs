@@ -49,7 +49,10 @@ pub(crate) fn check(dir: &str) -> Result<Vec<String>, String> {
 /// `file:line:column: what` as the file and `file: what`.
 fn name(line: &str) -> Option<(&str, String)> {
     let mut parts = line.splitn(4, ':');
-    let (file, _line, _column, what) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let file = parts.next()?;
+    let _line = parts.next()?;
+    let _column = parts.next()?;
+    let what = parts.next()?;
     Some((file, format!("{file}:{what}")))
 }
 

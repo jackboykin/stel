@@ -21,7 +21,7 @@ use stel_core::pm4_fields as f;
 use stel_core::props::GcTopology;
 use stel_core::reg::Field;
 
-use crate::preamble_defs as mesa;
+use crate::preamble_defs::{self as mesa, RegWrite};
 
 pub(crate) struct Env {
     pub gc: GcTopology,
@@ -112,11 +112,11 @@ fn shadowing(words: &mut Vec<u32>, _: &Env) -> Result<(), Error> {
 /// for the backends mesa was run with.
 fn graphics(words: &mut Vec<u32>, env: &Env) -> Result<(), Error> {
     let mut regs = mesa::GRAPHICS.regs.to_vec();
-    for (name, _, v) in &mut regs {
-        *v = match *name {
+    for reg in &mut regs {
+        reg.value = match reg.name {
             "TA_BC_BASE_ADDR" => (env.borders_va >> 8) as u32,
             "TA_BC_BASE_ADDR_HI" => (env.borders_va >> 40) as u32,
-            _ => *v,
+            _ => reg.value,
         };
     }
     set_regs(words, &regs)?;
@@ -155,14 +155,15 @@ fn pixel_pipe_stat(words: &mut Vec<u32>, rbs: u32) -> Result<(), Error> {
 /// interleave via `SET_SH_REG_INDEX`.
 fn compute(words: &mut Vec<u32>, _: &Env) -> Result<(), Error> {
     set_regs(words, mesa::COMPUTE.regs)?;
-    for &(_, at, v, index) in mesa::COMPUTE.indexed {
+    for &reg in mesa::COMPUTE.indexed {
+        debug_assert!(!reg.name.is_empty());
         words.push(Pm4Builder::type3_header(PACKET3_SET_SH_REG_INDEX, 2));
         words.push(field_set(
-            (at - f::SI_SH_REG_OFFSET) / 4,
+            (reg.offset - f::SI_SH_REG_OFFSET) / 4,
             f::PFP_SET_SH_REG_INDEX_INDEX.1,
-            index,
+            reg.index,
         ));
-        words.push(v);
+        words.push(reg.value);
     }
     Ok(())
 }
@@ -181,9 +182,9 @@ fn ge_rings(words: &mut Vec<u32>, env: &Env) -> Result<(), Error> {
     let r = rings(&env.gc);
     let va = env.rings_va;
     let mut regs = mesa::GE_RINGS.regs.to_vec();
-    for (name, _, v) in &mut regs {
-        let size = |f: Field, x: u32| field_set(*v, f, x);
-        *v = match *name {
+    for reg in &mut regs {
+        let size = |f: Field, x: u32| field_set(reg.value, f, x);
+        reg.value = match reg.name {
             "SPI_ATTRIBUTE_RING_BASE" => (va >> 16) as u32,
             "SPI_ATTRIBUTE_RING_SIZE" => size(
                 e::SPI_ATTRIBUTE_RING_SIZE_MEM_SIZE,
@@ -193,43 +194,57 @@ fn ge_rings(words: &mut Vec<u32>, env: &Env) -> Result<(), Error> {
             "GE_POS_RING_SIZE" => size(e::GE_POS_RING_SIZE_MEM_SIZE, r.pos_per_se >> 5),
             "GE_PRIM_RING_BASE" => ((va + r.prim_offset) >> 16) as u32,
             "GE_PRIM_RING_SIZE" => size(e::GE_PRIM_RING_SIZE_MEM_SIZE, r.prim_per_se >> 5),
-            _ => *v,
+            _ => reg.value,
         };
     }
     set_regs(words, &regs)
 }
 
+#[derive(Clone, Copy)]
+struct RegSpace {
+    packet: u32,
+    start: u32,
+    end: u32,
+}
+
 /// The register spaces, by byte offset: the packet that writes each, and
 /// the space's first byte (`sid.h`).
-const SPACES: [(u32, u32, u32); 3] = [
-    (PACKET3_SET_SH_REG, f::SI_SH_REG_OFFSET, f::SI_SH_REG_END),
-    (
-        PACKET3_SET_CONTEXT_REG,
-        f::SI_CONTEXT_REG_OFFSET,
-        f::SI_CONTEXT_REG_END,
-    ),
-    (
-        PACKET3_SET_UCONFIG_REG,
-        f::CIK_UCONFIG_REG_OFFSET,
-        f::CIK_UCONFIG_REG_END,
-    ),
+const SPACES: [RegSpace; 3] = [
+    RegSpace {
+        packet: PACKET3_SET_SH_REG,
+        start: f::SI_SH_REG_OFFSET,
+        end: f::SI_SH_REG_END,
+    },
+    RegSpace {
+        packet: PACKET3_SET_CONTEXT_REG,
+        start: f::SI_CONTEXT_REG_OFFSET,
+        end: f::SI_CONTEXT_REG_END,
+    },
+    RegSpace {
+        packet: PACKET3_SET_UCONFIG_REG,
+        start: f::CIK_UCONFIG_REG_OFFSET,
+        end: f::CIK_UCONFIG_REG_END,
+    },
 ];
 
-pub(crate) fn set_regs(words: &mut Vec<u32>, regs: &[(&str, u32, u32)]) -> Result<(), Error> {
+pub(crate) fn set_regs(words: &mut Vec<u32>, regs: &[RegWrite]) -> Result<(), Error> {
     let mut i = 0;
     while i < regs.len() {
-        let (_, at, _) = regs[i];
-        let &(packet, start, _) = SPACES
+        let at = regs[i].offset;
+        let space = SPACES
             .iter()
-            .find(|&&(_, lo, hi)| (lo..hi).contains(&at))
+            .find(|s| (s.start..s.end).contains(&at))
             .ok_or(ErrorKind::InvalidArgument.at("register outside every space", 0u8, at))?;
         let mut n = 1;
-        while regs.get(i + n).is_some_and(|r| r.1 == at + 4 * n as u32) {
+        while regs
+            .get(i + n)
+            .is_some_and(|r| r.offset == at + 4 * n as u32)
+        {
             n += 1;
         }
-        words.push(Pm4Builder::type3_header(packet, 1 + n));
-        words.push((at - start) / 4);
-        words.extend(regs[i..i + n].iter().map(|r| r.2));
+        words.push(Pm4Builder::type3_header(space.packet, 1 + n));
+        words.push((at - space.start) / 4);
+        words.extend(regs[i..i + n].iter().map(|r| r.value));
         i += n;
     }
     Ok(())
@@ -244,15 +259,15 @@ mod tests {
 
     fn decode(words: &[u32]) -> (HashMap<u32, u32>, Vec<Vec<u32>>) {
         let (mut regs, mut other) = (HashMap::new(), Vec::new());
-        for (header, op, body) in packets(words) {
-            match SPACES.iter().find(|s| s.0 == op) {
-                Some(&(_, start, _)) => {
-                    let at = start + 4 * body[0];
-                    for (k, &v) in body[1..].iter().enumerate() {
+        for pkt in packets(words) {
+            match SPACES.iter().find(|s| s.packet == pkt.op) {
+                Some(space) => {
+                    let at = space.start + 4 * pkt.body[0];
+                    for (k, &v) in pkt.body[1..].iter().enumerate() {
                         assert!(regs.insert(at + 4 * k as u32, v).is_none(), "written twice");
                     }
                 }
-                None => other.push([&[header], body].concat()),
+                None => other.push([&[pkt.header], pkt.body].concat()),
             }
         }
         (regs, other)
@@ -283,23 +298,23 @@ mod tests {
             .chain(mesa::COMPUTE.regs)
             .chain(mesa::GE_RINGS.regs)
             .collect();
-        for &&(name, at, v) in &expect {
-            assert_eq!(regs.get(&at), Some(&v), "{name}");
+        for &&reg in &expect {
+            assert_eq!(regs.get(&reg.offset), Some(&reg.value), "{}", reg.name);
         }
         assert_eq!(regs.len(), expect.len());
         assert_eq!(other.len(), 2 + mesa::COMPUTE.indexed.len());
         assert_eq!(other[1], mesa::GRAPHICS.dwords[3..]);
-        let (_, at, v, index) = mesa::COMPUTE.indexed[0];
+        let idx = mesa::COMPUTE.indexed[0];
         assert_eq!(
             other[2],
             vec![
                 Pm4Builder::type3_header(PACKET3_SET_SH_REG_INDEX, 2),
                 field_set(
-                    (at - f::SI_SH_REG_OFFSET) / 4,
+                    (idx.offset - f::SI_SH_REG_OFFSET) / 4,
                     f::PFP_SET_SH_REG_INDEX_INDEX.1,
-                    index
+                    idx.index
                 ),
-                v,
+                idx.value,
             ]
         );
     }

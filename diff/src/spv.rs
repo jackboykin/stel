@@ -1,13 +1,20 @@
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Member {
+    pub offset: u32,
+    pub ty: Ty,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
     Bool,
     Int { bits: u32, signed: bool },
     Float { bits: u32 },
     Vector(Box<Ty>, u32),
     Array(Box<Ty>, Option<u32>, u32),
-    Struct(Vec<(u32, Ty, String)>),
+    Struct(Vec<Member>),
     Opaque,
 }
 
@@ -18,7 +25,7 @@ impl Ty {
             Ty::Int { bits, .. } | Ty::Float { bits } => bits / 8,
             Ty::Vector(e, n) => e.size() * n,
             Ty::Array(_, n, stride) => n.unwrap_or(0) * stride,
-            Ty::Struct(m) => m.iter().map(|(o, t, _)| o + t.size()).max().unwrap_or(0),
+            Ty::Struct(m) => m.iter().map(|f| f.offset + f.ty.size()).max().unwrap_or(0),
             Ty::Opaque => 0,
         }
     }
@@ -66,6 +73,12 @@ const DEC_SET: u32 = 34;
 const DEC_OFFSET: u32 = 35;
 const BUILTIN_WORKGROUP_SIZE: u32 = 25;
 
+struct Var {
+    storage_class: u32,
+    ptr_type: u32,
+    id: u32,
+}
+
 #[derive(Default)]
 struct Reader {
     member_names: HashMap<(u32, u32), String>,
@@ -75,7 +88,7 @@ struct Reader {
     types: HashMap<u32, Raw>,
     consts: HashMap<u32, u32>,
     composites: HashMap<u32, Vec<u32>>,
-    vars: Vec<(u32, u32, u32)>,
+    vars: Vec<Var>,
     local: Option<[u32; 3]>,
     local_ids: Option<[u32; 3]>,
     caps: Vec<u32>,
@@ -126,7 +139,11 @@ impl Reader {
             43 | 50 => drop(self.consts.insert(a[1], a[2])),
             48 | 49 => drop(self.consts.insert(a[1], u32::from(op == 48))),
             44 | 51 => drop(self.composites.insert(a[1], a[2..].to_vec())),
-            59 => self.vars.push((a[2], a[0], a[1])),
+            59 => self.vars.push(Var {
+                storage_class: a[2],
+                ptr_type: a[0],
+                id: a[1],
+            }),
             71 => {
                 let v = a.get(2).copied().unwrap_or(0);
                 self.decos.entry(a[0]).or_default().push((a[1], v));
@@ -156,9 +173,13 @@ impl Reader {
                     .enumerate()
                     .map(|(i, &t)| {
                         let i = i as u32;
-                        let off = self.member_offsets.get(&(id, i)).copied().unwrap_or(0);
+                        let offset = self.member_offsets.get(&(id, i)).copied().unwrap_or(0);
                         let name = self.member_names.get(&(id, i)).cloned().unwrap_or_default();
-                        (off, self.ty(t), name)
+                        Member {
+                            offset,
+                            ty: self.ty(t),
+                            name,
+                        }
                     })
                     .collect(),
             ),
@@ -221,7 +242,12 @@ pub(crate) fn interface(words: &[u32]) -> Result<Interface, String> {
         model: r.model.unwrap_or(5),
         ..Default::default()
     };
-    for &(sc, ptr, var) in &r.vars {
+    for &Var {
+        storage_class: sc,
+        ptr_type: ptr,
+        id: var,
+    } in &r.vars
+    {
         let Some(&Raw::Pointer(pointee)) = r.types.get(&ptr) else {
             continue;
         };
@@ -286,5 +312,5 @@ pub(crate) fn merged(iface: &Interface) -> Vec<Binding> {
 }
 
 fn has_struct_elements(block: &Ty) -> bool {
-    matches!(block, Ty::Struct(m) if m.iter().any(|(_, t, _)| matches!(t, Ty::Array(e, None, _) if matches!(**e, Ty::Struct(_)))))
+    matches!(block, Ty::Struct(m) if m.iter().any(|f| matches!(&f.ty, Ty::Array(e, None, _) if matches!(**e, Ty::Struct(_)))))
 }

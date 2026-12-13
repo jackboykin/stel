@@ -63,7 +63,7 @@ use stel_drm::uapi::{
     ioctl_call_retry, ioctl_info_query, ioctl_raw, ioctl_retry, mmap, mprotect, munmap, poll, read,
     zeroed_info,
 };
-use stel_drm::{DrmCard, find_stel_node, probe_version};
+use stel_drm::{DrmCard, Version, find_stel_node, probe_version};
 
 fn check(cond: bool, msg: &str) -> Result<(), String> {
     if cond { Ok(()) } else { Err(msg.to_string()) }
@@ -170,7 +170,8 @@ fn stage_open() -> Result<(), String> {
     let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
     println!("open: found stel at {}", node.display());
     let mut card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
-    let (name, major, minor) = probe_version(card.raw_fd()).map_err(|e| format!("ver: {e}"))?;
+    let Version { name, major, minor } =
+        probe_version(card.raw_fd()).map_err(|e| format!("ver: {e}"))?;
     println!("open: driver={name} abi={major}.{minor}");
 
     let p = *card.props();
@@ -899,8 +900,12 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
         &format!("post-unplug ioctl got {r:?}, want ENODEV"),
     )?;
 
-    let freed = (card.free(bo), card.free(gate), card.destroy_queue(q));
-    println!("unplug: freeing after the unplug returned {freed:?}");
+    println!(
+        "unplug: freeing after the unplug returned ({:?}, {:?}, {:?})",
+        card.free(bo),
+        card.free(gate),
+        card.destroy_queue(q)
+    );
     drop(card);
 
     let bind_path = Path::new("/sys/bus/pci/drivers/stel/bind");
@@ -1000,14 +1005,14 @@ fn stage_fault() -> Result<(), String> {
         &format!("B post-fault submit did not fail with Lost: {sb1:?}"),
     )?;
 
-    let freed = (
+    println!(
+        "fault: freeing after the fault returned ({:?}, {:?}, {:?}, {:?}, {:?})",
         a.free(bo_a),
         a.free(gate_a),
         b.free(gate_b),
         a.destroy_queue(qa),
         b.destroy_queue(qb),
     );
-    println!("fault: freeing after the fault returned {freed:?}");
     drop(a);
     drop(b);
     println!("fault: pre-reset opens A and B closed cleanly");
@@ -1246,7 +1251,9 @@ fn stage_video() -> Result<(), String> {
     c.destroy_queue(qc).map_err(|e| format!("destroy c: {e}"))?;
     b.destroy_queue(qb).map_err(|e| format!("destroy b: {e}"))?;
     check(a.free_vram() == free0, "vram leaked by video queues")?;
-    drop((a, b, c));
+    drop(a);
+    drop(b);
+    drop(c);
 
     let mut d = DrmCard::open_path(&node).map_err(|e| format!("open d: {e}"))?;
     let qd = d
@@ -1621,7 +1628,7 @@ impl Sums {
 fn stage_flip(hold: Duration) -> Result<(), String> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
-    let (crtc, _, c) = lit_pipe(&mut card)?;
+    let LitPipe { crtc, mode: c, .. } = lit_pipe(&mut card)?;
     check(c.fb_id != 0, &format!("crtc {crtc} shows no framebuffer"))?;
     let mut f = DrmModeFbCmd {
         fb_id: c.fb_id,
@@ -1725,7 +1732,9 @@ fn blanks_from_anywhere(lit: &Lit, m: &DrmModeInfo) -> Result<(), String> {
         (0..=2 * (m.vtotal - m.vdisplay + 6)).map(|i| blank_lines + 4.0 - f64::from(i) / 2.0);
     let along = (1..16).map(|i| f64::from(m.vtotal) * f64::from(i) / 16.0);
     let mut last = lit.last_blank()?;
-    let (mut worst, mut porch, mut asked) = (0f64, 0, 0);
+    let mut worst = 0f64;
+    let mut porch = 0;
+    let mut asked = 0;
     for lines in around.chain(along) {
         let before = (lines * lit.line_ns) as i64;
         let frames = ((now_ns() - last.1 + before) as f64 / lit.frame_ns).ceil() + 1.0;
@@ -1948,7 +1957,13 @@ fn first_pipe(fd: i32) -> Result<(u32, u32), String> {
 /// The first pipe, lit by this file if nothing lit it: at its connector's
 /// preferred mode, showing grey on a surface the mode's size, which the
 /// framebuffer holds until the file closes and the pipe goes dark.
-fn lit_pipe(card: &mut DrmCard) -> Result<(u32, u32, DrmModeCrtc), String> {
+struct LitPipe {
+    crtc: u32,
+    connector: u32,
+    mode: DrmModeCrtc,
+}
+
+fn lit_pipe(card: &mut DrmCard) -> Result<LitPipe, String> {
     let fd = card.raw_fd();
     let (crtc, connector) = first_pipe(fd)?;
     let get = |fd| {
@@ -1963,7 +1978,11 @@ fn lit_pipe(card: &mut DrmCard) -> Result<(u32, u32, DrmModeCrtc), String> {
     };
     let c = get(fd)?;
     if c.mode_valid != 0 {
-        return Ok((crtc, connector, c));
+        return Ok(LitPipe {
+            crtc,
+            connector,
+            mode: c,
+        });
     }
     let mode = preferred_mode(fd, connector)?;
     let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
@@ -2001,7 +2020,11 @@ fn lit_pipe(card: &mut DrmCard) -> Result<(u32, u32, DrmModeCrtc), String> {
         c.mode_valid != 0,
         &format!("crtc {crtc} shows nothing once lit"),
     )?;
-    Ok((crtc, connector, c))
+    Ok(LitPipe {
+        crtc,
+        connector,
+        mode: c,
+    })
 }
 
 /// The mode `connector`'s monitor prefers, the first it lists.
@@ -2114,7 +2137,7 @@ const CURSOR_PROPS: [&str; 10] = [
 fn stage_cursor() -> Result<(), String> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
-    let (crtc, _, c) = lit_pipe(&mut card)?;
+    let LitPipe { crtc, mode: c, .. } = lit_pipe(&mut card)?;
     let lit = Lit::of(fd, crtc, &c.mode);
     let (w, h) = (i32::from(c.mode.hdisplay), i32::from(c.mode.vdisplay));
     let mut cap = DrmSetClientCap {
@@ -2255,7 +2278,11 @@ fn stage_cursor() -> Result<(), String> {
 fn stage_dpms(cycles: u32) -> Result<(), String> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
-    let (crtc, connector, c) = lit_pipe(&mut card)?;
+    let LitPipe {
+        crtc,
+        connector,
+        mode: c,
+    } = lit_pipe(&mut card)?;
     let mut lit = Lit::of(fd, crtc, &c.mode);
     let (dpms, _) = property(fd, connector, DRM_MODE_OBJECT_CONNECTOR, "DPMS")?;
     let set = |value: u64| {

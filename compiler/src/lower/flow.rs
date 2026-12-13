@@ -988,7 +988,17 @@ impl LowerCtx<'_> {
                 Some(&m) => {
                     let skip = next.map_or(self.after(last), |n| self.joins[n].blk);
                     self.resume.push((skip, false));
-                    self.case_entry(entries[k], (k == 0, c.label, s.from), m, b0, skip)?
+                    self.case_entry(
+                        entries[k],
+                        CaseEntrySpec {
+                            first: k == 0,
+                            label: c.label,
+                            from: s.from,
+                        },
+                        m,
+                        b0,
+                        skip,
+                    )?
                 }
                 None => {
                     // Lanes that break out of a uniform switch wait at its
@@ -1093,11 +1103,12 @@ impl LowerCtx<'_> {
     fn case_entry(
         &mut self,
         e: usize,
-        (first, label, from): (bool, u32, u32),
+        spec: CaseEntrySpec,
         mask: Val,
         b0: BlockId,
         skip: BlockId,
     ) -> Result<BlockId, CompileError> {
+        let CaseEntrySpec { first, label, from } = spec;
         let y = self.joins[e].lblk;
         let falls = self.joins[e].banked || !self.joins[e].edges.is_empty();
         let b = self.enter_join(e)?;
@@ -1171,4 +1182,11 @@ impl LowerCtx<'_> {
         let jb = self.joins[j].blk;
         self.lpred(jb, b);
     }
+}
+
+#[derive(Clone, Copy)]
+struct CaseEntrySpec {
+    first: bool,
+    label: u32,
+    from: u32,
 }

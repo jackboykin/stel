@@ -104,7 +104,9 @@ fn oracle(mut held: Vec<Vec<u8>>, ops: &[Op]) -> Vec<Vec<u8>> {
             Op::Copy { from, to, regions } => {
                 let source = held[*from].clone();
                 for &[f, t, n] in regions {
-                    let (f, t, n) = (f as usize, t as usize, n as usize);
+                    let f = f as usize;
+                    let t = t as usize;
+                    let n = n as usize;
                     held[*to][t..t + n].copy_from_slice(&source[f..f + n]);
                 }
             }

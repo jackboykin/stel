@@ -193,30 +193,37 @@ const FLIP_SRC: [u8; HUBP.instances as usize] = [
     r::DCN_1_0__SRCID__HUBP3_FLIP_INTERRUPT,
 ];
 
-pub(crate) const CRC_WINDOWS: [[(Reg, Field, Field); 2]; 2] = [
+#[derive(Clone, Copy)]
+pub(crate) struct CrcWindow {
+    pub reg: Reg,
+    pub start: Field,
+    pub end: Field,
+}
+
+pub(crate) const CRC_WINDOWS: [[CrcWindow; 2]; 2] = [
     [
-        (
-            r::OTG0_OTG_CRC0_WINDOWA_X_CONTROL,
-            r::OTG0_OTG_CRC0_WINDOWA_X_CONTROL_OTG_CRC0_WINDOWA_X_START,
-            r::OTG0_OTG_CRC0_WINDOWA_X_CONTROL_OTG_CRC0_WINDOWA_X_END,
-        ),
-        (
-            r::OTG0_OTG_CRC0_WINDOWA_Y_CONTROL,
-            r::OTG0_OTG_CRC0_WINDOWA_Y_CONTROL_OTG_CRC0_WINDOWA_Y_START,
-            r::OTG0_OTG_CRC0_WINDOWA_Y_CONTROL_OTG_CRC0_WINDOWA_Y_END,
-        ),
+        CrcWindow {
+            reg: r::OTG0_OTG_CRC0_WINDOWA_X_CONTROL,
+            start: r::OTG0_OTG_CRC0_WINDOWA_X_CONTROL_OTG_CRC0_WINDOWA_X_START,
+            end: r::OTG0_OTG_CRC0_WINDOWA_X_CONTROL_OTG_CRC0_WINDOWA_X_END,
+        },
+        CrcWindow {
+            reg: r::OTG0_OTG_CRC0_WINDOWA_Y_CONTROL,
+            start: r::OTG0_OTG_CRC0_WINDOWA_Y_CONTROL_OTG_CRC0_WINDOWA_Y_START,
+            end: r::OTG0_OTG_CRC0_WINDOWA_Y_CONTROL_OTG_CRC0_WINDOWA_Y_END,
+        },
     ],
     [
-        (
-            r::OTG0_OTG_CRC0_WINDOWB_X_CONTROL,
-            r::OTG0_OTG_CRC0_WINDOWB_X_CONTROL_OTG_CRC0_WINDOWB_X_START,
-            r::OTG0_OTG_CRC0_WINDOWB_X_CONTROL_OTG_CRC0_WINDOWB_X_END,
-        ),
-        (
-            r::OTG0_OTG_CRC0_WINDOWB_Y_CONTROL,
-            r::OTG0_OTG_CRC0_WINDOWB_Y_CONTROL_OTG_CRC0_WINDOWB_Y_START,
-            r::OTG0_OTG_CRC0_WINDOWB_Y_CONTROL_OTG_CRC0_WINDOWB_Y_END,
-        ),
+        CrcWindow {
+            reg: r::OTG0_OTG_CRC0_WINDOWB_X_CONTROL,
+            start: r::OTG0_OTG_CRC0_WINDOWB_X_CONTROL_OTG_CRC0_WINDOWB_X_START,
+            end: r::OTG0_OTG_CRC0_WINDOWB_X_CONTROL_OTG_CRC0_WINDOWB_X_END,
+        },
+        CrcWindow {
+            reg: r::OTG0_OTG_CRC0_WINDOWB_Y_CONTROL,
+            start: r::OTG0_OTG_CRC0_WINDOWB_Y_CONTROL_OTG_CRC0_WINDOWB_Y_START,
+            end: r::OTG0_OTG_CRC0_WINDOWB_Y_CONTROL_OTG_CRC0_WINDOWB_Y_END,
+        },
     ],
 ];
 const CRC_EITHER_WINDOW: u32 = 0;
@@ -252,11 +259,13 @@ const BUS_TIMEOUT_HOLD: u32 = 0x200;
 /// such block is left be.
 pub(crate) fn guard_bus<P: Platform>(p: &P, ips: &IpTable) {
     let at = |reg| ips.reg_offset(DMU_HWID, reg).ok();
-    let (Some(timeout), Some(off), Some(off_2)) = (
-        at(r::RBBMIF_TIMEOUT),
-        at(r::RBBMIF_TIMEOUT_DIS),
-        at(r::RBBMIF_TIMEOUT_DIS_2),
-    ) else {
+    let Some(timeout) = at(r::RBBMIF_TIMEOUT) else {
+        return;
+    };
+    let Some(off) = at(r::RBBMIF_TIMEOUT_DIS) else {
+        return;
+    };
+    let Some(off_2) = at(r::RBBMIF_TIMEOUT_DIS_2) else {
         return;
     };
     let delay = field_set(0, r::RBBMIF_TIMEOUT_RBBMIF_TIMEOUT_DELAY, BUS_TIMEOUT_DELAY);
@@ -1465,10 +1474,10 @@ fn display_on(
         flip_control: at(on_pipe(r::HUBPREQ0_DCSURF_FLIP_CONTROL, pipe))?,
         crc_control: at(OTG.nth(r::OTG0_OTG_CRC_CNTL, otg))?,
         crc_windows: [
-            at(OTG.nth(CRC_WINDOWS[0][0].0, otg))?,
-            at(OTG.nth(CRC_WINDOWS[0][1].0, otg))?,
-            at(OTG.nth(CRC_WINDOWS[1][0].0, otg))?,
-            at(OTG.nth(CRC_WINDOWS[1][1].0, otg))?,
+            at(OTG.nth(CRC_WINDOWS[0][0].reg, otg))?,
+            at(OTG.nth(CRC_WINDOWS[0][1].reg, otg))?,
+            at(OTG.nth(CRC_WINDOWS[1][0].reg, otg))?,
+            at(OTG.nth(CRC_WINDOWS[1][1].reg, otg))?,
         ],
         crc_red_green: at(OTG.nth(r::OTG0_OTG_CRC0_DATA_RG, otg))?,
         crc_blue: at(OTG.nth(r::OTG0_OTG_CRC0_DATA_B, otg))?,
@@ -1602,9 +1611,9 @@ impl Scan {
         }
         let extents = self.active.iter().cycle();
         let windows = CRC_WINDOWS.as_flattened().iter().zip(self.crc_windows);
-        for ((&(_, start, end), reg), &extent) in windows.zip(extents) {
-            let word = field_set(io.mmio_read32(reg), start, 0);
-            io.mmio_write32(reg, field_set(word, end, extent.into()));
+        for ((window, reg), &extent) in windows.zip(extents) {
+            let word = field_set(io.mmio_read32(reg), window.start, 0);
+            io.mmio_write32(reg, field_set(word, window.end, extent.into()));
         }
         let control = field_set(control, r::OTG0_OTG_CRC_CNTL_OTG_CRC_CONT_EN, 1);
         let control = field_set(
@@ -1659,23 +1668,28 @@ impl Scan {
         if event.client_id != SOC15_IH_CLIENTID_DCE {
             return None;
         }
-        let (seen, reg, clear) = if event.src_id == self.vstartup_src {
-            (
-                Seen::Blank,
-                self.sync,
-                r::OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_EVENT_CLEAR,
-            )
+        struct IrqAck {
+            seen: Seen,
+            reg: RegAt,
+            clear: Field,
+        }
+        let ack = if event.src_id == self.vstartup_src {
+            IrqAck {
+                seen: Seen::Blank,
+                reg: self.sync,
+                clear: r::OTG0_OTG_GLOBAL_SYNC_STATUS_VSTARTUP_EVENT_CLEAR,
+            }
         } else if event.src_id == self.flip_src {
-            (
-                Seen::Flip,
-                self.flipped,
-                r::HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_CLEAR,
-            )
+            IrqAck {
+                seen: Seen::Flip,
+                reg: self.flipped,
+                clear: r::HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT_SURFACE_FLIP_CLEAR,
+            }
         } else {
             return None;
         };
-        io.mmio_write32(reg, field_set(io.mmio_read32(reg), clear, 1));
-        Some(seen)
+        io.mmio_write32(ack.reg, field_set(io.mmio_read32(ack.reg), ack.clear, 1));
+        Some(ack.seen)
     }
 }
 
@@ -1898,11 +1912,18 @@ pub(crate) fn place(x: i32, y: i32, active: [u16; 2]) -> Option<([u32; 2], [u32;
     Some(([on(x), on(y)], [over(x), over(y)]))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CursorImage {
+    pub mc_addr: u64,
+    pub at: [u32; 2],
+    pub hot: [u32; 2],
+}
+
 pub(crate) fn cursor<P: Platform>(
     p: &P,
     ips: &IpTable,
     route: Route,
-    shown: Option<(u64, [u32; 2], [u32; 2])>,
+    shown: Option<CursorImage>,
 ) -> Result<(), Error> {
     let block = Block { p, ips };
     let Route { opp, pipe, .. } = route;
@@ -1917,7 +1938,12 @@ pub(crate) fn cursor<P: Platform>(
         && field_get(degamma, r::CNVC_CFG0_PRE_DEGAM_PRE_DEGAM_SELECT) == 0;
     let mode = r::CURSOR_MODE_COLOR_PRE_MULTIPLIED_ALPHA;
     held(1)?;
-    if let Some((mc_addr, [x, y], [hot_x, hot_y])) = shown {
+    if let Some(CursorImage {
+        mc_addr,
+        at: [x, y],
+        hot: [hot_x, hot_y],
+    }) = shown
+    {
         let side = u32::from(CURSOR_SIDE);
         let [lo, hi] = split(mc_addr);
         block.set(
@@ -2029,7 +2055,7 @@ pub(crate) fn start_timing<P: Platform>(
     let control = OTG.nth(r::OTG0_OTG_CONTROL, otg);
     let vtg = VTG.nth(r::VTG0_CONTROL, otg);
 
-    for &(reg, mask, word) in plan.timing.as_slice() {
+    for &RegWrite { reg, mask, word } in plan.timing.as_slice() {
         let kept = block.read(reg)? & !mask;
         block.write(reg, kept | word)?;
     }
@@ -2310,9 +2336,16 @@ pub(crate) fn disable_stream_encoder<P: Platform>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct RegWrite {
+    reg: Reg,
+    mask: u32,
+    word: u32,
+}
+
 struct TimingPlan {
     /// Each register, the bits of it the plan sets, and what to.
-    timing: List<(Reg, u32, u32), 48>,
+    timing: List<RegWrite, 48>,
     active: (u32, u32),
 }
 
@@ -2345,18 +2378,39 @@ impl TimingPlan {
         let word = |fields: &[(Field, u32)]| {
             put(0, fields).ok_or(refused("a value its display register field holds"))
         };
-        let new =
-            |reg: Reg, fields: &[(Field, u32)]| Ok::<_, Error>((reg, u32::MAX, word(fields)?));
+        let new = |reg: Reg, fields: &[(Field, u32)]| {
+            Ok::<_, Error>(RegWrite {
+                reg,
+                mask: u32::MAX,
+                word: word(fields)?,
+            })
+        };
         let kept = |reg: Reg, fields: &[(Field, u32)]| {
             let mask = fields.iter().fold(0, |m, &(f, _)| m | f.mask());
-            Ok::<_, Error>((reg, mask, word(fields)?))
+            Ok::<_, Error>(RegWrite {
+                reg,
+                mask,
+                word: word(fields)?,
+            })
         };
         let on = |reg| OTG.nth(reg, otg);
         let hubp = |reg| on_pipe(reg, pipe);
-        let mut timing = List::new((r::OTG0_OTG_CONTROL, 0, 0));
+        let mut timing = List::new(RegWrite {
+            reg: r::OTG0_OTG_CONTROL,
+            mask: 0,
+            word: 0,
+        });
         for entry in [
-            (DP_DTO.nth(r::DP_DTO0_MODULO, otg), u32::MAX, DPREFCLK_HZ),
-            (DP_DTO.nth(r::DP_DTO0_PHASE, otg), u32::MAX, phase),
+            RegWrite {
+                reg: DP_DTO.nth(r::DP_DTO0_MODULO, otg),
+                mask: u32::MAX,
+                word: DPREFCLK_HZ,
+            },
+            RegWrite {
+                reg: DP_DTO.nth(r::DP_DTO0_PHASE, otg),
+                mask: u32::MAX,
+                word: phase,
+            },
             kept(r::OTG_PIXEL_RATE_DIV, &[(int, whole)])?,
             kept(
                 PIXEL_RATE.nth(r::OTG0_PIXEL_RATE_CNTL, otg),
@@ -2540,7 +2594,11 @@ impl TimingPlan {
             r::DCHUBBUB_ARB_FRAC_URG_BW_FLIP_A,
             r::DCHUBBUB_ARB_FRAC_URG_BW_FLIP_B,
         ] {
-            timing.push((reg, u32::MAX, fetch.share));
+            timing.push(RegWrite {
+                reg,
+                mask: u32::MAX,
+                word: fetch.share,
+            });
         }
         Ok(Self {
             timing,
@@ -2916,20 +2974,34 @@ mod tests {
         Ok(props.connectors.as_slice().to_vec())
     }
 
-    fn plugged_into(read: &str, sink: Sink) -> (MockPlatform, IpTable, Connector) {
+    struct Plugged {
+        card: MockPlatform,
+        ips: IpTable,
+        connector: Connector,
+    }
+
+    fn plugged_into(read: &str, sink: Sink) -> Plugged {
         let card = card_as(read);
         let mut props = DeviceProps::new();
         parse_discovery_binary(NAVI48_DISCOVERY, &mut props).expect("navi 48's table parses");
         let connector = connectors_of(NAVI48_VBIOS).unwrap()[2];
         card.plug(connector.aux.into(), connector.hpd, Some(sink));
-        (card, props.ips, connector)
+        Plugged {
+            card,
+            ips: props.ips,
+            connector,
+        }
     }
 
     #[test]
     fn a_sink_is_read_over_aux_from_a_reset_and_after_the_firmware() {
         for read in [DMU_WIPED, DMU_LIT] {
             let monitor = Sink::monitor(Sink::edid_of(3));
-            let (card, ips, connector) = plugged_into(read, monitor.clone());
+            let Plugged {
+                card,
+                ips,
+                connector,
+            } = plugged_into(read, monitor.clone());
             let mut aux = Aux::open(&card, &ips, &connector).expect("the line is set up");
             let mut caps = [0; 12];
             dp::aux::read(&mut aux, 0, &mut caps).unwrap();
@@ -2947,7 +3019,11 @@ mod tests {
     #[test]
     fn an_engine_is_reset_only_as_it_is_turned_on() {
         for (read, resets) in [(DMU_WIPED, 1), (DMU_LIT, 0)] {
-            let (card, ips, connector) = plugged_into(read, Sink::monitor(vec![]));
+            let Plugged {
+                card,
+                ips,
+                connector,
+            } = plugged_into(read, Sink::monitor(vec![]));
             Aux::open(&card, &ips, &connector).unwrap();
             assert_eq!(card.aux_resets(connector.aux.into()), resets, "{read:.20}");
         }
@@ -2955,19 +3031,32 @@ mod tests {
 
     #[test]
     fn a_sink_behind_the_engine_sees_what_it_would_asked_directly() {
+        #[derive(Debug, PartialEq, Eq)]
+        struct SinkRead {
+            caps: [u8; 12],
+            edid: [u8; 4 * BLOCK],
+            len: Result<usize, Error>,
+        }
         let mut sink = Sink::monitor(Sink::edid_of(3));
-        (sink.most, sink.nacks, sink.lost, sink.garbled) = (7, 2, 1, 2);
-        fn read(aux: &mut impl Channel) -> ([u8; 12], [u8; 4 * BLOCK], Result<usize, Error>) {
+        sink.most = 7;
+        sink.nacks = 2;
+        sink.lost = 1;
+        sink.garbled = 2;
+        fn read(aux: &mut impl Channel) -> SinkRead {
             let (mut caps, mut edid) = ([0; 12], [0; 4 * BLOCK]);
             let len = dp::aux::read(aux, 0, &mut caps).and_then(|_| dp::edid::read(aux, &mut edid));
-            (caps, edid, len)
+            SinkRead { caps, edid, len }
         }
         let mut direct = sink.clone();
         let asked = read(&mut direct);
-        let (card, ips, connector) = plugged_into(DMU_WIPED, sink);
+        let Plugged {
+            card,
+            ips,
+            connector,
+        } = plugged_into(DMU_WIPED, sink);
         let through = read(&mut Aux::open(&card, &ips, &connector).unwrap());
         assert_eq!(through, asked);
-        assert_eq!(asked.2, Ok(3 * BLOCK));
+        assert_eq!(asked.len, Ok(3 * BLOCK));
         let behind = card.sink(connector.aux.into()).unwrap();
         assert_eq!(behind.seen, direct.seen);
         let late = (behind.waited_us.checked_sub(direct.waited_us)).expect("as long as asked");
@@ -2977,7 +3066,11 @@ mod tests {
 
     #[test]
     fn an_engine_that_never_finishes_has_no_reply() {
-        let (card, ips, connector) = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
+        let Plugged {
+            card,
+            ips,
+            connector,
+        } = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
         let mut aux = Aux::open(&card, &ips, &connector).unwrap();
         let control = AUX.nth(r::DP_AUX0_AUX_CONTROL, connector.aux);
         card.display_reg(control, |word| {
@@ -2992,7 +3085,11 @@ mod tests {
 
     #[test]
     fn a_sink_whose_hot_plug_line_drops_is_not_asked_again() {
-        let (card, ips, connector) = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
+        let Plugged {
+            card,
+            ips,
+            connector,
+        } = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
         let detector = HPD.nth(r::HPD0_DC_HPD_INT_STATUS, connector.hpd);
         card.display_reg(detector, |_| 0);
         let mut aux = Aux::open(&card, &ips, &connector).unwrap();
@@ -3006,7 +3103,11 @@ mod tests {
 
     #[test]
     fn an_engine_whose_registers_another_holds_is_busy() {
-        let (card, ips, connector) = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
+        let Plugged {
+            card,
+            ips,
+            connector,
+        } = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
         let arb = AUX.nth(r::DP_AUX0_AUX_ARB_CONTROL, connector.aux);
         let held = r::DP_AUX0_AUX_ARB_CONTROL_AUX_REG_RW_CNTL_STATUS;
         card.display_reg(arb, |word| field_set(word, held, AUX_OTHER));
@@ -3021,7 +3122,7 @@ mod tests {
 
     #[test]
     fn a_line_that_is_not_a_displayports_carries_no_aux() {
-        let (card, ips, _) = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
+        let Plugged { card, ips, .. } = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
         let hdmi = connectors_of(NAVI48_VBIOS).unwrap()[3];
         let refused = Aux::open(&card, &ips, &hdmi).err().map(|e| e.kind);
         assert_eq!(refused, Some(ErrorKind::Unsupported));
@@ -3212,237 +3313,255 @@ mod tests {
         let be_cntl = DIG.nth(r::DIG0_DIG_BE_CNTL, 2);
         let config = r::HUBP0_DCSURF_SURFACE_CONFIG;
         let viewport = r::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION;
+        struct FieldBreak {
+            what: &'static str,
+            reg: Reg,
+            field: Field,
+            value: u32,
+        }
+        let fb = |what, reg, field, value| FieldBreak {
+            what,
+            reg,
+            field,
+            value,
+        };
         let fields = [
-            (
+            fb(
                 "the back end's clock off",
                 be_clk,
                 r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN,
                 0,
             ),
-            (
+            fb(
                 "the back end sending dvi",
                 be_clk,
                 r::DIG0_DIG_BE_CLK_CNTL_DIG_BE_MODE,
                 2,
             ),
-            (
+            fb(
                 "the back end disabled",
                 DIG.nth(r::DIG0_DIG_BE_EN_CNTL, 2),
                 r::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE,
                 0,
             ),
-            (
+            fb(
                 "no sink sensed",
                 HPD.nth(r::HPD0_DC_HPD_INT_STATUS, 2),
                 r::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE,
                 0,
             ),
-            (
+            fb(
                 "no front end feeding the back end",
                 be_cntl,
                 r::DIG0_DIG_BE_CNTL_DIG_FE_SOURCE_SELECT,
                 0,
             ),
-            (
+            fb(
                 "two front ends feeding the back end",
                 be_cntl,
                 r::DIG0_DIG_BE_CNTL_DIG_FE_SOURCE_SELECT,
                 0b110,
             ),
-            (
+            fb(
                 "the front end disabled",
                 DIG.nth(r::DIG0_DIG_FE_EN_CNTL, 2),
                 r::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE,
                 0,
             ),
-            (
+            fb(
                 "the link not trained",
                 DP.nth(r::DP0_DP_LINK_CNTL, 2),
                 r::DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE,
                 0,
             ),
-            (
+            fb(
                 "the video stream off",
                 DP.nth(r::DP0_DP_VID_STREAM_CNTL, 2),
                 r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE,
                 0,
             ),
-            (
+            fb(
                 "the timing generator off",
                 r::OTG0_OTG_CONTROL,
                 r::OTG0_OTG_CONTROL_OTG_MASTER_EN,
                 0,
             ),
-            (
+            fb(
                 "an interlaced timing",
                 r::OTG0_OTG_INTERLACE_CONTROL,
                 r::OTG0_OTG_INTERLACE_CONTROL_OTG_INTERLACE_ENABLE,
                 1,
             ),
-            (
+            fb(
                 "a sync pulse that starts after the counter does",
                 r::OTG0_OTG_H_SYNC_A,
                 r::OTG0_OTG_H_SYNC_A_OTG_H_SYNC_A_START,
                 1,
             ),
-            (
+            fb(
                 "a sync pulse that outlasts the blanking",
                 r::OTG0_OTG_V_SYNC_A,
                 r::OTG0_OTG_V_SYNC_A_OTG_V_SYNC_A_END,
                 42,
             ),
-            (
+            fb(
                 "blanking that ends where it starts",
                 r::OTG0_OTG_H_BLANK_START_END,
                 r::OTG0_OTG_H_BLANK_START_END_OTG_H_BLANK_END,
                 2112,
             ),
-            (
+            fb(
                 "blanking that ends after it starts",
                 r::OTG0_OTG_V_BLANK_START_END,
                 r::OTG0_OTG_V_BLANK_START_END_OTG_V_BLANK_END,
                 1122,
             ),
-            (
+            fb(
                 "blanking that starts past the total",
                 r::OTG0_OTG_H_BLANK_START_END,
                 r::OTG0_OTG_H_BLANK_START_END_OTG_H_BLANK_START,
                 2201,
             ),
-            (
+            fb(
                 "the dp dto off",
                 r::OTG0_PIXEL_RATE_CNTL,
                 r::OTG0_PIXEL_RATE_CNTL_DP_DTO0_ENABLE,
                 0,
             ),
-            (
+            fb(
                 "a pixel clock past 32 bits",
                 r::OTG_PIXEL_RATE_DIV,
                 r::OTG_PIXEL_RATE_DIV_DPDTO0_INT,
                 15,
             ),
-            (
+            fb(
                 "a horizontal counter that steps by no known count",
                 r::OTG0_OTG_H_TIMING_CNTL,
                 r::OTG0_OTG_H_TIMING_CNTL_OTG_H_TIMING_DIV_MODE_CURR,
                 2,
             ),
-            (
+            fb(
                 "two segments into the timing generator",
                 r::ODM0_OPTC_DATA_SOURCE_SELECT,
                 r::ODM0_OPTC_DATA_SOURCE_SELECT_OPTC_NUM_OF_INPUT_SEGMENT,
                 1,
             ),
-            (
+            fb(
                 "no blender on the processor's output",
                 r::MPC_OUT0_MUX,
                 r::MPC_OUT0_MUX_MPC_OUT_MUX,
                 0xf,
             ),
-            (
+            fb(
                 "a blender that is another processor's",
                 r::MPCC0_MPCC_OPP_ID,
                 r::MPCC0_MPCC_OPP_ID_MPCC_OPP_ID,
                 1,
             ),
-            (
+            fb(
                 "a layer under the blender's",
                 r::MPCC0_MPCC_BOT_SEL,
                 r::MPCC0_MPCC_BOT_SEL_MPCC_BOT_SEL,
                 1,
             ),
-            (
+            fb(
                 "a blender with no pipe",
                 r::MPCC0_MPCC_TOP_SEL,
                 r::MPCC0_MPCC_TOP_SEL_MPCC_TOP_SEL,
                 0xf,
             ),
-            (
+            fb(
                 "the pipe blanked",
                 r::HUBP0_DCHUBP_CNTL,
                 r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN,
                 1,
             ),
-            (
+            fb(
                 "ten bits a channel",
                 config,
                 r::HUBP0_DCSURF_SURFACE_CONFIG_SURFACE_PIXEL_FORMAT,
                 10,
             ),
-            (
+            fb(
                 "blue from red's channel",
                 r::HUBPRET0_HUBPRET_CONTROL,
                 r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CB_B,
                 3,
             ),
-            (
+            fb(
                 "red from blue's channel",
                 r::HUBPRET0_HUBPRET_CONTROL,
                 r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CR_R,
                 2,
             ),
-            (
+            fb(
                 "a surface turned",
                 config,
                 r::HUBP0_DCSURF_SURFACE_CONFIG_ROTATION_ANGLE,
                 1,
             ),
-            (
+            fb(
                 "a surface mirrored",
                 config,
                 r::HUBP0_DCSURF_SURFACE_CONFIG_H_MIRROR_EN,
                 1,
             ),
-            (
+            fb(
                 "a viewport no pixels wide",
                 viewport,
                 r::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_WIDTH,
                 0,
             ),
-            (
+            fb(
                 "a viewport no rows high",
                 viewport,
                 r::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_HEIGHT,
                 0,
             ),
-            (
+            fb(
                 "rows closer than they are wide",
                 r::HUBPREQ0_DCSURF_SURFACE_PITCH,
                 r::HUBPREQ0_DCSURF_SURFACE_PITCH_PITCH,
                 798,
             ),
-            (
+            fb(
                 "a surface below the aperture",
                 r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH,
                 r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_PRIMARY_SURFACE_ADDRESS_HIGH,
                 0x7f,
             ),
         ];
-        for (what, reg, field, value) in fields {
+        for b in fields {
             let card = card_as(DMU_LIT);
-            card.display_reg(reg, |word| field_set(word, field, value));
-            assert_eq!(lit_on(&card), Display::default(), "{what}");
+            card.display_reg(b.reg, |word| field_set(word, b.field, b.value));
+            assert_eq!(lit_on(&card), Display::default(), "{}", b.what);
         }
 
+        struct WordBreak {
+            what: &'static str,
+            reg: Reg,
+            word: u32,
+        }
+        let wb = |what, reg, word| WordBreak { what, reg, word };
         let last_row = (VRAM - LIT.surface.bytes() + u64::from(LIT.surface.pitch_bytes)) as u32;
         let words = [
-            (
+            wb(
                 "a viewport that starts into the surface",
                 r::HUBP0_DCSURF_PRI_VIEWPORT_START,
                 1,
             ),
-            ("a dp dto with no modulo", r::DP_DTO0_MODULO, 0),
-            ("a dp dto with no rate", r::DP_DTO0_PHASE, 0),
-            (
+            wb("a dp dto with no modulo", r::DP_DTO0_MODULO, 0),
+            wb("a dp dto with no rate", r::DP_DTO0_PHASE, 0),
+            wb(
                 "a surface whose last row is past the end of vram",
                 r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS,
                 last_row,
             ),
         ];
-        for (what, reg, word) in words {
+        for b in words {
             let card = card_as(DMU_LIT);
-            card.display_reg(reg, |_| word);
-            assert_eq!(lit_on(&card), Display::default(), "{what}");
+            card.display_reg(b.reg, |_| b.word);
+            assert_eq!(lit_on(&card), Display::default(), "{}", b.what);
         }
     }
 
@@ -3785,8 +3904,8 @@ mod tests {
         for (mode, words) in read {
             let plan = TimingPlan::of(Route::of(2), &mode).expect("a schedule");
             for (reg, amdgpu) in regs.into_iter().zip(words) {
-                let &(_, mask, word) = (plan.timing.as_slice().iter())
-                    .find(|&&(at, ..)| at == reg)
+                let &RegWrite { mask, word, .. } = (plan.timing.as_slice().iter())
+                    .find(|e| e.reg == reg)
                     .expect("in the schedule");
                 assert_eq!(
                     word,
@@ -3911,7 +4030,17 @@ mod tests {
         card.display_reg(r::CURSOR0_0_CURSOR_CONTROL, |_| u32::MAX);
         card.display_reg(r::CNVC_CFG0_PRE_DEGAM, |_| 1);
         let mc_addr = MOCK_MC_BASE + 0x1_2345_6000;
-        cursor(&card, &ips(), route, Some((mc_addr, [0, 7], [5, 0]))).expect("drawn");
+        cursor(
+            &card,
+            &ips(),
+            route,
+            Some(CursorImage {
+                mc_addr,
+                at: [0, 7],
+                hot: [5, 0],
+            }),
+        )
+        .expect("drawn");
         assert_eq!(card.take_refused(), None);
         assert_eq!(
             reg_on(&card, r::CURSOR0_0_CURSOR_CONTROL),

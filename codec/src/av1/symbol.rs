@@ -458,14 +458,7 @@ impl<'a> SymbolDecoder<'a> {
 
     /// 4.10.10 (`NS(n)`)
     pub(super) fn read_ns(&mut self, n: u32) -> Result<u32, Error> {
-        let w = floor_log2(n) + 1;
-        let m = (1u32 << w) - n;
-        let v = self.read_literal(w - 1)?;
-        if v < m {
-            return Ok(v);
-        }
-        let extra = self.read_literal(1)?;
-        Ok((v << 1) - m + extra)
+        super::descriptor::read_ns(n, |bits| self.read_literal(bits))
     }
 
     /// 8.2.4

@@ -353,21 +353,36 @@ pub(crate) unsafe extern "system" fn create_image(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PlaneFormat {
+    pub vk_format: VkFormat,
+    pub format: Format,
+    pub divisors: [u32; 2],
+}
+
 /// A format's planes: each one's format, and what divides the image's
 /// extent into its own.
-pub(crate) fn planes_of(f: VkFormat) -> Option<Vec<(VkFormat, Format, [u32; 2])>> {
+pub(crate) fn planes_of(f: VkFormat) -> Option<Vec<PlaneFormat>> {
     if let Some(planes) = listed_planes(f) {
         let plane = |p: &vk_defs::Plane| {
             let pf = format(p.compatible)?;
             let built = image_format(p.compatible, &pf) && !pf.depth_stencil;
             let divisors = [p.width_divisor, p.height_divisor].map(u32::from);
-            built.then_some((p.compatible, pf, divisors))
+            built.then_some(PlaneFormat {
+                vk_format: p.compatible,
+                format: pf,
+                divisors,
+            })
         };
         return planes.iter().map(plane).collect();
     }
     let whole = format(f).filter(|d| image_format(f, d))?;
     if !whole.depth_stencil {
-        return Some(vec![(f, whole, [1, 1])]);
+        return Some(vec![PlaneFormat {
+            vk_format: f,
+            format: whole,
+            divisors: [1, 1],
+        }]);
     }
     let c = caps(f)?;
     let depth = match c.depth.map(depth_plane) {
@@ -376,7 +391,15 @@ pub(crate) fn planes_of(f: VkFormat) -> Option<Vec<(VkFormat, Format, [u32; 2])>
     };
     let stencil = c.stencil.then_some(VK_FORMAT_S8_UINT);
     let planes = depth.into_iter().chain(stencil);
-    planes.map(|p| Some((p, format(p)?, [1, 1]))).collect()
+    planes
+        .map(|p| {
+            Some(PlaneFormat {
+                vk_format: p,
+                format: format(p)?,
+                divisors: [1, 1],
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
@@ -437,7 +460,12 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
         levels: info.mipLevels,
     };
     let mut planes = Vec::with_capacity(formats.len());
-    for (vk_format, pf, [dx, dy]) in formats {
+    for PlaneFormat {
+        vk_format,
+        format: pf,
+        divisors: [dx, dy],
+    } in formats
+    {
         let (width, height) = (width.div_ceil(dx), height.div_ceil(dy));
         planes.push(Plane {
             at: 0,

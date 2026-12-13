@@ -1,6 +1,7 @@
 use core::ffi::c_void;
 
 use stel_core::gc::v12_0_cb_defs::PIXEL_PIPE_STAT_DUMP;
+use stel_core::pm4::DmaCopy;
 use stel_core::pm4_defs::{CS_PARTIAL_FLUSH, PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH};
 use stel_core::pm4_fields::PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP;
 
@@ -342,7 +343,12 @@ pub(crate) unsafe extern "system" fn cmd_reset_query_pool(
     let fill = u64::from(pool.fill_word());
     let fills = (0..bytes).step_by(DMA_CHUNK as usize).map(|done| {
         let chunk = (bytes - done).min(DMA_CHUNK);
-        (at + done, fill, chunk as u32, true)
+        DmaCopy {
+            dst: at + done,
+            src: fill,
+            bytes: chunk as u32,
+            fill: true,
+        }
     });
     c.emit(|p| {
         p.graphics_barrier()?;
@@ -406,8 +412,10 @@ pub(crate) unsafe extern "system" fn cmd_copy_query_pool_results(
     stride: VkDeviceSize,
     flags: VkQueryResultFlags,
 ) {
-    // SAFETY: this driver's command buffer, query pool, and buffer.
-    let (c, pool, buf) = unsafe { (cb(h), handle::<QueryPool>(pool), handle::<Buffer>(dst)) };
+    // SAFETY: this driver's command buffer.
+    let c = unsafe { cb(h) };
+    // SAFETY: this driver's query pool and buffer.
+    let (pool, buf) = unsafe { (handle::<QueryPool>(pool), handle::<Buffer>(dst)) };
     if count == 0 {
         return;
     }

@@ -34,11 +34,12 @@ use super::vk_defs::{
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
     VK_STENCIL_OP_REPLACE, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
     VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VkBlitImageInfo2, VkBuffer, VkBufferImageCopy,
-    VkClearAttachment, VkClearColorValue, VkClearDepthStencilValue, VkClearRect, VkCommandBuffer,
-    VkCopyBufferToImageInfo2, VkCopyImageInfo2, VkCopyImageToBufferInfo2, VkExtent3D, VkFilter,
-    VkFormat, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageLayout, VkImageResolve,
-    VkImageSubresourceLayers, VkImageSubresourceRange, VkImageViewCreateInfo, VkOffset3D, VkRect2D,
-    VkResolveImageInfo2, VkResolveModeFlagBits, VkResult, VkSamplerCreateInfo, VkViewport, zeroed,
+    VkBufferImageCopy2, VkClearAttachment, VkClearColorValue, VkClearDepthStencilValue,
+    VkClearRect, VkCommandBuffer, VkCopyBufferToImageInfo2, VkCopyImageInfo2,
+    VkCopyImageToBufferInfo2, VkExtent3D, VkFilter, VkFormat, VkImage, VkImageAspectFlags,
+    VkImageBlit, VkImageCopy, VkImageLayout, VkImageResolve, VkImageSubresourceLayers,
+    VkImageSubresourceRange, VkImageViewCreateInfo, VkOffset3D, VkRect2D, VkResolveImageInfo2,
+    VkResolveModeFlagBits, VkResult, VkSamplerCreateInfo, VkViewport, zeroed,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -203,11 +204,18 @@ fn words(spv: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ClearDraw {
+    pub rendering: Rendering,
+    pub draw: DrawState,
+    pub push: [f32; 5],
+}
+
 pub(crate) fn clear_draws(
     r: &Rendering,
     area: VkRect2D,
     clear: &ClearSpec,
-    mut emit: impl FnMut(Rendering, DrawState, [f32; 5]),
+    mut emit: impl FnMut(ClearDraw),
 ) {
     if !clear.any() || area.extent.width == 0 || area.extent.height == 0 {
         return;
@@ -225,13 +233,15 @@ pub(crate) fn clear_draws(
         let (Some(rgba), Some(target)) = (*col_clear, r.colors[i]) else {
             continue;
         };
-        let (rendering, draw, push) =
-            clear_state(area, r.view_mask, Some((target, rgba)), ds.take());
-        emit(rendering, draw, push);
+        emit(clear_state(
+            area,
+            r.view_mask,
+            Some((target, rgba)),
+            ds.take(),
+        ));
     }
     if let Some(ds) = ds {
-        let (rendering, draw, push) = clear_state(area, r.view_mask, None, Some(ds));
-        emit(rendering, draw, push);
+        emit(clear_state(area, r.view_mask, None, Some(ds)));
     }
 }
 
@@ -242,13 +252,13 @@ pub(crate) fn record_clear(
     clear: &ClearSpec,
 ) {
     let mut pipe = None;
-    clear_draws(r, area, clear, |rendering, draw, push| {
+    clear_draws(r, area, clear, |clear| {
         let p = *pipe.get_or_insert_with(|| {
             clear_pipeline(c.device())
                 .map_err(|err| c.fail(err, "building internal clear pipeline"))
         });
         if let Ok(p) = p {
-            emit_one_clear(c, p, rendering, draw, push);
+            emit_one_clear(c, p, clear);
         }
     });
 }
@@ -260,8 +270,10 @@ pub(crate) unsafe extern "system" fn cmd_clear_attachments(
     nr: u32,
     rects: *const VkClearRect,
 ) {
-    // SAFETY: this driver's command buffer; the arrays hold their counts.
-    let (c, attachments, rects) = unsafe { (cb(h), slice(attachments, na), slice(rects, nr)) };
+    // SAFETY: this driver's command buffer.
+    let c = unsafe { cb(h) };
+    // SAFETY: the arrays hold their counts.
+    let (attachments, rects) = unsafe { (slice(attachments, na), slice(rects, nr)) };
     let Some(r) = c.state.rendering else {
         return c.fail(VK_ERROR_UNKNOWN, "clearing attachments outside rendering");
     };
@@ -299,7 +311,12 @@ fn clear_state(
     view_mask: u32,
     color: Option<(ColorTarget, [f32; 4])>,
     ds: Option<DepthClear>,
-) -> (Rendering, DrawState, [f32; 5]) {
+) -> ClearDraw {
+    struct DepthClearState {
+        target: Option<DepthTarget>,
+        value: f32,
+        state: DepthStencil,
+    }
     let vp = VkViewport {
         x: area.offset.x as f32,
         y: area.offset.y as f32,
@@ -327,7 +344,7 @@ fn clear_state(
             [0.0; 4]
         }
     };
-    let (depth_target, depth_val, depth_state) = match ds {
+    let depth = match ds {
         Some(dc) => {
             let face = dc
                 .stencil
@@ -340,10 +357,10 @@ fn clear_state(
                     write_mask: 0xff,
                     reference,
                 });
-            (
-                Some(dc.target),
-                dc.depth.unwrap_or(0.0),
-                DepthStencil {
+            DepthClearState {
+                target: Some(dc.target),
+                value: dc.depth.unwrap_or(0.0),
+                state: DepthStencil {
                     depth_test: dc.depth.is_some(),
                     depth_write: dc.depth.is_some(),
                     compare: VK_COMPARE_OP_ALWAYS,
@@ -352,9 +369,13 @@ fn clear_state(
                     back: face,
                     ..DepthStencil::default()
                 },
-            )
+            }
         }
-        None => (None, 0.0, DepthStencil::default()),
+        None => DepthClearState {
+            target: None,
+            value: 0.0,
+            state: DepthStencil::default(),
+        },
     };
 
     let samples = color
@@ -363,7 +384,7 @@ fn clear_state(
         .unwrap_or(1);
     let rendering = Rendering {
         colors,
-        depth: depth_target,
+        depth: depth.target,
         resolves: [None; TARGETS + 2],
         area,
         view_mask,
@@ -376,25 +397,24 @@ fn clear_state(
             ..Multisample::default()
         },
         blend,
-        depth: depth_state,
+        depth: depth.state,
         ..DrawState::default()
     };
-    (
+    ClearDraw {
         rendering,
         draw,
-        [rgba[0], rgba[1], rgba[2], rgba[3], depth_val],
-    )
+        push: [rgba[0], rgba[1], rgba[2], rgba[3], depth.value],
+    }
 }
 
 /// One clear draw, on a copy of the bound state so the application's stays
 /// as it bound it.
-fn emit_one_clear(
-    c: &mut CommandBuffer,
-    pipe: *const GraphicsPipeline,
-    rendering: Rendering,
-    draw_state: DrawState,
-    push_vals: [f32; 5],
-) {
+fn emit_one_clear(c: &mut CommandBuffer, pipe: *const GraphicsPipeline, clear: ClearDraw) {
+    let ClearDraw {
+        rendering,
+        draw: draw_state,
+        push: push_vals,
+    } = clear;
     let mut st = State {
         graphics: Some(pipe),
         rendering: Some(rendering),
@@ -440,6 +460,12 @@ type Refusal = (VkResult, &'static str);
 /// a 3d image's slices from `z`, `depth` of them. A 1d image is viewed so
 /// too, being laid out as a 2d one a row high, and a compressed one as its
 /// blocks. Only single-sample planes are built.
+struct SubresourceView {
+    view: ImageView,
+    first: u32,
+    count: u32,
+}
+
 fn subresource_view(
     img: &Image,
     image: VkImage,
@@ -447,7 +473,7 @@ fn subresource_view(
     (z, depth): (i32, u32),
     format: VkFormat,
     allow_msaa: bool,
-) -> Result<(ImageView, u32, u32), Refusal> {
+) -> Result<SubresourceView, Refusal> {
     let s = img.plane(sub.aspectMask).layout.surface;
     if !allow_msaa && s.samples != 1 {
         return Err((
@@ -473,7 +499,7 @@ fn subresource_view(
         layerCount: VK_REMAINING_ARRAY_LAYERS,
     };
     let view = image_view(img, &info).map_err(|why| (VK_ERROR_FORMAT_NOT_SUPPORTED, why))?;
-    Ok((view, first, count))
+    Ok(SubresourceView { view, first, count })
 }
 
 fn region_view(
@@ -482,7 +508,7 @@ fn region_view(
     sub: &VkImageSubresourceLayers,
     along: (i32, u32),
     format: VkFormat,
-) -> Result<(ImageView, u32, u32), Refusal> {
+) -> Result<SubresourceView, Refusal> {
     subresource_view(img, image, sub, along, format, false)
 }
 
@@ -620,7 +646,9 @@ unsafe fn buffer_image(
     k: Copy,
 ) {
     // SAFETY: per the contract above.
-    let (c, img, buf) = unsafe { (cb(h), handle::<Image>(image), handle::<Buffer>(buffer)) };
+    let c = unsafe { cb(h) };
+    // SAFETY: per the contract above.
+    let (img, buf) = unsafe { (handle::<Image>(image), handle::<Buffer>(buffer)) };
     record_regions(c, regions, |c, reg| {
         let sub = &reg.imageSubresource;
         let plane = img.plane(sub.aspectMask);
@@ -628,7 +656,11 @@ unsafe fn buffer_image(
         let format =
             raw(bpe).ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "no copy for the texel size"))?;
         let along = (reg.imageOffset.z, reg.imageExtent.depth);
-        let (view, first, layers) = region_view(img, image, sub, along, format)?;
+        let SubresourceView {
+            view,
+            first,
+            count: layers,
+        } = region_view(img, image, sub, along, format)?;
         let row = match reg.bufferRowLength {
             0 => reg.imageExtent.width,
             r => r,
@@ -681,15 +713,10 @@ pub(crate) unsafe extern "system" fn cmd_copy_image(
     n: u32,
     regions: *const VkImageCopy,
 ) {
-    // SAFETY: this driver's objects; `regions` holds `n`.
-    let (c, s, d, regions) = unsafe {
-        (
-            cb(h),
-            handle::<Image>(src),
-            handle::<Image>(dst),
-            slice(regions, n),
-        )
-    };
+    // SAFETY: this driver's command buffer; `regions` holds `n`.
+    let (c, regions) = unsafe { (cb(h), slice(regions, n)) };
+    // SAFETY: this driver's images.
+    let (s, d) = unsafe { (handle::<Image>(src), handle::<Image>(dst)) };
     record_regions(c, regions, |c, reg| {
         let (sp, dp) = (
             s.plane(reg.srcSubresource.aspectMask),
@@ -709,9 +736,16 @@ pub(crate) unsafe extern "system" fn cmd_copy_image(
         let depth = reg.extent.depth;
         let (sz, dz) = ((reg.srcOffset.z, depth), (reg.dstOffset.z, depth));
         let msaa = ss.samples > 1;
-        let (from, src_first, layers) =
-            subresource_view(s, src, &reg.srcSubresource, sz, format, msaa)?;
-        let (to, dst_first, _) = subresource_view(d, dst, &reg.dstSubresource, dz, format, msaa)?;
+        let SubresourceView {
+            view: from,
+            first: src_first,
+            count: layers,
+        } = subresource_view(s, src, &reg.srcSubresource, sz, format, msaa)?;
+        let SubresourceView {
+            view: to,
+            first: dst_first,
+            ..
+        } = subresource_view(d, dst, &reg.dstSubresource, dz, format, msaa)?;
         let mut set = [0u32; 16];
         set[..8].copy_from_slice(&from.storage);
         set[8..].copy_from_slice(&to.storage);
@@ -728,11 +762,19 @@ pub(crate) unsafe extern "system" fn cmd_copy_image(
     });
 }
 
+#[derive(Clone, Copy)]
+struct BlitAxis {
+    dst_start: i32,
+    count: u32,
+    src_origin: f32,
+    scale: f32,
+}
+
 /// One axis of a blit: the destination's first texel and count, and the
 /// source point of that first texel's corner with the source texels one
 /// destination texel spans. A destination given backwards is turned
 /// forwards, and the source with it, so the span carries any mirroring.
-fn blit_axis(dst: (i32, i32), src: (i32, i32)) -> (i32, u32, f32, f32) {
+fn blit_axis(dst: (i32, i32), src: (i32, i32)) -> BlitAxis {
     let (dst, src) = if dst.1 < dst.0 {
         ((dst.1, dst.0), (src.1, src.0))
     } else {
@@ -740,7 +782,12 @@ fn blit_axis(dst: (i32, i32), src: (i32, i32)) -> (i32, u32, f32, f32) {
     };
     let count = dst.1.abs_diff(dst.0);
     let scale = (src.1 - src.0) as f32 / count.max(1) as f32;
-    (dst.0, count, src.0 as f32, scale)
+    BlitAxis {
+        dst_start: dst.0,
+        count,
+        src_origin: src.0 as f32,
+        scale,
+    }
 }
 
 /// `vkCmdBlitImage`: sampled through the filter and stored through the
@@ -756,15 +803,10 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
     regions: *const VkImageBlit,
     filter: VkFilter,
 ) {
-    // SAFETY: this driver's objects; `regions` holds `n`.
-    let (c, s, d, regions) = unsafe {
-        (
-            cb(h),
-            handle::<Image>(src),
-            handle::<Image>(dst),
-            slice(regions, n),
-        )
-    };
+    // SAFETY: this driver's command buffer; `regions` holds `n`.
+    let (c, regions) = unsafe { (cb(h), slice(regions, n)) };
+    // SAFETY: this driver's images.
+    let (s, d) = unsafe { (handle::<Image>(src), handle::<Image>(dst)) };
     let mut info: VkSamplerCreateInfo = zeroed();
     info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     info.magFilter = filter;
@@ -789,36 +831,43 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
             return Err((VK_ERROR_FORMAT_NOT_SUPPORTED, "3d blits"));
         }
         let (dst_fmt, srgb) = unorm_of_srgb(d.vk_format);
-        let (from, src_first, layers) =
-            region_view(s, src, &reg.srcSubresource, (0, 1), s.vk_format)?;
-        let (to, dst_first, _) = region_view(d, dst, &reg.dstSubresource, (0, 1), dst_fmt)?;
-        let (x, width, ox, sx) = blit_axis((d0.x, d1.x), (s0.x, s1.x));
-        let (y, height, oy, sy) = blit_axis((d0.y, d1.y), (s0.y, s1.y));
+        let SubresourceView {
+            view: from,
+            first: src_first,
+            count: layers,
+        } = region_view(s, src, &reg.srcSubresource, (0, 1), s.vk_format)?;
+        let SubresourceView {
+            view: to,
+            first: dst_first,
+            ..
+        } = region_view(d, dst, &reg.dstSubresource, (0, 1), dst_fmt)?;
+        let bx = blit_axis((d0.x, d1.x), (s0.x, s1.x));
+        let by = blit_axis((d0.y, d1.y), (s0.y, s1.y));
         let level = reg.srcSubresource.mipLevel;
         let side = |n: u32| 1.0 / (n >> level).max(1) as f32;
         let mut set = [0u32; 24];
         set[..8].copy_from_slice(&from.sampled);
         set[8..12].copy_from_slice(&samp);
         set[16..].copy_from_slice(&to.storage);
-        if width == 0 || height == 0 {
+        if bx.count == 0 || by.count == 0 {
             return Ok(());
         }
         let push = [
-            ox.to_bits(),
-            oy.to_bits(),
-            sx.to_bits(),
-            sy.to_bits(),
+            bx.src_origin.to_bits(),
+            by.src_origin.to_bits(),
+            bx.scale.to_bits(),
+            by.scale.to_bits(),
             side(s.width).to_bits(),
             side(s.height).to_bits(),
-            x as u32,
-            y as u32,
-            width,
-            height,
+            bx.dst_start as u32,
+            by.dst_start as u32,
+            bx.count,
+            by.count,
             src_first,
             dst_first,
             u32::from(srgb),
         ];
-        dispatch_copy(c, Copy::Blit, &set, &push, [width, height, layers])
+        dispatch_copy(c, Copy::Blit, &set, &push, [bx.count, by.count, layers])
     });
 }
 
@@ -872,9 +921,16 @@ fn resolve_region(c: &mut CommandBuffer, p: &ResolveParams) -> Result<(), Refusa
         let fmt = raw(src_s.bpe)
             .filter(|_| dst_s.bpe == src_s.bpe)
             .ok_or((VK_ERROR_FORMAT_NOT_SUPPORTED, "resolve between texel sizes"))?;
-        let (from, src_first, layers) =
-            subresource_view(p.src_img, p.src, &p.reg.srcSubresource, (0, 1), fmt, true)?;
-        let (to, dst_first, _) = region_view(p.dst_img, p.dst, &p.reg.dstSubresource, (0, 1), fmt)?;
+        let SubresourceView {
+            view: from,
+            first: src_first,
+            count: layers,
+        } = subresource_view(p.src_img, p.src, &p.reg.srcSubresource, (0, 1), fmt, true)?;
+        let SubresourceView {
+            view: to,
+            first: dst_first,
+            ..
+        } = region_view(p.dst_img, p.dst, &p.reg.dstSubresource, (0, 1), fmt)?;
         let mut set = [0u32; 16];
         set[..8].copy_from_slice(&from.sampled);
         set[8..].copy_from_slice(&to.storage);
@@ -891,7 +947,11 @@ fn resolve_region(c: &mut CommandBuffer, p: &ResolveParams) -> Result<(), Refusa
         return dispatch_copy(c, Copy::ResolveRaw, &set, &push, [w, h, layers]);
     }
     let (dst_storage_fmt, srgb) = unorm_of_srgb(p.dst_fmt);
-    let (from, src_first, layers) = subresource_view(
+    let SubresourceView {
+        view: from,
+        first: src_first,
+        count: layers,
+    } = subresource_view(
         p.src_img,
         p.src,
         &p.reg.srcSubresource,
@@ -899,7 +959,11 @@ fn resolve_region(c: &mut CommandBuffer, p: &ResolveParams) -> Result<(), Refusa
         p.src_fmt,
         true,
     )?;
-    let (to, dst_first, _) = region_view(
+    let SubresourceView {
+        view: to,
+        first: dst_first,
+        ..
+    } = region_view(
         p.dst_img,
         p.dst,
         &p.reg.dstSubresource,
@@ -940,14 +1004,12 @@ pub(crate) fn record_resolves(c: &mut CommandBuffer, r: &Rendering) {
         depth: 1,
     };
     for res in r.resolves.iter().flatten() {
-        // SAFETY: views and their images are this driver's and alive during recording.
-        let (src_v, dst_v, src_img, dst_img) = unsafe {
-            let sv: &ImageView = handle::<ImageView>(res.src);
-            let dv: &ImageView = handle::<ImageView>(res.dst);
-            let si: &Image = handle::<Image>(sv.image);
-            let di: &Image = handle::<Image>(dv.image);
-            (sv, dv, si, di)
-        };
+        // SAFETY: views are this driver's and alive during recording.
+        let (src_v, dst_v) =
+            unsafe { (handle::<ImageView>(res.src), handle::<ImageView>(res.dst)) };
+        // SAFETY: the views' images are this driver's and alive during recording.
+        let (src_img, dst_img) =
+            unsafe { (handle::<Image>(src_v.image), handle::<Image>(dst_v.image)) };
         let mut emit_layer = |src_layer, dst_layer, layer_count| {
             let reg = VkImageResolve {
                 srcSubresource: VkImageSubresourceLayers {
@@ -1005,15 +1067,10 @@ pub(crate) unsafe extern "system" fn cmd_resolve_image(
     n: u32,
     regions: *const VkImageResolve,
 ) {
-    // SAFETY: this driver's objects; `regions` holds `n`.
-    let (c, s, d, regions) = unsafe {
-        (
-            cb(h),
-            handle::<Image>(src),
-            handle::<Image>(dst),
-            slice(regions, n),
-        )
-    };
+    // SAFETY: this driver's command buffer; `regions` holds `n`.
+    let (c, regions) = unsafe { (cb(h), slice(regions, n)) };
+    // SAFETY: this driver's images.
+    let (s, d) = unsafe { (handle::<Image>(src), handle::<Image>(dst)) };
     record_regions(c, regions, |c, reg| {
         let params = ResolveParams {
             src_img: s,
@@ -1029,14 +1086,17 @@ pub(crate) unsafe extern "system" fn cmd_resolve_image(
     });
 }
 
-pub(crate) unsafe extern "system" fn cmd_copy_image_to_buffer2(
+unsafe fn buffer_image2(
     h: VkCommandBuffer,
-    info: *const VkCopyImageToBufferInfo2,
+    image: VkImage,
+    buffer: VkBuffer,
+    count: u32,
+    regions: *const VkBufferImageCopy2,
+    copy: Copy,
 ) {
-    // SAFETY: valid info naming this driver's objects and `regionCount` regions.
+    // SAFETY: caller guarantees `regions` holds `count` valid entries and `h`, `image`, `buffer` belong to this driver.
     unsafe {
-        let info = &*info;
-        let regions: Vec<VkBufferImageCopy> = slice(info.pRegions, info.regionCount)
+        let regions: Vec<VkBufferImageCopy> = slice(regions, count)
             .iter()
             .map(|r| VkBufferImageCopy {
                 bufferOffset: r.bufferOffset,
@@ -1047,11 +1107,23 @@ pub(crate) unsafe extern "system" fn cmd_copy_image_to_buffer2(
                 imageExtent: r.imageExtent,
             })
             .collect();
-        buffer_image(
+        buffer_image(h, image, buffer, &regions, copy);
+    }
+}
+
+pub(crate) unsafe extern "system" fn cmd_copy_image_to_buffer2(
+    h: VkCommandBuffer,
+    info: *const VkCopyImageToBufferInfo2,
+) {
+    // SAFETY: valid info naming this driver's objects and `regionCount` regions.
+    unsafe {
+        let info = &*info;
+        buffer_image2(
             h,
             info.srcImage,
             info.dstBuffer,
-            &regions,
+            info.regionCount,
+            info.pRegions,
             Copy::ImageToBuffer,
         );
     }
@@ -1064,22 +1136,12 @@ pub(crate) unsafe extern "system" fn cmd_copy_buffer_to_image2(
     // SAFETY: valid info naming this driver's objects and `regionCount` regions.
     unsafe {
         let info = &*info;
-        let regions: Vec<VkBufferImageCopy> = slice(info.pRegions, info.regionCount)
-            .iter()
-            .map(|r| VkBufferImageCopy {
-                bufferOffset: r.bufferOffset,
-                bufferRowLength: r.bufferRowLength,
-                bufferImageHeight: r.bufferImageHeight,
-                imageSubresource: r.imageSubresource,
-                imageOffset: r.imageOffset,
-                imageExtent: r.imageExtent,
-            })
-            .collect();
-        buffer_image(
+        buffer_image2(
             h,
             info.dstImage,
             info.srcBuffer,
-            &regions,
+            info.regionCount,
+            info.pRegions,
             Copy::BufferToImage,
         );
     }
@@ -1199,7 +1261,11 @@ fn clear_plane(
         };
         let slices = (s.layers >> level).max(1);
         let msaa = s.samples > 1;
-        let (view, first, layers) = subresource_view(img, image, &sub, (0, slices), format, msaa)?;
+        let SubresourceView {
+            view,
+            first,
+            count: layers,
+        } = subresource_view(img, image, &sub, (0, slices), format, msaa)?;
         let (w, h) = ((img.width >> level).max(1), (img.height >> level).max(1));
         if msaa {
             let push = [
@@ -1222,16 +1288,10 @@ pub(crate) unsafe extern "system" fn cmd_clear_color_image(
     n: u32,
     ranges: *const VkImageSubresourceRange,
 ) {
-    // SAFETY: this driver's objects; `ranges` holds `n`; each member of the
-    // value is its four words.
-    let (c, img, words, ranges) = unsafe {
-        (
-            cb(h),
-            handle::<Image>(image),
-            (*color).uint32,
-            slice(ranges, n),
-        )
-    };
+    // SAFETY: this driver's objects.
+    let (c, img) = unsafe { (cb(h), handle::<Image>(image)) };
+    // SAFETY: `ranges` holds `n`; each member of the value is its four words.
+    let (words, ranges) = unsafe { ((*color).uint32, slice(ranges, n)) };
     record_regions(c, ranges, |c, range| {
         clear_plane(c, img, image, range.aspectMask, range, words)
     });
@@ -1245,8 +1305,10 @@ pub(crate) unsafe extern "system" fn cmd_clear_depth_stencil_image(
     n: u32,
     ranges: *const VkImageSubresourceRange,
 ) {
-    // SAFETY: this driver's objects; `ranges` holds `n`; valid depth/stencil value.
-    let (c, img, v, ranges) = unsafe { (cb(h), handle::<Image>(image), *value, slice(ranges, n)) };
+    // SAFETY: this driver's objects.
+    let (c, img) = unsafe { (cb(h), handle::<Image>(image)) };
+    // SAFETY: `ranges` holds `n`; valid depth/stencil value.
+    let (v, ranges) = unsafe { (*value, slice(ranges, n)) };
     let words = [v.depth.to_bits(), v.stencil, 0, 0];
     record_regions(c, ranges, |c, range| {
         for aspect in [VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT] {

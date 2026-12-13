@@ -87,6 +87,13 @@ impl Binding {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct InlineBlock {
+    pub slot_offset: u64,
+    pub data_offset: u64,
+    pub bytes: u32,
+}
+
 /// Shared by the layout's handle, the sets made from it and the pipeline
 /// layouts naming it, so any of them may be destroyed first.
 pub(crate) struct SetLayout {
@@ -97,8 +104,8 @@ pub(crate) struct SetLayout {
     /// `vkCmdBindDescriptorSets` gives their offsets: binding, then element.
     pub dynamic: Vec<u64>,
     pub samplers: Vec<(u64, [u32; SQ_IMG_SAMP_DWORDS])>,
-    /// Inline uniform blocks: `(descriptor_slot_offset, data_offset, byte_size)`.
-    pub inlines: Vec<(u64, u64, u32)>,
+    /// Inline uniform blocks laid out after the regular descriptor slots.
+    pub inlines: Vec<InlineBlock>,
 }
 
 pub(crate) struct LayoutBinding {
@@ -175,7 +182,11 @@ impl SetLayout {
             if b.ty == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK {
                 let data_offset = bytes;
                 b.inline_offset = Some(data_offset);
-                inlines.push((b.offset, data_offset, b.count));
+                inlines.push(InlineBlock {
+                    slot_offset: b.offset,
+                    data_offset,
+                    bytes: b.count,
+                });
                 bytes += u64::from(b.count).div_ceil(SLOT) * SLOT;
             }
         }
@@ -345,10 +356,10 @@ impl Pool {
             // SAFETY: inside the set, which its layout sized.
             unsafe { set.put((at / 4) as usize, &d) };
         }
-        for &(slot_off, data_off, size) in &layout.inlines {
-            let desc = raw_buffer(set.va + data_off, size);
+        for &block in &layout.inlines {
+            let desc = raw_buffer(set.va + block.data_offset, block.bytes);
             // SAFETY: inside the set, which its layout sized.
-            unsafe { set.put((slot_off / 4) as usize, &desc) };
+            unsafe { set.put((block.slot_offset / 4) as usize, &desc) };
         }
         Ok(set as *mut Set as u64)
     }

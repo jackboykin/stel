@@ -207,7 +207,9 @@ pub fn layout(s: Surface) -> Option<Layout> {
     };
     // A 64 KiB block's tail holds a level up to half its width (an even
     // block log2 halves the width), and at most 16 - 4 levels.
-    let (tail_w, tail_h, tail_levels) = (bw / 2, bh, block_log2 - 4);
+    let tail_w = bw / 2;
+    let tail_h = bh;
+    let tail_levels = block_log2 - 4;
     let has_tail = !linear && s.levels > 1;
     let custom_pitch = custom_pitch(&s);
 

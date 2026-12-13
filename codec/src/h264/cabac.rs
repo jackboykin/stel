@@ -169,11 +169,11 @@ impl Cabac<'_, '_> {
         let (inc2, inc3) = if is_i_offset { (3, 4) } else { (1, 2) };
         let b2 = u32::from(self.decision(offset + inc2)?);
         let b3 = self.decision(offset + inc3)?;
-        let (inc4, inc5, inc6) = match (is_i_offset, b3) {
-            (true, true) => (5, 6, 7),
-            (true, false) => (6, 7, 7),
-            (false, true) => (2, 3, 3),
-            (false, false) => (3, 3, 3),
+        let [inc4, inc5, inc6] = match (is_i_offset, b3) {
+            (true, true) => [5, 6, 7],
+            (true, false) => [6, 7, 7],
+            (false, true) => [2, 3, 3],
+            (false, false) => [3, 3, 3],
         };
         let (chroma, mode) = if b3 {
             let b4 = u32::from(self.decision(offset + inc4)?);
@@ -439,7 +439,12 @@ impl Cabac<'_, '_> {
         num_c8x8: usize,
         cbf_inc: Option<usize>,
     ) -> Result<bool, Error> {
-        let (cbf_base, sig_base, last_base, level_base) = residual_offsets(ctx_block_cat, field);
+        let ResidualOffsets {
+            cbf: cbf_base,
+            sig: sig_base,
+            last: last_base,
+            level: level_base,
+        } = residual_offsets(ctx_block_cat, field);
         if let Some(inc) = cbf_inc
             && !self.decision(cbf_base + inc)?
         {
@@ -512,50 +517,63 @@ impl Cabac<'_, '_> {
     }
 }
 
-fn residual_offsets(ctx_block_cat: usize, field: bool) -> (usize, usize, usize, usize) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ResidualOffsets {
+    cbf: usize,
+    sig: usize,
+    last: usize,
+    level: usize,
+}
+
+fn residual_offsets(ctx_block_cat: usize, field: bool) -> ResidualOffsets {
     let cat_cbf = usize::from(CTX_IDX_BLOCK_CAT_OFFSET[0][ctx_block_cat]);
     let cat_sig = usize::from(CTX_IDX_BLOCK_CAT_OFFSET[1][ctx_block_cat]);
     let cat_last = usize::from(CTX_IDX_BLOCK_CAT_OFFSET[2][ctx_block_cat]);
     let cat_lvl = usize::from(CTX_IDX_BLOCK_CAT_OFFSET[3][ctx_block_cat]);
-    let (cbf, sig, last, lvl) = match ctx_block_cat {
-        0..=4 => (
-            85,
-            if field { 277 } else { 105 },
-            if field { 338 } else { 166 },
-            227,
-        ),
-        5 => (
-            1012,
-            if field { 436 } else { 402 },
-            if field { 451 } else { 417 },
-            426,
-        ),
-        6..=8 => (
-            460,
-            if field { 776 } else { 484 },
-            if field { 864 } else { 572 },
-            952,
-        ),
-        9 => (
-            1012,
-            if field { 675 } else { 660 },
-            if field { 699 } else { 690 },
-            708,
-        ),
-        10..=12 => (
-            472,
-            if field { 820 } else { 528 },
-            if field { 908 } else { 616 },
-            982,
-        ),
-        _ => (
-            1012,
-            if field { 733 } else { 718 },
-            if field { 757 } else { 748 },
-            766,
-        ),
+    let base = match ctx_block_cat {
+        0..=4 => ResidualOffsets {
+            cbf: 85,
+            sig: if field { 277 } else { 105 },
+            last: if field { 338 } else { 166 },
+            level: 227,
+        },
+        5 => ResidualOffsets {
+            cbf: 1012,
+            sig: if field { 436 } else { 402 },
+            last: if field { 451 } else { 417 },
+            level: 426,
+        },
+        6..=8 => ResidualOffsets {
+            cbf: 460,
+            sig: if field { 776 } else { 484 },
+            last: if field { 864 } else { 572 },
+            level: 952,
+        },
+        9 => ResidualOffsets {
+            cbf: 1012,
+            sig: if field { 675 } else { 660 },
+            last: if field { 699 } else { 690 },
+            level: 708,
+        },
+        10..=12 => ResidualOffsets {
+            cbf: 472,
+            sig: if field { 820 } else { 528 },
+            last: if field { 908 } else { 616 },
+            level: 982,
+        },
+        _ => ResidualOffsets {
+            cbf: 1012,
+            sig: if field { 733 } else { 718 },
+            last: if field { 757 } else { 748 },
+            level: 766,
+        },
     };
-    (cbf + cat_cbf, sig + cat_sig, last + cat_last, lvl + cat_lvl)
+    ResidualOffsets {
+        cbf: base.cbf + cat_cbf,
+        sig: base.sig + cat_sig,
+        last: base.last + cat_last,
+        level: base.level + cat_lvl,
+    }
 }
 
 fn sig_last_inc(
@@ -581,7 +599,7 @@ fn sig_last_inc(
 mod tests {
     use alloc::vec::Vec;
 
-    use super::{Cabac, Engine, init_contexts, residual_offsets};
+    use super::{Cabac, Engine, ResidualOffsets, init_contexts, residual_offsets};
     use crate::h264::rbsp::Rbsp;
     use crate::h264::slice::SliceType;
     use crate::h264::tables_defs::{RANGE_TAB_LPS, TRANS_IDX_LPS, TRANS_IDX_MPS};
@@ -717,16 +735,40 @@ mod tests {
     fn residual_context_offsets_stay_within_table_9_11() {
         for cat in 0..14 {
             for field in [false, true] {
-                let (cbf, sig, last, lvl) = residual_offsets(cat, field);
-                assert!(cbf + 3 < 1024);
-                assert!(sig < 1024);
-                assert!(last < 1024);
-                assert!(lvl + 8 < 1024);
+                let offsets = residual_offsets(cat, field);
+                assert!(offsets.cbf + 3 < 1024);
+                assert!(offsets.sig < 1024);
+                assert!(offsets.last < 1024);
+                assert!(offsets.level + 8 < 1024);
             }
         }
-        assert_eq!(residual_offsets(5, false), (1012, 402, 417, 426));
-        assert_eq!(residual_offsets(9, true), (1016, 675, 699, 708));
-        assert_eq!(residual_offsets(13, false), (1020, 718, 748, 766));
+        assert_eq!(
+            residual_offsets(5, false),
+            ResidualOffsets {
+                cbf: 1012,
+                sig: 402,
+                last: 417,
+                level: 426,
+            }
+        );
+        assert_eq!(
+            residual_offsets(9, true),
+            ResidualOffsets {
+                cbf: 1016,
+                sig: 675,
+                last: 699,
+                level: 708,
+            }
+        );
+        assert_eq!(
+            residual_offsets(13, false),
+            ResidualOffsets {
+                cbf: 1020,
+                sig: 718,
+                last: 748,
+                level: 766,
+            }
+        );
     }
 
     #[test]

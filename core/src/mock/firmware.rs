@@ -138,14 +138,35 @@ pub(super) fn imu() -> Vec<u8> {
 pub(super) fn rlc() -> Vec<u8> {
     let mut buf = vec![0x44; 1024];
     write_common_hdr(&mut buf, 256, 2, 2, 1, 256, 128);
-    for (sz_off, off_off, data_off) in [
-        (132, 136, 384u32),
-        (148, 152, 512),
-        (156, 160, 640),
-        (164, 168, 768),
+    struct RlcSection {
+        sz_off: usize,
+        off_off: usize,
+        data_off: u32,
+    }
+    for s in [
+        RlcSection {
+            sz_off: 132,
+            off_off: 136,
+            data_off: 384,
+        },
+        RlcSection {
+            sz_off: 148,
+            off_off: 152,
+            data_off: 512,
+        },
+        RlcSection {
+            sz_off: 156,
+            off_off: 160,
+            data_off: 640,
+        },
+        RlcSection {
+            sz_off: 164,
+            off_off: 168,
+            data_off: 768,
+        },
     ] {
-        buf[sz_off..sz_off + 4].copy_from_slice(&128u32.to_le_bytes());
-        buf[off_off..off_off + 4].copy_from_slice(&data_off.to_le_bytes());
+        buf[s.sz_off..s.sz_off + 4].copy_from_slice(&128u32.to_le_bytes());
+        buf[s.off_off..s.off_off + 4].copy_from_slice(&s.data_off.to_le_bytes());
     }
     buf
 }

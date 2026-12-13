@@ -35,9 +35,8 @@ pub fn lower_pixel(
     let mut uses_sample_id = false;
     let mut uses_sample_position = false;
     let mut uses_view_index = false;
-    let mut ps_inputs: Vec<(u8, u32, usize, InterpMode, At)> = Vec::new();
-    // (loc, index, gid, comps)
-    let mut ps_outputs: Vec<(u8, u8, u32, usize)> = Vec::new();
+    let mut ps_inputs: Vec<PixelInputSpec> = Vec::new();
+    let mut ps_outputs: Vec<PixelOutputSpec> = Vec::new();
     let mut uses_sample_mask = false;
     // What `MRTZ` takes from the shader: its depth, then its sample mask.
     let mut z_gids: [Option<u32>; 2] = [None; 2];
@@ -92,7 +91,13 @@ pub fn lower_pixel(
                     } else {
                         At::Center
                     };
-                    ps_inputs.push((loc as u8, gid, comps, mode, at));
+                    ps_inputs.push(PixelInputSpec {
+                        location: loc as u8,
+                        gid,
+                        comps,
+                        mode,
+                        at,
+                    });
                 }
             }
             spv::STORAGE_OUTPUT => {
@@ -109,19 +114,24 @@ pub fn lower_pixel(
                         )));
                     }
                     let comps = spv_scalar_count(spv, pointee)?;
-                    ps_outputs.push((loc as u8, index as u8, gid, comps));
+                    ps_outputs.push(PixelOutputSpec {
+                        location: loc as u8,
+                        index: index as u8,
+                        gid,
+                        comps,
+                    });
                 }
             }
             _ => {}
         }
     }
-    ps_inputs.sort_by_key(|i| i.0);
+    ps_inputs.sort_by_key(|i| i.location);
     let per_sample =
-        uses_sample_id || uses_sample_position || ps_inputs.iter().any(|i| i.4 == At::Sample);
+        uses_sample_id || uses_sample_position || ps_inputs.iter().any(|i| i.at == At::Sample);
     // A sample's position is the fraction of its coordinate, which sits on
     // the sample when the shader runs once per sample.
     uses_frag_coord |= uses_sample_position;
-    ps_outputs.sort_by_key(|&(loc, idx, _, _)| (loc, idx));
+    ps_outputs.sort_by_key(|o| (o.location, o.index));
 
     let mut can_discard = false;
     let mut writes_memory = false;
@@ -132,10 +142,10 @@ pub fn lower_pixel(
     // runs in whole quads, its helper lanes computing what their quad needs.
     // A flat input is its quad's first lane, spread to the rest: that
     // lane must run even where the primitive does not cover it.
-    let mut whole_quads = ps_inputs.iter().any(|i| i.3 == InterpMode::Flat);
+    let mut whole_quads = ps_inputs.iter().any(|i| i.mode == InterpMode::Flat);
     // Two sources leave a quad by pairs of its lanes, each lane's with its
     // neighbour's.
-    whole_quads |= ps_outputs.iter().any(|o| o.1 == 1);
+    whole_quads |= ps_outputs.iter().any(|o| o.index == 1);
     for inst in insts(&analysis.funcs) {
         if matches!(
             inst.opcode,
@@ -231,12 +241,12 @@ pub fn lower_pixel(
     // (`radv_compute_spi_ps_input`).
     let mut spi_ps_input_ena = ps_inputs
         .iter()
-        .filter_map(|i| barycentrics(i.3, i.4))
+        .filter_map(|i| barycentrics(i.mode, i.at))
         .fold(0u32, |m, bit| m | 1 << bit);
     // An input interpolated again takes its mode's weights at the centroid,
     // or at the center to move them from.
     for mode in [InterpMode::Smooth, InterpMode::NoPerspective] {
-        if ps_inputs.iter().any(|i| i.3 == mode) {
+        if ps_inputs.iter().any(|i| i.mode == mode) {
             for (wanted, at) in [
                 (interp_at_centroid, At::Centroid),
                 (interp_moved, At::Center),
@@ -298,13 +308,13 @@ pub fn lower_pixel(
     let mut outputs_written = 0u8;
     let mut dual_src_written = false;
     let mut max_color_slot = 0usize;
-    for &(loc, idx, _, _) in &ps_outputs {
-        if idx == 1 {
+    for out in &ps_outputs {
+        if out.index == 1 {
             dual_src_written = true;
             max_color_slot = max_color_slot.max(2);
         } else {
-            outputs_written |= 1u8 << loc;
-            max_color_slot = max_color_slot.max(loc as usize + 1);
+            outputs_written |= 1u8 << out.location;
+            max_color_slot = max_color_slot.max(out.location as usize + 1);
         }
     }
     let writes_depth = z_gids[0].is_some();
@@ -346,7 +356,10 @@ pub fn lower_pixel(
 
     let inputs = ps_inputs
         .iter()
-        .map(|&(location, _, _, mode, _)| PsInput { location, mode })
+        .map(|i| PsInput {
+            location: i.location,
+            mode: i.mode,
+        })
         .collect();
 
     Ok(LoweredPixel {
@@ -413,12 +426,36 @@ struct EntryVgprs {
     coverage: Option<u8>,
 }
 
+#[derive(Clone, Copy)]
+struct PixelInputSpec {
+    location: u8,
+    gid: u32,
+    comps: usize,
+    mode: InterpMode,
+    at: At,
+}
+
+#[derive(Clone, Copy)]
+struct PixelOutputSpec {
+    location: u8,
+    index: u8,
+    gid: u32,
+    comps: usize,
+}
+
+#[derive(Clone, Copy)]
+struct ColorSlot {
+    mrt_slot: u8,
+    local: usize,
+    comps: usize,
+}
+
 impl LowerCtx<'_> {
     fn lower_pixel_entry(
         &mut self,
         ud: &PixelUserData,
-        ps_inputs: &[(u8, u32, usize, InterpMode, At)],
-        ps_outputs: &[(u8, u8, u32, usize)],
+        ps_inputs: &[PixelInputSpec],
+        ps_outputs: &[PixelOutputSpec],
         z_gids: [Option<u32>; 2],
         z_vgpr: u8,
         vgprs: EntryVgprs,
@@ -500,7 +537,17 @@ impl LowerCtx<'_> {
         }
         if let Some(pm) = prim_mask {
             self.func.emit_void(entry, Op::SetM0(pm));
-            for (attr_idx, &(_loc, gid, comps, mode, at)) in ps_inputs.iter().enumerate() {
+            for (
+                attr_idx,
+                &PixelInputSpec {
+                    gid,
+                    comps,
+                    mode,
+                    at,
+                    ..
+                },
+            ) in ps_inputs.iter().enumerate()
+            {
                 let weights = barycentrics(mode, at)
                     .map(|bit| {
                         self.ps_ij[bit as usize].ok_or_else(|| {
@@ -543,8 +590,14 @@ impl LowerCtx<'_> {
             }
         }
 
-        let mut color_slots: Vec<(u8, usize, usize)> = Vec::with_capacity(ps_outputs.len());
-        for &(loc, idx, gid, comps) in ps_outputs {
+        let mut color_slots: Vec<ColorSlot> = Vec::with_capacity(ps_outputs.len());
+        for &PixelOutputSpec {
+            location: loc,
+            index: idx,
+            gid,
+            comps,
+        } in ps_outputs
+        {
             let slot_idx = if idx == 1 { 1u8 } else { loc };
             let local = self.alloc_local_var(entry, Bank::Vgpr, comps, Some(0));
             let pointee = match self.spv.global(gid).and_then(|g| self.spv.ty(g.ptr_ty)) {
@@ -559,7 +612,11 @@ impl LowerCtx<'_> {
                     pointee_ty: pointee,
                 }),
             );
-            color_slots.push((slot_idx, local, comps));
+            color_slots.push(ColorSlot {
+                mrt_slot: slot_idx,
+                local,
+                comps,
+            });
         }
         // A mask the shader never writes keeps every sample.
         let z_slots = [(z_gids[0], 0), (z_gids[1], u32::MAX)].map(|(gid, init)| {
@@ -589,7 +646,12 @@ impl LowerCtx<'_> {
         let mut tail_outputs: Vec<(u8, Val)> = Vec::new();
         let zero_s = self.emit_const_s(exit, 0);
         let zero_v = self.ensure_vgpr(exit, zero_s);
-        for (mrt_slot, local, comps) in color_slots {
+        for ColorSlot {
+            mrt_slot,
+            local,
+            comps,
+        } in color_slots
+        {
             for c in 0..4 {
                 let v = if c < comps {
                     let raw = self.read_var(exit, local, c);

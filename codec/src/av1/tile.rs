@@ -13,7 +13,7 @@ use super::frame::{
 };
 use super::inter::{
     COMPOUND_AVERAGE, COMPOUND_DIFFWTD, COMPOUND_DISTANCE, COMPOUND_INTRA, COMPOUND_WEDGE,
-    II_DC_PRED, II_H_PRED, II_V_PRED, InterBlockParams, InterPredState, predict_inter,
+    II_DC_PRED, II_H_PRED, II_V_PRED, InterBlockParams, InterPredState, InterRegion, predict_inter,
 };
 use super::intra::{
     CflParams, D67_PRED, DC_PRED, H_PRED, IntraPredParams, SMOOTH_H_PRED, SMOOTH_PRED,
@@ -27,6 +27,14 @@ use super::sequence::SequenceHeader;
 use super::symbol::{CdfState, SymbolDecoder};
 use super::tables_defs;
 use super::transform::{ReconstructParams, ac_q, dc_q, reconstruct};
+
+#[derive(Clone, Copy)]
+struct TxBlockRect {
+    x4: usize,
+    y4: usize,
+    w4: usize,
+    h4: usize,
+}
 
 const MI_SIZE: usize = 4;
 const MI_SIZE_LOG2: usize = 2;
@@ -2443,15 +2451,15 @@ impl TileDecoder<'_, '_> {
                         self.frame,
                         &block,
                         &mut pred_state,
-                        (
+                        InterRegion {
                             plane,
-                            base_x + x,
-                            base_y + y,
-                            pred_w,
-                            pred_h,
-                            cand_row + r,
-                            cand_col + c,
-                        ),
+                            x: base_x + x,
+                            y: base_y + y,
+                            w: pred_w,
+                            h: pred_h,
+                            cand_row: cand_row + r,
+                            cand_col: cand_col + c,
+                        },
                     )?;
                     c += 1;
                     x += pred_w;
@@ -2946,7 +2954,7 @@ impl TileDecoder<'_, '_> {
             eob = self.read_eob(tx_sz, tx_sz_ctx, ptype, plane_tx_type)?;
             self.read_coeff_levels(tx_sz, tx_sz_ctx, ptype, plane_tx_type, scan, eob)?;
             (cul_level, dc_category) =
-                self.read_coeff_signs_and_golomb(plane, (x4, y4, w4, h4), scan, eob)?;
+                self.read_coeff_signs_and_golomb(plane, TxBlockRect { x4, y4, w4, h4 }, scan, eob)?;
             cul_level = cul_level.min(63);
         }
 
@@ -3194,10 +3202,11 @@ impl TileDecoder<'_, '_> {
     fn read_coeff_signs_and_golomb(
         &mut self,
         plane: usize,
-        (x4, y4, w4, h4): (usize, usize, usize, usize),
+        rect: TxBlockRect,
         scan: &[u16],
         eob: usize,
     ) -> Result<(i32, u8), Error> {
+        let TxBlockRect { x4, y4, w4, h4 } = rect;
         let ptype = usize::from(plane > 0);
         let mut cul_level = 0i32;
         let mut dc_category = 0u8;
@@ -4082,41 +4091,5 @@ fn decode_signed_subexp_with_ref_bool(
     k: u32,
     r: i32,
 ) -> Result<i32, Error> {
-    let mx = (high - low) as u32;
-    let r_u = (r - low) as u32;
-    let v = decode_subexp_bool(dec, mx, k)?;
-    let x = if (r_u << 1) <= mx {
-        inverse_recenter(r_u, v)
-    } else {
-        mx - 1 - inverse_recenter(mx - 1 - r_u, v)
-    };
-    Ok(x as i32 + low)
-}
-
-fn decode_subexp_bool(dec: &mut SymbolDecoder, num_syms: u32, k: u32) -> Result<u32, Error> {
-    let mut i = 0u32;
-    let mut mk = 0u32;
-    loop {
-        let b2 = if i != 0 { k + i - 1 } else { k };
-        let a = 1u32 << b2;
-        if num_syms <= mk + 3 * a {
-            return Ok(dec.read_ns(num_syms - mk)? + mk);
-        }
-        if dec.read_literal(1)? != 0 {
-            i += 1;
-            mk += a;
-        } else {
-            return Ok(dec.read_literal(b2)? + mk);
-        }
-    }
-}
-
-fn inverse_recenter(r: u32, v: u32) -> u32 {
-    if v > 2 * r {
-        v
-    } else if v & 1 != 0 {
-        r - ((v + 1) >> 1)
-    } else {
-        r + (v >> 1)
-    }
+    super::descriptor::decode_signed_subexp_with_ref(low, high, k, r, |n| dec.read_literal(n))
 }

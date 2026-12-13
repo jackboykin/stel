@@ -265,8 +265,12 @@ def spirv_operands(grammar, out):
         "    pub tail: Tail,",
         "}",
         "",
-        "/// `(bit_mask, word_count, is_id)` in ascending bit order.",
-        "pub type BitParam = (u32, u8, bool);",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        "pub struct BitParam {",
+        "    pub bit_mask: u32,",
+        "    pub word_count: u8,",
+        "    pub is_id: bool,",
+        "}",
         "",
     ]
 
@@ -279,7 +283,9 @@ def spirv_operands(grammar, out):
         entries = bitmask_params(kind_name)
         out.append(f"pub const {const_name}: &[BitParam] = &[")
         for val, count, is_id in entries:
-            out.append(f"    (0x{val:08x}, {count}, {'true' if is_id else 'false'}),")
+            out.append(
+                f"    BitParam {{ bit_mask: 0x{val:08x}, word_count: {count}, is_id: {'true' if is_id else 'false'} }},"
+            )
         out += ["];", ""]
 
     for const_name, kind_name in (

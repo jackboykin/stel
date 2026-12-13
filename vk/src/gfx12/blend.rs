@@ -15,6 +15,13 @@ use crate::vk_defs::{
     VK_BLEND_OP_MIN, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_SUBTRACT, VkBlendFactor, VkBlendOp,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ChannelBlend {
+    op: VkBlendOp,
+    src: VkBlendFactor,
+    dst: VkBlendFactor,
+}
+
 /// One channel's equation as radv rewrites it before translating: min and
 /// max take no factors (both one), and `src * D + dst * 0` becomes
 /// `src * 0 + dst * S` with the subtraction reversed, so the destination
@@ -24,7 +31,7 @@ fn rewrite(
     mut src: VkBlendFactor,
     mut dst: VkBlendFactor,
     swaps: &[(VkBlendFactor, VkBlendFactor)],
-) -> (VkBlendOp, VkBlendFactor, VkBlendFactor) {
+) -> ChannelBlend {
     if op == VK_BLEND_OP_MIN || op == VK_BLEND_OP_MAX {
         (src, dst) = (VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE);
     }
@@ -38,7 +45,7 @@ fn rewrite(
             };
         }
     }
-    (op, src, dst)
+    ChannelBlend { op, src, dst }
 }
 
 pub(crate) fn blend_control(a: &Attachment) -> Option<u32> {
@@ -58,29 +65,29 @@ pub(crate) fn blend_control(a: &Attachment) -> Option<u32> {
         ],
     );
     let mut v = field_set(0, r::CB_BLEND0_CONTROL_ENABLE, 1);
-    v = field_set(v, r::CB_BLEND0_CONTROL_COLOR_COMB_FCN, blend_op(color.0)?);
+    v = field_set(v, r::CB_BLEND0_CONTROL_COLOR_COMB_FCN, blend_op(color.op)?);
     v = field_set(
         v,
         r::CB_BLEND0_CONTROL_COLOR_SRCBLEND,
-        blend_factor(color.1)?,
+        blend_factor(color.src)?,
     );
     v = field_set(
         v,
         r::CB_BLEND0_CONTROL_COLOR_DESTBLEND,
-        blend_factor(color.2)?,
+        blend_factor(color.dst)?,
     );
     if alpha != color {
         v = field_set(v, r::CB_BLEND0_CONTROL_SEPARATE_ALPHA_BLEND, 1);
-        v = field_set(v, r::CB_BLEND0_CONTROL_ALPHA_COMB_FCN, blend_op(alpha.0)?);
+        v = field_set(v, r::CB_BLEND0_CONTROL_ALPHA_COMB_FCN, blend_op(alpha.op)?);
         v = field_set(
             v,
             r::CB_BLEND0_CONTROL_ALPHA_SRCBLEND,
-            blend_factor(alpha.1)?,
+            blend_factor(alpha.src)?,
         );
         v = field_set(
             v,
             r::CB_BLEND0_CONTROL_ALPHA_DESTBLEND,
-            blend_factor(alpha.2)?,
+            blend_factor(alpha.dst)?,
         );
     }
     Some(v)

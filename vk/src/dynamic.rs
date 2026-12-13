@@ -84,8 +84,10 @@ const STATES: &[(VkDynamicState, Keep)] = &[
             (&mut t.depth.front, &f.depth.front),
             (&mut t.depth.back, &f.depth.back),
         ] {
-            (to.fail, to.pass, to.depth_fail, to.compare) =
-                (from.fail, from.pass, from.depth_fail, from.compare);
+            to.fail = from.fail;
+            to.pass = from.pass;
+            to.depth_fail = from.depth_fail;
+            to.compare = from.compare;
         }
     }),
     (VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE, |t, f| {

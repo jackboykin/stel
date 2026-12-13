@@ -131,6 +131,20 @@ struct MappedUserQueue {
     faulted: bool,
 }
 
+#[derive(Clone, Copy)]
+struct TraceEntry {
+    space: char,
+    at: u64,
+    val: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RebarRestoreStats {
+    pub writes: u32,
+    pub written_with_mem_on: bool,
+    pub written_after_bar0: bool,
+}
+
 struct OracleState {
     pci_cfg: [u8; 4096],
     regs: BTreeMap<u32, u32>,
@@ -144,7 +158,7 @@ struct OracleState {
     /// and whether it wrote.
     bad_bus_access: core::cell::Cell<Option<(u64, bool)>>,
     next_iova: u64,
-    trace: Vec<(char, u64, u64)>,
+    trace: Vec<TraceEntry>,
     choices: choice::Choices,
     /// The first access past the end of vram: the call and where.
     past_vram: Option<(&'static str, u64)>,
@@ -457,7 +471,7 @@ impl MockPlatform {
     fn note(&self, space: char, at: u64, val: u64) {
         let mut st = self.state.borrow_mut();
         assert!(st.trace.len() < CALLS_BOUND, "{ENDLESS}");
-        st.trace.push((space, at, val));
+        st.trace.push(TraceEntry { space, at, val });
     }
 
     /// Which of `ways` the run takes at `what` (`mock/choice.rs`).
@@ -555,7 +569,7 @@ impl MockPlatform {
             .borrow()
             .trace
             .iter()
-            .map(|&(space, at, val)| format!("{space} {at:x} {val:x}\n"))
+            .map(|&TraceEntry { space, at, val }| format!("{space} {at:x} {val:x}\n"))
             .collect()
     }
 
@@ -820,13 +834,13 @@ impl MockPlatform {
         self.state.borrow_mut().rebar_drift_writable_on_mode1 = v;
     }
 
-    pub fn rebar_restore_stats(&self) -> (u32, bool, bool) {
+    pub fn rebar_restore_stats(&self) -> RebarRestoreStats {
         let st = self.state.borrow();
-        (
-            st.rebar_restore_writes,
-            st.rebar_written_with_mem_on,
-            st.rebar_written_after_bar0,
-        )
+        RebarRestoreStats {
+            writes: st.rebar_restore_writes,
+            written_with_mem_on: st.rebar_written_with_mem_on,
+            written_after_bar0: st.rebar_written_after_bar0,
+        }
     }
 
     /// Whether the card has gone, which a host's bus tells it.
@@ -1386,7 +1400,11 @@ impl Platform for MockPlatform {
         st.staging.wrote(byte_offset, len);
         st.torn_before_write(byte_offset, len);
         for (at, &dw) in (byte_offset..).step_by(4).zip(src) {
-            st.trace.push(('v', at, dw as u64));
+            st.trace.push(TraceEntry {
+                space: 'v',
+                at,
+                val: dw as u64,
+            });
             st.write_u32_vram(at, dw);
         }
     }

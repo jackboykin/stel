@@ -78,7 +78,9 @@ impl OracleState {
             let d = &mut self.hpd[n];
             let control = d.control;
             let Some((was, since)) = d.sensed else {
-                (d.sensed, d.delayed, d.control) = (Some((sense, now)), sense, written);
+                d.sensed = Some((sense, now));
+                d.delayed = sense;
+                d.control = written;
                 continue;
             };
             let since = if sense == was { since } else { now };

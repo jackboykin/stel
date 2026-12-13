@@ -55,6 +55,13 @@ struct Img {
     texels: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Coord {
+    x: u32,
+    y: u32,
+    layer: u32,
+}
+
 impl Img {
     fn new(f: Format, w: u32, h: u32, layers: u32, seed: u32) -> Img {
         let texels = pattern((w * h * layers) as usize * f.bpe, seed);
@@ -75,9 +82,11 @@ impl Img {
         &self.texels[self.at(x, y, l)..][..self.f.bpe]
     }
 
-    fn each(&self) -> impl Iterator<Item = (u32, u32, u32)> + use<> {
+    fn each(&self) -> impl Iterator<Item = Coord> + use<> {
         let (w, h) = (self.w, self.h);
-        (0..self.layers).flat_map(move |l| (0..h).flat_map(move |y| (0..w).map(move |x| (x, y, l))))
+        (0..self.layers).flat_map(move |layer| {
+            (0..h).flat_map(move |y| (0..w).map(move |x| Coord { x, y, layer }))
+        })
     }
 
     fn bind(&self, binding: u32, sampler: Option<Sampler>) -> Image {
@@ -225,10 +234,14 @@ impl Region {
         self.texel_offset(bpe, self.extent.0, self.extent.1 - 1, self.layers - 1)
     }
 
-    fn inside(&self, x: u32, y: u32, l: u32) -> Option<(u32, u32, u32)> {
+    fn inside(&self, x: u32, y: u32, l: u32) -> Option<Coord> {
         let (rx, ry) = (x.checked_sub(self.at.0)?, y.checked_sub(self.at.1)?);
         let rl = l.checked_sub(self.base)?;
-        (rx < self.extent.0 && ry < self.extent.1 && rl < self.layers).then_some((rx, ry, rl))
+        (rx < self.extent.0 && ry < self.extent.1 && rl < self.layers).then_some(Coord {
+            x: rx,
+            y: ry,
+            layer: rl,
+        })
     }
 
     /// `buffer_image`: the image in binding 0, the buffer from the word
@@ -280,9 +293,9 @@ fn buffer_to_image_writes_the_region_and_nothing_else() {
         let buf = pattern(reg.end(bpe) + 5, 2);
         let out = reg.run("copy_btoi", &img, &buf);
         let got = &out.images[0];
-        for (x, y, l) in img.each() {
+        for Coord { x, y, layer: l } in img.each() {
             let want = match reg.inside(x, y, l) {
-                Some((rx, ry, rl)) => &buf[reg.texel_offset(bpe, rx, ry, rl)..][..bpe],
+                Some(r) => &buf[reg.texel_offset(bpe, r.x, r.y, r.layer)..][..bpe],
                 None => img.texel(x, y, l),
             };
             let at = img.at(x, y, l);
@@ -310,9 +323,9 @@ fn image_to_buffer_writes_each_texel_and_leaves_the_gaps() {
         };
         let mut want = vec![0xee; reg.end(bpe) + 12];
         let out = reg.run("copy_itob", &img, &want);
-        for (x, y, l) in img.each() {
-            if let Some((rx, ry, rl)) = reg.inside(x, y, l) {
-                let at = reg.texel_offset(bpe, rx, ry, rl);
+        for Coord { x, y, layer: l } in img.each() {
+            if let Some(r) = reg.inside(x, y, l) {
+                let at = reg.texel_offset(bpe, r.x, r.y, r.layer);
                 want[at..at + bpe].copy_from_slice(img.texel(x, y, l));
             }
         }
@@ -322,7 +335,35 @@ fn image_to_buffer_writes_each_texel_and_leaves_the_gaps() {
 
 #[test]
 fn narrow_texels_read_back_word_by_word() {
-    for (bpe, row, rows) in [(1, 5, 3), (1, 7, 4), (2, 5, 3), (2, 6, 5)] {
+    #[derive(Clone, Copy)]
+    struct NarrowCase {
+        bpe: usize,
+        row: u32,
+        rows: u32,
+    }
+    let cases = [
+        NarrowCase {
+            bpe: 1,
+            row: 5,
+            rows: 3,
+        },
+        NarrowCase {
+            bpe: 1,
+            row: 7,
+            rows: 4,
+        },
+        NarrowCase {
+            bpe: 2,
+            row: 5,
+            rows: 3,
+        },
+        NarrowCase {
+            bpe: 2,
+            row: 6,
+            rows: 5,
+        },
+    ];
+    for NarrowCase { bpe, row, rows } in cases {
         let img = Img::new(raw(bpe), 6, 5, 3, 12);
         let reg = Region {
             offset: 3 * bpe,
@@ -335,9 +376,9 @@ fn narrow_texels_read_back_word_by_word() {
         };
         let mut want = pattern(reg.end(bpe) + 9, 13);
         let out = reg.run("copy_itob_words", &img, &want);
-        for (x, y, l) in img.each() {
-            if let Some((rx, ry, rl)) = reg.inside(x, y, l) {
-                let at = reg.texel_offset(bpe, rx, ry, rl);
+        for Coord { x, y, layer: l } in img.each() {
+            if let Some(r) = reg.inside(x, y, l) {
+                let at = reg.texel_offset(bpe, r.x, r.y, r.layer);
                 want[at..at + bpe].copy_from_slice(img.texel(x, y, l));
             }
         }
@@ -354,12 +395,15 @@ fn image_to_image_moves_the_region_between_offsets_and_layers() {
     for bpe in [1, 2, 4, 8, 16] {
         let src = Img::new(raw(bpe), 6, 5, 3, 4);
         let dst = Img::new(raw(bpe), 7, 6, 2, 5);
-        let (from, to, (w, h), layers) = ((2, 1), (1, 3), (3, 2), 2);
+        let from = (2, 1);
+        let to = (1, 3);
+        let (w, h) = (3, 2);
+        let layers = 2;
         let push = vec![from.0, from.1, to.0, to.1, w, h, 1, 0];
         let images = vec![src.bind(0, None), dst.bind(1, None)];
         let out = dispatch("copy_itoi", push, [w, h, layers], vec![], images);
         let got = &out.images[1];
-        for (x, y, l) in dst.each() {
+        for Coord { x, y, layer: l } in dst.each() {
             let (rx, ry) = (x.wrapping_sub(to.0), y.wrapping_sub(to.1));
             let want = if rx < w && ry < h {
                 src.texel(from.0 + rx, from.1 + ry, 1 + l)
@@ -393,7 +437,7 @@ fn a_fill_stores_its_texel_to_the_layers_asked() {
                 vec![img.bind_as(0, dim, None)],
             );
             let bytes: Vec<u8> = texel.iter().flat_map(|w| w.to_le_bytes()).collect();
-            for (x, y, l) in img.each() {
+            for Coord { x, y, layer: l } in img.each() {
                 let want = match l.checked_sub(first) {
                     Some(k) if k < layers => &bytes[..bpe],
                     _ => img.texel(x, y, l),
@@ -409,10 +453,18 @@ fn a_fill_stores_its_texel_to_the_layers_asked() {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BlitAxis {
+    start: i32,
+    count: u32,
+    origin: f32,
+    scale: f32,
+}
+
 /// `blit_axis` in `internal.rs`: the destination's first texel and count,
 /// the source point of its first corner, and the source texels one
 /// destination texel spans, a backwards destination turned forwards.
-fn blit_axis(dst: (i32, i32), src: (i32, i32)) -> (i32, u32, f32, f32) {
+fn blit_axis(dst: (i32, i32), src: (i32, i32)) -> BlitAxis {
     let (dst, src) = if dst.1 < dst.0 {
         ((dst.1, dst.0), (src.1, src.0))
     } else {
@@ -420,7 +472,12 @@ fn blit_axis(dst: (i32, i32), src: (i32, i32)) -> (i32, u32, f32, f32) {
     };
     let count = dst.1.abs_diff(dst.0);
     let scale = (src.1 - src.0) as f32 / count.max(1) as f32;
-    (dst.0, count, src.0 as f32, scale)
+    BlitAxis {
+        start: dst.0,
+        count,
+        origin: src.0 as f32,
+        scale,
+    }
 }
 
 /// The sampler `cmd_blit_image` builds (`view::sampler` with a card
@@ -465,26 +522,32 @@ impl Blit {
     fn run(&self, src: &Img, dst: &Img, linear: bool) -> Output {
         let [s0, s1] = self.src;
         let [d0, d1] = self.dst;
-        let (x, width, ox, sx) = blit_axis((d0.0, d1.0), (s0.0, s1.0));
-        let (y, height, oy, sy) = blit_axis((d0.1, d1.1), (s0.1, s1.1));
+        let ax = blit_axis((d0.0, d1.0), (s0.0, s1.0));
+        let ay = blit_axis((d0.1, d1.1), (s0.1, s1.1));
         let side = |n: u32| 1.0 / n as f32;
         let push = vec![
-            ox.to_bits(),
-            oy.to_bits(),
-            sx.to_bits(),
-            sy.to_bits(),
+            ax.origin.to_bits(),
+            ay.origin.to_bits(),
+            ax.scale.to_bits(),
+            ay.scale.to_bits(),
             side(src.w).to_bits(),
             side(src.h).to_bits(),
-            x as u32,
-            y as u32,
-            width,
-            height,
+            ax.start as u32,
+            ay.start as u32,
+            ax.count,
+            ay.count,
             self.src_base,
             self.dst_base,
             0,
         ];
         let images = vec![src.bind(0, Some(blit_sampler(linear))), dst.bind(1, None)];
-        dispatch("blit", push, [width, height, self.layers], vec![], images)
+        dispatch(
+            "blit",
+            push,
+            [ax.count, ay.count, self.layers],
+            vec![],
+            images,
+        )
     }
 
     /// The spec's source texel for destination texel (i, j) under nearest
@@ -493,10 +556,11 @@ impl Blit {
     /// and clamped to the edge.
     fn nearest(&self, src: &Img, i: u32, j: u32) -> Option<(u32, u32)> {
         let axis = |k: usize, n: u32, size: u32| {
-            let (d0, d1) = (self.dst[0], self.dst[1]);
-            let (s0, s1) = (self.src[0], self.src[1]);
             let pick = |p: (i32, i32)| f64::from(if k == 0 { p.0 } else { p.1 });
-            let (d0, d1, s0, s1) = (pick(d0), pick(d1), pick(s0), pick(s1));
+            let d0 = pick(self.dst[0]);
+            let d1 = pick(self.dst[1]);
+            let s0 = pick(self.src[0]);
+            let s1 = pick(self.src[1]);
             let c = f64::from(n) + 0.5;
             if c < d0.min(d1) || c > d0.max(d1) {
                 return None;
@@ -513,6 +577,11 @@ impl Blit {
 /// bits; those outside keep theirs.
 #[test]
 fn nearest_blits_scale_and_mirror() {
+    struct BlitCase {
+        blit: Blit,
+        src: Img,
+        dst: Img,
+    }
     let up = Blit {
         src: [(0, 0), (4, 4)],
         dst: [(1, 1), (9, 9)],
@@ -527,21 +596,21 @@ fn nearest_blits_scale_and_mirror() {
         dst_base: 0,
         layers: 2,
     };
-    for (b, src, dst) in [
-        (
-            up,
-            Img::new(RGBA8_UNORM, 4, 4, 1, 6),
-            Img::new(RGBA8_UNORM, 10, 10, 1, 7),
-        ),
-        (
-            mirror,
-            Img::new(RGBA8_UNORM, 4, 4, 3, 8),
-            Img::new(RGBA8_UNORM, 4, 4, 2, 9),
-        ),
+    for BlitCase { blit: b, src, dst } in [
+        BlitCase {
+            blit: up,
+            src: Img::new(RGBA8_UNORM, 4, 4, 1, 6),
+            dst: Img::new(RGBA8_UNORM, 10, 10, 1, 7),
+        },
+        BlitCase {
+            blit: mirror,
+            src: Img::new(RGBA8_UNORM, 4, 4, 3, 8),
+            dst: Img::new(RGBA8_UNORM, 4, 4, 2, 9),
+        },
     ] {
         let out = b.run(&src, &dst, false);
         let got = &out.images[1];
-        for (x, y, l) in dst.each() {
+        for Coord { x, y, layer: l } in dst.each() {
             let want = match b.nearest(&src, x, y) {
                 Some((i, j)) => src.texel(i, j, b.src_base + l - b.dst_base),
                 None => dst.texel(x, y, l),
@@ -563,7 +632,7 @@ fn a_linear_blit_weighs_the_four_nearest_texels() {
     let mut src = Img::new(RGBA8_UNORM, 2, 2, 1, 0);
     // Texel (i, j)'s channel c is 255 when c is 2j + i: red at (0, 0),
     // green at (1, 0), blue at (0, 1), alpha at (1, 1).
-    for (i, j, _) in src.each() {
+    for Coord { x: i, y: j, .. } in src.each() {
         let at = src.at(i, j, 0);
         for c in 0..4 {
             src.texels[at + c] = if c as u32 == 2 * j + i { 255 } else { 0 };
@@ -583,7 +652,7 @@ fn a_linear_blit_weighs_the_four_nearest_texels() {
         let w1 = one[n as usize];
         if texel == 1 { w1 } else { 1.0 - w1 }
     };
-    for (x, y, _) in dst.each() {
+    for Coord { x, y, .. } in dst.each() {
         let at = dst.at(x, y, 0);
         for c in 0..4u32 {
             let want = weight(x, c % 2) * weight(y, c / 2);
@@ -597,7 +666,10 @@ fn a_linear_blit_weighs_the_four_nearest_texels() {
 
 #[test]
 fn resolve_averages_samples_and_raw_keeps_sample_zero() {
-    let (w, h, layers, samples) = (4u32, 3u32, 2u32, 4u32);
+    let w = 4u32;
+    let h = 3u32;
+    let layers = 2u32;
+    let samples = 4u32;
     let mut ms_bytes = vec![0u8; (w * h * layers * samples) as usize * 4];
     for l in 0..layers {
         for y in 0..h {
@@ -654,7 +726,7 @@ fn resolve_averages_samples_and_raw_keeps_sample_zero() {
     )
     .unwrap();
     let got = &out.images[1];
-    for (x, y, l) in dst_float.each() {
+    for Coord { x, y, layer: l } in dst_float.each() {
         let mut sum = [0u32; 4];
         for s in 0..samples {
             let k = (((l * h + y) * w + x) * samples + s) as usize * 4;
@@ -689,7 +761,7 @@ fn resolve_averages_samples_and_raw_keeps_sample_zero() {
     )
     .unwrap();
     let got = &out.images[1];
-    for (x, y, l) in dst_raw.each() {
+    for Coord { x, y, layer: l } in dst_raw.each() {
         let s0 = (((l * h + y) * w + x) * samples) as usize * 4;
         let at = dst_raw.at(x, y, l);
         assert_eq!(&got[at..at + 4], &ms_bytes[s0..s0 + 4]);
@@ -787,7 +859,9 @@ fn cube_array_samples_sizes_and_stores() {
     };
     let sh = compile_compute(&spv, "main", &Default::default(), &layout).unwrap();
 
-    let (w, h, layers) = (4u32, 4u32, 12u32);
+    let w = 4u32;
+    let h = 4u32;
+    let layers = 12u32;
     let mut texels = vec![0u8; (w * h * layers * 4) as usize];
     for l in 0..layers {
         for y in 0..h {

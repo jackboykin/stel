@@ -336,8 +336,12 @@ fn film_grain(g: Option<&FilmGrainParams>) -> StdVideoAV1FilmGrain {
     copy_i8(&mut out.ar_coeffs_y_plus_128, &g.ar_coeffs_y_plus_128);
     copy_i8(&mut out.ar_coeffs_cb_plus_128, &g.ar_coeffs_cb_plus_128);
     copy_i8(&mut out.ar_coeffs_cr_plus_128, &g.ar_coeffs_cr_plus_128);
-    (out.cb_mult, out.cb_luma_mult, out.cb_offset) = (g.cb_mult, g.cb_luma_mult, g.cb_offset);
-    (out.cr_mult, out.cr_luma_mult, out.cr_offset) = (g.cr_mult, g.cr_luma_mult, g.cr_offset);
+    out.cb_mult = g.cb_mult;
+    out.cb_luma_mult = g.cb_luma_mult;
+    out.cb_offset = g.cb_offset;
+    out.cr_mult = g.cr_mult;
+    out.cr_luma_mult = g.cr_luma_mult;
+    out.cr_offset = g.cr_offset;
     out
 }
 

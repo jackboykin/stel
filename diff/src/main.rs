@@ -90,22 +90,48 @@ fn tails(args: &[String]) -> Result<u32, String> {
         F::Abgr32,
     ];
     for (i, f) in formats.into_iter().enumerate() {
-        for (shape, int8, depth, both) in [
-            ("one", 0, false, false),
-            ("int8", 1, false, false),
-            ("depth", 0, true, false),
-            ("two", 0, false, true),
+        struct TailShape {
+            shape: &'static str,
+            int8: u8,
+            depth: bool,
+            both: bool,
+        }
+        for s in [
+            TailShape {
+                shape: "one",
+                int8: 0,
+                depth: false,
+                both: false,
+            },
+            TailShape {
+                shape: "int8",
+                int8: 1,
+                depth: false,
+                both: false,
+            },
+            TailShape {
+                shape: "depth",
+                int8: 0,
+                depth: true,
+                both: false,
+            },
+            TailShape {
+                shape: "two",
+                int8: 0,
+                depth: false,
+                both: true,
+            },
         ] {
             let mut key = PixelTailKey {
-                written_mask: if both { 3 } else { 1 },
-                int8_mask: int8,
-                writes_depth: depth,
+                written_mask: if s.both { 3 } else { 1 },
+                int8_mask: s.int8,
+                writes_depth: s.depth,
                 z_vgpr: 8,
                 ..Default::default()
             };
             key.formats[0] = f;
-            key.formats[1] = if both { F::Fp16Abgr } else { F::Zero };
-            let name = format!("tail_{i}_{shape}");
+            key.formats[1] = if s.both { F::Fp16Abgr } else { F::Zero };
+            let name = format!("tail_{i}_{}", s.shape);
             match stel_compiler::compile_pixel_tail(&key) {
                 Ok(t) => dump_record(Some(dir), &name, &t, &t.code[..t.exec_size / 4]),
                 Err(e) => dump_record(Some(dir), &name, &e, &[]),
