@@ -64,9 +64,11 @@ impl Opened {
     fn log_metrics(&mut self, when: &str) -> Result<u32, Error> {
         let m = self.card()?.device().read_metrics()?;
         eprintln!(
-            "[stel-vfio] {when}: gfxclk {}/{} MHz (pre/post deep sleep), gfx {}%, {} W, hotspot {} C, mem {} C",
+            "[stel-vfio] {when}: gfxclk {}/{} MHz (pre/post deep sleep), uclk {} MHz, fclk {} MHz, gfx {}%, {} W, hotspot {} C, mem {} C",
             m.gfxclk_pre_ds_mhz,
             m.gfxclk_post_ds_mhz,
+            m.uclk_mhz,
+            m.fclk_mhz,
             m.gfx_activity_pct,
             m.socket_power_w,
             m.temp_hotspot_c,
@@ -84,9 +86,11 @@ impl Opened {
         if self.log_periodic {
             let ms = self.started.elapsed().as_millis();
             eprintln!(
-                "[stel-vfio] t+{ms}ms: gfxclk {}/{} MHz (pre/post deep sleep), gfx {}%, {} W, vddgfx {} mV, hotspot {} C, mem {} C",
+                "[stel-vfio] t+{ms}ms: gfxclk {}/{} MHz (pre/post deep sleep), uclk {} MHz, fclk {} MHz, gfx {}%, {} W, vddgfx {} mV, hotspot {} C, mem {} C",
                 m.gfxclk_pre_ds_mhz,
                 m.gfxclk_post_ds_mhz,
+                m.uclk_mhz,
+                m.fclk_mhz,
                 m.gfx_activity_pct,
                 m.socket_power_w,
                 m.vdd_gfx_mv,
