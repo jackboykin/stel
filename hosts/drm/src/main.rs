@@ -263,7 +263,8 @@ fn stage_open() -> Result<(), String> {
     let seq1 = card
         .submit(&q, &[])
         .map_err(|e| format!("empty submit: {e}"))?;
-    check(seq1 == 1, "first seq != 1")?;
+    // An empty submission takes one preamble unit and one fence unit.
+    check(seq1 == 2, "first seq != 2")?;
     let reached = card
         .wait_ioctl(&q, seq1, 2_000_000_000)
         .map_err(|e| format!("wait_ioctl 1: {e}"))?;
