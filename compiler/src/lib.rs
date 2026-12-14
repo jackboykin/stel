@@ -69,19 +69,22 @@ fn compile_stage<L, S>(
     exec_words: impl FnOnce(&S) -> &[u32],
 ) -> Result<S, CompileError> {
     let module = spirv::SpvModule::parse(spirv_words, spec)?;
-    let (mut lowered, ra) = placed(|rows| lower(&module, rows), &func)?;
-    #[cfg(debug_assertions)]
-    regcheck::check(func(&mut lowered), &ra)?;
-    let sh = emit(&lowered, &ra)?;
+    let (lowered, ra) = placed(|rows| lower(&module, rows), &func)?;
     #[cfg(debug_assertions)]
     {
+        let mut lowered = lowered;
+        regcheck::check(func(&mut lowered), &ra)?;
+        let sh = emit(&lowered, &ra)?;
         let words = exec_words(&sh);
         gfx12::waitcheck::check(words)?;
         gfx12::hazardcheck::check(words)?;
+        Ok(sh)
     }
     #[cfg(not(debug_assertions))]
-    let _ = exec_words;
-    Ok(sh)
+    {
+        let _ = exec_words;
+        emit(&lowered, &ra)
+    }
 }
 
 pub fn compile_compute(
