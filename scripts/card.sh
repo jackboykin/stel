@@ -2,7 +2,7 @@
 # Moves the card at PCI_ADDR (by default 0000:03:00.0, an RX 9070 XT) from
 # whatever driver holds it to another, as root:
 #
-#   card.sh bind amdgpu | stel | vfio-pci | none
+#   card.sh bind amdgpu | stel | vfio-pci | none [--warm]
 #
 # It refuses while any process holds the card's /dev/dri nodes, and before
 # vfio-pci, unless the sibling audio function (0000:03:00.1) stays on a
@@ -14,6 +14,9 @@
 # `none` keeps the card unbound: its driver_override names no driver, so
 # nothing that loads later takes it, as when a build of stel is insmodded by
 # hand before `bind stel`.
+#
+# --warm has stel hand the card off, running and lit, for the next build of
+# stel to take over without a reset.
 
 set -euo pipefail
 
@@ -143,13 +146,18 @@ attach_consoles() {
 }
 
 bind() {
-  local target=$1 from
+  local target=$1 warm=$2 from
   [[ -d "$DEV_SYS" ]] || die "no PCI device ${PCI_ADDR}"
   from="$(current_driver)"
   [[ "$from" == "$target" ]] && return 0
   [[ "$(read_live_vendor_id)" == "1002" ]] || die "live PCI vendor ID is not 0x1002; the card needs a cold power-off"
 
   check_drm_holders
+  local handoff=/sys/module/stel/parameters/handoff
+  if [[ -n "$warm" ]]; then
+    [[ "$from" == "stel" ]] || die "only stel hands the card off; it is on '${from:-none}'"
+    [[ -w "$handoff" ]] || die "this stel cannot hand the card off"
+  fi
   if [[ "$target" == "vfio-pci" ]]; then
     check_sibling_bus_reset_guard
     ensure_vfio_disable_idle_d3
@@ -161,8 +169,10 @@ bind() {
 
   detach_consoles
   if [[ -n "$from" ]]; then
-    log "unbinding ${from}"
+    log "unbinding ${from}${warm:+, handing the card off}"
+    [[ -n "$warm" ]] && echo 1 > "$handoff"
     echo "$PCI_ADDR" > "${DEV_SYS}/driver/unbind"
+    [[ -n "$warm" ]] && echo 0 > "$handoff"
   fi
   echo "$target" > "${DEV_SYS}/driver_override"
   if [[ "$target" != "none" ]]; then
@@ -174,15 +184,17 @@ bind() {
   [[ "$(current_driver)" == "${target/none/}" ]] || die "the card is on '$(current_driver)', not ${target}"
 }
 
-case "${1:-}" in
-bind)
-  case "${2:-}" in
-  amdgpu | stel | vfio-pci | none) bind "$2" ;;
-  *) echo "Usage: $0 bind amdgpu | stel | vfio-pci | none" >&2 && exit 2 ;;
-  esac
-  ;;
-*)
-  echo "Usage: $0 bind amdgpu | stel | vfio-pci | none" >&2
+usage() {
+  echo "Usage: $0 bind amdgpu | stel | vfio-pci | none [--warm]" >&2
   exit 2
-  ;;
+}
+
+[[ "${1:-}" == bind ]] || usage
+case "${3:-}" in
+"" | --warm) ;;
+*) usage ;;
+esac
+case "${2:-}" in
+amdgpu | stel | vfio-pci | none) bind "$2" "${3:-}" ;;
+*) usage ;;
 esac

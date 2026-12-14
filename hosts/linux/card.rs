@@ -167,6 +167,20 @@ impl Inner {
             }
         }
     }
+    fn hand_off(&mut self) -> bool {
+        if self.state != CardState::Live {
+            return self.shut_down();
+        }
+        self.state = CardState::Down;
+        // SAFETY: `dev` was initialized by `bring_up_in_place` while `state.has_dev()`.
+        match unsafe { Device::handoff_in_place(&mut self.dev) } {
+            Ok(()) => true,
+            Err(e) => {
+                pr_err!("handoff, so a shutdown: {}\n", Show(e));
+                false
+            }
+        }
+    }
     fn halt(&mut self) {
         if !self.state.has_dev() {
             return;
@@ -584,6 +598,13 @@ extern "C" fn stel_card_shut_down(p: *mut Card) -> bool {
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
     c.inner.lock().shut_down()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_hand_off(p: *mut Card) -> bool {
+    let c = card(p);
+    c.scanning.store(false, Ordering::Release);
+    c.inner.lock().hand_off()
 }
 
 #[unsafe(no_mangle)]

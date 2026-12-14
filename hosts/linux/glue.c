@@ -2075,9 +2075,14 @@ err_card:
 	return r;
 }
 
+static bool handoff;
+module_param(handoff, bool, 0644);
+MODULE_PARM_DESC(handoff, "hand the card off on remove, without a reset");
+
 static void stel_remove(struct pci_dev *pdev)
 {
 	struct stel_device *sd = pci_get_drvdata(pdev);
+	const bool warm = READ_ONCE(handoff);
 
 	drm_dev_unplug(&sd->drm);
 	stel_wake(sd);
@@ -2087,11 +2092,12 @@ static void stel_remove(struct pci_dev *pdev)
 	cancel_work_sync(&sd->plug_work);
 	cancel_work_sync(&sd->pulse_work);
 	cancel_delayed_work_sync(&sd->watch_work);
-	drm_atomic_helper_shutdown(&sd->drm);
+	if (!warm)
+		drm_atomic_helper_shutdown(&sd->drm);
 	pci_free_irq_vectors(pdev);
-	if (stel_card_shut_down(sd->card))
+	if (warm ? stel_card_hand_off(sd->card) : stel_card_shut_down(sd->card))
 		stel_retire_drain(sd, U64_MAX);
-	drm_info(&sd->drm, "stel: card down\n");
+	drm_info(&sd->drm, "stel: card %s\n", warm ? "handed off" : "down");
 }
 
 /* Only the card that has been run: navi 48. */

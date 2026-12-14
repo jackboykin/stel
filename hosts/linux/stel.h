@@ -82,6 +82,12 @@ struct stel_card *stel_card_bring_up(struct pci_dev *pdev, struct drm_device *dr
  */
 bool stel_card_shut_down(struct stel_card *card);
 /*
+ * Leave the card running and lit for the next build of stel to take over;
+ * one that cannot be handed off is shut down instead. Later calls fail, until
+ * stel_card_free. False if the card may still reach host memory.
+ */
+bool stel_card_hand_off(struct stel_card *card);
+/*
  * For a machine going down: stop the display and take the card off the bus,
  * with no reset. Later calls fail.
  */
