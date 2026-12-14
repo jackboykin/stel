@@ -18,6 +18,7 @@ use super::handle::{dispatchable, drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
 use super::memory::{Chunk, PAGE, write_words};
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
+use super::pipeline_cache::{PipelineCache, ShaderKey};
 use super::vertex::VertexInput;
 use super::vk_defs::{
     VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, VK_DYNAMIC_STATE_VIEWPORT,
@@ -261,7 +262,7 @@ pub(crate) unsafe extern "system" fn destroy_pipeline_layout(
 
 pub(crate) unsafe extern "system" fn create_compute_pipelines(
     h: VkDevice,
-    _cache: VkPipelineCache,
+    cache: VkPipelineCache,
     n: u32,
     infos: *const VkComputePipelineCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -270,19 +271,15 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
     // SAFETY: this driver's device; `infos` and `out` hold `n` entries.
     unsafe {
         let dev = dispatchable::<Device>(h);
+        let explicit = (cache != 0).then(|| handle::<PipelineCache>(cache));
         for i in 0..n as usize {
             *out.add(i) = 0;
         }
         let mut status = VK_SUCCESS;
         for i in 0..n as usize {
             let info = &*infos.add(i);
-            if info.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT != 0 {
-                status = VK_PIPELINE_COMPILE_REQUIRED;
-                if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
-                    return status;
-                }
-                continue;
-            }
+            let fail_on_compile =
+                info.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT != 0;
             let layout = &*(info.layout as *const PipelineLayout);
             let entry = core::ffi::CStr::from_ptr(info.stage.pName)
                 .to_str()
@@ -292,12 +289,34 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
                 entries: &entries,
                 data,
             };
-            let shader = match compile(stage_spirv(&info.stage), entry, &spec, layout) {
-                Ok(s) => s,
-                Err(e) => {
-                    super::report("creating a compute pipeline", &e);
-                    return VK_ERROR_UNKNOWN;
+            let spirv = stage_spirv(&info.stage);
+            let layout_desc = layout.to_compiler_desc();
+            let key = ShaderKey::new(spirv, entry, &spec, &layout_desc);
+            let cached = explicit
+                .and_then(|c| c.get_compute(&key))
+                .or_else(|| (!fail_on_compile).then(|| dev.shader_cache.get_compute(&key)).flatten());
+            let shader = match cached {
+                Some(s) => s,
+                None if fail_on_compile => {
+                    status = VK_PIPELINE_COMPILE_REQUIRED;
+                    if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
+                        return status;
+                    }
+                    continue;
                 }
+                None => match compile(spirv, entry, &spec, layout) {
+                    Ok(s) => {
+                        if let Some(c) = explicit {
+                            c.insert_compute(key.clone(), s.clone());
+                        }
+                        dev.shader_cache.insert_compute(key, s.clone());
+                        s
+                    }
+                    Err(e) => {
+                        super::report("creating a compute pipeline", &e);
+                        return VK_ERROR_UNKNOWN;
+                    }
+                },
             };
             let code = match upload_code(dev, &shader.code) {
                 Ok(c) => c,
@@ -359,7 +378,7 @@ const DUMMY_PS_SPIRV: &[u32] = &[
 
 pub(crate) unsafe extern "system" fn create_graphics_pipelines(
     h: VkDevice,
-    _cache: VkPipelineCache,
+    cache: VkPipelineCache,
     n: u32,
     infos: *const VkGraphicsPipelineCreateInfo,
     _alloc: *const VkAllocationCallbacks,
@@ -368,19 +387,15 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
     // SAFETY: this driver's device; `infos` and `out` hold `n` entries.
     unsafe {
         let dev = dispatchable::<Device>(h);
+        let explicit = (cache != 0).then(|| handle::<PipelineCache>(cache));
         for i in 0..n as usize {
             *out.add(i) = 0;
         }
         let mut status = VK_SUCCESS;
         for i in 0..n as usize {
             let info = &*infos.add(i);
-            if info.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT != 0 {
-                status = VK_PIPELINE_COMPILE_REQUIRED;
-                if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
-                    return status;
-                }
-                continue;
-            }
+            let fail_on_compile =
+                info.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT != 0;
             let layout = &*(info.layout as *const PipelineLayout);
             if layout.push_bytes > MAX_PUSH_CONSTANT_BYTES
                 || layout.sets.len() > MAX_BOUND_SETS as usize
@@ -409,59 +424,101 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             let vs_entry = core::ffi::CStr::from_ptr(vs_stage.pName)
                 .to_str()
                 .unwrap_or("main");
-            let (entries, data) = stage_spec(vs_stage);
-            let spec = Spec {
-                entries: &entries,
-                data,
+            let (vs_entries, vs_data) = stage_spec(vs_stage);
+            let vs_spec = Spec {
+                entries: &vs_entries,
+                data: vs_data,
             };
-            dump_shader(
-                "vertex",
-                stage_spirv(vs_stage),
-                vs_entry,
-                &spec,
-                &layout_desc,
-            );
-            let vs = match refusing(|| {
-                compile_vertex(stage_spirv(vs_stage), vs_entry, &spec, &layout_desc)
-            }) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("[stel-vk] compiler (vertex): {e}");
-                    return VK_ERROR_UNKNOWN;
-                }
-            };
-            let ps = match ps_stage {
+            let vs_spirv = stage_spirv(vs_stage);
+            let vs_key = ShaderKey::new(vs_spirv, vs_entry, &vs_spec, &layout_desc);
+            struct StageInput<'a> {
+                spirv: &'a [u32],
+                entry: &'a str,
+                entries: Vec<SpecEntry>,
+                data: &'a [u8],
+                layout: PipelineLayoutDesc,
+            }
+            let ps_in = match ps_stage {
                 Some(s) => {
-                    let ps_entry = core::ffi::CStr::from_ptr(s.pName)
+                    let entry = core::ffi::CStr::from_ptr(s.pName)
                         .to_str()
                         .unwrap_or("main");
                     let (entries, data) = stage_spec(s);
-                    let spec = Spec {
-                        entries: &entries,
+                    StageInput {
+                        spirv: stage_spirv(s),
+                        entry,
+                        entries,
                         data,
-                    };
-                    dump_shader("pixel", stage_spirv(s), ps_entry, &spec, &layout_desc);
-                    match refusing(|| compile_pixel(stage_spirv(s), ps_entry, &spec, &layout_desc))
-                    {
-                        Ok(s) => s,
+                        layout: layout_desc.clone(),
+                    }
+                }
+                None => StageInput {
+                    spirv: DUMMY_PS_SPIRV,
+                    entry: "main",
+                    entries: Vec::new(),
+                    data: &[],
+                    layout: PipelineLayoutDesc::default(),
+                },
+            };
+            let ps_spec = Spec {
+                entries: &ps_in.entries,
+                data: ps_in.data,
+            };
+            let ps_key = ShaderKey::new(ps_in.spirv, ps_in.entry, &ps_spec, &ps_in.layout);
+            let lookup_vs = explicit
+                .and_then(|c| c.get_vertex(&vs_key))
+                .or_else(|| (!fail_on_compile).then(|| dev.shader_cache.get_vertex(&vs_key)).flatten());
+            let lookup_ps = explicit
+                .and_then(|c| c.get_pixel(&ps_key))
+                .or_else(|| (!fail_on_compile).then(|| dev.shader_cache.get_pixel(&ps_key)).flatten());
+            if fail_on_compile && (lookup_vs.is_none() || lookup_ps.is_none()) {
+                status = VK_PIPELINE_COMPILE_REQUIRED;
+                if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
+                    return status;
+                }
+                continue;
+            }
+            let vs = match lookup_vs {
+                Some(s) => s,
+                None => {
+                    dump_shader("vertex", vs_spirv, vs_entry, &vs_spec, &layout_desc);
+                    match refusing(|| compile_vertex(vs_spirv, vs_entry, &vs_spec, &layout_desc)) {
+                        Ok(s) => {
+                            if let Some(c) = explicit {
+                                c.insert_vertex(vs_key.clone(), s.clone());
+                            }
+                            dev.shader_cache.insert_vertex(vs_key, s.clone());
+                            s
+                        }
+                        Err(e) => {
+                            eprintln!("[stel-vk] compiler (vertex): {e}");
+                            return VK_ERROR_UNKNOWN;
+                        }
+                    }
+                }
+            };
+            let ps = match lookup_ps {
+                Some(s) => s,
+                None => {
+                    if ps_stage.is_some() {
+                        dump_shader("pixel", ps_in.spirv, ps_in.entry, &ps_spec, &ps_in.layout);
+                    }
+                    match refusing(|| {
+                        compile_pixel(ps_in.spirv, ps_in.entry, &ps_spec, &ps_in.layout)
+                    }) {
+                        Ok(s) => {
+                            if let Some(c) = explicit {
+                                c.insert_pixel(ps_key.clone(), s.clone());
+                            }
+                            dev.shader_cache.insert_pixel(ps_key, s.clone());
+                            s
+                        }
                         Err(e) => {
                             eprintln!("[stel-vk] compiler (pixel): {e}");
                             return VK_ERROR_UNKNOWN;
                         }
                     }
                 }
-                None => match compile_pixel(
-                    DUMMY_PS_SPIRV,
-                    "main",
-                    &Spec::default(),
-                    &PipelineLayoutDesc::default(),
-                ) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        eprintln!("[stel-vk] compiler (dummy pixel): {e}");
-                        return VK_ERROR_UNKNOWN;
-                    }
-                },
             };
 
             let vs_code = match upload_code(dev, &vs.code) {

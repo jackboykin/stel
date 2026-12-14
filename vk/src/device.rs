@@ -20,6 +20,7 @@ use super::instance::find_in_chain;
 use super::internal::COPIES;
 use super::memory::{Chunk, Heap, Kind, PAGE, write_words};
 use super::physical::{GRAPHICS_FAMILY, PhysicalDevice, SHARE_HANDLES, VIDEO_FAMILY};
+use super::pipeline_cache::PipelineCache;
 use super::shader::{ComputePipeline, GraphicsPipeline, refusing, upload_code};
 use super::sync::{self, Fence, Lies, Look, Point, Semaphore, Turn};
 use super::view::Borders;
@@ -75,6 +76,7 @@ pub(crate) struct Device {
     pub rings: OnceLock<(Chunk, u32)>,
     pub scratch: Mutex<ScratchRings>,
     pub pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
+    pub shader_cache: PipelineCache,
     pub internal: Mutex<InternalPipelines>,
     pub borders: Mutex<Borders>,
 }
@@ -597,6 +599,7 @@ pub(crate) unsafe extern "system" fn create_device(
         rings: OnceLock::new(),
         scratch: Mutex::new(ScratchRings::default()),
         pixel_tails: Mutex::new(HashMap::new()),
+        shader_cache: PipelineCache::empty(),
         internal: Mutex::new(InternalPipelines::default()),
         borders: Mutex::new(Borders::default()),
     };

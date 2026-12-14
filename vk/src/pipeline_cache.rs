@@ -1,11 +1,13 @@
-//! Pipeline caches: objects with nothing in them yet. Their data is the
-//! header Vulkan requires and no more, so merging caches changes nothing,
-//! and initial data, ours or another device's, is not read.
-
 use core::ffi::c_void;
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard};
+
+use stel_compiler::{
+    ComputeShader, PipelineLayoutDesc, PixelShader, Spec, SpecEntry, VertexShader,
+};
 
 use super::device::Device;
-use super::handle::{dispatchable, drop_handle, handle, new_handle};
+use super::handle::{dispatchable, drop_handle, handle, new_handle, slice};
 use super::physical::properties;
 use super::vk_defs::{
     VK_INCOMPLETE, VK_PIPELINE_CACHE_HEADER_VERSION_ONE, VK_SUCCESS, VkAllocationCallbacks,
@@ -13,8 +15,96 @@ use super::vk_defs::{
     VkResult,
 };
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ShaderKey {
+    spirv: Vec<u32>,
+    entry: String,
+    spec_entries: Vec<SpecEntry>,
+    spec_data: Vec<u8>,
+    layout: PipelineLayoutDesc,
+}
+
+impl ShaderKey {
+    pub(crate) fn new(
+        spirv: &[u32],
+        entry: &str,
+        spec: &Spec,
+        layout: &PipelineLayoutDesc,
+    ) -> Self {
+        Self {
+            spirv: spirv.to_vec(),
+            entry: entry.to_owned(),
+            spec_entries: spec.entries.to_vec(),
+            spec_data: spec.data.to_vec(),
+            layout: layout.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Entries {
+    compute: HashMap<ShaderKey, ComputeShader>,
+    vertex: HashMap<ShaderKey, VertexShader>,
+    pixel: HashMap<ShaderKey, PixelShader>,
+}
+
 pub(crate) struct PipelineCache {
     header: VkPipelineCacheHeaderVersionOne,
+    entries: Mutex<Entries>,
+}
+
+impl PipelineCache {
+    pub(crate) fn empty() -> Self {
+        Self {
+            header: VkPipelineCacheHeaderVersionOne {
+                headerSize: size_of::<VkPipelineCacheHeaderVersionOne>() as u32,
+                headerVersion: VK_PIPELINE_CACHE_HEADER_VERSION_ONE,
+                vendorID: 0,
+                deviceID: 0,
+                pipelineCacheUUID: [0; 16],
+            },
+            entries: Mutex::new(Entries::default()),
+        }
+    }
+
+    fn entries(&self) -> MutexGuard<'_, Entries> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn get_compute(&self, key: &ShaderKey) -> Option<ComputeShader> {
+        self.entries().compute.get(key).cloned()
+    }
+
+    pub(crate) fn insert_compute(&self, key: ShaderKey, shader: ComputeShader) {
+        self.entries().compute.insert(key, shader);
+    }
+
+    pub(crate) fn get_vertex(&self, key: &ShaderKey) -> Option<VertexShader> {
+        self.entries().vertex.get(key).cloned()
+    }
+
+    pub(crate) fn insert_vertex(&self, key: ShaderKey, shader: VertexShader) {
+        self.entries().vertex.insert(key, shader);
+    }
+
+    pub(crate) fn get_pixel(&self, key: &ShaderKey) -> Option<PixelShader> {
+        self.entries().pixel.get(key).cloned()
+    }
+
+    pub(crate) fn insert_pixel(&self, key: ShaderKey, shader: PixelShader) {
+        self.entries().pixel.insert(key, shader);
+    }
+
+    fn merge_from(&self, other: &PipelineCache) {
+        if core::ptr::eq(self, other) {
+            return;
+        }
+        let src = other.entries().clone();
+        let mut dst = self.entries();
+        dst.compute.extend(src.compute);
+        dst.vertex.extend(src.vertex);
+        dst.pixel.extend(src.pixel);
+    }
 }
 
 pub(crate) unsafe extern "system" fn create_pipeline_cache(
@@ -33,7 +123,12 @@ pub(crate) unsafe extern "system" fn create_pipeline_cache(
         pipelineCacheUUID: p.pipelineCacheUUID,
     };
     // SAFETY: valid out pointer.
-    unsafe { *out = new_handle(PipelineCache { header }) };
+    unsafe {
+        *out = new_handle(PipelineCache {
+            header,
+            entries: Mutex::new(Entries::default()),
+        })
+    };
     VK_SUCCESS
 }
 
@@ -77,9 +172,16 @@ pub(crate) unsafe extern "system" fn get_pipeline_cache_data(
 
 pub(crate) unsafe extern "system" fn merge_pipeline_caches(
     _h: VkDevice,
-    _dst: VkPipelineCache,
-    _n: u32,
-    _src: *const VkPipelineCache,
+    dst: VkPipelineCache,
+    n: u32,
+    src: *const VkPipelineCache,
 ) -> VkResult {
+    // SAFETY: this driver's destination cache and `n` source caches.
+    unsafe {
+        let dst = handle::<PipelineCache>(dst);
+        for &s in slice(src, n) {
+            dst.merge_from(handle::<PipelineCache>(s));
+        }
+    }
     VK_SUCCESS
 }

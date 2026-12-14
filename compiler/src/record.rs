@@ -43,7 +43,7 @@ pub const DESCRIPTOR_SLOT_BYTES: u32 = 32;
 /// set is a scalar load's immediate, which is signed 24 bits (`smem_load`).
 pub const MAX_SET_BYTES: u32 = 1 << 23;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BindingKind {
     SingleSlot,
     /// A combined image and sampler: the image's descriptor, then the sampler's.
@@ -60,14 +60,14 @@ impl BindingKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BindingDesc {
     pub binding: u32,
     pub kind: BindingKind,
     pub count: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct SetLayoutDesc {
     pub bindings: Vec<BindingDesc>,
 }
@@ -85,7 +85,7 @@ impl SetLayoutDesc {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PipelineLayoutDesc {
     pub sets: Vec<SetLayoutDesc>,
     pub push_bytes: u32,

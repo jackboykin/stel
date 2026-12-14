@@ -6,7 +6,7 @@ use crate::record::CompileError;
 use crate::spirv::{SpvConst, SpvInst, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpecEntry {
     pub id: u32,
     pub offset: u32,
