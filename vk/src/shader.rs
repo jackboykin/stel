@@ -93,23 +93,7 @@ pub(crate) fn refusing<T>(
 
 fn dump_shader(stage: &str, spirv: &[u32], entry: &str, spec: &Spec, layout: &PipelineLayoutDesc) {
     super::cmd::dump("STEL_DUMP_SHADERS", || {
-        let mut case = format!("stage {stage}\nentry {entry}\npush {}\n", layout.push_bytes);
-        for set in &layout.sets {
-            case += "set\n";
-            for b in &set.bindings {
-                case += &format!("binding {} {:?} {}\n", b.binding, b.kind, b.count);
-            }
-        }
-        for e in spec.entries {
-            case += &format!("spec {} {} {}\n", e.id, e.offset, e.size);
-        }
-        if !spec.data.is_empty() {
-            case += "data ";
-            for b in spec.data {
-                case += &format!("{b:02x}");
-            }
-            case += "\n";
-        }
+        let case = stel_compiler::case::Pipeline::text(stage, entry, spec, layout);
         let spv: Vec<u8> = spirv.iter().flat_map(|w| w.to_le_bytes()).collect();
         // FNV-1a.
         let hash = (spv.iter().chain(case.as_bytes())).fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {

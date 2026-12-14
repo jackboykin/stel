@@ -3,14 +3,14 @@ use std::collections::HashMap;
 use stel_compiler::gfx12::raw;
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Member {
+pub(crate) struct Member {
     pub offset: u32,
     pub ty: Ty,
     pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Ty {
+pub(crate) enum Ty {
     Bool,
     Int { bits: u32, signed: bool },
     Float { bits: u32 },
@@ -21,7 +21,7 @@ pub enum Ty {
 }
 
 impl Ty {
-    pub fn size(&self) -> u32 {
+    pub(crate) fn size(&self) -> u32 {
         match self {
             Ty::Bool => 4,
             Ty::Int { bits, .. } | Ty::Float { bits } => bits / 8,
@@ -34,7 +34,7 @@ impl Ty {
 }
 
 #[derive(Clone, Debug)]
-pub struct Binding {
+pub(crate) struct Binding {
     pub set: u32,
     pub binding: u32,
     pub count: u32,
@@ -44,18 +44,17 @@ pub struct Binding {
 }
 
 #[derive(Debug, Default)]
-pub struct Interface {
+pub(crate) struct Interface {
     pub local: [u32; 3],
     pub bindings: Vec<Binding>,
     pub push: Option<Ty>,
     pub uses_images: bool,
     pub opaque: Vec<OpaqueBinding>,
-    pub capabilities: Vec<u32>,
     pub model: u32,
 }
 
 #[derive(Clone, Debug)]
-pub struct OpaqueBinding {
+pub(crate) struct OpaqueBinding {
     pub set: u32,
     pub binding: u32,
     pub count: u32,
@@ -271,7 +270,6 @@ pub(crate) fn interface(words: &[u32]) -> Result<Interface, String> {
     }
     let mut out = Interface {
         local: r.local(),
-        capabilities: r.caps.clone(),
         model: r.model.unwrap_or(5),
         ..Default::default()
     };

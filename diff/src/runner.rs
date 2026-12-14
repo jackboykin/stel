@@ -670,7 +670,8 @@ unsafe fn dispatch_case(
             (vk.f.create_shader_module)(d, &smci, null(), &mut o.module),
             "shader module",
         )?;
-        let entries = case.spec_entries.iter().map(|e| VkSpecializationMapEntry {
+        let entry = std::ffi::CString::new(case.pipeline.entry.as_str()).unwrap_or_default();
+        let entries = case.pipeline.spec.iter().map(|e| VkSpecializationMapEntry {
             constantID: e.id,
             offset: e.offset,
             size: e.size as usize,
@@ -679,8 +680,8 @@ unsafe fn dispatch_case(
         let spec = VkSpecializationInfo {
             mapEntryCount: entries.len() as u32,
             pMapEntries: entries.as_ptr(),
-            dataSize: case.spec_data.len(),
-            pData: case.spec_data.as_ptr().cast(),
+            dataSize: case.pipeline.data.len(),
+            pData: case.pipeline.data.as_ptr().cast(),
         };
         let cpci = VkComputePipelineCreateInfo {
             sType: VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -692,7 +693,7 @@ unsafe fn dispatch_case(
                 flags: 0,
                 stage: VK_SHADER_STAGE_COMPUTE_BIT,
                 module: o.module,
-                pName: c"main".as_ptr(),
+                pName: entry.as_ptr(),
                 pSpecializationInfo: &spec,
             },
             layout: o.pipeline_layout,

@@ -1,24 +1,18 @@
 use alloc::collections::BTreeMap;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 use std::process::Command;
 
+use crate::case::Pipeline;
 use crate::spirv::{SpvInst, decode_fn_inst};
 use crate::spirv_operands::op_shape;
 use crate::tests::{scratch, words};
-use crate::{
-    BindingDesc, BindingKind, CompileError, PipelineLayoutDesc, SetLayoutDesc, Spec, SpecEntry,
-    compile_compute, compile_pixel, compile_vertex, spirv_defs as spv,
-};
+use crate::{CompileError, compile_compute, compile_pixel, compile_vertex, spirv_defs as spv};
 
 struct Case {
     name: String,
-    stage: String,
-    entry: String,
-    layout: PipelineLayoutDesc,
-    spec: Vec<SpecEntry>,
-    data: Vec<u8>,
+    pipeline: Pipeline,
     spirv: Vec<u32>,
 }
 
@@ -30,76 +24,26 @@ fn corpus() -> Vec<Case> {
         .filter(|p| p.extension().is_some_and(|e| e == "case"))
         .map(|p| {
             let text = std::fs::read_to_string(&p).unwrap();
-            let spirv = words(&std::fs::read(p.with_extension("spv")).unwrap());
             let name = p.file_stem().unwrap().to_string_lossy().into_owned();
-            parse(name, &text, spirv)
+            Case {
+                pipeline: Pipeline::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}")),
+                spirv: words(&std::fs::read(p.with_extension("spv")).unwrap()),
+                name,
+            }
         })
         .collect();
     cases.sort_by(|a, b| a.name.cmp(&b.name));
     cases
 }
 
-fn parse(name: String, text: &str, spirv: Vec<u32>) -> Case {
-    let mut case = Case {
-        name,
-        stage: String::new(),
-        entry: String::new(),
-        layout: PipelineLayoutDesc::default(),
-        spec: Vec::new(),
-        data: Vec::new(),
-        spirv,
-    };
-    for line in text.lines() {
-        let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
-        let nums = || rest.split(' ').map(|w| w.parse::<u32>().unwrap());
-        match key {
-            "stage" => case.stage = rest.to_string(),
-            "entry" => case.entry = rest.to_string(),
-            "push" => case.layout.push_bytes = rest.parse().unwrap(),
-            "set" => case.layout.sets.push(SetLayoutDesc::default()),
-            "binding" => {
-                let [binding, kind, count] = rest.split(' ').collect::<Vec<_>>()[..] else {
-                    panic!("{}: {line}", case.name);
-                };
-                let kind = match kind {
-                    "SingleSlot" => BindingKind::SingleSlot,
-                    "CombinedImageSampler" => BindingKind::CombinedImageSampler,
-                    _ => panic!("{}: {line}", case.name),
-                };
-                let set = case.layout.sets.last_mut().unwrap();
-                set.bindings.push(BindingDesc {
-                    binding: binding.parse().unwrap(),
-                    kind,
-                    count: count.parse().unwrap(),
-                });
-            }
-            "spec" => {
-                let [id, offset, size] = nums().collect::<Vec<_>>()[..] else {
-                    panic!("{}: {line}", case.name);
-                };
-                case.spec.push(SpecEntry { id, offset, size });
-            }
-            "data" => {
-                let hex = rest.as_bytes().chunks(2);
-                let byte = |c: &[u8]| u8::from_str_radix(core::str::from_utf8(c).unwrap(), 16);
-                case.data = hex.map(|c| byte(c).unwrap()).collect();
-            }
-            _ => panic!("{}: {line}", case.name),
-        }
-    }
-    case
-}
-
 fn compile(case: &Case, spirv: &[u32]) -> Result<(), CompileError> {
-    let spec = Spec {
-        entries: &case.spec,
-        data: &case.data,
-    };
-    let (entry, layout) = (case.entry.as_str(), &case.layout);
-    match case.stage.as_str() {
-        "compute" => compile_compute(spirv, entry, &spec, layout).map(drop),
-        "vertex" => compile_vertex(spirv, entry, &spec, layout).map(drop),
-        "pixel" => compile_pixel(spirv, entry, &spec, layout).map(drop),
+    let p = &case.pipeline;
+    let (entry, spec) = (p.entry.as_str(), &p.spec());
+    let layout = &p.layout;
+    match p.stage.as_str() {
+        "compute" => compile_compute(spirv, entry, spec, layout).map(drop),
+        "vertex" => compile_vertex(spirv, entry, spec, layout).map(drop),
+        "pixel" => compile_pixel(spirv, entry, spec, layout).map(drop),
         s => panic!("{}: a stage named {s}", case.name),
     }
 }

@@ -1,8 +1,7 @@
 //! `stel-diff`: run compute shaders under two Vulkan drivers and compare.
 //!
 //! ```text
-//! stel-diff compile [--dump DIR] <spv or dir>...     stel's compiler alone, no card
-//! stel-diff stages [--dump DIR] <spv or dir>...      the same, any stage, layout from the module
+//! stel-diff compile [--dump DIR] <spv or dir>...     stel's compiler alone, no card, any stage
 //! stel-diff check <spv or dir>...                    run compiler checkers on every allocated shader
 //! stel-diff tails --dump DIR                         a pixel tail per export format
 //! stel-diff run --loader L --icd J --out DIR [--skip-done] [--repeat N] [--rounds R] <spv or dir>...
@@ -27,34 +26,6 @@ mod spv;
 mod stage;
 
 use std::process::ExitCode;
-
-use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc};
-
-pub fn layout_desc(case: &case::Case) -> PipelineLayoutDesc {
-    let sets = case
-        .buffers
-        .iter()
-        .map(|b| b.binding.set + 1)
-        .max()
-        .unwrap_or(0);
-    PipelineLayoutDesc {
-        sets: (0..sets)
-            .map(|s| SetLayoutDesc {
-                bindings: case
-                    .buffers
-                    .iter()
-                    .filter(|b| b.binding.set == s)
-                    .map(|b| BindingDesc {
-                        binding: b.binding.binding,
-                        kind: BindingKind::SingleSlot,
-                        count: b.binding.count,
-                    })
-                    .collect(),
-            })
-            .collect(),
-        push_bytes: case.push.len() as u32 * 4,
-    }
-}
 
 pub fn dump_arg(args: &[String]) -> (Option<&str>, &[String]) {
     match args {
@@ -149,40 +120,6 @@ pub fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
         .replace('\n', " ")
 }
 
-fn compile(args: &[String]) -> Result<u32, String> {
-    let (dump, paths) = dump_arg(args);
-    std::panic::set_hook(Box::new(|_| {}));
-    let (mut ok, mut total) = (0, 0);
-    for p in case::spv_files(paths) {
-        total += 1;
-        let case = match case::Case::load(&p) {
-            Ok(c) => c,
-            Err(e) => {
-                println!("harness {}: {e}", p.display());
-                continue;
-            }
-        };
-        let desc = layout_desc(&case);
-        let r = std::panic::catch_unwind(|| {
-            stel_compiler::compile_compute(&case.words, "main", &case.spec(), &desc)
-        });
-        match r {
-            Ok(Ok(sh)) => {
-                ok += 1;
-                println!(
-                    "ok {} sgprs {} vgprs {} bytes {}",
-                    case.name, sh.num_sgprs, sh.num_vgprs, sh.exec_size
-                );
-                dump_record(dump, &case.name, &sh, &sh.code[..sh.exec_size / 4]);
-            }
-            Ok(Err(e)) => println!("refuse {}: {}", case.name, e.msg.replace('\n', " ")),
-            Err(p) => println!("panic {}: {}", case.name, panic_text(p)),
-        }
-    }
-    println!("compiled {ok} of {total}");
-    Ok(0)
-}
-
 fn iface(paths: &[String]) -> Result<u32, String> {
     for p in case::spv_files(paths) {
         let c = case::Case::load(&p)?;
@@ -209,15 +146,14 @@ fn iface(paths: &[String]) -> Result<u32, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
-        Some("compile") => compile(&args[1..]),
+        Some("compile") => stage::compile_all(&args[1..]),
         Some("run") => runner::run(&args[1..]),
         Some("compare") => compare::compare(&args[1..]),
         Some("iface") => iface(&args[1..]),
-        Some("stages") => stage::stages(&args[1..]),
         Some("check") => stage::check(&args[1..]),
         Some("tails") => tails(&args[1..]),
         Some("sim") => simrun::corpus(&args[1..]),
-        _ => Err("usage: stel-diff compile|stages|check|tails|run|compare|sim ...".into()),
+        _ => Err("usage: stel-diff compile|check|tails|run|compare|sim ...".into()),
     };
     match r {
         Ok(0) => ExitCode::SUCCESS,

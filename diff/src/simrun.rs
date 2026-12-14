@@ -18,9 +18,10 @@ fn compile_checked(
     case: &case::Case,
     desc: &stel_compiler::PipelineLayoutDesc,
 ) -> Result<stel_compiler::ComputeShader, Outcome> {
-    let module = stel_compiler::spirv::SpvModule::parse(&case.words, &case.spec())
+    let module = stel_compiler::spirv::SpvModule::parse(&case.words, &case.pipeline.spec())
         .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
-    let lower = |rows| stel_compiler::lower::lower_compute(&module, "main", desc, rows);
+    let lower =
+        |rows| stel_compiler::lower::lower_compute(&module, &case.pipeline.entry, desc, rows);
     let (lc, ra) = stel_compiler::placed(lower, |l| &mut l.func)
         .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
     stel_compiler::regcheck::check(&lc.func, &ra).map_err(|e| Outcome::Failed(format!("{e}")))?;
@@ -36,8 +37,8 @@ fn run_case(case: &case::Case) -> Outcome {
     if case.iface.uses_images {
         return Outcome::Failed("images and samplers are not seeded".into());
     }
-    let desc = crate::layout_desc(case);
-    let sh = match catch_unwind(AssertUnwindSafe(|| compile_checked(case, &desc))) {
+    let desc = &case.pipeline.layout;
+    let sh = match catch_unwind(AssertUnwindSafe(|| compile_checked(case, desc))) {
         Ok(Ok(sh)) => sh,
         Ok(Err(outcome)) => return outcome,
         Err(p) => return Outcome::Refused(format!("panic {}", crate::panic_text(p))),

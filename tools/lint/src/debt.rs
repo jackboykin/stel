@@ -90,7 +90,6 @@ pub(crate) const OS_FILES: &[&str] = &[
     "diff/src/main.rs",
     "diff/src/runner.rs",
     "diff/src/simrun.rs",
-    "diff/src/stage.rs",
     "hosts/drm/src/lib.rs",
     "hosts/drm/src/main.rs",
     "hosts/drm/src/uapi.rs",

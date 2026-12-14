@@ -1,4 +1,8 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use stel_compiler::case::Pipeline;
+use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc};
 
 use crate::spv::{self, Binding, Interface, Ty};
 
@@ -6,28 +10,67 @@ pub(crate) const SEED: u64 = 0x5eed_57e1_d1ff_0001;
 pub(crate) const DEFAULT_BYTES: u32 = 64 << 10;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Fill {
+pub(crate) enum Fill {
     /// Typed: floats are small exact values, integers random bits.
     Typed,
     Small,
     Zero,
 }
 
-pub struct Buffer {
+pub(crate) struct Buffer {
     pub binding: Binding,
     pub bytes: u32,
     pub fill: Fill,
 }
 
-pub struct Case {
+pub(crate) struct Case {
     pub name: String,
     pub words: Vec<u32>,
     pub iface: Interface,
     pub buffers: Vec<Buffer>,
     pub groups: [u32; 3],
     pub push: Vec<u32>,
-    pub spec_entries: Vec<stel_compiler::SpecEntry>,
-    pub spec_data: Vec<u8>,
+    pub pipeline: Pipeline,
+}
+
+fn layout(iface: &Interface) -> PipelineLayoutDesc {
+    let mut sets: BTreeMap<u32, Vec<BindingDesc>> = BTreeMap::new();
+    for b in spv::merged(iface) {
+        sets.entry(b.set).or_default().push(BindingDesc {
+            binding: b.binding,
+            kind: BindingKind::SingleSlot,
+            count: b.count,
+        });
+    }
+    for o in &iface.opaque {
+        let kind = if o.combined {
+            BindingKind::CombinedImageSampler
+        } else {
+            BindingKind::SingleSlot
+        };
+        let set = sets.entry(o.set).or_default();
+        if !set.iter().any(|b| b.binding == o.binding) {
+            set.push(BindingDesc {
+                binding: o.binding,
+                kind,
+                count: o.count,
+            });
+        }
+    }
+    let count = sets.keys().next_back().map_or(0, |s| s + 1);
+    PipelineLayoutDesc {
+        sets: (0..count)
+            .map(|s| {
+                let mut bindings = sets.remove(&s).unwrap_or_default();
+                bindings.sort_by_key(|b| b.binding);
+                SetLayoutDesc { bindings }
+            })
+            .collect(),
+        push_bytes: iface
+            .push
+            .as_ref()
+            .map_or(0, |t| t.size().next_multiple_of(4)),
+    }
 }
 
 pub(crate) fn splitmix(x: &mut u64) -> u64 {
@@ -39,14 +82,7 @@ pub(crate) fn splitmix(x: &mut u64) -> u64 {
 }
 
 impl Case {
-    pub fn spec(&self) -> stel_compiler::Spec<'_> {
-        stel_compiler::Spec {
-            entries: &self.spec_entries,
-            data: &self.spec_data,
-        }
-    }
-
-    pub fn load(spv_path: &Path) -> Result<Case, String> {
+    pub(crate) fn load(spv_path: &Path) -> Result<Case, String> {
         let name = spv_path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -68,13 +104,18 @@ impl Case {
             iface,
             groups: [1, 1, 1],
             push: Vec::new(),
-            spec_entries: Vec::new(),
-            spec_data: Vec::new(),
+            pipeline: Pipeline {
+                entry: "main".into(),
+                ..Pipeline::default()
+            },
         };
         let side = spv_path.with_extension("case");
         if let Ok(text) = std::fs::read_to_string(&side) {
             case.apply(&text)
                 .map_err(|e| format!("{}: {e}", side.display()))?;
+        }
+        if case.pipeline.layout == PipelineLayoutDesc::default() {
+            case.pipeline.layout = layout(&case.iface);
         }
         let push_words = case.iface.push.as_ref().map_or(0, |t| t.size().div_ceil(4));
         case.push.resize(push_words as usize, 0);
@@ -84,8 +125,11 @@ impl Case {
     fn apply(&mut self, text: &str) -> Result<(), String> {
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
-            let mut f = line.split_whitespace();
-            let Some(key) = f.next() else { continue };
+            if line.is_empty() {
+                continue;
+            }
+            let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let mut f = rest.split_whitespace();
             let nums = |f: std::str::SplitWhitespace| -> Result<Vec<u32>, String> {
                 f.map(parse_u32).collect()
             };
@@ -95,18 +139,6 @@ impl Case {
                     self.groups = [g[0], *g.get(1).unwrap_or(&1), *g.get(2).unwrap_or(&1)];
                 }
                 "push" => self.push = nums(f)?,
-                "spec" => {
-                    let v = nums(f)?;
-                    let &[id, value] = v.as_slice() else {
-                        return Err("spec takes an id and a value".into());
-                    };
-                    self.spec_entries.push(stel_compiler::SpecEntry {
-                        id,
-                        offset: self.spec_data.len() as u32,
-                        size: 4,
-                    });
-                    self.spec_data.extend(value.to_le_bytes());
-                }
                 "size" => {
                     let v = nums(f)?;
                     self.buffer(v[0], v[1])?.bytes = v[2];
@@ -122,6 +154,7 @@ impl Case {
                         _ => Fill::Typed,
                     };
                 }
+                other if self.pipeline.line(other, rest)? => {}
                 other => return Err(format!("unknown key {other}")),
             }
         }
