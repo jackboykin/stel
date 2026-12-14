@@ -1,8 +1,16 @@
-//! Per-block list scheduler with GFX12 latencies (`CLOCK.md`) and a live
-//! register-pressure budget (both VGPRs and SGPRs). Interleaves independent ALU
-//! chains (eliminating back-to-back `VALU_DEP_1` stalls), launches loads ahead
-//! of uses without exploding register count, and floats branch-feeding compares
-//! ahead of their branch.
+//! A list scheduler, a block at a time. It walks forward and takes, of the
+//! instructions whose operands are made, the one that keeps live registers
+//! under a target, then the one that waits least, then the one the most
+//! work hangs from. Latencies are the card's (`CLOCK.md`).
+//!
+//! What that buys: independent chains come out woven, so one does not wait
+//! on itself; loads go out ahead of what reads them while registers last;
+//! a compare goes ahead of its branch.
+//!
+//! What it does not know: the target outranks a stall, so past it a load is
+//! held until nothing else is left and then waited on. Walking forward, it
+//! cannot put a load exactly its latency ahead of its use; scheduling from
+//! the block's end would.
 
 use alloc::collections::BTreeSet;
 use alloc::vec;
