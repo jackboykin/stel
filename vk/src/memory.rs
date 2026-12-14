@@ -85,9 +85,16 @@ unsafe impl Send for Chunk {}
 // SAFETY: `Chunk` holds no unsynchronized interior mutability; callers synchronize GPU/CPU writes.
 unsafe impl Sync for Chunk {}
 
+const POOL_CAP: u64 = 16 * BLOCK_SIZE;
+const POOL_MAX_ENTRY: u64 = 8 * BLOCK_SIZE;
+
 #[derive(Debug, Clone, Copy)]
 enum Backing {
-    Own(Memory),
+    Own {
+        mem: Memory,
+        place: Blocks,
+        mtype: MemType,
+    },
     /// Whole blocks another process may map: allocated adjacent, since any
     /// of them may be scanned out, or accepted from another process.
     Shared(Memory),
@@ -131,7 +138,7 @@ impl Chunk {
 
     pub(crate) fn bytes(&self) -> u64 {
         match self.backing {
-            Backing::Own(m) | Backing::Shared(m) => m.bytes,
+            Backing::Own { mem, .. } | Backing::Shared(mem) => mem.bytes,
             Backing::Carved { count, .. } => count as u64 * PAGE,
         }
     }
@@ -144,12 +151,86 @@ struct Slab {
     used: [u64; WORDS],
 }
 
+struct Pooled {
+    mem: Memory,
+    place: Blocks,
+    mtype: MemType,
+}
+
 #[derive(Default)]
 pub(crate) struct Heap {
     slabs: Vec<Slab>,
+    pool: Vec<Pooled>,
+    pool_bytes: u64,
 }
 
 impl Heap {
+    fn take_pooled(
+        &mut self,
+        bytes: u64,
+        align: u64,
+        place: Blocks,
+        mtype: MemType,
+    ) -> Option<Memory> {
+        let align = align.max(1);
+        let i = self.pool.iter().position(|p| {
+            p.place == place
+                && p.mtype == mtype
+                && p.mem.bytes == bytes
+                && p.mem.va.is_multiple_of(align)
+        })?;
+        let p = self.pool.swap_remove(i);
+        self.pool_bytes = self.pool_bytes.saturating_sub(p.mem.bytes);
+        Some(p.mem)
+    }
+
+    fn alloc_blocks(
+        &mut self,
+        card: &mut dyn Interface,
+        bytes: u64,
+        align: u64,
+        place: Blocks,
+        mtype: MemType,
+    ) -> Result<Memory, Error> {
+        let need = bytes.next_multiple_of(BLOCK_SIZE).max(BLOCK_SIZE);
+        if let Some(mem) = self.take_pooled(need, align, place, mtype) {
+            return Ok(mem);
+        }
+        match card.alloc(need, place, mtype) {
+            Ok(mem) => Ok(mem),
+            Err(_) if !self.pool.is_empty() => {
+                self.drain_pool(card);
+                card.alloc(need, place, mtype)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn recycle(
+        &mut self,
+        card: &mut dyn Interface,
+        mem: Memory,
+        place: Blocks,
+        mtype: MemType,
+    ) -> Result<(), Error> {
+        if mem.bytes <= POOL_MAX_ENTRY && self.pool_bytes.saturating_add(mem.bytes) <= POOL_CAP {
+            self.pool_bytes += mem.bytes;
+            self.pool.push(Pooled { mem, place, mtype });
+            return Ok(());
+        }
+        card.free(mem)
+    }
+
+    fn drain_pool(&mut self, card: &mut dyn Interface) {
+        self.pool_bytes = 0;
+        for p in self.pool.drain(..) {
+            let va = p.mem.va;
+            if let Err(e) = card.free(p.mem) {
+                eprintln!("[stel-vk] releasing pooled block at {va:#x}: {e}");
+            }
+        }
+    }
+
     pub(crate) fn alloc(
         &mut self,
         card: &mut dyn Interface,
@@ -159,11 +240,11 @@ impl Heap {
         mtype: MemType,
     ) -> Result<Chunk, Error> {
         if bytes > BLOCK_SIZE / 2 || align > BLOCK_SIZE / 2 {
-            let mem = card.alloc(bytes, place, mtype)?;
+            let mem = self.alloc_blocks(card, bytes, align, place, mtype)?;
             return Ok(Chunk {
                 va: mem.va,
                 cpu: mem.cpu,
-                backing: Backing::Own(mem),
+                backing: Backing::Own { mem, place, mtype },
             });
         }
         let count = bytes.div_ceil(PAGE).max(1) as usize;
@@ -177,8 +258,9 @@ impl Heap {
         let (i, first) = match found {
             Some(f) => f,
             None => {
+                let mem = self.alloc_blocks(card, BLOCK_SIZE, PAGE, place, mtype)?;
                 self.slabs.push(Slab {
-                    mem: card.alloc(BLOCK_SIZE, place, mtype)?,
+                    mem,
                     place,
                     mtype,
                     used: [0; WORDS],
@@ -203,7 +285,8 @@ impl Heap {
 
     pub(crate) fn free(&mut self, card: &mut dyn Interface, chunk: Chunk) -> Result<(), Error> {
         match chunk.backing {
-            Backing::Own(mem) | Backing::Shared(mem) => card.free(mem),
+            Backing::Own { mem, place, mtype } => self.recycle(card, mem, place, mtype),
+            Backing::Shared(mem) => card.free(mem),
             Backing::Carved {
                 block,
                 first,
@@ -215,7 +298,7 @@ impl Heap {
                 mark(&mut self.slabs[i].used, first, count, false);
                 if self.slabs[i].used.iter().all(|&w| w == 0) {
                     let slab = self.slabs.swap_remove(i);
-                    card.free(slab.mem)?;
+                    self.recycle(card, slab.mem, slab.place, slab.mtype)?;
                 }
                 Ok(())
             }
@@ -231,6 +314,7 @@ impl Heap {
                 eprintln!("[stel-vk] releasing the slab at {va:#x}: {e}");
             }
         }
+        self.drain_pool(card);
     }
 }
 
@@ -391,6 +475,25 @@ mod tests {
         heap.free(&mut card, a).unwrap();
         heap.free(&mut card, b).unwrap();
         heap.free(&mut card, c).unwrap();
-        assert_eq!(card.freed.len(), 2);
+        assert_eq!(card.freed.len(), 0);
+        let a2 = heap
+            .alloc(&mut card, 4096, 4096, Blocks::Any, MemType::Nc)
+            .unwrap();
+        assert_eq!(a2.va, a.va);
+        assert_eq!(card.allocs.len(), 2);
+        heap.free(&mut card, a2).unwrap();
+        let big = heap
+            .alloc(&mut card, 2 * BLOCK_SIZE, PAGE, Blocks::Any, MemType::Nc)
+            .unwrap();
+        assert_eq!(card.allocs.len(), 3);
+        heap.free(&mut card, big).unwrap();
+        let big2 = heap
+            .alloc(&mut card, 2 * BLOCK_SIZE, PAGE, Blocks::Any, MemType::Nc)
+            .unwrap();
+        assert_eq!(big2.va, big.va);
+        assert_eq!(card.allocs.len(), 3);
+        heap.free(&mut card, big2).unwrap();
+        heap.release(&mut card);
+        assert_eq!(card.freed.len(), 3);
     }
 }
