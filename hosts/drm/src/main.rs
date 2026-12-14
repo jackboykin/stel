@@ -44,8 +44,8 @@ use stel_core::iface::{
 use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
 use stel_core::pm4::{MAX_IBS, Pm4Builder};
 use stel_core::wire::{
-    Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit, SyncFile, Wait,
-    WireIb,
+    ALLOC_FLAGS, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit,
+    SyncFile, Wait, WireIb,
 };
 use stel_drm::uapi::{
     CLOCK_MONOTONIC, DRM_CLIENT_CAP_ATOMIC, DRM_CRTC_SEQUENCE_RELATIVE, DRM_EVENT_CRTC_SEQUENCE,
@@ -543,7 +543,7 @@ fn stage_hostile() -> Result<(), String> {
     expect_ioctl_err::<Alloc>(fd, EINVAL, "alloc bad flags", |r| {
         r.bytes = BLOCK_SIZE;
         // The lowest bit no flag names.
-        r.flags = 4;
+        r.flags = 1 << (!ALLOC_FLAGS).trailing_zeros();
     })?;
     expect_ioctl_err::<Alloc>(fd, ENOMEM, "alloc u64::MAX", |r| r.bytes = u64::MAX)?;
     expect_ioctl_err::<Alloc>(fd, ENOMEM, "alloc 64 GiB", |r| {

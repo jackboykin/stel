@@ -164,6 +164,7 @@ pub const ALLOC_CONTIGUOUS: u32 = 1;
 pub const ALLOC_UNCACHED: u32 = 2;
 /// The memory is the host's, reached by bus address (`Blocks::Host`).
 pub const ALLOC_HOST: u32 = 4;
+pub const ALLOC_FLAGS: u32 = ALLOC_CONTIGUOUS | ALLOC_UNCACHED | ALLOC_HOST;
 
 /// `Placement::flags`: host memory, not vram.
 pub const MEMORY_HOST: u32 = 1;

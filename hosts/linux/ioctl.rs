@@ -170,10 +170,9 @@ fn placement(
 }
 
 fn alloc(c: &Card, o: &Open, file: *mut DrmFile, r: &mut Alloc) -> Result<(), Error> {
-    let allowed = wire::ALLOC_CONTIGUOUS | wire::ALLOC_UNCACHED | wire::ALLOC_HOST;
     let host = r.flags & wire::ALLOC_HOST != 0;
     let contiguous = r.flags & wire::ALLOC_CONTIGUOUS != 0;
-    if r.bytes == 0 || (r.flags & !allowed) != 0 || (host && contiguous) {
+    if r.bytes == 0 || (r.flags & !wire::ALLOC_FLAGS) != 0 || (host && contiguous) {
         return Err(ErrorKind::InvalidArgument.at("alloc args", r.bytes, r.flags));
     }
     let mut handle = 0u32;
