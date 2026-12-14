@@ -2257,6 +2257,16 @@
                   "width": true
                 },
                 {
+                  "c": "SmuMetrics.AvgFanRpm",
+                  "rust": "FAN_RPM",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AvgFanPwm",
+                  "rust": "FAN_PWM",
+                  "width": true
+                },
+                {
                   "c": "SmuMetrics.MetricsCounter",
                   "rust": "METRICS_COUNTER",
                   "width": true

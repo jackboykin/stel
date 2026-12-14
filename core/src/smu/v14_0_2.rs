@@ -32,12 +32,13 @@ use super::v14_0_2_defs::{
     SMU_METRICS_AVERAGE_SOCKET_POWER, SMU_METRICS_AVERAGE_SOCKET_POWER_WIDTH,
     SMU_METRICS_CURR_FCLK, SMU_METRICS_CURR_FCLK_WIDTH, SMU_METRICS_CURR_GFXCLK,
     SMU_METRICS_CURR_GFXCLK_WIDTH, SMU_METRICS_CURR_SOCCLK, SMU_METRICS_CURR_SOCCLK_WIDTH,
-    SMU_METRICS_CURR_UCLK, SMU_METRICS_CURR_UCLK_WIDTH, SMU_METRICS_METRICS_COUNTER,
-    SMU_METRICS_METRICS_COUNTER_WIDTH, SMU_METRICS_SIZE, SMU_METRICS_TEMP_EDGE,
-    SMU_METRICS_TEMP_EDGE_WIDTH, SMU_METRICS_TEMP_HOTSPOT, SMU_METRICS_TEMP_HOTSPOT_WIDTH,
-    SMU_METRICS_TEMP_MEM, SMU_METRICS_TEMP_MEM_WIDTH, SMU_METRICS_VDD_GFX_MV,
-    SMU_METRICS_VDD_GFX_MV_WIDTH, SMU_METRICS_VDD_SOC_MV, SMU_METRICS_VDD_SOC_MV_WIDTH,
-    TABLE_SMU_METRICS,
+    SMU_METRICS_CURR_UCLK, SMU_METRICS_CURR_UCLK_WIDTH, SMU_METRICS_FAN_PWM,
+    SMU_METRICS_FAN_PWM_WIDTH, SMU_METRICS_FAN_RPM, SMU_METRICS_FAN_RPM_WIDTH,
+    SMU_METRICS_METRICS_COUNTER, SMU_METRICS_METRICS_COUNTER_WIDTH, SMU_METRICS_SIZE,
+    SMU_METRICS_TEMP_EDGE, SMU_METRICS_TEMP_EDGE_WIDTH, SMU_METRICS_TEMP_HOTSPOT,
+    SMU_METRICS_TEMP_HOTSPOT_WIDTH, SMU_METRICS_TEMP_MEM, SMU_METRICS_TEMP_MEM_WIDTH,
+    SMU_METRICS_VDD_GFX_MV, SMU_METRICS_VDD_GFX_MV_WIDTH, SMU_METRICS_VDD_SOC_MV,
+    SMU_METRICS_VDD_SOC_MV_WIDTH, TABLE_SMU_METRICS,
 };
 
 const PCI_COMMAND_OFF: u16 = 0x04;
@@ -204,6 +205,8 @@ pub struct SmuMetrics {
     pub temp_edge_c: u32,
     pub temp_hotspot_c: u32,
     pub temp_mem_c: u32,
+    pub fan_rpm: u32,
+    pub fan_pct: u32,
     /// `MetricsCounter` as the smu reports it; on the card it is not
     /// monotonic (it cycles near 250), so it is no freshness proof.
     pub counter: u32,
@@ -213,7 +216,7 @@ impl core::fmt::Display for SmuMetrics {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
-            "gfxclk {}/{} MHz (pre/post deep sleep), uclk {} MHz, fclk {} MHz, gfx {}%, {} W, vddgfx {} mV, hotspot {} C, mem {} C",
+            "gfxclk {}/{} MHz (pre/post deep sleep), uclk {} MHz, fclk {} MHz, gfx {}%, {} W, vddgfx {} mV, hotspot {} C, mem {} C, fan {} rpm ({}%)",
             self.gfxclk_pre_ds_mhz,
             self.gfxclk_post_ds_mhz,
             self.uclk_mhz,
@@ -222,7 +225,9 @@ impl core::fmt::Display for SmuMetrics {
             self.socket_power_w,
             self.vdd_gfx_mv,
             self.temp_hotspot_c,
-            self.temp_mem_c
+            self.temp_mem_c,
+            self.fan_rpm,
+            self.fan_pct
         )
     }
 }
@@ -271,6 +276,8 @@ impl SmuState {
             temp_edge_c: t.uint((SMU_METRICS_TEMP_EDGE, SMU_METRICS_TEMP_EDGE_WIDTH))?,
             temp_hotspot_c: t.uint((SMU_METRICS_TEMP_HOTSPOT, SMU_METRICS_TEMP_HOTSPOT_WIDTH))?,
             temp_mem_c: t.uint((SMU_METRICS_TEMP_MEM, SMU_METRICS_TEMP_MEM_WIDTH))?,
+            fan_rpm: t.uint((SMU_METRICS_FAN_RPM, SMU_METRICS_FAN_RPM_WIDTH))?,
+            fan_pct: t.uint((SMU_METRICS_FAN_PWM, SMU_METRICS_FAN_PWM_WIDTH))?,
             counter: t.uint((
                 SMU_METRICS_METRICS_COUNTER,
                 SMU_METRICS_METRICS_COUNTER_WIDTH,
