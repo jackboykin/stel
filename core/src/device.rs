@@ -45,7 +45,7 @@ use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_SMU, GFX_FW_TYPE_VCN,
 };
 use super::psp::v14_0::{self as psp14, PspContext};
-use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
+use super::smu::v14_0_2::{self as smu14, DisplayClock, HeatLimits, SmuMetrics, SmuState};
 use super::state::{self, QueueState, State};
 use super::vbios::{self, Vbios};
 use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, Vcn, VcnPowered, Waiting};
@@ -744,6 +744,17 @@ impl<P: Platform> Device<P> {
         self.live()?;
         ring.watch(&self.core.platform, elapsed_ms)
             .map_err(|e| self.end(e))
+    }
+
+    pub fn heat_limits(&mut self) -> Result<HeatLimits, Error> {
+        self.smu
+            .heat_limits(&self.core.platform, &self.core.props.ips)
+    }
+
+    /// The metrics, or a refusal once the card is near its own limits.
+    pub fn check_heat(&mut self) -> Result<SmuMetrics, Error> {
+        self.smu
+            .check_heat(&self.core.platform, &self.core.props.ips)
     }
 
     pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
@@ -2108,7 +2119,7 @@ fn init_vram_reservations(vram: &mut BlockAllocator, props: &DeviceProps) -> Res
 struct OwnPages {
     scratch: Page,
     vmid0_pt: Page,
-    smu_table: Page,
+    smu_table: VramBlock,
     csb: Page,
 }
 
@@ -2126,8 +2137,12 @@ impl OwnPages {
         Ok(Self {
             scratch: zeroed()?,
             vmid0_pt: zeroed()?,
-            smu_table: zeroed()?,
             csb: zeroed()?,
+            smu_table: {
+                let block = vram.alloc_block()?;
+                p.vram_zero(block.at(0), smu14::DRIVER_TABLE_BYTES);
+                block
+            },
         })
     }
 }

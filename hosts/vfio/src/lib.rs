@@ -14,11 +14,6 @@ use stel_core::vm::VA_WINDOW_BYTES;
 
 use crate::vfio::VfioPlatform;
 
-/// A run stops once hotspot or memory reaches this: about 25 C under the
-/// card's pptable limits (hotspot 110 C, memory 108 C, as amdgpu's hwmon
-/// `temp2_crit` and `temp3_crit` report them on this card).
-pub const HOT_LIMIT_C: u32 = 85;
-
 const DEFAULT_PCI: &str = "0000:03:00.0";
 const DEFAULT_GROUP: u32 = 14;
 const DEFAULT_FW_DIR: &str = "/run/current-system/firmware/amdgpu";
@@ -72,16 +67,10 @@ impl Opened {
             return Ok(());
         }
         self.checked = Instant::now();
-        let m = self.card()?.device().read_metrics()?;
+        let m = self.card()?.device().check_heat()?;
         if self.log_periodic {
             let ms = self.started.elapsed().as_millis();
             eprintln!("[stel-vfio] t+{ms}ms: {m}");
-        }
-        let hottest = m.temp_hotspot_c.max(m.temp_mem_c);
-        if hottest >= HOT_LIMIT_C {
-            return Err(ErrorKind::Unsupported
-                .at("card temperature under the guard (C)", 0u8, hottest)
-                .want(HOT_LIMIT_C));
         }
         Ok(())
     }
@@ -205,6 +194,8 @@ pub fn stel_open_card() -> Result<stel_vk::Card, Error> {
         started: Instant::now(),
         log_periodic: std::env::var("STEL_LOG_METRICS").is_ok(),
     };
+    let limits = opened.card()?.device().heat_limits()?;
+    eprintln!("[stel-vfio] the card's limits: {limits}");
     opened.log_metrics("opened")?;
     Ok(stel_vk::Card {
         calls: Box::new(opened),

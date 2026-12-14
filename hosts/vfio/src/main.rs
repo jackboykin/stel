@@ -12,7 +12,6 @@ use stel_core::ih::v7_0::{IrqEvent, PlatformIrqIo};
 use stel_core::mem::BLOCK_SIZE;
 use stel_core::pm4::Pm4Builder;
 use stel_core::props::ConnectorKind;
-use stel_vfio::HOT_LIMIT_C;
 use stel_vfio::vfio::VfioPlatform;
 
 const DEFAULT_PCI: &str = "0000:03:00.0";
@@ -65,7 +64,7 @@ fn parse_args() -> Result<Option<Args>, String> {
                      Defaults: --pci {DEFAULT_PCI} --group {DEFAULT_GROUP} --fw-dir {DEFAULT_FW_DIR} --plugs 0 --hold 3 --busy 0\n\
                      After bring-up the connectors' hot plug lines are listened to for --plugs seconds, then the\n\
                      card is watched idle for --hold seconds, then under pm4 load for --busy;\n\
-                     each is capped at 10 s and the run stops if hotspot or memory reaches {HOT_LIMIT_C} C.\n\
+                     each is capped at 10 s and the run stops once hotspot or memory nears the card's own limit.\n\
                      With --micro the display microcontroller is started on linux's firmware, asked what it is,\n\
                      stopped and started again, and left running until the card is shut down.\n\
                      With --train every 8b/10b link the plugged monitor and card share is trained and taken down.\n\
@@ -638,8 +637,8 @@ fn watch_power(
 fn sample_metrics(card: &mut Local<VfioPlatform>, label: &str) -> Result<(), String> {
     let m = card
         .device()
-        .read_metrics()
-        .map_err(|e| format!("read_metrics failed: {e}"))?;
+        .check_heat()
+        .map_err(|e| format!("stopping: {e}"))?;
     println!(
         "metrics {label}: gfxclk {} (avg {}/{} ds) uclk {} fclk {} socclk {} MHz, \
          vddgfx {} vddsoc {} mV, gfx {}%, {} W, edge {} hotspot {} mem {} C",
@@ -657,12 +656,6 @@ fn sample_metrics(card: &mut Local<VfioPlatform>, label: &str) -> Result<(), Str
         m.temp_hotspot_c,
         m.temp_mem_c,
     );
-    let hottest = m.temp_hotspot_c.max(m.temp_mem_c);
-    if hottest >= HOT_LIMIT_C {
-        return Err(format!(
-            "stopping: {hottest} C reached the {HOT_LIMIT_C} C guard"
-        ));
-    }
     Ok(())
 }
 
