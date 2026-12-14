@@ -9,7 +9,7 @@ use kernel::drm::ioctl::{IOWR, RENDER_ALLOW};
 use kernel::prelude::*;
 use kernel::uaccess::{UserPtr, UserSlice};
 
-use super::card::{self, Card, DrmDevice, DrmFile, Open, SubmitTry, errno};
+use super::card::{self, Card, DrmDevice, DrmFile, Open, SubmitTry, errno, from_errno};
 use super::stel::error::{Error, ErrorKind};
 use super::stel::pm4::{IndirectBuffer, MAX_IBS};
 use super::stel::props::DeviceProps;
@@ -55,21 +55,6 @@ unsafe extern "C" {
         value: u64,
     ) -> c_int;
     fn stel_glue_watch(dev: *mut DrmDevice);
-}
-
-fn from_errno(what: &'static str, ret: c_int) -> Error {
-    let kind = if ret == ENOMEM.to_errno() {
-        ErrorKind::OutOfVram
-    } else if ret == ENOSPC.to_errno() {
-        ErrorKind::AddressSpaceFull
-    } else if ret == EIO.to_errno() || ret == ENODEV.to_errno() {
-        ErrorKind::Lost
-    } else if ret == EINVAL.to_errno() {
-        ErrorKind::InvalidArgument
-    } else {
-        ErrorKind::PlatformIo
-    };
-    kind.at(what, 0u8, ret as u32)
 }
 
 fn finish(r: Result<(), Error>, err: &mut WireError) -> c_int {

@@ -398,6 +398,21 @@ pub(crate) fn errno(e: &Error) -> c_int {
     code.to_errno()
 }
 
+pub(crate) fn from_errno(what: &'static str, ret: c_int) -> Error {
+    let kind = if ret == ENOMEM.to_errno() {
+        ErrorKind::OutOfVram
+    } else if ret == ENOSPC.to_errno() {
+        ErrorKind::AddressSpaceFull
+    } else if ret == EIO.to_errno() || ret == ENODEV.to_errno() {
+        ErrorKind::Lost
+    } else if ret == EINVAL.to_errno() {
+        ErrorKind::InvalidArgument
+    } else {
+        ErrorKind::PlatformIo
+    };
+    kind.at(what, 0u8, ret as u32)
+}
+
 fn card<'a>(p: *mut Card) -> &'a Card {
     // SAFETY: glue.c passes the pointer `stel_card_bring_up` returned, until
     // `stel_card_free`.
@@ -1206,12 +1221,7 @@ pub(crate) fn queue_create(
     // SAFETY: `file` is the ioctl's open file; outputs are writable.
     let ret = unsafe { stel_glue_fence_bo_create(file, &mut block, &mut map_offset, &mut bo_ptr) };
     if ret != 0 {
-        let kind = if ret == EIO.to_errno() || ret == ENODEV.to_errno() {
-            ErrorKind::Lost
-        } else {
-            ErrorKind::OutOfVram
-        };
-        return Err(kind.at("queue backing block", 0u8, ret as u32));
+        return Err(from_errno("queue backing block", ret));
     }
     let res = card.with_open(o, |dev, slots, _, OpenParts { space, queues, .. }| {
         let slot = queues
