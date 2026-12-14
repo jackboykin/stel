@@ -435,6 +435,11 @@ impl Asm {
         self.emit_lit(&[src0, src1]);
     }
 
+    pub fn sopk(&mut self, op: u32, dst: Sdst, imm16: u16) {
+        let w = (0b1011u32 << 28) | ((op & 0x1f) << 23) | (self.sdst(dst) << 16) | u32::from(imm16);
+        self.code.push(w);
+    }
+
     pub fn sopp(&mut self, op: u32, imm16: u16) {
         self.code.push(sopp(op, imm16));
     }

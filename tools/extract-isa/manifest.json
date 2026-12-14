@@ -16,7 +16,7 @@
       "S_MUL_HI_I32"
     ],
     "ENC_SOPK": [
-      "S_MOVK_I32", "S_ADDK_CO_I32", "S_MULK_I32"
+      "S_MOVK_I32", "S_ADDK_CO_I32", "S_MULK_I32", "S_GETREG_B32"
     ],
     "ENC_SOPC": [
       "S_CMP_EQ_I32", "S_CMP_LG_I32", "S_CMP_GT_I32", "S_CMP_GE_I32", "S_CMP_LT_I32",

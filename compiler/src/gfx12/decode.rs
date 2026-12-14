@@ -54,6 +54,7 @@ ops! {
     SLshrB32 "s_lshr_b32", SAshrI32 "s_ashr_i32", SBfeU32 "s_bfe_u32", SBfeI32 "s_bfe_i32",
     SMulI32 "s_mul_i32", SMulHiU32 "s_mul_hi_u32", SMulHiI32 "s_mul_hi_i32",
     SMovkI32 "s_movk_i32", SAddkCoI32 "s_addk_co_i32", SMulkI32 "s_mulk_i32",
+    SGetregB32 "s_getreg_b32",
     SCmpEqI32 "s_cmp_eq_i32", SCmpLgI32 "s_cmp_lg_i32", SCmpGtI32 "s_cmp_gt_i32",
     SCmpGeI32 "s_cmp_ge_i32", SCmpLtI32 "s_cmp_lt_i32", SCmpLeI32 "s_cmp_le_i32",
     SCmpEqU32 "s_cmp_eq_u32", SCmpLgU32 "s_cmp_lg_u32", SCmpGtU32 "s_cmp_gt_u32",
@@ -290,6 +291,7 @@ const SOPK: &[(u32, Op)] = &[
     (d::OP_S_MOVK_I32, Op::SMovkI32),
     (d::OP_S_ADDK_CO_I32, Op::SAddkCoI32),
     (d::OP_S_MULK_I32, Op::SMulkI32),
+    (d::OP_S_GETREG_B32, Op::SGetregB32),
 ];
 
 const SOPC: &[(u32, Op)] = &[

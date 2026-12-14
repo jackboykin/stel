@@ -54,6 +54,7 @@ pub const OP_S_MUL_HI_I32: u32 = 0x02e;
 pub const OP_S_MOVK_I32: u32 = 0x000;
 pub const OP_S_ADDK_CO_I32: u32 = 0x00f;
 pub const OP_S_MULK_I32: u32 = 0x010;
+pub const OP_S_GETREG_B32: u32 = 0x011;
 // ENC_SOPC
 pub const OP_S_CMP_EQ_I32: u32 = 0x000;
 pub const OP_S_CMP_LG_I32: u32 = 0x001;
