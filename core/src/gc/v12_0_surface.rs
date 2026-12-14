@@ -77,6 +77,26 @@ impl Layout {
     pub fn row_bytes(&self, level: usize) -> u32 {
         self.levels[level].pitch * self.surface.bpe
     }
+
+    pub fn with_row_bytes(mut self, row_bytes: u64) -> Option<Self> {
+        if row_bytes == u64::from(self.row_bytes(0)) {
+            return Some(self);
+        }
+        if !custom_pitch(&self.surface) || !row_bytes.is_multiple_of(128) {
+            return None;
+        }
+        let pitch = u32::try_from(row_bytes / u64::from(self.surface.bpe)).ok()?;
+        if pitch < self.surface.width || pitch > 65536 {
+            return None;
+        }
+        let bytes = row_bytes
+            .checked_mul(u64::from(self.levels[0].height))?
+            .checked_next_multiple_of(self.align)?;
+        self.levels[0].pitch = pitch;
+        self.layer_bytes = bytes;
+        self.bytes = bytes;
+        Some(self)
+    }
 }
 
 /// Mesa's 256-byte linear pitch: for 2d linear surfaces of one level, one

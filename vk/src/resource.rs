@@ -498,7 +498,7 @@ pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     let mut bytes = 0;
     for (k, p) in planes.iter_mut().enumerate() {
         p.at = match stated {
-            Some(s) => placed(&s[k], &p.layout, bytes)?,
+            Some(s) => placed(&s[k], p, bytes, info.format)?,
             None => u64::next_multiple_of(bytes, p.layout.align),
         };
         bytes = p.at + p.layout.bytes;
@@ -536,12 +536,32 @@ unsafe fn stated_planes<'a>(info: &VkImageCreateInfo) -> Option<&'a [VkSubresour
     }
 }
 
-fn placed(s: &VkSubresourceLayout, l: &Layout, after: u64) -> Result<u64, VkResult> {
-    let pitch = u64::from(l.row_bytes(0));
-    match s.rowPitch == pitch && s.offset.is_multiple_of(l.align) && s.offset >= after {
-        true => Ok(s.offset),
-        false => Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT),
+fn placed(
+    s: &VkSubresourceLayout,
+    p: &mut Plane,
+    after: u64,
+    vk_format: VkFormat,
+) -> Result<u64, VkResult> {
+    if let Some(updated) = p.layout.with_row_bytes(s.rowPitch)
+        && s.offset.is_multiple_of(updated.align)
+        && s.offset >= after
+    {
+        p.layout = updated;
+        return Ok(s.offset);
     }
+    eprintln!(
+        "[stel-vk] explicit modifier layout refused: fmt={vk_format} {:?} {}x{} \
+         stated=(offset={:#x}, rowPitch={}) want=(align={:#x}, after={:#x}, defaultPitch={})",
+        p.layout.surface.tiling,
+        p.width,
+        p.height,
+        s.offset,
+        s.rowPitch,
+        p.layout.align,
+        after,
+        p.layout.row_bytes(0),
+    );
+    Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT)
 }
 
 pub(crate) unsafe extern "system" fn get_image_drm_format_modifier_properties(
@@ -1055,10 +1075,23 @@ mod tests {
         let l = subresource_layout(&rg8, &s);
         assert_eq!((l.offset, l.rowPitch), (0x3_0000, 768));
         assert_eq!(rg8.bytes, 0x3_0000 + rg8.planes[0].layout.bytes);
+        let wide = imported(VK_FORMAT_R8G8_UNORM, 360, at(0x1_0000, 1024)).unwrap();
+        let wl = subresource_layout(&wide, &s);
+        assert_eq!((wl.offset, wl.rowPitch), (0x1_0000, 1024));
+        assert_eq!(wide.planes[0].layout.custom_pitch(), Some(512));
+        assert_eq!(wide.bytes, 0x1_0000 + 1024 * 64);
+        let narrow_128 = imported(VK_FORMAT_R8G8_UNORM, 360, at(0x0, 896)).unwrap();
+        assert_eq!(subresource_layout(&narrow_128, &s).rowPitch, 896);
+        let small = imported(VK_FORMAT_R8G8_UNORM, 50, at(0x0, 128)).unwrap();
+        assert_eq!(subresource_layout(&small, &s).rowPitch, 128);
         let wrong = Err(VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
         let refused = |r: Result<Image, VkResult>| r.map(|i| i.bytes);
         assert_eq!(
             refused(imported(VK_FORMAT_R8G8_UNORM, 360, at(0x3_0000, 720))),
+            wrong
+        );
+        assert_eq!(
+            refused(imported(VK_FORMAT_R8G8_UNORM, 360, at(0x3_0000, 640))),
             wrong
         );
         assert_eq!(
