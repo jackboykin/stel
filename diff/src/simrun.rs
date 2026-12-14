@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use stel_sim::{Buffer, Dispatch};
 
+use crate::stage::Unsound;
 use crate::{case, compare};
 
 const MAX_STEPS: u64 = 1 << 24;
@@ -14,33 +15,24 @@ enum Outcome {
     Failed(String),
 }
 
-fn compile_checked(
-    case: &case::Case,
-    desc: &stel_compiler::PipelineLayoutDesc,
-) -> Result<stel_compiler::ComputeShader, Outcome> {
-    let module = stel_compiler::spirv::SpvModule::parse(&case.words, &case.pipeline.spec())
-        .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
-    let lower =
-        |rows| stel_compiler::lower::lower_compute(&module, &case.pipeline.entry, desc, rows);
-    let (lc, ra) = stel_compiler::placed(lower, |l| &mut l.func)
-        .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
-    stel_compiler::regcheck::check(&lc.func, &ra).map_err(|e| Outcome::Failed(format!("{e}")))?;
-    let sh = stel_compiler::gfx12::emit::emit_compute(&lc, &ra)
-        .map_err(|e| Outcome::Refused(e.msg.replace('\n', " ")))?;
-    let exec = &sh.code[..sh.exec_size / 4];
-    stel_compiler::gfx12::waitcheck::check(exec).map_err(|e| Outcome::Failed(format!("{e}")))?;
-    stel_compiler::gfx12::hazardcheck::check(exec).map_err(|e| Outcome::Failed(format!("{e}")))?;
-    Ok(sh)
-}
-
 fn run_case(case: &case::Case) -> Outcome {
     if case.iface.uses_images {
         return Outcome::Failed("images and samplers are not seeded".into());
     }
-    let desc = &case.pipeline.layout;
-    let sh = match catch_unwind(AssertUnwindSafe(|| compile_checked(case, desc))) {
+    let (entry, desc) = (case.pipeline.entry.as_str(), &case.pipeline.layout);
+    let compile = || {
+        crate::stage::checked(
+            case,
+            |m, rows| stel_compiler::lower::lower_compute(m, entry, desc, rows),
+            |l| &mut l.func,
+            stel_compiler::gfx12::emit::emit_compute,
+            |s| &s.code[..s.exec_size / 4],
+        )
+    };
+    let sh = match catch_unwind(AssertUnwindSafe(compile)) {
         Ok(Ok(sh)) => sh,
-        Ok(Err(outcome)) => return outcome,
+        Ok(Err(Unsound::Refused(why))) => return Outcome::Refused(why),
+        Ok(Err(Unsound::Failed(why))) => return Outcome::Failed(why),
         Err(p) => return Outcome::Refused(format!("panic {}", crate::panic_text(p))),
     };
     let mut buffers = Vec::new();

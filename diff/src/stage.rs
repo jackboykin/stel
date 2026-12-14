@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use stel_compiler::ir::Function;
+use stel_compiler::regalloc::RegAlloc;
 use stel_compiler::{CompileError, gfx12, lower, placed, regcheck, spirv};
 
 use crate::case::{self, Case};
@@ -70,61 +72,62 @@ pub(crate) fn compile_all(args: &[String]) -> Result<u32, String> {
     Ok(0)
 }
 
-enum CheckOutcome {
-    Ok,
-    Refused,
+/// Why a shader did not come out sound: the compiler would not make it, or
+/// one of its checkers found the result wrong.
+pub(crate) enum Unsound {
+    Refused(String),
     Failed(String),
 }
 
-fn check_one(case: &Case) -> CheckOutcome {
-    let p = &case.pipeline;
-    let (entry, l) = (p.entry.as_str(), &p.layout);
-    let Ok(module) = spirv::SpvModule::parse(&case.words, &p.spec()) else {
-        return CheckOutcome::Refused;
-    };
-    let emitted = match case.iface.model {
-        MODEL_VERTEX => {
-            let lower = |rows| lower::lower_vertex(&module, entry, l, rows);
-            let Ok((lv, ra)) = placed(lower, |l| &mut l.func) else {
-                return CheckOutcome::Refused;
-            };
-            if let Err(e) = regcheck::check(&lv.func, &ra) {
-                return CheckOutcome::Failed(format!("{e}"));
-            }
-            gfx12::emit::emit_vertex(&lv, &ra).map(|s| (s.code, s.exec_size))
-        }
-        MODEL_FRAGMENT => {
-            let lower = |rows| lower::lower_pixel(&module, entry, l, rows);
-            let Ok((lp, ra)) = placed(lower, |l| &mut l.func) else {
-                return CheckOutcome::Refused;
-            };
-            if let Err(e) = regcheck::check(&lp.func, &ra) {
-                return CheckOutcome::Failed(format!("{e}"));
-            }
-            gfx12::emit::emit_pixel(&lp, &ra).map(|s| (s.code, s.exec_size))
-        }
-        MODEL_COMPUTE => {
-            let lower = |rows| lower::lower_compute(&module, entry, l, rows);
-            let Ok((lc, ra)) = placed(lower, |l| &mut l.func) else {
-                return CheckOutcome::Refused;
-            };
-            if let Err(e) = regcheck::check(&lc.func, &ra) {
-                return CheckOutcome::Failed(format!("{e}"));
-            }
-            gfx12::emit::emit_compute(&lc, &ra).map(|s| (s.code, s.exec_size))
-        }
-        _ => return CheckOutcome::Refused,
-    };
-    let Ok((code, exec_size)) = emitted else {
-        return CheckOutcome::Refused;
-    };
-    let exec = &code[..exec_size / 4];
-    if let Err(e) = gfx12::waitcheck::check(exec) {
-        return CheckOutcome::Failed(format!("{e}"));
+pub(crate) fn checked<L, S>(
+    case: &Case,
+    lower: impl Fn(&spirv::SpvModule, bool) -> Result<L, CompileError>,
+    func: impl Fn(&mut L) -> &mut Function,
+    emit: impl FnOnce(&L, &RegAlloc) -> Result<S, CompileError>,
+    exec: impl FnOnce(&S) -> &[u32],
+) -> Result<S, Unsound> {
+    let refused = |e: CompileError| Unsound::Refused(e.msg.replace('\n', " "));
+    fn failed(e: impl std::fmt::Display) -> Unsound {
+        Unsound::Failed(e.to_string())
     }
-    match gfx12::hazardcheck::check(exec) {
-        Ok(()) => CheckOutcome::Ok,
-        Err(e) => CheckOutcome::Failed(format!("{e}")),
+    let module = spirv::SpvModule::parse(&case.words, &case.pipeline.spec()).map_err(refused)?;
+    let (mut l, ra) = placed(|rows| lower(&module, rows), &func).map_err(refused)?;
+    regcheck::check(func(&mut l), &ra).map_err(failed)?;
+    let sh = emit(&l, &ra).map_err(refused)?;
+    let words = exec(&sh);
+    gfx12::waitcheck::check(words).map_err(failed)?;
+    gfx12::hazardcheck::check(words).map_err(failed)?;
+    Ok(sh)
+}
+
+fn check_one(case: &Case) -> Result<(), Unsound> {
+    let (entry, l) = (case.pipeline.entry.as_str(), &case.pipeline.layout);
+    match case.iface.model {
+        MODEL_VERTEX => checked(
+            case,
+            |m, rows| lower::lower_vertex(m, entry, l, rows),
+            |l| &mut l.func,
+            gfx12::emit::emit_vertex,
+            |s| &s.code[..s.exec_size / 4],
+        )
+        .map(drop),
+        MODEL_FRAGMENT => checked(
+            case,
+            |m, rows| lower::lower_pixel(m, entry, l, rows),
+            |l| &mut l.func,
+            gfx12::emit::emit_pixel,
+            |s| &s.code[..s.exec_size / 4],
+        )
+        .map(drop),
+        MODEL_COMPUTE => checked(
+            case,
+            |m, rows| lower::lower_compute(m, entry, l, rows),
+            |l| &mut l.func,
+            gfx12::emit::emit_compute,
+            |s| &s.code[..s.exec_size / 4],
+        )
+        .map(drop),
+        m => Err(Unsound::Refused(format!("stage of execution model {m}"))),
     }
 }
 
@@ -138,9 +141,9 @@ pub(crate) fn check(paths: &[String]) -> Result<u32, String> {
         let case = Case::load(&p)?;
         let name = &case.name;
         match std::panic::catch_unwind(|| check_one(&case)) {
-            Ok(CheckOutcome::Ok) => ok += 1,
-            Ok(CheckOutcome::Refused) => {}
-            Ok(CheckOutcome::Failed(why)) => {
+            Ok(Ok(())) => ok += 1,
+            Ok(Err(Unsound::Refused(_))) => {}
+            Ok(Err(Unsound::Failed(why))) => {
                 failed += 1;
                 println!("FAIL {name}: {why}");
             }
