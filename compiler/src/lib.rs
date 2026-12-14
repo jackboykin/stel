@@ -1597,7 +1597,7 @@ mod tests {
         let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 4)).unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         let store = dis.find("buffer_store_b32").unwrap();
-        let branch = store + dis[store..].find("s_branch").unwrap();
+        let branch = store + dis[store..].find("s_cbranch").unwrap();
         assert!(
             !dis[store..branch].contains("s_wait_storecnt"),
             "store at end of loop drained before back-edge branch:\n{dis}"

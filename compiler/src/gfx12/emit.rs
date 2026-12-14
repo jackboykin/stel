@@ -236,6 +236,37 @@ fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<EmittedCode, CompileError>
     })
 }
 
+/// Move each loop header (and its single-entry exit shim) to the bottom of its
+/// loop so the body falls into the test and each turn takes one branch.
+fn layout(func: &Function) -> Vec<usize> {
+    let n = func.blocks.len();
+    let succs = |b: usize| func.blocks[b].term.succs().into_iter().map(|s| s.0);
+    let mut entries = vec![0usize; n];
+    (0..n).flat_map(succs).for_each(|s| entries[s] += 1);
+    let mut order: Vec<usize> = (0..n).collect();
+    for h in (0..n).rev() {
+        let back = |t: &usize| matches!(func.blocks[*t].term, Term::Branch(to) if to.0 == h);
+        let Some(last) = (h + 1..n).rev().find(back) else {
+            continue;
+        };
+        let way_out = |b: usize| match func.blocks[b].term {
+            Term::Branch(to) => entries[b] == 1 && !(h..=last).contains(&to.0),
+            _ => false,
+        };
+        let stays = |b: &usize| (h + 1..=last).contains(b) && !way_out(*b);
+        if succs(h).len() != 2 || succs(h).filter(stays).count() != 1 {
+            continue;
+        }
+        let leaves = |b: &usize| *b == h || succs(h).any(|s| s == *b && !stays(&s));
+        let (mut body, mut end): (Vec<usize>, Vec<usize>) =
+            order[h..=last].iter().partition(|b| !leaves(b));
+        end.sort_by_key(|&b| b != h);
+        body.append(&mut end);
+        order[h..=last].copy_from_slice(&body);
+    }
+    order
+}
+
 struct Emitter<'a> {
     func: &'a Function,
     ra: &'a RegAlloc,
@@ -604,8 +635,8 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_function(&mut self) -> Result<(), CompileError> {
-        let nblks = self.func.blocks.len();
-        for bi in 0..nblks {
+        let order = layout(self.func);
+        for (at, &bi) in order.iter().enumerate() {
             self.asm.bind(self.labels[bi]);
             self.wait = self.seed_wait[bi].clone();
             self.haz.clear_all();
@@ -623,11 +654,7 @@ impl<'a> Emitter<'a> {
 
             let cur = BlockId(bi);
             self.emit_logical_copies(cur)?;
-            let next_fallthrough = if bi + 1 < nblks {
-                Some(BlockId(bi + 1))
-            } else {
-                None
-            };
+            let next_fallthrough = order.get(at + 1).map(|&b| BlockId(b));
 
             match &blk.term {
                 Term::EndPgm => {
