@@ -1472,7 +1472,7 @@ fn a_long_loop_with_a_short_body_runs_eight_trips_a_turn() {
         let is_load = |op: &&Op| matches!(op, Op::BufferLoadB32);
         ops(&compiled(spv)).iter().filter(is_load).count()
     };
-    assert_eq!((loads("weave.spv"), loads("weave_o.spv")), (1, 8));
+    assert_eq!((loads("weave.spv"), loads("weave_o.spv")), (8, 8));
 }
 
 fn continued(ia: &[u32], i: usize, pu0: u32) -> u32 {

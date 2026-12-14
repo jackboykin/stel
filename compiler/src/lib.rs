@@ -9,6 +9,7 @@ mod corpus;
 pub mod gfx12;
 pub mod ir;
 pub mod lower;
+mod mem2reg;
 pub mod opt;
 pub mod record;
 pub mod regalloc;

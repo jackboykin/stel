@@ -38,12 +38,14 @@ impl SpvModule {
                 let Some(mut f) = self.functions[at].take() else {
                     continue;
                 };
+                merge_loop_cond_blocks(&mut f);
                 while let Some(plan) = self.plan(&f) {
                     if plan.woven {
                         self.weave(&mut f, &plan);
                     } else {
                         self.lay_out(&mut f, &plan);
                     }
+                    merge_loop_cond_blocks(&mut f);
                     any = true;
                 }
                 self.functions[at] = Some(f);
@@ -128,30 +130,24 @@ impl SpvModule {
             .iter()
             .chain(&blk.insts)
             .find(|i| i.result == Some(next))?;
-        let one = match (step.opcode, &step.operands[..]) {
+        let step = match (step.opcode, &step.operands[..]) {
             (spv::OPIADD, &[a, c] | &[c, a]) if a == counter => self.const_u32(c),
             _ => None,
         };
+        let step = step.filter(|&s| s > 0)?;
         let init = self.const_u32(init)?;
         let hlabel = blk.label;
         let latch_branches_to_header = matches!(
             latch_blk.insts.last(),
             Some(i) if i.opcode == spv::OPBRANCH && i.operands == [hlabel]
         );
-        if one != Some(1)
-            || !inside(cont)
+        if !inside(cont)
             || continued(f, &blocks, cont) > 1
             || (latch != hlabel && !latch_branches_to_header)
         {
             return None;
         }
-        let trips = match test.opcode {
-            spv::OPULESSTHAN => bound.saturating_sub(init),
-            spv::OPSLESSTHAN if (init as i32) < (bound as i32) => bound.wrapping_sub(init),
-            spv::OPSLESSTHAN => 0,
-            spv::OPINOTEQUAL => bound.wrapping_sub(init),
-            _ => return None,
-        };
+        let trips = trip_count(test.opcode, init, bound, step)?;
         let size = self.live_size(f, &blocks, body);
         let laid = size.saturating_mul(trips as usize);
         let asked = control & UNROLL != 0 && trips <= MOST_ASKED.0 && laid <= MOST_ASKED.1;
@@ -319,7 +315,7 @@ impl SpvModule {
         }
     }
 
-    fn fresh_id(&mut self) -> u32 {
+    pub(crate) fn fresh_id(&mut self) -> u32 {
         let id = self.id_count as u32;
         self.id_count += 1;
         self.decorations.push(None);
@@ -383,6 +379,140 @@ fn continued(f: &SpvFunc, blocks: &[usize], cont: u32) -> usize {
     ends.filter(|t| t.targets().contains(&cont)).count()
 }
 
+fn trip_count(opcode: u16, init: u32, bound: u32, step: u32) -> Option<u32> {
+    match opcode {
+        spv::OPULESSTHAN => {
+            if init >= bound {
+                return Some(0);
+            }
+            let trips = u64::from(bound - init).div_ceil(u64::from(step));
+            let end = u64::from(init).checked_add(trips.checked_mul(u64::from(step))?)?;
+            (end <= u64::from(u32::MAX)).then_some(trips as u32)
+        }
+        spv::OPSLESSTHAN => {
+            let i = init as i32;
+            let b = bound as i32;
+            let s = step as i32;
+            if s <= 0 {
+                return None;
+            }
+            if i >= b {
+                return Some(0);
+            }
+            let diff = i64::from(b) - i64::from(i);
+            let trips = (diff + i64::from(s) - 1) / i64::from(s);
+            let end = i64::from(i) + trips * i64::from(s);
+            (end <= i64::from(i32::MAX)).then_some(trips as u32)
+        }
+        spv::OPINOTEQUAL => {
+            if bound < init {
+                return None;
+            }
+            let diff = bound - init;
+            diff.is_multiple_of(step).then_some(diff / step)
+        }
+        _ => None,
+    }
+}
+
+fn merge_loop_cond_blocks(f: &mut SpvFunc) {
+    let mut pred_counts: BTreeMap<u32, usize> = BTreeMap::new();
+    for blk in &f.blocks {
+        if let Some(term) = blk.insts.last() {
+            for t in term.targets() {
+                *pred_counts.entry(t).or_default() += 1;
+            }
+        }
+    }
+    let at = f.places();
+    let mut folded: BTreeSet<usize> = BTreeSet::new();
+    let mut label_remap: BTreeMap<u32, u32> = BTreeMap::new();
+    for h in 0..f.blocks.len() {
+        if folded.contains(&h) {
+            continue;
+        }
+        let Some((merge, cond_label)) = split_loop_header(&f.blocks[h]) else {
+            continue;
+        };
+        if pred_counts.get(&cond_label).copied() != Some(1) {
+            continue;
+        }
+        let Some(&ci) = at.get(&cond_label) else {
+            continue;
+        };
+        if ci == h || folded.contains(&ci) || !is_mergeable_cond(&f.blocks[ci], merge) {
+            continue;
+        }
+        let cond_insts = core::mem::take(&mut f.blocks[ci].insts);
+        let Some((term, body)) = cond_insts.split_last() else {
+            continue;
+        };
+        let h_insts = &mut f.blocks[h].insts;
+        h_insts.pop();
+        let lm = h_insts.pop();
+        h_insts.extend_from_slice(body);
+        if let Some(lm) = lm {
+            h_insts.push(lm);
+        }
+        h_insts.push(term.clone());
+        folded.insert(ci);
+        label_remap.insert(cond_label, f.blocks[h].label);
+    }
+    if folded.is_empty() {
+        return;
+    }
+    let mut keep = Vec::with_capacity(f.blocks.len() - folded.len());
+    for (bi, mut blk) in core::mem::take(&mut f.blocks).into_iter().enumerate() {
+        if folded.contains(&bi) {
+            continue;
+        }
+        remap_phi_labels(&mut blk, &label_remap);
+        keep.push(blk);
+    }
+    f.blocks = keep;
+}
+
+fn remap_phi_labels(blk: &mut SpvBlock, label_remap: &BTreeMap<u32, u32>) {
+    for inst in &mut blk.insts {
+        if inst.opcode != spv::OPPHI {
+            continue;
+        }
+        for pair in inst.operands.as_chunks_mut::<2>().0 {
+            if let Some(&new_label) = label_remap.get(&pair[1]) {
+                pair[1] = new_label;
+            }
+        }
+    }
+}
+
+fn split_loop_header(blk: &SpvBlock) -> Option<(u32, u32)> {
+    let len = blk.insts.len();
+    if len < 2 {
+        return None;
+    }
+    let lm = &blk.insts[len - 2];
+    let br = &blk.insts[len - 1];
+    if lm.opcode != spv::OPLOOPMERGE || br.opcode != spv::OPBRANCH {
+        return None;
+    }
+    Some((lm.operands[0], br.operands[0]))
+}
+
+fn is_mergeable_cond(blk: &SpvBlock, merge: u32) -> bool {
+    if blk.insts.iter().any(|i| {
+        matches!(
+            i.opcode,
+            spv::OPPHI | spv::OPLOOPMERGE | spv::OPSELECTIONMERGE
+        )
+    }) {
+        return false;
+    }
+    matches!(
+        blk.insts.last(),
+        Some(t) if t.opcode == spv::OPBRANCHCONDITIONAL && t.operands.get(2) == Some(&merge)
+    )
+}
+
 fn indexes_own_array(f: &SpvFunc, blocks: &[usize], counter: u32) -> bool {
     let own: BTreeSet<u32> = (f.blocks.iter().flat_map(|b| &b.insts))
         .filter(|i| {
@@ -390,12 +520,40 @@ fn indexes_own_array(f: &SpvFunc, blocks: &[usize], counter: u32) -> bool {
         })
         .filter_map(|i| i.result)
         .collect();
+    let mut derived = BTreeSet::from([counter]);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in blocks {
+            for inst in &f.blocks[b].insts {
+                let arith = matches!(
+                    inst.opcode,
+                    spv::OPIADD
+                        | spv::OPISUB
+                        | spv::OPIMUL
+                        | spv::OPSHIFTLEFTLOGICAL
+                        | spv::OPSHIFTRIGHTLOGICAL
+                        | spv::OPBITWISEOR
+                        | spv::OPBITWISEAND
+                        | spv::OPCOPYOBJECT
+                );
+                if arith
+                    && let Some(r) = inst.result
+                    && inst.operands.iter().any(|op| derived.contains(op))
+                    && derived.insert(r)
+                {
+                    changed = true;
+                }
+            }
+        }
+    }
     let chains = blocks.iter().flat_map(|&b| &f.blocks[b].insts);
     chains
         .filter(|i| matches!(i.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN))
         .any(|i| {
             let (base, indices) = i.operands.split_first().unzip();
-            base.is_some_and(|b| own.contains(b)) && indices.is_some_and(|x| x.contains(&counter))
+            base.is_some_and(|b| own.contains(b))
+                && indices.is_some_and(|x| x.iter().any(|id| derived.contains(id)))
         })
 }
 

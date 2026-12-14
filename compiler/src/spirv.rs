@@ -798,6 +798,7 @@ impl SpvModule {
             let val = module.fold(&inst)?;
             module.constants[id as usize] = Some(Constant { ty, val });
         }
+        module.promote_local_vars();
         module.fold_function_constants();
         module.unroll_constant_loops();
         module.select_small_branches();
