@@ -11,6 +11,9 @@ C=$repo/target/diff/corpus
 O=$repo/target/diff/run/$name
 L=${VULKAN_LOADER:?run inside nix develop}
 RADV=/run/opengl-driver/share/vulkan/icd.d/radeon_icd.x86_64.json
+# radv's compiler has taken 45 GB on one shader of the corpus, and the
+# session with it: a runaway now ends alone.
+capped="systemd-run --user --scope --quiet -p MemoryMax=12G -p MemorySwapMax=0"
 nice cargo build --release -p stel-diff -p stel-vfio
 python3 -I diff/synth/gen.py --check ./target/release/stel-diff "$C/synth" > /dev/null
 python3 -I diff/synth/reduce.py "$C/reduce" > /dev/null
@@ -22,7 +25,7 @@ for s in $sets; do ./target/release/stel-diff compile "$s"; done > $O/compile.tx
 for r in radv radv2; do
   scripts/cool.sh
   rm -rf $O/$r
-  ./target/release/stel-diff run --loader $L --icd $RADV --out $O/$r $sets > /dev/null 2>&1
+  $capped ./target/release/stel-diff run --loader $L --icd $RADV --out $O/$r $sets > /dev/null 2>&1
 done
 WATCHDOG_SECS=600 STEL_VFIO_LOG=$O/payload.log \
   scripts/vfio-run.sh ./target/release/stel-diff run --loader $L \
