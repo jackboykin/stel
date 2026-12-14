@@ -213,6 +213,17 @@ pub(crate) struct Batch {
     recordings: Vec<Arc<Ended>>,
     signals: Vec<(Arc<Semaphore>, u64)>,
     fence: Option<Arc<Fence>>,
+    submitted: bool,
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        if !self.submitted {
+            for r in &self.recordings {
+                r.abandoned();
+            }
+        }
+    }
 }
 
 impl Batch {
@@ -234,6 +245,9 @@ impl Batch {
                 })
                 .collect();
             let recordings: Vec<Arc<Ended>> = buffers.filter_map(|b| cb(b).ended.clone()).collect();
+            for r in &recordings {
+                r.queued();
+            }
             // Work after a semaphore's signal runs after the work before it,
             // which consecutive submissions on one ring do not: the cp
             // starts the next before the last has finished
@@ -260,6 +274,7 @@ impl Batch {
                 recordings,
                 signals,
                 fence: None,
+                submitted: false,
             }
         }
     }
@@ -468,6 +483,7 @@ impl Queue {
                 recordings: Vec::new(),
                 signals: Vec::new(),
                 fence,
+                submitted: false,
             });
         }
         drop(held);
@@ -487,7 +503,7 @@ impl Queue {
             *skip = lost || b.forsaken();
             *skip || b.ready(self)
         };
-        while let Some(b) = held.pop_front_if(|b| go(b, &mut skip, lost.is_err())) {
+        while let Some(mut b) = held.pop_front_if(|b| go(b, &mut skip, lost.is_err())) {
             moved = true;
             let before = self.last_seq.load(Ordering::Acquire);
             let sent = match b.ibs.is_empty() || skip {
@@ -495,6 +511,7 @@ impl Queue {
                 false => self.submit(&b.ibs),
             };
             let at = Point::new(self, sent.unwrap_or(before));
+            b.submitted = true;
             for r in &b.recordings {
                 r.submitted(at);
             }

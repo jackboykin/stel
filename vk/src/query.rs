@@ -1,4 +1,5 @@
 use core::ffi::c_void;
+use std::sync::{Arc, Mutex};
 
 use stel_core::gc::v12_0_cb_defs::PIXEL_PIPE_STAT_DUMP;
 use stel_core::pm4::DmaCopy;
@@ -12,6 +13,7 @@ use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::internal::dispatch_query_copy;
 use super::memory::{Chunk, PAGE};
 use super::resource::Buffer;
+use super::sync::{self, Look, Point};
 use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_NOT_READY, VK_QUERY_RESULT_64_BIT,
     VK_QUERY_RESULT_PARTIAL_BIT, VK_QUERY_RESULT_WAIT_BIT, VK_QUERY_RESULT_WITH_AVAILABILITY_BIT,
@@ -25,12 +27,78 @@ const TIMESTAMP_NOT_READY: u64 = u64::MAX;
 const AVAIL_BIT: u64 = 1 << 63;
 const DMA_CHUNK: u64 = 1 << 24;
 
+#[derive(Clone, Copy, Default)]
+struct Slot {
+    pending: u32,
+    last: Option<Point>,
+}
+
+#[derive(Default)]
+pub(crate) struct QueryTrack {
+    slots: Mutex<Vec<Slot>>,
+}
+
+// SAFETY: a device's queues outlive the query pools and command buffers made
+// on it, so every `Point` stored here stays valid while referenced.
+unsafe impl Send for QueryTrack {}
+// SAFETY: as above; all access goes through the mutex.
+unsafe impl Sync for QueryTrack {}
+
+impl QueryTrack {
+    fn visit(&self, first: u32, count: u32, mut f: impl FnMut(&mut Slot)) {
+        let end = first.saturating_add(count) as usize;
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        if slots.len() < end {
+            slots.resize(end, Slot::default());
+        }
+        for slot in &mut slots[first as usize..end] {
+            f(slot);
+        }
+    }
+
+    pub(crate) fn queued(&self, first: u32, count: u32) {
+        self.visit(first, count, |s| s.pending = s.pending.saturating_add(1));
+    }
+
+    pub(crate) fn submitted(&self, first: u32, count: u32, at: Point) {
+        self.visit(first, count, |s| {
+            s.pending = s.pending.saturating_sub(1);
+            s.last = Some(at);
+        });
+    }
+
+    pub(crate) fn abandoned(&self, first: u32, count: u32) {
+        self.visit(first, count, |s| s.pending = s.pending.saturating_sub(1));
+    }
+
+    fn clear_last(&self, first: u32, count: u32) {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let start = (first as usize).min(slots.len());
+        let end = first.saturating_add(count).min(slots.len() as u32) as usize;
+        for slot in &mut slots[start..end] {
+            slot.last = None;
+        }
+    }
+
+    fn state(&self, query: u32) -> Slot {
+        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.get(query as usize).copied().unwrap_or_default()
+    }
+}
+
+pub(crate) struct QueryWrite {
+    pub(crate) track: Arc<QueryTrack>,
+    pub(crate) first: u32,
+    pub(crate) count: u32,
+}
+
 pub(crate) struct QueryPool {
     kind: VkQueryType,
     count: u32,
     stride: u64,
     rbs: u32,
     mem: Chunk,
+    track: Arc<QueryTrack>,
 }
 
 impl QueryPool {
@@ -71,6 +139,7 @@ impl QueryPool {
             unsafe { ptr.add(i).write_volatile(fill) };
         }
         dev.make_host_writes_visible();
+        self.track.clear_last(first, count);
     }
 }
 
@@ -104,6 +173,7 @@ pub(crate) unsafe extern "system" fn create_query_pool(
         stride,
         rbs,
         mem,
+        track: Arc::new(QueryTrack::default()),
     };
     pool.host_reset(dev, 0, pool.count);
     // SAFETY: valid out pointer.
@@ -175,8 +245,20 @@ fn read_query(
     if avail || !wait {
         return Ok((val, avail));
     }
-    dev.wait_idle()?;
-    Ok(read_once(pool, query))
+    sync::until(dev, None, || {
+        let (val, avail) = read_once(pool, query);
+        if avail {
+            return Look::Found((val, true));
+        }
+        let slot = pool.track.state(query);
+        if slot.pending > 0 {
+            return Look::Wait(Vec::new(), true);
+        }
+        match slot.last {
+            Some(point) if !point.done() => Look::Wait(vec![point], false),
+            _ => Look::Found((val, false)),
+        }
+    })
 }
 
 /// # Safety
@@ -323,6 +405,7 @@ pub(crate) unsafe extern "system" fn cmd_end_query_indexed(
         }
         Ok(())
     });
+    c.note_query(&pool.track, query, views);
     if c.state.active_occlusion_queries == 0 {
         set_occlusion_counting(c, false);
     }
@@ -400,6 +483,7 @@ fn write_timestamp_on(c: &mut CommandBuffer, pool: &QueryPool, query: u32) {
         }
         Ok(())
     });
+    c.note_query(&pool.track, query, views);
 }
 
 pub(crate) unsafe extern "system" fn cmd_copy_query_pool_results(

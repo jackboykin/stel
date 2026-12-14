@@ -60,7 +60,7 @@ impl Point {
         unsafe { &*self.queue }
     }
 
-    fn done(&self) -> bool {
+    pub(crate) fn done(&self) -> bool {
         self.queue().completed() >= self.seq
     }
 

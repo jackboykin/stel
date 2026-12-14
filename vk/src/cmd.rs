@@ -20,6 +20,7 @@ use super::instance::find_in_chain;
 use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES, VIDEO_FAMILY};
+use super::query::{QueryTrack, QueryWrite};
 use super::resource::{Buffer, Image};
 use super::shader::{ComputePipeline, GraphicsPipeline, Pipeline};
 use super::state_defs::MAX_VBS;
@@ -105,6 +106,7 @@ pub(crate) struct CommandBuffer {
     upload: Vec<Chunk>,
     upload_used: u64,
     scratch: Vec<Arc<Chunk>>,
+    query_writes: Vec<QueryWrite>,
     pub ended: Option<Arc<Ended>>,
     coding: Option<Coding>,
     error: Option<VkResult>,
@@ -118,6 +120,7 @@ pub(crate) struct Ended {
     pub ibs: Vec<IndirectBuffer>,
     memory: Vec<Chunk>,
     scratch: Vec<Arc<Chunk>>,
+    query_writes: Vec<QueryWrite>,
     last: Mutex<Option<Point>>,
 }
 
@@ -128,8 +131,23 @@ unsafe impl Send for Ended {}
 unsafe impl Sync for Ended {}
 
 impl Ended {
+    pub(crate) fn queued(&self) {
+        for w in &self.query_writes {
+            w.track.queued(w.first, w.count);
+        }
+    }
+
     pub(crate) fn submitted(&self, at: Point) {
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+        for w in &self.query_writes {
+            w.track.submitted(w.first, w.count, at);
+        }
+    }
+
+    pub(crate) fn abandoned(&self) {
+        for w in &self.query_writes {
+            w.track.abandoned(w.first, w.count);
+        }
     }
 }
 
@@ -159,6 +177,24 @@ impl CommandBuffer {
         unsafe { &*self.device }
     }
 
+    pub(crate) fn note_query(&mut self, track: &Arc<QueryTrack>, first: u32, count: u32) {
+        if count == 0 {
+            return;
+        }
+        if let Some(last) = self.query_writes.last_mut()
+            && Arc::ptr_eq(&last.track, track)
+            && last.first.saturating_add(last.count) == first
+        {
+            last.count = last.count.saturating_add(count);
+            return;
+        }
+        self.query_writes.push(QueryWrite {
+            track: Arc::clone(track),
+            first,
+            count,
+        });
+    }
+
     fn reset(&mut self) {
         self.ended = None;
         for c in self.upload.drain(..) {
@@ -171,6 +207,7 @@ impl CommandBuffer {
             unsafe { (*self.device).release_scratch(r) };
         }
         self.coding = None;
+        self.query_writes.clear();
         self.words.clear();
         self.ibs.clear();
         self.state = State::default();
@@ -409,6 +446,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 upload: Vec::new(),
                 upload_used: 0,
                 scratch: Vec::new(),
+                query_writes: Vec::new(),
                 ended: None,
                 coding: None,
                 error: None,
@@ -471,11 +509,13 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
     let memory = core::mem::take(&mut c.upload);
     let ibs = core::mem::take(&mut c.ibs);
     let scratch = core::mem::take(&mut c.scratch);
+    let query_writes = core::mem::take(&mut c.query_writes);
     c.ended = Some(Arc::new(Ended {
         device: c.device,
         ibs,
         memory,
         scratch,
+        query_writes,
         last: Mutex::new(None),
     }));
     VK_SUCCESS
