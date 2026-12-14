@@ -1453,6 +1453,28 @@ fn a_loop_over_its_own_array_is_laid_out_flat() {
     );
 }
 
+#[test]
+fn a_long_loop_with_a_short_body_runs_eight_trips_a_turn() {
+    let ia = inputs();
+    let want = |i: usize| {
+        (0..64u32).fold(7u32, |s, k| {
+            let word = ia[(i + k as usize * 5) & 63] ^ k;
+            s.wrapping_mul(31).wrapping_add(word)
+        })
+    };
+    for spv in ["weave.spv", "weave_o.spv"] {
+        let got = outputs(spv, [7, 0]);
+        for (i, &got) in got.iter().enumerate().take(LANES) {
+            assert_eq!(got, want(i), "{spv} lane {i}");
+        }
+    }
+    let loads = |spv| {
+        let is_load = |op: &&Op| matches!(op, Op::BufferLoadB32);
+        ops(&compiled(spv)).iter().filter(is_load).count()
+    };
+    assert_eq!((loads("weave.spv"), loads("weave_o.spv")), (1, 8));
+}
+
 fn continued(ia: &[u32], i: usize, pu0: u32) -> u32 {
     let (s, v) = unrolled(ia, i);
     let even = v.into_iter().filter(|x| x & 1 == 0 && pu0 != 0);

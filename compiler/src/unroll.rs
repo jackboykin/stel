@@ -1,7 +1,8 @@
 //! Loops over a constant count are laid out once per trip, so each copy
 //! sees its counter as a constant. Taken only where that removes work:
 //! the counter indexes the function's own array, the loop runs at most
-//! once, or the source asks for it on a short loop.
+//! once, or the source asks for it on a short loop. Longer loops with a
+//! short body stay loops and weave several trips into one turn.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -15,6 +16,9 @@ const MOST_GROWN: usize = 1 << 17;
 const UNROLL: u32 = 0x1;
 const DONT_UNROLL: u32 = 0x2;
 const MOST_ASKED: (u32, usize) = (8, 4096);
+const WOVEN: [u32; 3] = [8, 4, 2];
+const MOST_WOVEN: usize = 48;
+const MOST_COUNTED: u32 = 1 << 20;
 
 struct Plan {
     header: usize,
@@ -24,6 +28,7 @@ struct Plan {
     latch: u32,
     preheader: u32,
     trips: u32,
+    woven: bool,
 }
 
 impl SpvModule {
@@ -35,7 +40,11 @@ impl SpvModule {
                     continue;
                 };
                 while let Some(plan) = self.plan(&f) {
-                    self.lay_out(&mut f, &plan);
+                    if plan.woven {
+                        self.weave(&mut f, &plan);
+                    } else {
+                        self.lay_out(&mut f, &plan);
+                    }
                     any = true;
                 }
                 self.functions[at] = Some(f);
@@ -137,13 +146,20 @@ impl SpvModule {
         let mut trips = 0;
         while holds(init.wrapping_add(trips)) {
             trips += 1;
-            if trips > MOST_TRIPS {
+            if trips > MOST_COUNTED {
                 return None;
             }
         }
-        let laid = self.live_size(f, &blocks, body) * trips as usize;
+        let size = self.live_size(f, &blocks, body);
+        let laid = size * trips as usize;
         let asked = control & UNROLL != 0 && trips <= MOST_ASKED.0 && laid <= MOST_ASKED.1;
-        (trips <= 1 || asked || indexes_own_array(f, &blocks, counter)).then_some(Plan {
+        let whole =
+            trips <= MOST_TRIPS && (trips <= 1 || asked || indexes_own_array(f, &blocks, counter));
+        let woven = (WOVEN.into_iter())
+            .find(|by| trips > MOST_TRIPS && trips.is_multiple_of(*by))
+            .filter(|_| cont == latch && size <= MOST_WOVEN);
+        let trips = if whole { Some(trips) } else { woven };
+        trips.map(|trips| Plan {
             header: h,
             blocks,
             merge,
@@ -151,6 +167,7 @@ impl SpvModule {
             latch,
             preheader,
             trips,
+            woven: !whole,
         })
     }
 
@@ -274,6 +291,72 @@ impl SpvModule {
             out.push(blk);
         }
         f.blocks = out;
+    }
+
+    fn weave(&mut self, f: &mut SpvFunc, plan: &Plan) {
+        let hlabel = f.blocks[plan.header].label;
+        let phis: Vec<(u32, u32)> = (f.blocks[plan.header].insts.iter())
+            .filter(|i| i.opcode == spv::OPPHI)
+            .filter_map(|p| {
+                let from_latch = if p.operands[1] == plan.preheader {
+                    2
+                } else {
+                    0
+                };
+                Some((p.result?, p.operands[from_latch]))
+            })
+            .collect();
+        let headers: Vec<u32> = (1..plan.trips).map(|_| self.fresh_like(hlabel)).collect();
+        let mut made: Vec<SpvBlock> = Vec::new();
+        let mut map: BTreeMap<u32, u32> = BTreeMap::new();
+        for (k, &header) in headers.iter().enumerate() {
+            let before = core::mem::take(&mut map);
+            for &(phi, next) in &phis {
+                map.insert(phi, *before.get(&next).unwrap_or(&next));
+            }
+            map.insert(hlabel, header);
+            for &b in &plan.blocks {
+                let blk = &f.blocks[b];
+                let ids =
+                    core::iter::once(blk.label).chain(blk.insts.iter().filter_map(|i| i.result));
+                for id in ids {
+                    map.entry(id).or_insert_with(|| self.fresh_like(id));
+                }
+            }
+            let onward = (header, *headers.get(k + 1).unwrap_or(&hlabel));
+            for &b in &plan.blocks {
+                let blk = &f.blocks[b];
+                let header_to = (b == plan.header).then_some(plan.body);
+                let onward = (blk.label == plan.latch).then_some(onward);
+                made.push(copy_of(blk, &map, header_to, onward));
+            }
+        }
+        let Some(&second) = headers.first() else {
+            return;
+        };
+        let last_latch = map[&plan.latch];
+        let after = plan.blocks.iter().copied().max().unwrap_or(plan.header);
+        for inst in &mut f.blocks[plan.header].insts {
+            match inst.opcode {
+                spv::OPPHI => {
+                    let at = if inst.operands[1] == plan.preheader {
+                        2
+                    } else {
+                        0
+                    };
+                    let next = inst.operands[at];
+                    inst.operands[at] = *map.get(&next).unwrap_or(&next);
+                    inst.operands[at + 1] = last_latch;
+                }
+                spv::OPLOOPMERGE => inst.operands[1] = last_latch,
+                _ => {}
+            }
+        }
+        let latch = f.blocks.iter_mut().find(|b| b.label == plan.latch);
+        if let Some(end) = latch.and_then(|b| b.insts.last_mut()) {
+            *end = branch(second);
+        }
+        f.blocks.splice(after + 1..after + 1, made);
     }
 
     fn fresh_id(&mut self) -> u32 {
