@@ -31,7 +31,7 @@ use super::list::List;
 use super::mem::{
     BLOCK_SIZE, BlockAllocator, PAGE_SIZE, PAGES_PER_BLOCK, Page, PageCarver, VramAt, VramBlock,
 };
-use super::mes::v12_0::MesContext;
+use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, LogLevel, Platform};
@@ -46,7 +46,7 @@ use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_RS64_PFP, GFX_FW_TYPE_RS64_PFP_P0_STACK, GFX_FW_TYPE_SDMA_UCODE_TH0,
     GFX_FW_TYPE_SMU, GFX_FW_TYPE_VCN,
 };
-use super::psp::v14_0::{self as psp14, PspBacking, PspContext};
+use super::psp::v14_0::{self as psp14, FwReserveRegion, PspBacking, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, HeatLimits, SmuMetrics, SmuState};
 use super::state::{self, QueueState, State};
 use super::vbios::{self, Vbios};
@@ -67,12 +67,13 @@ const ARENA_BLOCKS: u64 = 3;
 const ARENA_BYTES: u64 = ARENA_BLOCKS * BLOCK_SIZE;
 const ARENA_PAGE_OWN: usize = 0;
 const ARENA_PAGE_PSP: usize = ARENA_PAGE_OWN + 3;
-const ARENA_PAGE_IH: usize = ARENA_PAGE_PSP + 3;
-const ARENA_PAGE_MES_SCHED: usize = ARENA_PAGE_IH + 2;
-const ARENA_PAGE_MES_KIQ: usize = ARENA_PAGE_MES_SCHED + 10;
-const ARENA_PAGE_HANDOFF: usize = ARENA_PAGE_MES_KIQ + 10;
+const ARENA_PAGE_IH: usize = ARENA_PAGE_PSP + psp14::PAGES;
+const ARENA_PAGE_MES_SCHED: usize = ARENA_PAGE_IH + ih7::PAGES;
+const ARENA_PAGE_MES_KIQ: usize = ARENA_PAGE_MES_SCHED + PIPE_PAGES;
+const ARENA_PAGE_HANDOFF: usize = ARENA_PAGE_MES_KIQ + PIPE_PAGES;
 const ARENA_PAGES: usize = ARENA_PAGE_HANDOFF + 1;
 const _: () = assert!(ARENA_PAGES <= PAGES_PER_BLOCK);
+const HANDOFF_MAGIC: u64 = 0x5354_454c_4841_4e44;
 /// Minimum GFX12 firmware versions required for MES user queues (`gfx_v12_0.c:1438-1442`).
 const MIN_ME_USERQ_VERSION: u32 = 3090;
 const MIN_PFP_USERQ_VERSION: u32 = 3190;
@@ -211,7 +212,16 @@ struct Core<P: Platform> {
     scan: Option<Scan>,
     dummy_dma: DmaBuf,
     hdp: Hdp,
-    reset_performed: bool,
+    handoff_hash: u64,
+    found: Found,
+}
+
+/// What bring-up found the card doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    Cold,
+    Running,
+    HandedOff,
 }
 
 /// Live control-half GPU device state.
@@ -288,6 +298,25 @@ struct FwStep {
     suffix: Option<&'static str>,
     kind: FwKind,
     optional_ip: bool,
+}
+
+impl FwStep {
+    fn name(&self, ips: &IpTable) -> Result<Option<FwName>, Error> {
+        match ips.version(self.hw_id, 0) {
+            Some(ver) => FwName::format(self.prefix, ver, self.suffix).map(Some),
+            None if self.optional_ip => Ok(None),
+            None => {
+                Err(ErrorKind::UnsupportedHardware.at("ip block in discovery", self.hw_id, 0u8))
+            }
+        }
+    }
+}
+
+fn sos_name(ips: &IpTable) -> Result<FwName, Error> {
+    let mp0_ver = ips
+        .version(MP0_HWID, 0)
+        .ok_or(ErrorKind::UnsupportedHardware.at("ip block in discovery", MP0_HWID, 0u8))?;
+    FwName::format("psp", mp0_ver, Some("sos"))
 }
 
 /// The psp is handed firmware in the order amdgpu and tinygrad both use:
@@ -390,12 +419,8 @@ impl<P: Platform> Device<P> {
             (&raw mut (*core_ptr).props.gc.num_simds_per_cu).write(2);
             (&raw mut (*core_ptr).route).write(None);
             (&raw mut (*core_ptr).scan).write(None);
-            (&raw mut (*core_ptr).dummy_dma).write(DmaBuf {
-                cpu_ptr: core::ptr::null_mut(),
-                device_addr: 0,
-                size: 0,
-            });
-            (&raw mut (*core_ptr).reset_performed).write(false);
+            (&raw mut (*core_ptr).dummy_dma).write(DmaBuf::empty());
+            (&raw mut (*core_ptr).found).write(Found::Cold);
         }
         // SAFETY: every field of `(*ptr).core` is initialized, and the five
         // subsystem slots are disjoint `MaybeUninit`-compatible fields of `*ptr`.
@@ -459,8 +484,8 @@ impl<P: Platform> Device<P> {
         self.core.vram.free_bytes()
     }
 
-    pub fn reset_performed(&self) -> bool {
-        self.core.reset_performed
+    pub fn found(&self) -> Found {
+        self.core.found
     }
 
     /// Flush the HDP write buffer so CPU writes to VRAM are visible to the GPU.
@@ -1578,6 +1603,11 @@ impl<P: Platform> Device<P> {
         Ok(self.core.platform)
     }
 
+    pub fn handoff(mut self) -> Result<P, Error> {
+        self.handoff_or_teardown()?;
+        Ok(self.core.platform)
+    }
+
     pub(crate) fn shutdown_logging(mut self, what: &str) {
         if let Err(t) = self.teardown() {
             self.core
@@ -1604,14 +1634,71 @@ impl<P: Platform> Device<P> {
     /// # Safety
     /// `slot` must have been initialized by `bring_up_in_place` and must be
     /// treated as uninitialized after this call returns.
-    #[inline(never)]
     pub unsafe fn shutdown_in_place(slot: &mut MaybeUninit<Self>) -> Result<(), Error> {
-        // SAFETY: caller guarantees `slot` is initialized and will not use it after.
+        // SAFETY: the caller's.
+        unsafe { Self::end_in_place(slot, Self::teardown) }
+    }
+
+    /// Leave the card running and lit for the next build to take over, and
+    /// drop the device in place; on `Err` it has been shut down instead.
+    ///
+    /// # Safety
+    /// As for `shutdown_in_place`.
+    pub unsafe fn handoff_in_place(slot: &mut MaybeUninit<Self>) -> Result<(), Error> {
+        // SAFETY: the caller's.
+        unsafe { Self::end_in_place(slot, Self::handoff_or_teardown) }
+    }
+
+    /// # Safety
+    /// As for `shutdown_in_place`.
+    #[inline(never)]
+    unsafe fn end_in_place(
+        slot: &mut MaybeUninit<Self>,
+        end: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        // SAFETY: the caller's: `slot` is initialized, and not used after.
         unsafe {
-            let res = slot.assume_init_mut().teardown();
+            let res = end(slot.assume_init_mut());
             core::ptr::drop_in_place(slot.as_mut_ptr());
             res
         }
+    }
+
+    #[inline(never)]
+    fn handoff_or_teardown(&mut self) -> Result<(), Error> {
+        if let Err(e) = self.handoff_body() {
+            if let Err(t) = self.teardown() {
+                self.core.platform.log(
+                    LogLevel::Error,
+                    format_args!("shutdown after failed handoff: {t}"),
+                );
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn handoff_body(&mut self) -> Result<(), Error> {
+        self.live()?;
+        if let Some(vcn) = self.vcn.take() {
+            vcn.stop(&self.core.platform, &self.core.props.ips, &mut self.smu)?;
+        }
+        if self.micro.is_some() {
+            self.stop_micro()?;
+        }
+        let arena = Arena::at(self.core.props.vram_size_bytes);
+        self.plugs.watch(&PlatformIrqIo(&self.core.platform), false);
+        ih7::stop(&self.core.platform, &self.core.props.ips)?;
+        let scratch_phys = self
+            .core
+            .gmc
+            .vram_to_phys(arena.page(ARENA_PAGE_OWN).offset());
+        gmc12::set_dummy_page(&self.core.platform, &self.core.props.ips, scratch_phys)?;
+
+        self.core.leave_handoff(arena);
+        self.core.free_dummy();
+        Ok(())
     }
 
     #[inline(never)]
@@ -1728,16 +1815,46 @@ impl<P: Platform> Core<P> {
         } else {
             Ok(())
         };
-        let dummy = core::mem::replace(
-            &mut self.dummy_dma,
-            DmaBuf {
-                cpu_ptr: core::ptr::null_mut(),
-                device_addr: 0,
-                size: 0,
-            },
-        );
-        self.platform.dma_free(dummy);
+        self.free_dummy();
         reset
+    }
+
+    fn free_dummy(&mut self) {
+        let dummy = core::mem::replace(&mut self.dummy_dma, DmaBuf::empty());
+        self.platform.dma_free(dummy);
+    }
+
+    fn leave_handoff(&self, arena: Arena) {
+        let record = arena.handoff_page();
+        self.platform.vram_write64(record.at(0), HANDOFF_MAGIC);
+        self.platform.vram_write64(record.at(8), self.handoff_hash);
+        self.hdp.flush(&self.platform);
+    }
+
+    fn take_handoff(&mut self, arena: Arena) -> Result<Option<u64>, Error> {
+        let record = arena.handoff_page();
+        if self.platform.vram_read64(record.at(0)) != HANDOFF_MAGIC {
+            return Ok(None);
+        }
+        let hash = self.platform.vram_read64(record.at(8));
+        self.platform.vram_write64(record.at(0), 0);
+        self.hdp = Hdp::find(&self.props.ips)?;
+        self.hdp.flush(&self.platform);
+        Ok(Some(hash))
+    }
+
+    fn settle_display(&mut self, arena: Arena) -> Result<(), Error> {
+        dcn4::guard_bus(&self.platform, &self.props.ips);
+        let lit = dcn4::lit_route(&self.platform, &self.props.ips);
+        self.route = lit.or_else(|| self.display_route());
+        self.refresh_display();
+        if self.props.display.lit && arena.overlaps_surface(self.props.display.surface) {
+            self.scan = None;
+            self.darken();
+        } else if let Some(route) = lit {
+            dcn4::adopt(&self.platform, &self.props.ips, route)?;
+        }
+        init_vram_reservations(&mut self.vram, &self.props, arena)
     }
 }
 
@@ -1788,17 +1905,22 @@ impl<'a, P: Platform> BringUp<'a, P, Discovery> {
         staging: &mut DmaBuf,
         subs: Subsystems<'_>,
     ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a, P>> {
-        let always_on = self
-            .discover_and_check(staging)?
-            .reset_if_sos_alive(staging)?;
-        let gc = always_on.bring_up_always_on(staging, subs.psp, subs.smu, subs.plugs)?;
-        let done = gc
-            .up
-            .bring_up_gc_ih_mes(gc.fw_out, gc.arena, gc.own, gc.plugs, subs.irq, subs.mes)?;
+        let always_on = self.discover_and_check(staging)?;
+        let done = match always_on.try_adopt(staging, subs)? {
+            AdoptOutcome::Adopted(done) => done,
+            AdoptOutcome::Cold(always_on, subs) => {
+                let gc = always_on
+                    .reset_if_sos_alive(staging)?
+                    .bring_up_always_on(staging, subs.psp, subs.smu, subs.plugs)?;
+                gc.up
+                    .bring_up_gc_ih_mes(gc.fw_out, gc.arena, gc.own, gc.plugs, subs.irq, subs.mes)?
+            }
+        };
         done.core.platform.log(
             LogLevel::Info,
             format_args!(
-                "bring-up complete: {} MiB VRAM ({} MiB free), GFXCLK {}..{} MHz, UCLK {}..{} MHz, MES sched=0x{:x} kiq=0x{:x}",
+                "bring-up complete{}: {} MiB VRAM ({} MiB free), GFXCLK {}..{} MHz, UCLK {}..{} MHz, MES sched=0x{:x} kiq=0x{:x}",
+                if done.core.found == Found::HandedOff { " (adopted)" } else { "" },
                 done.core.props.vram_size_bytes >> 20,
                 done.core.vram.free_bytes() >> 20,
                 done.core.props.clocks.gfxclk.min_mhz,
@@ -1833,7 +1955,56 @@ struct GcReady<'a, P: Platform> {
     plugs: Plugs,
 }
 
+enum AdoptOutcome<'a, 'b, P: Platform> {
+    Adopted(BringUp<'a, P, MesStarted>),
+    Cold(BringUp<'a, P, AlwaysOn>, Subsystems<'b>),
+}
+
 impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
+    fn try_adopt<'b>(
+        self,
+        staging: &mut DmaBuf,
+        mut subs: Subsystems<'b>,
+    ) -> Result<AdoptOutcome<'a, 'b, P>, FailedBringUp<'a, P>> {
+        let alive = match psp14::is_sos_alive(&self.core.platform, &self.core.props.ips) {
+            Ok(a) => a,
+            Err(e) => return Err(self.fail(e)),
+        };
+        if !alive {
+            return Ok(AdoptOutcome::Cold(self, subs));
+        }
+        let arena = Arena::at(self.core.props.vram_size_bytes);
+        let recorded = match self.core.take_handoff(arena) {
+            Ok(Some(hash)) => hash,
+            Ok(None) => return Ok(AdoptOutcome::Cold(self, subs)),
+            Err(e) => return Err(self.fail(e)),
+        };
+        let fw = match hash_bring_up_firmware(&self.core.platform, staging, &self.core.props) {
+            Ok(fw) => fw,
+            Err(_) => return Ok(AdoptOutcome::Cold(self, subs)),
+        };
+        if recorded != fw.hash {
+            self.core.platform.log(
+                LogLevel::Info,
+                format_args!("handoff hash mismatch; falling back to mode1 reset"),
+            );
+            return Ok(AdoptOutcome::Cold(self, subs));
+        }
+        match self.core.adopt_body(staging, fw, &mut subs) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.core.platform.log(
+                    LogLevel::Info,
+                    format_args!("the card runs another's rings; falling back to mode1 reset"),
+                );
+                return Ok(AdoptOutcome::Cold(self, subs));
+            }
+            Err(e) => return Err(self.fail(e)),
+        }
+        self.core.found = Found::HandedOff;
+        Ok(AdoptOutcome::Adopted(self.advance()))
+    }
+
     /// Single entry path: if PSP sOS is alive, issue SMU Mode1Reset (without
     /// touching potentially power-gated GC registers) and re-run IP discovery.
     fn reset_if_sos_alive(
@@ -1855,7 +2026,7 @@ impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
         if let Err(e) = smu14::mode1_reset(&reset.core.platform, &reset.core.props.ips) {
             return Err(reset.fail(e));
         }
-        reset.core.reset_performed = true;
+        reset.core.found = Found::Running;
         reset.discover_and_check(staging)
     }
 
@@ -1916,6 +2087,56 @@ struct AlwaysOnOut {
 }
 
 impl<P: Platform> Core<P> {
+    #[inline(never)]
+    fn adopt_body(
+        &mut self,
+        staging: &mut DmaBuf,
+        fw: HashedFirmware,
+        subs: &mut Subsystems<'_>,
+    ) -> Result<bool, Error> {
+        let arena = Arena::at(self.props.vram_size_bytes);
+        let (p, ips) = (&self.platform, &self.props.ips);
+        self.gmc = gmc12::probe_aperture(p, ips, self.props.vram_size_bytes)?;
+        let Some(mut psp) = PspContext::adopt(p, ips, &self.gmc, arena.psp_backing())? else {
+            return Ok(false);
+        };
+        let Some(mes) = MesContext::adopt(p, ips, &self.gmc, arena.mes_pipes())? else {
+            return Ok(false);
+        };
+
+        self.props.psp_sos_version = fw.psp_ucode_version;
+        let reserves = psp.query_fw_reserves_for_ver(
+            &self.platform,
+            &self.props.ips,
+            &self.gmc,
+            fw.psp_sos_version,
+        )?;
+        subs.psp.write(psp);
+        self.handoff_hash = fw.hash;
+
+        read_connectors(&self.platform, staging, &mut self.props)?;
+        let plugs = dcn4::plugs(&self.props.ips, self.props.connectors.as_slice())?;
+        subs.plugs.write(plugs);
+
+        self.settle_display(arena)?;
+        reserve_fw_regions(&mut self.vram, arena, reserves)?;
+
+        gmc12::set_dummy_page(&self.platform, &self.props.ips, self.dummy_dma.device_addr)?;
+
+        let smu_init = smu14::adopt(&self.platform, &self.props.ips, arena.smu_table())?;
+        subs.smu.write(smu_init.smu);
+        self.props.smu_version = smu_init.version;
+        self.props.clocks = smu_init.clocks;
+
+        self.read_gc_config()?;
+        self.start_interrupts(arena, plugs, &mut *subs.irq)?;
+
+        self.props.mes_sched_version = mes.sched_version;
+        self.props.mes_kiq_version = mes.kiq_version;
+        subs.mes.write(mes);
+        Ok(true)
+    }
+
     fn bring_up_always_on_body(
         &mut self,
         staging: &mut DmaBuf,
@@ -1930,18 +2151,8 @@ impl<P: Platform> Core<P> {
         self.hdp = Hdp::find(&self.props.ips)?;
         self.gmc =
             gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
-        dcn4::guard_bus(&self.platform, &self.props.ips);
-        let lit = dcn4::lit_route(&self.platform, &self.props.ips);
-        self.route = lit.or_else(|| self.display_route());
-        self.refresh_display();
         let arena = Arena::at(self.props.vram_size_bytes);
-        if self.props.display.lit && arena.overlaps_surface(self.props.display.surface) {
-            self.scan = None;
-            self.darken();
-        } else if let Some(route) = lit {
-            dcn4::adopt(&self.platform, &self.props.ips, route)?;
-        }
-        init_vram_reservations(&mut self.vram, &self.props, arena)?;
+        self.settle_display(arena)?;
 
         let own = OwnPages::init(&self.platform, arena);
 
@@ -1954,6 +2165,7 @@ impl<P: Platform> Core<P> {
             self.dummy_dma.device_addr,
         )?;
 
+        let mut hasher = HandoffHasher::for_layout(self.props.vram_size_bytes);
         let (mut psp, sos_name) = boot_psp_package(
             &self.platform,
             staging,
@@ -1961,9 +2173,17 @@ impl<P: Platform> Core<P> {
             &self.gmc,
             &mut self.vram,
             arena,
+            &mut hasher,
         )?;
-        let fw_out =
-            load_ip_firmware_table(&self.platform, staging, &self.props, &self.gmc, &mut psp)?;
+        let fw_out = load_ip_firmware_table(
+            &self.platform,
+            staging,
+            &self.props,
+            &self.gmc,
+            &mut psp,
+            &mut hasher,
+        )?;
+        self.handoff_hash = hasher.finish();
         psp.autoload_rlc(&self.platform, &self.props.ips, &self.gmc)?;
         load_psp_reg_list(
             &self.platform,
@@ -1998,10 +2218,8 @@ impl<P: Platform> Core<P> {
         plugs: Plugs,
         irq_slot: &mut MaybeUninit<IrqHandler>,
     ) -> Result<(), Error> {
+        self.read_gc_config()?;
         let p = &self.platform;
-        self.props.gc.gb_addr_config = gc12::read_gb_addr_config(p, &self.props.ips)?;
-        self.props.gc.conformant_trunc_coord =
-            gc12::read_conformant_trunc_coord(p, &self.props.ips)?;
         let rev_strap = nbif6::read_rev_id(p, &self.props.ips)?;
         gc12::init_golden_and_constants(p, &self.props.ips, rev_strap)?;
         gc12::init_csb(p, &self.props.ips, &self.gmc, own.csb)?;
@@ -2015,9 +2233,25 @@ impl<P: Platform> Core<P> {
             self.dummy_dma.device_addr,
         )?;
         gc12::finish_init(p, &self.props.ips)?;
+        self.start_interrupts(arena, plugs, irq_slot)
+    }
 
-        nbif6::init_ih_control(p, &self.props.ips, self.dummy_dma.device_addr)?;
-        irq_slot.write(ih7::init(p, &self.props.ips, &self.gmc, arena.ih_pages())?);
+    fn read_gc_config(&mut self) -> Result<(), Error> {
+        let (p, ips) = (&self.platform, &self.props.ips);
+        self.props.gc.gb_addr_config = gc12::read_gb_addr_config(p, ips)?;
+        self.props.gc.conformant_trunc_coord = gc12::read_conformant_trunc_coord(p, ips)?;
+        Ok(())
+    }
+
+    fn start_interrupts(
+        &mut self,
+        arena: Arena,
+        plugs: Plugs,
+        irq_slot: &mut MaybeUninit<IrqHandler>,
+    ) -> Result<(), Error> {
+        let (p, ips) = (&self.platform, &self.props.ips);
+        nbif6::init_ih_control(p, ips, self.dummy_dma.device_addr)?;
+        irq_slot.write(ih7::init(p, ips, &self.gmc, arena.ih_pages())?);
         if let Some(scan) = self.scan {
             scan.watch_flips(&PlatformIrqIo(p));
         }
@@ -2173,16 +2407,25 @@ impl Arena {
         }
     }
 
-    fn ih_pages(self) -> [Page; 2] {
+    fn ih_pages(self) -> [Page; ih7::PAGES] {
         self.pages(ARENA_PAGE_IH)
     }
 
-    fn mes_pipes(self) -> [[Page; 10]; 2] {
+    const fn handoff_page(self) -> Page {
+        self.page(ARENA_PAGE_HANDOFF)
+    }
+
+    fn mes_pipes(self) -> [[Page; PIPE_PAGES]; 2] {
         [
             self.pages(ARENA_PAGE_MES_SCHED),
             self.pages(ARENA_PAGE_MES_KIQ),
         ]
     }
+}
+
+#[cfg(test)]
+pub(crate) const fn handoff_record(vram_bytes: u64) -> Page {
+    Arena::at(vram_bytes).handoff_page()
 }
 
 fn init_vram_reservations(
@@ -2246,6 +2489,116 @@ impl OwnPages {
     }
 }
 
+struct HandoffHasher(u64);
+
+impl HandoffHasher {
+    const FNV_PRIME: u64 = 0x100_0000_01b3;
+
+    fn for_layout(total_vram: u64) -> Self {
+        let mut h = Self(0xcbf2_9ce4_8422_2325);
+        for v in [
+            total_vram,
+            BLOCK_SIZE,
+            PAGE_SIZE,
+            ARENA_BLOCKS,
+            ARENA_PAGE_OWN as u64,
+            ARENA_PAGE_PSP as u64,
+            ARENA_PAGE_IH as u64,
+            ARENA_PAGE_MES_SCHED as u64,
+            ARENA_PAGE_MES_KIQ as u64,
+            ARENA_PAGE_HANDOFF as u64,
+            ARENA_PAGES as u64,
+        ] {
+            h.mix_u64(v);
+        }
+        h
+    }
+
+    fn mix_u64(&mut self, v: u64) {
+        self.mix_bytes(&v.to_le_bytes());
+    }
+
+    fn mix_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(Self::FNV_PRIME);
+        }
+    }
+
+    fn mix_blob(&mut self, name: &str, blob: &[u8]) {
+        self.mix_u64(name.len() as u64);
+        self.mix_bytes(name.as_bytes());
+        self.mix_u64(blob.len() as u64);
+        self.mix_bytes(blob);
+    }
+
+    const fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+struct HashedFirmware {
+    psp_ucode_version: u32,
+    psp_sos_version: u32,
+    hash: u64,
+}
+
+#[inline(never)]
+fn hash_bring_up_firmware<P: Platform>(
+    p: &P,
+    staging: &mut DmaBuf,
+    props: &DeviceProps,
+) -> Result<HashedFirmware, Error> {
+    let mut hasher = HandoffHasher::for_layout(props.vram_size_bytes);
+    let sos_name = sos_name(&props.ips)?;
+    let sos_len = load_fw_into(p, staging, sos_name.as_str())?;
+    let (psp_ucode_version, psp_sos_version) = {
+        // SAFETY: exclusive host staging access.
+        let blob = unsafe { staging.as_mut_slice(sos_len)? };
+        hasher.mix_blob(sos_name.as_str(), blob);
+        let pkg = PspPackage::parse(blob)?;
+        (
+            pkg.common.ucode_version,
+            PspContext::sos_fw_version(&pkg, blob),
+        )
+    };
+
+    for step in IP_FW_TABLE {
+        let Some(name) = step.name(&props.ips)? else {
+            continue;
+        };
+        let len = load_fw_into(p, staging, name.as_str())?;
+        // SAFETY: exclusive host staging access.
+        let blob = unsafe { staging.as_mut_slice(len)? };
+        hasher.mix_blob(name.as_str(), blob);
+    }
+
+    Ok(HashedFirmware {
+        psp_ucode_version,
+        psp_sos_version,
+        hash: hasher.finish(),
+    })
+}
+
+fn reserve_fw_regions(
+    vram: &mut BlockAllocator,
+    arena: Arena,
+    reserves: Option<[FwReserveRegion; 2]>,
+) -> Result<(), Error> {
+    for resv in reserves.into_iter().flatten() {
+        if arena.overlaps(resv.vram_offset, resv.size) {
+            return Err(ErrorKind::UnsupportedHardware
+                .at(
+                    "firmware reservation clear of the bring-up arena",
+                    resv.vram_offset,
+                    resv.vram_offset.saturating_add(resv.size),
+                )
+                .want(arena.range().start));
+        }
+        vram.reserve_range(resv.vram_offset, resv.size);
+    }
+    Ok(())
+}
+
 #[inline(never)]
 fn boot_psp_package<P: Platform>(
     p: &P,
@@ -2254,32 +2607,17 @@ fn boot_psp_package<P: Platform>(
     gmc: &GmcConfig,
     vram: &mut BlockAllocator,
     arena: Arena,
+    hasher: &mut HandoffHasher,
 ) -> Result<(PspContext, FwName), Error> {
-    let mp0_ver = props
-        .ips
-        .version(MP0_HWID, 0)
-        .ok_or(ErrorKind::UnsupportedHardware.at("ip block in discovery", MP0_HWID, 0u8))?;
-    let sos_name = FwName::format("psp", mp0_ver, Some("sos"))?;
+    let sos_name = sos_name(&props.ips)?;
     let sos_len = load_fw_into(p, staging, sos_name.as_str())?;
     // SAFETY: exclusive host staging access.
     let blob = unsafe { staging.as_mut_slice(sos_len)? };
+    hasher.mix_blob(sos_name.as_str(), blob);
     let pkg = PspPackage::parse(blob)?;
     props.psp_sos_version = pkg.common.ucode_version;
     let (psp, reserves) = PspContext::start(p, &props.ips, gmc, arena.psp_backing(), blob, &pkg)?;
-    let range = arena.range();
-    for resv in reserves.into_iter().flatten() {
-        let end = resv.vram_offset.saturating_add(resv.size);
-        if resv.vram_offset < range.end && end > range.start {
-            return Err(ErrorKind::UnsupportedHardware
-                .at(
-                    "firmware reservation clear of the bring-up arena",
-                    resv.vram_offset,
-                    end,
-                )
-                .want(range.start));
-        }
-        vram.reserve_range(resv.vram_offset, resv.size);
-    }
+    reserve_fw_regions(vram, arena, reserves)?;
     Ok((psp, sos_name))
 }
 
@@ -2306,24 +2644,18 @@ fn load_ip_firmware_table<P: Platform>(
     props: &DeviceProps,
     gmc: &GmcConfig,
     psp: &mut PspContext,
+    hasher: &mut HandoffHasher,
 ) -> Result<FwLoadOut, Error> {
     let mut out = FwLoadOut::default();
 
     for step in IP_FW_TABLE {
-        let Some(ver) = props.ips.version(step.hw_id, 0) else {
-            if step.optional_ip {
-                continue;
-            }
-            return Err(ErrorKind::UnsupportedHardware.at(
-                "ip block in discovery",
-                step.hw_id,
-                0u8,
-            ));
+        let Some(name) = step.name(&props.ips)? else {
+            continue;
         };
-        let name = FwName::format(step.prefix, ver, step.suffix)?;
         let len = load_fw_into(p, staging, name.as_str())?;
         // SAFETY: exclusive host staging access.
         let blob = unsafe { staging.as_mut_slice(len)? };
+        hasher.mix_blob(name.as_str(), blob);
         dispatch_fw_step(p, &props.ips, gmc, psp, step.kind, blob, &mut out)?;
     }
 

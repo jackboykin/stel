@@ -7,7 +7,7 @@ use super::dcn::micro_defs::{
 use super::dcn::v4_1_0::{Plug, Scan, Seen};
 use super::dcn::v4_1_0_regs as dcn;
 use super::dcn::v4_1_0_regs::{DCN_1_0__SRCID__DC_HPD1_INT, DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT};
-use super::device::{CURSOR_SIDE, CursorAt, Device, Work};
+use super::device::{CURSOR_SIDE, CursorAt, Device, Found, Work, handoff_record};
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{DMU_HWID, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
 use super::dp::edid::{self, BLOCK};
@@ -30,7 +30,7 @@ use super::mock::{
     MICRO_CAPS, MICRO_VERSION, MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform,
     NAVI48_DISCOVERY, What, Which, vram_at,
 };
-use super::platform::{Bar, Platform};
+use super::platform::{Bar, Platform, rreg32, wreg32};
 use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
 use super::props::{Axis, ConnectorKind, DeviceProps, IpVersion, Scanout, Timing};
 use super::psp::gfx_if_defs::{
@@ -43,6 +43,7 @@ use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_RS64_PFP_P0_STACK, GFX_FW_TYPE_SDMA_UCODE_TH0, GFX_FW_TYPE_SMU, MBOX_STATUS_MASK,
     PSP_BL__LOAD_SYSDRV,
 };
+use super::psp::v14_0_regs::MPASP_SMN_C2PMSG_69;
 use super::smu::v14_0_2::DALSMC_MSG_SET_HARD_MIN_BY_FREQ;
 use super::smu::v14_0_2_defs::{
     PPCLK_DISPCLK, PPCLK_DPPCLK, PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN,
@@ -291,9 +292,9 @@ fn bring_up_places_its_pages_where_the_display_does_not_move_them() {
     card.display_reg(dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS, |w| {
         w.wrapping_add(arena_start as u32)
     });
-    let dev = Device::bring_up(card).expect("overlap darkens instead of failing bring-up");
-    assert!(!dev.props().display.lit);
-    let zeroed: Vec<_> = dev
+    let err = Device::bring_up(card).expect("overlap darkens instead of failing bring-up");
+    assert!(!err.props().display.lit);
+    let zeroed: Vec<_> = err
         .platform()
         .trace()
         .lines()
@@ -304,10 +305,114 @@ fn bring_up_places_its_pages_where_the_display_does_not_move_them() {
 }
 
 #[test]
+fn handoff_adopts_live_card_keeps_display_lit_and_runs_pm4() {
+    let mut card = MockPlatform::new(false, true);
+    let mut expected_free = 0;
+    let mut expected_versions = [0u32; 4];
+
+    for round in 0..4 {
+        let mut dev = Device::bring_up(card).expect("bring-up");
+        let found = if round > 0 {
+            Found::HandedOff
+        } else {
+            Found::Cold
+        };
+        assert_eq!(dev.found(), found, "round {round}");
+        assert_eq!(dev.platform().smu_mode1_resets(), 0, "round {round}");
+        assert!(dev.props().display.lit, "round {round}");
+
+        let versions = [
+            dev.props().psp_sos_version,
+            dev.props().smu_version,
+            dev.props().mes_sched_version,
+            dev.props().mes_kiq_version,
+        ];
+        if round == 0 {
+            expected_free = dev.free_vram_bytes();
+            expected_versions = versions;
+        } else {
+            assert_eq!(dev.free_vram_bytes(), expected_free, "round {round}");
+            assert_eq!(versions, expected_versions, "round {round}");
+        }
+
+        let mut space = dev.create_address_space().expect("space");
+        let va = dev
+            .alloc_and_map(&mut space, 1, false, MemType::Nc)
+            .expect("alloc");
+        let block = space
+            .mapped_block(dev.platform(), va)
+            .expect("mapped_block")
+            .expect("block");
+        let queue = dev.create_gfx_queue(&mut space, 0).expect("queue");
+        let mut ring = Ring::new(queue);
+        let mut pkt = [0u32; 16];
+        let mut pm4 = Pm4Builder::new(&mut pkt);
+        let pattern = [0x1111_0000 + round, 0x2222_0000 + round];
+        pm4.write_data(va, &pattern, false).expect("pm4");
+        dev.platform()
+            .vram_write_dwords(block.at(4096), pm4.dwords());
+        let ib = IndirectBuffer {
+            va: va + 4096,
+            dwords: pm4.dwords().len() as u32,
+        };
+        let seq = dev.submit(&mut ring, &[ib]).expect("submit");
+        dev.platform().run_gpu();
+        assert!(ring.completed(dev.platform()) >= seq, "round {round}");
+        assert_eq!(dev.platform().vram_read32(block.at(0)), pattern[0]);
+        assert_eq!(dev.platform().vram_read32(block.at(4)), pattern[1]);
+
+        let mut irq = dev.irq_handler();
+        let mut events = [IrqEvent {
+            client_id: 0,
+            src_id: 0,
+            ring_id: 0,
+            vmid: 0,
+            pasid: 0,
+            src_data: [0; 4],
+        }; 8];
+        let drained = irq.poll(&PlatformIrqIo(dev.platform()), &mut events);
+        assert!(drained.events > 0, "fence irq after round {round}");
+
+        let hdr = handoff_record(dev.props().vram_size_bytes);
+        assert_eq!(dev.platform().vram_read64(hdr.at(0)), 0, "round {round}");
+
+        let queue = ring.into_queue();
+        dev.destroy_gfx_queue(queue, &mut space)
+            .expect("destroy queue");
+        dev.unmap_and_free(&mut space, va, 1).expect("free");
+        dev.destroy_address_space(space).expect("destroy space");
+
+        card = dev.handoff().expect("handoff");
+    }
+
+    let hdr = handoff_record(card.vram_size());
+    assert_ne!(card.vram_read64(hdr.at(0)), 0);
+    card.vram_write64(hdr.at(8), card.vram_read64(hdr.at(8)) ^ 1);
+    let dev = Device::bring_up(card).expect("fallback bring-up");
+    assert_eq!(dev.found(), Found::Running);
+    assert_eq!(dev.platform().smu_mode1_resets(), 1);
+}
+
+#[test]
+fn a_card_another_driver_has_run_since_the_handoff_is_reset_not_adopted() {
+    let dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
+    let ring_lo = dev
+        .props()
+        .ips
+        .reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_69)
+        .unwrap();
+    let card = dev.handoff().expect("handoff");
+    wreg32(&card, ring_lo, rreg32(&card, ring_lo) ^ 0x1000);
+    let dev = Device::bring_up(card).expect("bring-up after another driver");
+    assert_eq!(dev.found(), Found::Running);
+    assert_eq!(dev.platform().smu_mode1_resets(), 1);
+}
+
+#[test]
 fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
     dev.platform().assert_all_hardware_invariants();
-    assert!(!dev.reset_performed());
+    assert_eq!(dev.found(), Found::Cold);
     assert_eq!(dev.platform().smu_mode1_resets(), 0);
     assert!(!dev.platform().aspm_l1_enabled());
 
@@ -686,7 +791,7 @@ fn seventy_thousand_opens_never_share_or_zero_a_pasid() {
 fn warm_bring_up_triggers_mode1_reset_and_proves_c81_cleared() {
     let dev = Device::bring_up(MockPlatform::new(true, false)).expect("warm bring-up");
     dev.platform().assert_all_hardware_invariants();
-    assert!(dev.reset_performed());
+    assert_eq!(dev.found(), Found::Running);
     assert_eq!(dev.platform().smu_mode1_resets(), 1);
     assert_eq!(dev.platform().psp_bl_cmds().len(), 9);
 

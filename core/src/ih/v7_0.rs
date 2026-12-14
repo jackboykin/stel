@@ -3,7 +3,9 @@ use super::super::error::Error;
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::mem::{PAGE_SIZE, Page, VramAt};
 use super::super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_IH;
-use super::super::platform::{Platform, field_get, field_set, ring_doorbell, rreg32, wreg32};
+use super::super::platform::{
+    Platform, field_get, field_set, flush_mmio_read, ring_doorbell, rreg32, wreg32,
+};
 use super::super::props::IpTable;
 use super::super::reg::RegAt;
 use super::v7_0_regs::{
@@ -23,6 +25,7 @@ pub const IH_RING_BYTES: usize = PAGE_SIZE as usize;
 const IH_RING_SIZE_LOG2_DW: u32 = 10;
 const IV_ENTRY_BYTES: u32 = 32;
 pub const IH_RING_ENTRIES: usize = IH_RING_BYTES / IV_ENTRY_BYTES as usize;
+pub const PAGES: usize = 2;
 /// An entry's offset in the ring. It drops the wptr's flag bits, so the read
 /// pointer always meets the write pointer.
 const ENTRY_MASK: u32 = (IH_RING_BYTES as u32 - 1) & !(IV_ENTRY_BYTES - 1);
@@ -151,11 +154,21 @@ impl IrqHandler {
     }
 }
 
+pub fn stop<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+    let reg_cntl = ips.reg_offset(OSSSYS_HWID, IH_RB_CNTL)?;
+    let mut cntl = rreg32(p, reg_cntl);
+    cntl = field_set(cntl, IH_RB_CNTL_RB_ENABLE, 0);
+    cntl = field_set(cntl, IH_RB_CNTL_ENABLE_INTR, 0);
+    wreg32(p, reg_cntl, cntl);
+    flush_mmio_read(p, reg_cntl);
+    Ok(())
+}
+
 pub fn init<P: Platform>(
     p: &P,
     ips: &IpTable,
     gmc: &GmcConfig,
-    [ring, wptr]: [Page; 2],
+    [ring, wptr]: [Page; PAGES],
 ) -> Result<IrqHandler, Error> {
     p.vram_zero(ring.at(0), IH_RING_BYTES);
     p.vram_zero(wptr.at(0), PAGE_SIZE as usize);

@@ -737,6 +737,29 @@ pub(crate) fn init_and_enable_dpm<P: Platform>(
         Some(FEATURE_PWR_ALL),
     )?;
 
+    query_smu_init(smu, smu_version, p, ips)
+}
+
+pub(crate) fn adopt<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    driver_table: VramBlock,
+) -> Result<SmuInit, Error> {
+    let mut smu = SmuState::<Ready> {
+        driver_table,
+        heat: None,
+        _state: PhantomData,
+    };
+    let smu_version = smu.send_msg(p, ips, PPSMC_MSG_GETSMUVERSION, None)?;
+    query_smu_init(smu, smu_version, p, ips)
+}
+
+fn query_smu_init<P: Platform>(
+    mut smu: SmuState<Ready>,
+    smu_version: u32,
+    p: &P,
+    ips: &IpTable,
+) -> Result<SmuInit, Error> {
     let feat_lo = smu.send_msg(p, ips, PPSMC_MSG_GETRUNNINGSMUFEATURESLOW, None)? as u64;
     let feat_hi = smu.send_msg(p, ips, PPSMC_MSG_GETRUNNINGSMUFEATURESHIGH, None)? as u64;
     let enabled_mask = feat_lo | (feat_hi << 32);

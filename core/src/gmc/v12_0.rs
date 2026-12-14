@@ -288,6 +288,39 @@ const GFXHUB_REGS: HubRegs = HubRegs {
     ctx1_end_hi: gh::GCVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32,
 };
 
+fn write_pf_default<P: Platform>(
+    r: &HubRegs,
+    p: &P,
+    ips: &IpTable,
+    addr: u64,
+) -> Result<(), Error> {
+    wreg32(
+        p,
+        ips.reg_offset(r.hw_id, r.pf_default_lo)?,
+        (addr >> 12) as u32,
+    );
+    wreg32(
+        p,
+        ips.reg_offset(r.hw_id, r.pf_default_hi)?,
+        (addr >> 44) as u32,
+    );
+    Ok(())
+}
+
+pub(crate) fn set_dummy_page<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    dummy_page_addr: u64,
+) -> Result<(), Error> {
+    if dummy_page_addr == 0 {
+        return Err(ErrorKind::InvalidArgument.at("dummy page dma address", 0u8, 0u8));
+    }
+    for r in [&MMHUB_REGS, &GFXHUB_REGS] {
+        write_pf_default(r, p, ips, dummy_page_addr)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn init_mmhub<P: Platform>(
     p: &P,
     ips: &IpTable,
@@ -380,16 +413,7 @@ fn init_hub_apertures<P: Platform>(
     );
 
     // Redirect protection faults to host DMA dummy page (never VRAM 0 / scanout).
-    wreg32(
-        p,
-        ips.reg_offset(r.hw_id, r.pf_default_lo)?,
-        (dummy_page_dma_addr >> 12) as u32,
-    );
-    wreg32(
-        p,
-        ips.reg_offset(r.hw_id, r.pf_default_hi)?,
-        (dummy_page_dma_addr >> 44) as u32,
-    );
+    write_pf_default(r, p, ips, dummy_page_dma_addr)?;
     let pf2_reg = ips.reg_offset(r.hw_id, r.pf_cntl2)?;
     let pf2 = field_set(rreg32(p, pf2_reg), r.pf_cntl2_retry, 1);
     wreg32(p, pf2_reg, pf2);

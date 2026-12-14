@@ -52,6 +52,8 @@ struct SosReady;
 #[derive(Debug)]
 pub(crate) struct Ready;
 
+pub(crate) const PAGES: usize = 3;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PspBacking {
     pub fw_pri: VramBlock,
@@ -116,6 +118,17 @@ impl<S> PspContext<S> {
         Ok(())
     }
 
+    fn from_backing(backing: PspBacking, fence_seq: u32) -> Self {
+        Self {
+            fw_pri_block: backing.fw_pri,
+            ring_vram_offset: backing.ring,
+            cmd_vram_offset: backing.cmd,
+            fence_vram_offset: backing.fence,
+            fence_seq,
+            _state: PhantomData,
+        }
+    }
+
     fn into_state<Next>(self) -> PspContext<Next> {
         PspContext {
             fw_pri_block: self.fw_pri_block,
@@ -130,18 +143,11 @@ impl<S> PspContext<S> {
 
 impl PspContext<Allocated> {
     fn new<P: Platform>(p: &P, backing: PspBacking) -> Self {
-        p.vram_zero(backing.ring.at(0), PAGE_SIZE as usize);
-        p.vram_zero(backing.cmd.at(0), PAGE_SIZE as usize);
-        p.vram_zero(backing.fence.at(0), PAGE_SIZE as usize);
-
-        Self {
-            fw_pri_block: backing.fw_pri,
-            ring_vram_offset: backing.ring,
-            cmd_vram_offset: backing.cmd,
-            fence_vram_offset: backing.fence,
-            fence_seq: 0,
-            _state: PhantomData,
+        let pages: [Page; PAGES] = [backing.ring, backing.cmd, backing.fence];
+        for page in pages {
+            p.vram_zero(page.at(0), PAGE_SIZE as usize);
         }
+        Self::from_backing(backing, 0)
     }
 
     fn boot_sos_if_needed<P: Platform>(
@@ -317,6 +323,25 @@ impl PspContext<SosReady> {
 }
 
 impl PspContext<Ready> {
+    pub(crate) fn adopt<P: Platform>(
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        backing: PspBacking,
+    ) -> Result<Option<Self>, Error> {
+        let ring_mc = gmc.vram_to_mc(backing.ring.offset());
+        let lo = rreg32(p, ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_69)?);
+        let hi = rreg32(p, ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_70)?);
+        let size = rreg32(p, ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_71)?);
+        if lo != ring_mc as u32 || hi != (ring_mc >> 32) as u32 || size != PSP_RING_SIZE {
+            return Ok(None);
+        }
+        Ok(Some(Self::from_backing(
+            backing,
+            p.vram_read32(backing.fence.at(0)),
+        )))
+    }
+
     pub(crate) fn start<P: Platform>(
         p: &P,
         ips: &IpTable,
@@ -328,7 +353,8 @@ impl PspContext<Ready> {
         let mut ctx = PspContext::<Allocated>::new(p, backing)
             .boot_sos_if_needed(p, ips, gmc, sos_blob, pkg)?
             .create_km_ring(p, ips, gmc)?;
-        let reserves = ctx.query_fw_reserves(p, ips, gmc, sos_blob, pkg)?;
+        let reserves =
+            ctx.query_fw_reserves_for_ver(p, ips, gmc, Self::sos_fw_version(pkg, sos_blob))?;
         if let Some(toc) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_TOC)? {
             ctx.load_toc(p, ips, gmc, toc)?;
         }
@@ -391,24 +417,25 @@ impl PspContext<Ready> {
         Ok(())
     }
 
+    pub(crate) fn sos_fw_version(pkg: &PspPackage, sos_blob: &[u8]) -> u32 {
+        pkg.find(sos_blob, PSP_FW_TYPE_PSP_SOS)
+            .ok()
+            .flatten()
+            .map(|e| e.fw_version)
+            .unwrap_or(pkg.common.ucode_version)
+    }
+
     /// The vram the firmware keeps for itself, where it can say: `None` from
     /// a secure os older than the query (`amdgpu_psp.c:1077-1090`). A query
     /// that fails ends bring-up, as it does in `psp_hw_start`: going on
     /// would hand the firmware's memory out.
-    fn query_fw_reserves<P: Platform>(
+    pub(crate) fn query_fw_reserves_for_ver<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
-        sos_blob: &[u8],
-        pkg: &PspPackage,
+        sos_ver: u32,
     ) -> Result<Option<[FwReserveRegion; 2]>, Error> {
-        let sos_ver = pkg
-            .find(sos_blob, PSP_FW_TYPE_PSP_SOS)
-            .ok()
-            .flatten()
-            .map(|e| e.fw_version)
-            .unwrap_or(pkg.common.ucode_version);
         let supported = match ips.version(MP0_HWID, 0) {
             Some(IpVersion {
                 major: 14,

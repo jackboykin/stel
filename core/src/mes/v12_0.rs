@@ -313,6 +313,8 @@ const fn mes_header(opcode: u32) -> u32 {
     field_set(h, MES_API_HEADER_DWSIZE, API_FRAME_SIZE_IN_DWORDS)
 }
 
+pub(crate) const PIPE_PAGES: usize = 10;
+
 #[derive(Debug, Clone, Copy)]
 struct MesPipeState {
     ring_vram: Page,
@@ -379,28 +381,59 @@ impl MesContext {
         self.ended.get_or_insert(e);
     }
 
-    pub fn init<P: Platform>(
-        p: &P,
-        ips: &IpTable,
-        gmc: &GmcConfig,
-        [sched_pages, kiq_pages]: [[Page; 10]; 2],
-        ucode_start_addr: u64,
-    ) -> Result<Self, Error> {
+    fn new(ips: &IpTable, pipes: [MesPipeState; 2]) -> Result<Self, Error> {
         let mut aggregated_doorbells = [0u32; 5];
         for (i, slot) in aggregated_doorbells.iter_mut().enumerate() {
             *slot = (AGGREGATED_DB_BASE_QWORD + i as u32) << 1;
         }
-        let sched = init_pipe(p, sched_pages, AMDGPU_NAVI10_DOORBELL_MES_RING0 << 1);
-        let kiq = init_pipe(p, kiq_pages, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1);
-        let mut ctx = Self {
-            pipes: [sched, kiq],
+        Ok(Self {
+            pipes,
             hdp: Hdp::find(ips)?,
             ended: None,
             aggregated_doorbells,
             sched_version: 0,
             kiq_version: 0,
-        };
+        })
+    }
 
+    pub fn adopt<P: Platform>(
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        [sched, kiq]: [[Page; PIPE_PAGES]; 2],
+    ) -> Result<Option<Self>, Error> {
+        let sched = adopt_pipe(p, sched, AMDGPU_NAVI10_DOORBELL_MES_RING0 << 1);
+        let kiq = adopt_pipe(p, kiq, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1);
+        let mqd_mc = gmc.vram_to_mc(kiq.mqd_vram.offset());
+        let mqd_lo = ips.reg_offset(GC_HWID, CP_MQD_BASE_ADDR)?;
+        let mqd_hi = ips.reg_offset(GC_HWID, CP_MQD_BASE_ADDR_HI)?;
+        grbm_select(p, ips, 3, PIPE_KIQ as u32, 0, 0)?;
+        let lo = rreg32(p, mqd_lo);
+        let hi = rreg32(p, mqd_hi);
+        grbm_select(p, ips, 0, 0, 0, 0)?;
+        if lo != mqd_mc as u32 || hi != (mqd_mc >> 32) as u32 {
+            return Ok(None);
+        }
+        let mut ctx = Self::new(ips, [sched, kiq])?;
+        ctx.kiq_version = read_mes_version(p, ips, PIPE_KIQ as u32)?;
+        ctx.sched_version = read_mes_version(p, ips, PIPE_SCHED as u32)?;
+        Ok(Some(ctx))
+    }
+
+    pub fn init<P: Platform>(
+        p: &P,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        [sched, kiq]: [[Page; PIPE_PAGES]; 2],
+        ucode_start_addr: u64,
+    ) -> Result<Self, Error> {
+        let mut ctx = Self::new(
+            ips,
+            [
+                init_pipe(p, sched, AMDGPU_NAVI10_DOORBELL_MES_RING0 << 1),
+                init_pipe(p, kiq, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1),
+            ],
+        )?;
         ctx.init_pipes(p, ips, gmc, ucode_start_addr)?;
         Ok(ctx)
     }
@@ -756,10 +789,7 @@ fn write_ring_frame<P: Platform>(
     p.vram_write_bytes(ps.ring_vram.at(at_dw.wrapping_mul(4)), frame);
 }
 
-fn init_pipe<P: Platform>(p: &P, pages: [Page; 10], doorbell_dword: u32) -> MesPipeState {
-    for page in pages {
-        p.vram_zero(page.at(0), PAGE_SIZE as usize);
-    }
+fn pipe_from_pages(pages: [Page; PIPE_PAGES], doorbell_dword: u32) -> MesPipeState {
     let [
         ring_vram,
         eop_vram,
@@ -787,6 +817,20 @@ fn init_pipe<P: Platform>(p: &P, pages: [Page; 10], doorbell_dword: u32) -> MesP
         wptr_dw: 0,
         fence_seq: 0,
     }
+}
+
+fn adopt_pipe<P: Platform>(p: &P, pages: [Page; PIPE_PAGES], doorbell_dword: u32) -> MesPipeState {
+    let mut ps = pipe_from_pages(pages, doorbell_dword);
+    ps.wptr_dw = p.vram_read64(ps.wptr_vram.at(0));
+    ps.fence_seq = p.vram_read64(ps.fence_vram.at(0));
+    ps
+}
+
+fn init_pipe<P: Platform>(p: &P, pages: [Page; PIPE_PAGES], doorbell_dword: u32) -> MesPipeState {
+    for page in pages {
+        p.vram_zero(page.at(0), PAGE_SIZE as usize);
+    }
+    pipe_from_pages(pages, doorbell_dword)
 }
 
 fn enable_mes_pipes<P: Platform>(
