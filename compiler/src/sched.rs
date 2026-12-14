@@ -10,10 +10,10 @@ use alloc::vec::Vec;
 
 use crate::ir::{Bank, BinOp, Block, Function, Inst, Op, UnOp, Val, ValInfo};
 
-/// Target live VGPR dwords before the scheduler stops speculating new values
-/// and prefers freeing registers. On GFX12 (1536 VGPRs/SIMD, wave32), staying
-/// around 88–96 VGPRs keeps full 16-wave/SIMD occupancy.
-const VGPR_BASE_TARGET: i32 = 88;
+/// Live VGPR dwords past which freeing a register comes before starting a
+/// value. 128 is 12 waves a SIMD, and the least measured to keep a block's
+/// loads in flight (`INFERENCE.md`).
+const VGPR_BASE_TARGET: i32 = 128;
 const VGPR_HEADROOM: i32 = 32;
 const VGPR_MAX_TARGET: i32 = 192;
 
