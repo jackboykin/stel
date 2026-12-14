@@ -119,10 +119,27 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
     let props = &c.device().shared.props;
     let ips = props.ips;
     let gb_addr_config = props.gc.gb_addr_config;
+    let emit_one = |c: &mut CommandBuffer, res: &DrawResources| {
+        let prev = c.emitted;
+        let mut next = None;
+        c.emit_from_state(|p, st| {
+            next = Some(emit_draw(
+                p,
+                &ips,
+                gb_addr_config,
+                st,
+                res,
+                draw,
+                prev.as_ref(),
+            )?);
+            Ok(())
+        });
+        c.emitted = next;
+    };
     // Under multiview the draw is replayed once a view, each into its own
     // layer of the targets and told its view.
     if rendering.view_mask == 0 {
-        return c.emit_from_state(|p, st| emit_draw(p, &ips, gb_addr_config, st, &res, draw));
+        return emit_one(c, &res);
     }
     for view in (0..32).filter(|v| rendering.view_mask & 1 << v != 0) {
         let res = DrawResources {
@@ -130,7 +147,7 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
             view,
             ..res
         };
-        c.emit_from_state(|p, st| emit_draw(p, &ips, gb_addr_config, st, &res, draw));
+        emit_one(c, &res);
     }
 }
 

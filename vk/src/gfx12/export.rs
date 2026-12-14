@@ -8,7 +8,7 @@ use crate::draw::{Multisample, Rendering};
 /// Format-matched pixel export state computed from the active render targets,
 /// blend state, and pixel shader record (`ac_choose_spi_color_formats` +
 /// `ac_set_sx_downconvert_state_for_mrt`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PixelExportState {
     pub tail_key: PixelTailKey,
     pub col_format: u32,

@@ -12,6 +12,7 @@ use super::device::Device;
 use super::draw::{DrawState, Rendering};
 use super::event::Event;
 use super::gfx12::dispatch::{DispatchShader, Grid, Groups, ScratchRing, emit_dispatch};
+use super::gfx12::draw::EmittedDraw;
 use super::handle::{
     dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, handle_mut,
     new_dispatchable, new_handle, slice, slice_mut,
@@ -103,6 +104,7 @@ pub(crate) struct CommandBuffer {
     words: Vec<u32>,
     ibs: Vec<IndirectBuffer>,
     pub state: State,
+    pub emitted: Option<EmittedDraw>,
     upload: Vec<Chunk>,
     upload_used: u64,
     scratch: Vec<Arc<Chunk>>,
@@ -207,6 +209,7 @@ impl CommandBuffer {
             unsafe { (*self.device).release_scratch(r) };
         }
         self.coding = None;
+        self.emitted = None;
         self.query_writes.clear();
         self.words.clear();
         self.ibs.clear();
@@ -443,6 +446,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 words: Vec::new(),
                 ibs: Vec::new(),
                 state: State::default(),
+                emitted: None,
                 upload: Vec::new(),
                 upload_used: 0,
                 scratch: Vec::new(),
@@ -857,6 +861,7 @@ unsafe fn dispatch(h: VkCommandBuffer, groups: Groups) {
         push_va,
         scratch,
     };
+    c.emitted = None;
     c.emit(|p| emit_dispatch(p, &ips, &ds, &state, groups));
 }
 

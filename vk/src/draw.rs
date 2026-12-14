@@ -49,7 +49,7 @@ impl Rendering {
 /// Rasterizer state. Pipelines and the dynamic-state commands set it; the
 /// default is Vulkan's: no culling, counter-clockwise front, triangle list,
 /// filled polygons, lines one pixel wide, depth clipped and not clamped.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Raster {
     pub cull: VkCullModeFlags,
     pub front_face: VkFrontFace,
@@ -82,7 +82,7 @@ impl Default for Raster {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Multisample {
     pub samples: u32,
     pub mask: u32,

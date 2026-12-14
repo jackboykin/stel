@@ -1,7 +1,7 @@
 use stel_compiler::{InterpMode, MAX_GRAPHICS_USER_SGPRS};
 use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
-use stel_core::gc::v12_0_cb::{color_target, no_color_target};
+use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS, color_target, no_color_target};
 use stel_core::gc::v12_0_db::{DepthTarget, depth_target, no_depth_target};
 use stel_core::gc::v12_0_rsrc::attr_ring;
 use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
@@ -21,8 +21,11 @@ use stel_core::reg::{Field, Reg};
 
 use super::blend::blend_regs;
 use super::depth::{bias_regs, depth_regs};
-use super::dispatch::{Space, UserData, set_regs, set_sh};
+use super::dispatch::{ScratchRing, Space, UserData, set_regs, set_sh};
+use super::export::PixelExportState;
+use crate::blend::Blend;
 use crate::cmd::State;
+use crate::depth::{DepthBias, DepthStencil};
 use crate::draw::{Draw, DrawResources, Multisample, Raster, Rendering};
 use crate::state_defs::{index_type, polygon_mode, restart_index, topology};
 use crate::vertex::IndexBuffer;
@@ -61,19 +64,61 @@ fn corners(x0: u32, y0: u32, x1: u32, y1: u32) -> [u32; 2] {
     [x0 | y0 << 16, (x1 - 1) | (y1 - 1) << 16]
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct EmittedDraw {
+    colors: [Option<ColorTarget>; TARGETS],
+    depth: Option<DepthTarget>,
+    area: VkRect2D,
+    blend: Blend,
+    depth_stencil: DepthStencil,
+    bias: DepthBias,
+    viewport: VkViewport,
+    scissor: VkRect2D,
+    raster: Raster,
+    multisample: Multisample,
+    pipe: usize,
+    scratch: Option<ScratchRing>,
+    tail_vgprs: u32,
+    export: PixelExportState,
+}
+
+fn rect_eq(a: VkRect2D, b: VkRect2D) -> bool {
+    a.offset.x == b.offset.x
+        && a.offset.y == b.offset.y
+        && a.extent.width == b.extent.width
+        && a.extent.height == b.extent.height
+}
+
+fn vp_eq(a: VkViewport, b: VkViewport) -> bool {
+    a.x.to_bits() == b.x.to_bits()
+        && a.y.to_bits() == b.y.to_bits()
+        && a.width.to_bits() == b.width.to_bits()
+        && a.height.to_bits() == b.height.to_bits()
+        && a.minDepth.to_bits() == b.minDepth.to_bits()
+        && a.maxDepth.to_bits() == b.maxDepth.to_bits()
+}
+
 fn emit_shaders_and_draw(
     p: &mut Pm4Builder,
     ips: &IpTable,
     st: &State,
     res: &DrawResources,
     draw: Draw,
+    prev: Option<&EmittedDraw>,
 ) -> Result<(), Error> {
     let pipe = res.pipe;
+    let pipe_addr = pipe as *const _ as usize;
     let vs = &pipe.vs;
     let ps = &pipe.ps;
 
-    let vs_va = pipe.vs_code.va;
-    if let Some(sr) = res.scratch {
+    let vs_dirty = prev.is_none_or(|e| e.pipe != pipe_addr);
+    let topo_dirty = vs_dirty || prev.is_none_or(|e| e.raster.topology != st.draw.raster.topology);
+    let ps_dirty = vs_dirty || prev.is_none_or(|e| e.tail_vgprs != res.tail_vgprs);
+    let export_dirty = vs_dirty || prev.is_none_or(|e| e.export != res.export);
+
+    if let Some(sr) = res.scratch
+        && prev.is_none_or(|e| e.scratch != res.scratch)
+    {
         set(
             p,
             ips,
@@ -81,104 +126,109 @@ fn emit_shaders_and_draw(
             &[sr.tmpring_size, (sr.va >> 8) as u32, (sr.va >> 40) as u32],
         )?;
     }
-    set_sh(p, ips, r::SPI_SHADER_PGM_HI_ES, &[(vs_va >> 40) as u32])?;
-    set_sh(p, ips, r::SPI_SHADER_PGM_LO_ES, &[(vs_va >> 8) as u32])?;
-    set_sh(p, ips, r::SPI_SHADER_PGM_RSRC1_GS, &vs.rsrc[..2])?;
-    set_sh(p, ips, r::SPI_SHADER_PGM_RSRC4_GS, &[vs.rsrc[2]])?;
+    if vs_dirty {
+        let vs_va = pipe.vs_code.va;
+        set_sh(p, ips, r::SPI_SHADER_PGM_HI_ES, &[(vs_va >> 40) as u32])?;
+        set_sh(p, ips, r::SPI_SHADER_PGM_LO_ES, &[(vs_va >> 8) as u32])?;
+        set_sh(p, ips, r::SPI_SHADER_PGM_RSRC1_GS, &vs.rsrc[..2])?;
+        set_sh(p, ips, r::SPI_SHADER_PGM_RSRC4_GS, &[vs.rsrc[2]])?;
 
-    let mut gs_out_cfg = field_set(
-        0,
-        r::SPI_SHADER_GS_OUT_CONFIG_PS_VS_EXPORT_COUNT,
-        vs.outputs.len().max(1) as u32 - 1,
-    );
-    gs_out_cfg = field_set(
-        gs_out_cfg,
-        r::SPI_SHADER_GS_OUT_CONFIG_PS_PRIM_EXPORT_COUNT,
-        0,
-    );
-    gs_out_cfg = field_set(
-        gs_out_cfg,
-        r::SPI_SHADER_GS_OUT_CONFIG_PS_NO_PC_EXPORT,
-        vs.outputs.is_empty() as u32,
-    );
-    gs_out_cfg = field_set(
-        gs_out_cfg,
-        r::SPI_SHADER_GS_OUT_CONFIG_PS_NUM_INTERP,
-        ps.inputs.len() as u32,
-    );
-    set_sh(p, ips, r::SPI_SHADER_GS_OUT_CONFIG_PS, &[gs_out_cfg])?;
-
-    let stages_en = field_set(0, r::VGT_SHADER_STAGES_EN_GS_EN, 0)
-        | field_set(0, r::VGT_SHADER_STAGES_EN_GS_W32_EN, 1)
-        | field_set(0, r::VGT_SHADER_STAGES_EN_PRIMGEN_PASSTHRU_NO_MSG, 1)
-        | field_set(
+        let mut gs_out_cfg = field_set(
             0,
-            r::VGT_SHADER_STAGES_EN_NGG_WAVE_ID_EN,
-            vs.user_data.xfb.is_some() as u32,
+            r::SPI_SHADER_GS_OUT_CONFIG_PS_VS_EXPORT_COUNT,
+            vs.outputs.len().max(1) as u32 - 1,
         );
-    set(p, ips, r::VGT_SHADER_STAGES_EN, &[stages_en])?;
-    set(p, ips, r::PA_CL_VS_OUT_CNTL, &[0])?;
-    let gs_inst = field_set(0, r::VGT_GS_INSTANCE_CNT_CNT, 1)
-        | field_set(0, r::VGT_GS_INSTANCE_CNT_ENABLE, 0);
-    set(p, ips, r::VGT_GS_INSTANCE_CNT, &[gs_inst])?;
-    set(
-        p,
-        ips,
-        r::SPI_SHADER_IDX_FORMAT,
-        &[field_set(
+        gs_out_cfg = field_set(
+            gs_out_cfg,
+            r::SPI_SHADER_GS_OUT_CONFIG_PS_PRIM_EXPORT_COUNT,
             0,
-            r::SPI_SHADER_IDX_FORMAT_IDX0_EXPORT_FORMAT,
-            e::SPI_SHADER_1COMP,
-        )],
-    )?;
-    set(
-        p,
-        ips,
-        r::SPI_SHADER_POS_FORMAT,
-        &[field_set(
-            0,
-            r::SPI_SHADER_POS_FORMAT_POS0_EXPORT_FORMAT,
-            e::SPI_SHADER_4COMP,
-        )],
-    )?;
-    set(
-        p,
-        ips,
-        r::GE_MAX_OUTPUT_PER_SUBGROUP,
-        &[field_set(
-            0,
-            r::GE_MAX_OUTPUT_PER_SUBGROUP_MAX_VERTS_PER_SUBGROUP,
-            vs.subgroup_verts,
-        )],
-    )?;
-    set(
-        p,
-        ips,
-        r::GE_NGG_SUBGRP_CNTL,
-        &[field_set(0, r::GE_NGG_SUBGRP_CNTL_PRIM_AMP_FACTOR, 1)],
-    )?;
+        );
+        gs_out_cfg = field_set(
+            gs_out_cfg,
+            r::SPI_SHADER_GS_OUT_CONFIG_PS_NO_PC_EXPORT,
+            vs.outputs.is_empty() as u32,
+        );
+        gs_out_cfg = field_set(
+            gs_out_cfg,
+            r::SPI_SHADER_GS_OUT_CONFIG_PS_NUM_INTERP,
+            ps.inputs.len() as u32,
+        );
+        set_sh(p, ips, r::SPI_SHADER_GS_OUT_CONFIG_PS, &[gs_out_cfg])?;
 
-    let mut ge_cntl = field_set(0, r::GE_CNTL_PRIMS_PER_SUBGRP, vs.subgroup_verts);
-    ge_cntl = field_set(ge_cntl, r::GE_CNTL_VERTS_PER_SUBGRP, vs.subgroup_verts);
-    ge_cntl = field_set(ge_cntl, r::GE_CNTL_PRIM_GRP_SIZE, 256);
-    ge_cntl = field_set(ge_cntl, r::GE_CNTL_DIS_PG_SIZE_ADJUST_FOR_STRIP, 1);
-    set_regs(p, ips, UCONFIG, r::GE_CNTL, &[ge_cntl])?;
-    set_regs(p, ips, UCONFIG, r::VGT_PRIMITIVEID_EN, &[0])?;
-    let out_prim = match st.draw.raster.topology {
-        VK_PRIMITIVE_TOPOLOGY_POINT_LIST => e::POINTLIST,
-        VK_PRIMITIVE_TOPOLOGY_LINE_LIST
-        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
-        | VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
-        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => e::LINESTRIP,
-        _ => e::TRISTRIP,
-    };
-    set_regs(
-        p,
-        ips,
-        UCONFIG,
-        r::VGT_GS_OUT_PRIM_TYPE,
-        &[field_set(0, r::VGT_GS_OUT_PRIM_TYPE_OUTPRIM_TYPE, out_prim)],
-    )?;
+        let stages_en = field_set(0, r::VGT_SHADER_STAGES_EN_GS_EN, 0)
+            | field_set(0, r::VGT_SHADER_STAGES_EN_GS_W32_EN, 1)
+            | field_set(0, r::VGT_SHADER_STAGES_EN_PRIMGEN_PASSTHRU_NO_MSG, 1)
+            | field_set(
+                0,
+                r::VGT_SHADER_STAGES_EN_NGG_WAVE_ID_EN,
+                vs.user_data.xfb.is_some() as u32,
+            );
+        set(p, ips, r::VGT_SHADER_STAGES_EN, &[stages_en])?;
+        set(p, ips, r::PA_CL_VS_OUT_CNTL, &[0])?;
+        let gs_inst = field_set(0, r::VGT_GS_INSTANCE_CNT_CNT, 1)
+            | field_set(0, r::VGT_GS_INSTANCE_CNT_ENABLE, 0);
+        set(p, ips, r::VGT_GS_INSTANCE_CNT, &[gs_inst])?;
+        set(
+            p,
+            ips,
+            r::SPI_SHADER_IDX_FORMAT,
+            &[field_set(
+                0,
+                r::SPI_SHADER_IDX_FORMAT_IDX0_EXPORT_FORMAT,
+                e::SPI_SHADER_1COMP,
+            )],
+        )?;
+        set(
+            p,
+            ips,
+            r::SPI_SHADER_POS_FORMAT,
+            &[field_set(
+                0,
+                r::SPI_SHADER_POS_FORMAT_POS0_EXPORT_FORMAT,
+                e::SPI_SHADER_4COMP,
+            )],
+        )?;
+        set(
+            p,
+            ips,
+            r::GE_MAX_OUTPUT_PER_SUBGROUP,
+            &[field_set(
+                0,
+                r::GE_MAX_OUTPUT_PER_SUBGROUP_MAX_VERTS_PER_SUBGROUP,
+                vs.subgroup_verts,
+            )],
+        )?;
+        set(
+            p,
+            ips,
+            r::GE_NGG_SUBGRP_CNTL,
+            &[field_set(0, r::GE_NGG_SUBGRP_CNTL_PRIM_AMP_FACTOR, 1)],
+        )?;
+
+        let mut ge_cntl = field_set(0, r::GE_CNTL_PRIMS_PER_SUBGRP, vs.subgroup_verts);
+        ge_cntl = field_set(ge_cntl, r::GE_CNTL_VERTS_PER_SUBGRP, vs.subgroup_verts);
+        ge_cntl = field_set(ge_cntl, r::GE_CNTL_PRIM_GRP_SIZE, 256);
+        ge_cntl = field_set(ge_cntl, r::GE_CNTL_DIS_PG_SIZE_ADJUST_FOR_STRIP, 1);
+        set_regs(p, ips, UCONFIG, r::GE_CNTL, &[ge_cntl])?;
+        set_regs(p, ips, UCONFIG, r::VGT_PRIMITIVEID_EN, &[0])?;
+    }
+    if topo_dirty {
+        let out_prim = match st.draw.raster.topology {
+            VK_PRIMITIVE_TOPOLOGY_POINT_LIST => e::POINTLIST,
+            VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+            | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
+            | VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
+            | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => e::LINESTRIP,
+            _ => e::TRISTRIP,
+        };
+        set_regs(
+            p,
+            ips,
+            UCONFIG,
+            r::VGT_GS_OUT_PRIM_TYPE,
+            &[field_set(0, r::VGT_GS_OUT_PRIM_TYPE_OUTPRIM_TYPE, out_prim)],
+        )?;
+    }
 
     // The hardware loads these into s8 on.
     let user = UserData {
@@ -220,120 +270,124 @@ fn emit_shaders_and_draw(
     user.set(p, ips, ud.view_index, &[res.view])?;
     user.set_push(p, ips, ud.push, st, res.vs_push_va)?;
 
-    let ps_va = pipe.ps_code.va;
-    let combined_vgprs = ps.num_vgprs.max(res.tail_vgprs);
-    let vgprs_field = (combined_vgprs.max(1).div_ceil(8) - 1) & 0x3f;
-    let rsrc1_ps = (ps.rsrc[0] & !0x3f) | vgprs_field;
-    set_sh(
-        p,
-        ips,
-        r::SPI_SHADER_PGM_LO_PS,
-        &[(ps_va >> 8) as u32, (ps_va >> 40) as u32],
-    )?;
-    set_sh(p, ips, r::SPI_SHADER_PGM_RSRC1_PS, &[rsrc1_ps, ps.rsrc[1]])?;
-    set_sh(p, ips, r::SPI_SHADER_PGM_RSRC4_PS, &[ps.rsrc[2]])?;
-
-    set(
-        p,
-        ips,
-        r::SPI_PS_IN_CONTROL,
-        &[field_set(0, r::SPI_PS_IN_CONTROL_PS_W32_EN, 1)],
-    )?;
-    set(p, ips, r::SPI_PS_INPUT_ENA, &[ps.spi_ps_input_ena])?;
-    set(p, ips, r::SPI_PS_INPUT_ADDR, &[ps.spi_ps_input_ena])?;
-    for (i, inp) in ps.inputs.iter().enumerate() {
-        let cntl = match vs.outputs.iter().position(|&loc| loc == inp.location) {
-            Some(slot) => {
-                field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, slot as u32)
-                    | field_set(
-                        0,
-                        r::SPI_PS_INPUT_CNTL_0_FLAT_SHADE,
-                        (inp.mode == InterpMode::Flat) as u32,
-                    )
-            }
-            None => {
-                field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, 0x20)
-                    | field_set(0, r::SPI_PS_INPUT_CNTL_0_DEFAULT_VAL, 3)
-            }
-        };
-        set(p, ips, r::SPI_PS_INPUT_CNTL_0.after(i as u32), &[cntl])?;
+    if ps_dirty {
+        let ps_va = pipe.ps_code.va;
+        let combined_vgprs = ps.num_vgprs.max(res.tail_vgprs);
+        let vgprs_field = (combined_vgprs.max(1).div_ceil(8) - 1) & 0x3f;
+        let rsrc1_ps = (ps.rsrc[0] & !0x3f) | vgprs_field;
+        set_sh(
+            p,
+            ips,
+            r::SPI_SHADER_PGM_LO_PS,
+            &[(ps_va >> 8) as u32, (ps_va >> 40) as u32],
+        )?;
+        set_sh(p, ips, r::SPI_SHADER_PGM_RSRC1_PS, &[rsrc1_ps, ps.rsrc[1]])?;
+        set_sh(p, ips, r::SPI_SHADER_PGM_RSRC4_PS, &[ps.rsrc[2]])?;
     }
+    if vs_dirty {
+        set(
+            p,
+            ips,
+            r::SPI_PS_IN_CONTROL,
+            &[field_set(0, r::SPI_PS_IN_CONTROL_PS_W32_EN, 1)],
+        )?;
+        set(p, ips, r::SPI_PS_INPUT_ENA, &[ps.spi_ps_input_ena])?;
+        set(p, ips, r::SPI_PS_INPUT_ADDR, &[ps.spi_ps_input_ena])?;
+        for (i, inp) in ps.inputs.iter().enumerate() {
+            let cntl = match vs.outputs.iter().position(|&loc| loc == inp.location) {
+                Some(slot) => {
+                    field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, slot as u32)
+                        | field_set(
+                            0,
+                            r::SPI_PS_INPUT_CNTL_0_FLAT_SHADE,
+                            (inp.mode == InterpMode::Flat) as u32,
+                        )
+                }
+                None => {
+                    field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, 0x20)
+                        | field_set(0, r::SPI_PS_INPUT_CNTL_0_DEFAULT_VAL, 3)
+                }
+            };
+            set(p, ips, r::SPI_PS_INPUT_CNTL_0.after(i as u32), &[cntl])?;
+        }
+    }
+    if export_dirty {
+        set(
+            p,
+            ips,
+            r::SPI_SHADER_Z_FORMAT,
+            &[field_set(
+                0,
+                r::SPI_SHADER_Z_FORMAT_Z_EXPORT_FORMAT,
+                res.export.z_format,
+            )],
+        )?;
+        set(p, ips, r::SPI_SHADER_COL_FORMAT, &[res.export.col_format])?;
+        set(p, ips, r::CB_SHADER_MASK, &[res.export.cb_shader_mask])?;
+        set(
+            p,
+            ips,
+            r::SX_PS_DOWNCONVERT,
+            &[res.export.sx_ps_downconvert],
+        )?;
+        set(
+            p,
+            ips,
+            r::SX_BLEND_OPT_EPSILON,
+            &[res.export.sx_blend_opt_epsilon],
+        )?;
+        set(
+            p,
+            ips,
+            r::SX_BLEND_OPT_CONTROL,
+            &[res.export.sx_blend_opt_control],
+        )?;
 
-    set(
-        p,
-        ips,
-        r::SPI_SHADER_Z_FORMAT,
-        &[field_set(
+        let z_order = if ps.early_fragment_tests || !ps.writes_memory {
+            e::EARLY_Z_THEN_LATE_Z
+        } else {
+            e::LATE_Z
+        };
+        let mut db_shader = field_set(
             0,
-            r::SPI_SHADER_Z_FORMAT_Z_EXPORT_FORMAT,
-            res.export.z_format,
-        )],
-    )?;
-    set(p, ips, r::SPI_SHADER_COL_FORMAT, &[res.export.col_format])?;
-    set(p, ips, r::CB_SHADER_MASK, &[res.export.cb_shader_mask])?;
-    set(
-        p,
-        ips,
-        r::SX_PS_DOWNCONVERT,
-        &[res.export.sx_ps_downconvert],
-    )?;
-    set(
-        p,
-        ips,
-        r::SX_BLEND_OPT_EPSILON,
-        &[res.export.sx_blend_opt_epsilon],
-    )?;
-    set(
-        p,
-        ips,
-        r::SX_BLEND_OPT_CONTROL,
-        &[res.export.sx_blend_opt_control],
-    )?;
-
-    let z_order = if ps.early_fragment_tests || !ps.writes_memory {
-        e::EARLY_Z_THEN_LATE_Z
-    } else {
-        e::LATE_Z
-    };
-    let mut db_shader = field_set(
-        0,
-        r::DB_SHADER_CONTROL_Z_EXPORT_ENABLE,
-        ps.writes_depth as u32,
-    );
-    let tail = &res.export.tail_key;
-    db_shader = field_set(
-        db_shader,
-        r::DB_SHADER_CONTROL_MASK_EXPORT_ENABLE,
-        (ps.writes_mask && !tail.mask_kills) as u32,
-    );
-    db_shader = field_set(
-        db_shader,
-        r::DB_SHADER_CONTROL_KILL_ENABLE,
-        (ps.can_discard || tail.mask_kills) as u32,
-    );
-    db_shader = field_set(db_shader, r::DB_SHADER_CONTROL_Z_ORDER, z_order);
-    db_shader = field_set(
-        db_shader,
-        r::DB_SHADER_CONTROL_DEPTH_BEFORE_SHADER,
-        ps.early_fragment_tests as u32,
-    );
-    db_shader = field_set(
-        db_shader,
-        r::DB_SHADER_CONTROL_EXEC_ON_HIER_FAIL,
-        ps.writes_memory as u32,
-    );
-    db_shader = field_set(
-        db_shader,
-        r::DB_SHADER_CONTROL_EXEC_ON_NOOP,
-        ps.writes_memory as u32,
-    );
-    set(p, ips, r::DB_SHADER_CONTROL, &[db_shader])?;
-    set(
-        p,
-        ips,
-        r::PA_SC_HISZ_CONTROL,
-        &[field_set(0, r::PA_SC_HISZ_CONTROL_ROUND, 2)],
-    )?;
+            r::DB_SHADER_CONTROL_Z_EXPORT_ENABLE,
+            ps.writes_depth as u32,
+        );
+        let tail = &res.export.tail_key;
+        db_shader = field_set(
+            db_shader,
+            r::DB_SHADER_CONTROL_MASK_EXPORT_ENABLE,
+            (ps.writes_mask && !tail.mask_kills) as u32,
+        );
+        db_shader = field_set(
+            db_shader,
+            r::DB_SHADER_CONTROL_KILL_ENABLE,
+            (ps.can_discard || tail.mask_kills) as u32,
+        );
+        db_shader = field_set(db_shader, r::DB_SHADER_CONTROL_Z_ORDER, z_order);
+        db_shader = field_set(
+            db_shader,
+            r::DB_SHADER_CONTROL_DEPTH_BEFORE_SHADER,
+            ps.early_fragment_tests as u32,
+        );
+        db_shader = field_set(
+            db_shader,
+            r::DB_SHADER_CONTROL_EXEC_ON_HIER_FAIL,
+            ps.writes_memory as u32,
+        );
+        db_shader = field_set(
+            db_shader,
+            r::DB_SHADER_CONTROL_EXEC_ON_NOOP,
+            ps.writes_memory as u32,
+        );
+        set(p, ips, r::DB_SHADER_CONTROL, &[db_shader])?;
+        set(
+            p,
+            ips,
+            r::PA_SC_HISZ_CONTROL,
+            &[field_set(0, r::PA_SC_HISZ_CONTROL_ROUND, 2)],
+        )?;
+    }
 
     let user = UserData {
         reg0: r::SPI_SHADER_USER_DATA_PS_0,
@@ -422,10 +476,27 @@ pub(crate) fn emit_draw(
     st: &State,
     res: &DrawResources,
     draw: Draw,
-) -> Result<(), Error> {
+    prev: Option<&EmittedDraw>,
+) -> Result<EmittedDraw, Error> {
     let tile_pipes = 1 << field_get(gb_addr_config, r::GB_ADDR_CONFIG_NUM_PIPES);
-    emit_inputs(p, ips, tile_pipes, st, &res.rendering, draw)?;
-    emit_shaders_and_draw(p, ips, st, res, draw)
+    let (vp, sc) = emit_inputs(p, ips, tile_pipes, st, &res.rendering, draw, prev)?;
+    emit_shaders_and_draw(p, ips, st, res, draw, prev)?;
+    Ok(EmittedDraw {
+        colors: res.rendering.colors,
+        depth: res.rendering.depth,
+        area: res.rendering.area,
+        blend: st.draw.blend,
+        depth_stencil: st.draw.depth,
+        bias: st.draw.bias,
+        viewport: vp,
+        scissor: sc,
+        raster: st.draw.raster,
+        multisample: st.draw.multisample,
+        pipe: res.pipe as *const _ as usize,
+        scratch: res.scratch.or_else(|| prev.and_then(|e| e.scratch)),
+        tail_vgprs: res.tail_vgprs,
+        export: res.export,
+    })
 }
 
 fn emit_inputs(
@@ -435,8 +506,9 @@ fn emit_inputs(
     st: &State,
     rendering: &Rendering,
     draw: Draw,
-) -> Result<(), Error> {
-    emit_state(p, ips, tile_pipes, st, rendering)?;
+    prev: Option<&EmittedDraw>,
+) -> Result<(VkViewport, VkRect2D), Error> {
+    let vp_sc = emit_state(p, ips, tile_pipes, st, rendering, prev)?;
     emit_index(p, ips, st, draw)?;
     if let Draw::Indirect { va, .. } = draw {
         // The base the indirect draw packet's offsets count from (radv
@@ -450,45 +522,80 @@ fn emit_inputs(
         p.push(va as u32)?;
         p.push((va >> 32) as u32)?;
     }
-    Ok(())
+    Ok(vp_sc)
 }
 
-pub(crate) fn emit_state(
+fn emit_state(
     p: &mut Pm4Builder,
     ips: &IpTable,
     tile_pipes: u32,
     st: &State,
     rendering: &Rendering,
-) -> Result<(), Error> {
+    prev: Option<&EmittedDraw>,
+) -> Result<(VkViewport, VkRect2D), Error> {
     let vp = st
         .draw
         .viewport
         .ok_or(invalid("a draw without a viewport"))?;
     let sc = st.draw.scissor.ok_or(invalid("a draw without a scissor"))?;
-    for (i, t) in rendering.colors.iter().enumerate() {
-        match t {
-            Some(t) => set_all(p, ips, &color_target(t, i))?,
-            None => set_all(p, ips, &[no_color_target(i)])?,
+    let colors_dirty = prev.is_none_or(|e| e.colors != rendering.colors);
+    let depth_dirty = prev.is_none_or(|e| e.depth != rendering.depth);
+    let blend_dirty = colors_dirty || prev.is_none_or(|e| e.blend != st.draw.blend);
+    let depth_regs_dirty = depth_dirty || prev.is_none_or(|e| e.depth_stencil != st.draw.depth);
+    let bias_dirty = depth_dirty || prev.is_none_or(|e| e.bias != st.draw.bias);
+    let area_dirty = prev.is_none_or(|e| !rect_eq(e.area, rendering.area));
+    let vp_changed = prev.is_none_or(|e| !vp_eq(e.viewport, vp));
+    let raster_changed = prev.is_none_or(|e| e.raster != st.draw.raster);
+    let scissor_dirty = vp_changed || prev.is_none_or(|e| !rect_eq(e.scissor, sc));
+    let ms_dirty = prev.is_none_or(|e| e.multisample != st.draw.multisample);
+
+    if colors_dirty {
+        for (i, t) in rendering.colors.iter().enumerate() {
+            match t {
+                Some(t) => set_all(p, ips, &color_target(t, i))?,
+                None => set_all(p, ips, &[no_color_target(i)])?,
+            }
         }
     }
-    let blend = blend_regs(&st.draw.blend, &rendering.colors).ok_or(invalid("blend state"))?;
-    set_all(p, ips, &blend)?;
-    let depth = rendering.depth.as_ref();
-    match depth {
-        Some(t) => set_all(p, ips, &depth_target(t))?,
-        None => set_all(p, ips, &no_depth_target())?,
+    if blend_dirty {
+        let blend = blend_regs(&st.draw.blend, &rendering.colors).ok_or(invalid("blend state"))?;
+        set_all(p, ips, &blend)?;
     }
-    let tests = depth_regs(&st.draw.depth, depth).ok_or(invalid("stencil op"))?;
-    set_all(p, ips, &tests)?;
-    let (bias, fmt) = bias_regs(&st.draw.bias, depth);
-    set(p, ips, r::PA_SU_POLY_OFFSET_CLAMP, &bias)?;
-    set(p, ips, r::PA_SU_POLY_OFFSET_DB_FMT_CNTL, &[fmt])?;
-    emit_area(p, ips, rendering)?;
-    emit_viewport(p, ips, &vp, &st.draw.raster, depth)?;
-    emit_guardband(p, ips, &vp, &st.draw.raster)?;
-    emit_scissor(p, ips, &sc, &vp)?;
-    emit_raster(p, ips, &st.draw.raster)?;
-    emit_coverage(p, ips, tile_pipes, &st.draw.multisample)
+    let depth = rendering.depth.as_ref();
+    if depth_dirty {
+        match depth {
+            Some(t) => set_all(p, ips, &depth_target(t))?,
+            None => set_all(p, ips, &no_depth_target())?,
+        }
+    }
+    if depth_regs_dirty {
+        let tests = depth_regs(&st.draw.depth, depth).ok_or(invalid("stencil op"))?;
+        set_all(p, ips, &tests)?;
+    }
+    if bias_dirty {
+        let (bias, fmt) = bias_regs(&st.draw.bias, depth);
+        set(p, ips, r::PA_SU_POLY_OFFSET_CLAMP, &bias)?;
+        set(p, ips, r::PA_SU_POLY_OFFSET_DB_FMT_CNTL, &[fmt])?;
+    }
+    if area_dirty {
+        emit_area(p, ips, rendering)?;
+    }
+    if vp_changed || raster_changed || depth_dirty {
+        emit_viewport(p, ips, &vp, &st.draw.raster, depth)?;
+    }
+    if vp_changed || raster_changed {
+        emit_guardband(p, ips, &vp, &st.draw.raster)?;
+    }
+    if scissor_dirty {
+        emit_scissor(p, ips, &sc, &vp)?;
+    }
+    if raster_changed {
+        emit_raster(p, ips, &st.draw.raster)?;
+    }
+    if ms_dirty {
+        emit_coverage(p, ips, tile_pipes, &st.draw.multisample)?;
+    }
+    Ok((vp, sc))
 }
 
 const fn pack_locs(locs: [(i8, i8); 4]) -> u32 {
@@ -1042,7 +1149,7 @@ mod tests {
         let ips = navi48().ips;
         let mut buf = [0u32; 1024];
         let mut pm4 = Pm4Builder::new(&mut buf);
-        emit_inputs(&mut pm4, &ips, 16, st, &st.rendering.unwrap(), draw).unwrap();
+        emit_inputs(&mut pm4, &ips, 16, st, &st.rendering.unwrap(), draw, None).unwrap();
         let (mut regs, mut others) = (HashMap::new(), Vec::new());
         for pkt in packets(pm4.dwords()) {
             let start = match pkt.op {
@@ -1514,5 +1621,76 @@ mod tests {
             ],
         );
         assert_eq!(push, [0.2, 0.4, 0.6, 0.8, 0.25]);
+    }
+
+    #[test]
+    fn unchanged_draw_state_emits_no_redundant_registers() {
+        let ips = navi48().ips;
+        let mut st = state(rect(0, 0, 64, 64));
+        let rendering = st.rendering.unwrap();
+        let draw = Draw::Direct {
+            vertices: 3,
+            instances: 1,
+            first_vertex: 0,
+            first_instance: 0,
+        };
+        let mut buf1 = [0u32; 1024];
+        let mut pm4_1 = Pm4Builder::new(&mut buf1);
+        let (vp, sc) = emit_inputs(&mut pm4_1, &ips, 16, &st, &rendering, draw, None).unwrap();
+        let first_len = pm4_1.dwords().len();
+        assert!(first_len > 100);
+        let emitted = EmittedDraw {
+            colors: rendering.colors,
+            depth: rendering.depth,
+            area: rendering.area,
+            blend: st.draw.blend,
+            depth_stencil: st.draw.depth,
+            bias: st.draw.bias,
+            viewport: vp,
+            scissor: sc,
+            raster: st.draw.raster,
+            multisample: st.draw.multisample,
+            pipe: 0,
+            scratch: None,
+            tail_vgprs: 0,
+            export: PixelExportState {
+                tail_key: Default::default(),
+                col_format: 0,
+                z_format: 0,
+                cb_shader_mask: 0,
+                sx_ps_downconvert: 0,
+                sx_blend_opt_epsilon: 0,
+                sx_blend_opt_control: 0,
+            },
+        };
+
+        let mut buf2 = [0u32; 1024];
+        let mut pm4_2 = Pm4Builder::new(&mut buf2);
+        emit_inputs(
+            &mut pm4_2,
+            &ips,
+            16,
+            &st,
+            &rendering,
+            draw,
+            Some(&emitted),
+        )
+        .unwrap();
+        assert_eq!(pm4_2.dwords().len(), 0);
+
+        st.draw.scissor = Some(rect(4, 4, 32, 32));
+        let mut buf3 = [0u32; 1024];
+        let mut pm4_3 = Pm4Builder::new(&mut buf3);
+        emit_inputs(
+            &mut pm4_3,
+            &ips,
+            16,
+            &st,
+            &rendering,
+            draw,
+            Some(&emitted),
+        )
+        .unwrap();
+        assert!(!pm4_3.dwords().is_empty() && pm4_3.dwords().len() <= 8);
     }
 }
