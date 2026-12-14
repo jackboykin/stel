@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "clock",
     "codec",
     "codec/card",
     "codec/judge",
