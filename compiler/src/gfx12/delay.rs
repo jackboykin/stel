@@ -13,15 +13,12 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::decode::{self, DecodeError, Dst, Inst, Op, Src, Unit, VCC_HI, VCC_LO};
+use super::encode::{SALU_CYCLE_1, TRANS32_DEP_1, VALU_DEP_1};
 
 /// The instruction field can name a VALU result up to 4 instructions back
 /// and a transcendental one up to 3.
 const VALU_GONE: u8 = 5;
 const TRANS_GONE: u8 = 4;
-
-const VALU_DEP_1: u16 = 1;
-const TRANS32_DEP_1: u16 = 5;
-const SALU_CYCLE_1: u16 = 9;
 
 const BRANCH: i8 = 3;
 

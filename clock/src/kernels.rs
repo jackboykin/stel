@@ -2,7 +2,10 @@
 //! segment, `s10` cycle stamp, `s11` record offset, `v8..=v9` store addr/data,
 //! `v1..=v7` and `s16..=s23` ALU scratch, `v10..` load targets.
 
-use stel_compiler::gfx12::encode::{Asm, Cpol, Sdst, Src, VBuffer, Vop3Mods, WAIT_ALU_SA_SDST_0};
+use stel_compiler::gfx12::encode::{
+    Asm, Cpol, SALU_CYCLE_1, Sdst, Src, TRANS32_DEP_1, VALU_DEP_1, VBuffer, Vop3Mods,
+    WAIT_ALU_SA_SDST_0,
+};
 use stel_compiler::gfx12::isa_defs as d;
 use stel_compiler::gfx12::raw::{self, Shape};
 
@@ -10,10 +13,6 @@ use crate::{COPIES, RECORD_BYTES, SCRATCH_BYTES, SEGMENTS};
 
 /// `HW_REG_SHADER_CYCLES_LO`, all 32 bits.
 const CYCLES: u16 = 29 | 31 << 11;
-
-const VALU_DEP_1: u16 = 1;
-const TRANS32_DEP_1: u16 = 5;
-const SALU_CYCLE_1: u16 = 9;
 
 const LOADED: u32 = 10;
 
@@ -23,6 +22,7 @@ pub(crate) struct Kernel {
     pub name: String,
     pub float: bool,
     pub turn: Emit,
+    pub slots: usize,
     pub planned: bool,
     pub early: bool,
 }
@@ -86,6 +86,8 @@ pub(crate) fn module(k: &Kernel) -> Result<Vec<u32>, String> {
     let (segment, turn) = (a.new_label(), a.new_label());
     a.bind(segment);
     a.sop2(d::OP_S_LSHL_B32, s(8), Src::Sgpr(2), Src::Sgpr(9));
+    // `s_sub_co_u32` sets SCC on borrow (0 -> u32::MAX), so N-1 runs N turns and clears SCC.
+    a.sop2(d::OP_S_SUB_CO_U32, s(8), Src::Sgpr(8), imm(1));
     a.bind(turn);
     let count = |a: &mut Asm| a.sop2(d::OP_S_SUB_CO_U32, s(8), Src::Sgpr(8), imm(1));
     if k.early {
@@ -305,12 +307,16 @@ pub(crate) fn all() -> Vec<Kernel> {
         name,
         float,
         turn,
+        slots: COPIES,
         planned,
         early: false,
     };
     let each = |one: fn(&mut Asm)| -> Emit { Box::new(move |a| (0..COPIES).for_each(|_| one(a))) };
     let mut out = vec![
-        kernel("empty".into(), false, Box::new(|_| {}), false),
+        Kernel {
+            slots: 1,
+            ..kernel("empty".into(), false, Box::new(|_| {}), false)
+        },
         kernel(
             "s_nop".into(),
             false,
@@ -339,6 +345,7 @@ pub(crate) fn all() -> Vec<Kernel> {
     for lead in [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16] {
         let nops: Emit = Box::new(move |a| (0..lead).for_each(|_| a.sopp(d::OP_S_NOP, 0)));
         out.push(Kernel {
+            slots: 1,
             early: true,
             ..kernel(format!("lead{lead}"), false, nops, false)
         });
@@ -396,9 +403,9 @@ pub(crate) fn all() -> Vec<Kernel> {
     out
 }
 
-pub(crate) fn case(turns: u32, waves: u32) -> String {
+pub(crate) fn case(turns: u32, waves: u32, slots: usize) -> String {
     let size = SCRATCH_BYTES + waves as usize * RECORD_BYTES;
-    format!("groups {waves} 1 1\npush {turns}\nsize 0 0 {size}\nfill 0 0 zero\n")
+    format!("# slots {slots}\ngroups {waves} 1 1\npush {turns}\nsize 0 0 {size}\nfill 0 0 zero\n")
 }
 
 #[cfg(test)]

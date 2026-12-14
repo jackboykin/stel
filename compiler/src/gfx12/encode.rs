@@ -83,6 +83,11 @@ pub const WAIT_ALU_VA_VCC_0: u16 = 0xff9d;
 pub const WAIT_ALU_VA_SDST_0: u16 = 0xf19f;
 pub const WAIT_ALU_VA_VDST_0: u16 = 0x0f9f;
 
+/// GFX12 `s_delay_alu` `instid` base encodings.
+pub const VALU_DEP_1: u16 = 1;
+pub const TRANS32_DEP_1: u16 = 5;
+pub const SALU_CYCLE_1: u16 = 9;
+
 /// GFX12 workgroup barrier ID (`-1` inline constant for `s_barrier_signal`,
 /// `0xffff` for `s_barrier_wait`).
 pub const BARRIER_WORKGROUP_SRC: Src = Src::Inline(0xc1);

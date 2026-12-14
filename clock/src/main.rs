@@ -14,6 +14,7 @@ struct Case {
     name: String,
     waves: u32,
     turns: u32,
+    slots: usize,
 }
 
 fn cases(dir: &Path) -> Result<Vec<Case>, String> {
@@ -29,6 +30,7 @@ fn cases(dir: &Path) -> Result<Vec<Case>, String> {
             let n = line.and_then(|l| l.split_whitespace().next()?.parse().ok());
             n.ok_or_else(|| format!("{}: no {key}", path.display()))
         };
+        let slots = first("# slots ").map_or(COPIES, |n: u32| n.max(1) as usize);
         out.push(Case {
             name: path
                 .file_stem()
@@ -37,6 +39,7 @@ fn cases(dir: &Path) -> Result<Vec<Case>, String> {
                 .into_owned(),
             waves: first("groups ")?,
             turns: first("push ")?,
+            slots,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -76,7 +79,11 @@ fn read(dir: &Path, out: &Path) -> Result<(), String> {
             .map(|c| u32::from_le_bytes(*c))
             .collect();
         let records = words.get(SCRATCH_BYTES / 4..).unwrap_or(&[]);
-        let records = records.chunks(RECORD_BYTES / 4).take(case.waves as usize);
+        let records = records
+            .as_chunks::<{ RECORD_BYTES / 4 }>()
+            .0
+            .iter()
+            .take(case.waves as usize);
         let waves: Vec<&[u32]> = records.map(|r| &r[..=SEGMENTS]).collect();
         let mut fits: Vec<(f64, f64)> = waves.iter().map(|w| slope(w, case.turns)).collect();
         fits.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -87,7 +94,7 @@ fn read(dir: &Path, out: &Path) -> Result<(), String> {
             .map(|w| w[SEGMENTS].wrapping_sub(w[0]))
             .collect();
         stays.sort_unstable();
-        let slot = COPIES as f64;
+        let slot = case.slots as f64;
         let slots = f64::from(case.turns) * f64::from((1u32 << SEGMENTS) - 1) * slot;
         println!(
             "{}\t{}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
@@ -104,6 +111,10 @@ fn read(dir: &Path, out: &Path) -> Result<(), String> {
 }
 
 fn write(dir: &Path, turns: u32, waves: &[u32]) -> Result<(), String> {
+    let max_turns = u32::MAX >> (SEGMENTS - 1);
+    if turns == 0 || turns > max_turns {
+        return Err(format!("turns must be in 1..={max_turns}"));
+    }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let put = |name: String, bytes: &[u8]| {
         let path = dir.join(name);
@@ -116,7 +127,7 @@ fn write(dir: &Path, turns: u32, waves: &[u32]) -> Result<(), String> {
             put(format!("{}.w{w}.spv", k.name), &code)?;
             put(
                 format!("{}.w{w}.case", k.name),
-                kernels::case(turns, w).as_bytes(),
+                kernels::case(turns, w, k.slots).as_bytes(),
             )?;
         }
     }
