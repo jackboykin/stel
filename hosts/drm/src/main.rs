@@ -459,8 +459,10 @@ fn stage_open() -> Result<(), String> {
     let gate = card
         .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
         .map_err(|e| format!("alloc gate: {e}"))?;
+    let reached = q.completed();
+    check(reached > 0, "nothing reached before the gated submit")?;
     let held = submit_gated(&mut card, &q, &gate)?;
-    let done = sync_file(&mut card, &q, held - 1)?;
+    let done = sync_file(&mut card, &q, reached)?;
     check(
         file_status(&done)? == 1,
         "sync file for a reached number not signalled",
