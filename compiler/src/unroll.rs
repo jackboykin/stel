@@ -18,7 +18,6 @@ const DONT_UNROLL: u32 = 0x2;
 const MOST_ASKED: (u32, usize) = (8, 4096);
 const WOVEN: [u32; 3] = [8, 4, 2];
 const MOST_WOVEN: usize = 48;
-const MOST_COUNTED: u32 = 1 << 20;
 
 struct Plan {
     header: usize,
@@ -134,30 +133,33 @@ impl SpvModule {
             _ => None,
         };
         let init = self.const_u32(init)?;
-        if one != Some(1) || !inside(cont) || continued(f, &blocks, cont) > 1 {
+        let hlabel = blk.label;
+        let latch_branches_to_header = matches!(
+            latch_blk.insts.last(),
+            Some(i) if i.opcode == spv::OPBRANCH && i.operands == [hlabel]
+        );
+        if one != Some(1)
+            || !inside(cont)
+            || continued(f, &blocks, cont) > 1
+            || (latch != hlabel && !latch_branches_to_header)
+        {
             return None;
         }
-        let holds = |i: u32| match test.opcode {
-            spv::OPULESSTHAN => i < bound,
-            spv::OPSLESSTHAN => (i as i32) < bound as i32,
-            spv::OPINOTEQUAL => i != bound,
-            _ => false,
+        let trips = match test.opcode {
+            spv::OPULESSTHAN => bound.saturating_sub(init),
+            spv::OPSLESSTHAN if (init as i32) < (bound as i32) => bound.wrapping_sub(init),
+            spv::OPSLESSTHAN => 0,
+            spv::OPINOTEQUAL => bound.wrapping_sub(init),
+            _ => return None,
         };
-        let mut trips = 0;
-        while holds(init.wrapping_add(trips)) {
-            trips += 1;
-            if trips > MOST_COUNTED {
-                return None;
-            }
-        }
         let size = self.live_size(f, &blocks, body);
-        let laid = size * trips as usize;
+        let laid = size.saturating_mul(trips as usize);
         let asked = control & UNROLL != 0 && trips <= MOST_ASKED.0 && laid <= MOST_ASKED.1;
         let whole =
             trips <= MOST_TRIPS && (trips <= 1 || asked || indexes_own_array(f, &blocks, counter));
         let woven = (WOVEN.into_iter())
             .find(|by| trips > MOST_TRIPS && trips.is_multiple_of(*by))
-            .filter(|_| cont == latch && size <= MOST_WOVEN);
+            .filter(|_| cont == latch && latch != hlabel && size <= MOST_WOVEN);
         let trips = if whole { Some(trips) } else { woven };
         trips.map(|trips| Plan {
             header: h,
@@ -204,67 +206,28 @@ impl SpvModule {
 
     fn lay_out(&mut self, f: &mut SpvFunc, plan: &Plan) {
         let hlabel = f.blocks[plan.header].label;
-        #[derive(Clone, Copy)]
-        struct HeaderPhi {
-            dst: u32,
-            preheader_val: u32,
-            latch_val: u32,
-        }
-        let phis: Vec<HeaderPhi> = (f.blocks[plan.header].insts.iter())
-            .filter(|i| i.opcode == spv::OPPHI)
-            .filter_map(|p| {
-                let a = p.operands[0];
-                let pa = p.operands[1];
-                let b = p.operands[2];
-                let (preheader_val, latch_val) = if pa == plan.preheader { (a, b) } else { (b, a) };
-                Some(HeaderPhi {
-                    dst: p.result?,
-                    preheader_val,
-                    latch_val,
-                })
-            })
-            .collect();
+        let phis = header_phis(&f.blocks[plan.header], plan.preheader);
         let headers: Vec<u32> = (0..=plan.trips).map(|_| self.fresh_like(hlabel)).collect();
         let mut made: Vec<SpvBlock> = Vec::new();
         let mut map: BTreeMap<u32, u32> = BTreeMap::new();
-        for k in 0..=plan.trips as usize {
+        for (k, &header) in headers.iter().enumerate() {
             let last = k == plan.trips as usize;
             let copied = if last {
                 &plan.blocks[..1]
             } else {
                 &plan.blocks[..]
             };
-            let before = core::mem::take(&mut map);
-            for &HeaderPhi {
-                dst: phi,
-                preheader_val: pre,
-                latch_val: latch,
-            } in &phis
-            {
-                let v = if k == 0 {
-                    pre
-                } else {
-                    *before.get(&latch).unwrap_or(&latch)
-                };
-                map.insert(phi, v);
-            }
-            map.insert(hlabel, headers[k]);
-            for &b in copied {
-                let blk = &f.blocks[b];
-                let ids =
-                    core::iter::once(blk.label).chain(blk.insts.iter().filter_map(|i| i.result));
-                for id in ids {
-                    map.entry(id).or_insert_with(|| self.fresh_like(id));
-                }
-            }
-            for &b in copied {
-                let blk = &f.blocks[b];
-                let header_to =
-                    (b == plan.header).then_some(if last { plan.merge } else { plan.body });
-                let onward =
-                    (blk.label == plan.latch && !last).then(|| (headers[k], headers[k + 1]));
-                made.push(copy_of(blk, &map, header_to, onward));
-            }
+            map = if k == 0 {
+                phis.iter().map(|p| (p.dst, p.preheader_val)).collect()
+            } else {
+                step_phis(&phis, &map)
+            };
+            map.insert(hlabel, header);
+            let edge = CopyEdge {
+                header_to: if last { plan.merge } else { plan.body },
+                onward: (!last).then(|| (header, headers[k + 1])),
+            };
+            self.clone_blocks(f, plan, copied, edge, &mut map, &mut made);
         }
         let exit = map;
         let gone: BTreeSet<usize> = plan.blocks.iter().copied().collect();
@@ -295,55 +258,28 @@ impl SpvModule {
 
     fn weave(&mut self, f: &mut SpvFunc, plan: &Plan) {
         let hlabel = f.blocks[plan.header].label;
-        let phis: Vec<(u32, u32)> = (f.blocks[plan.header].insts.iter())
-            .filter(|i| i.opcode == spv::OPPHI)
-            .filter_map(|p| {
-                let from_latch = if p.operands[1] == plan.preheader {
-                    2
-                } else {
-                    0
-                };
-                Some((p.result?, p.operands[from_latch]))
-            })
-            .collect();
+        let phis = header_phis(&f.blocks[plan.header], plan.preheader);
         let headers: Vec<u32> = (1..plan.trips).map(|_| self.fresh_like(hlabel)).collect();
-        let mut made: Vec<SpvBlock> = Vec::new();
-        let mut map: BTreeMap<u32, u32> = BTreeMap::new();
-        for (k, &header) in headers.iter().enumerate() {
-            let before = core::mem::take(&mut map);
-            for &(phi, next) in &phis {
-                map.insert(phi, *before.get(&next).unwrap_or(&next));
-            }
-            map.insert(hlabel, header);
-            for &b in &plan.blocks {
-                let blk = &f.blocks[b];
-                let ids =
-                    core::iter::once(blk.label).chain(blk.insts.iter().filter_map(|i| i.result));
-                for id in ids {
-                    map.entry(id).or_insert_with(|| self.fresh_like(id));
-                }
-            }
-            let onward = (header, *headers.get(k + 1).unwrap_or(&hlabel));
-            for &b in &plan.blocks {
-                let blk = &f.blocks[b];
-                let header_to = (b == plan.header).then_some(plan.body);
-                let onward = (blk.label == plan.latch).then_some(onward);
-                made.push(copy_of(blk, &map, header_to, onward));
-            }
-        }
         let Some(&second) = headers.first() else {
             return;
         };
+        let mut made: Vec<SpvBlock> = Vec::new();
+        let mut map: BTreeMap<u32, u32> = BTreeMap::new();
+        for (k, &header) in headers.iter().enumerate() {
+            map = step_phis(&phis, &map);
+            map.insert(hlabel, header);
+            let edge = CopyEdge {
+                header_to: plan.body,
+                onward: Some((header, *headers.get(k + 1).unwrap_or(&hlabel))),
+            };
+            self.clone_blocks(f, plan, &plan.blocks, edge, &mut map, &mut made);
+        }
         let last_latch = map[&plan.latch];
         let after = plan.blocks.iter().copied().max().unwrap_or(plan.header);
         for inst in &mut f.blocks[plan.header].insts {
             match inst.opcode {
                 spv::OPPHI => {
-                    let at = if inst.operands[1] == plan.preheader {
-                        2
-                    } else {
-                        0
-                    };
+                    let at = latch_slot(inst, plan.preheader);
                     let next = inst.operands[at];
                     inst.operands[at] = *map.get(&next).unwrap_or(&next);
                     inst.operands[at + 1] = last_latch;
@@ -357,6 +293,30 @@ impl SpvModule {
             *end = branch(second);
         }
         f.blocks.splice(after + 1..after + 1, made);
+    }
+
+    fn clone_blocks(
+        &mut self,
+        f: &SpvFunc,
+        plan: &Plan,
+        copied: &[usize],
+        edge: CopyEdge,
+        map: &mut BTreeMap<u32, u32>,
+        made: &mut Vec<SpvBlock>,
+    ) {
+        for &b in copied {
+            let blk = &f.blocks[b];
+            let ids = core::iter::once(blk.label).chain(blk.insts.iter().filter_map(|i| i.result));
+            for id in ids {
+                map.entry(id).or_insert_with(|| self.fresh_like(id));
+            }
+        }
+        for &b in copied {
+            let blk = &f.blocks[b];
+            let to = (b == plan.header).then_some(edge.header_to);
+            let back = (blk.label == plan.latch).then_some(edge.onward).flatten();
+            made.push(copy_of(blk, map, to, back));
+        }
     }
 
     fn fresh_id(&mut self) -> u32 {
@@ -377,6 +337,45 @@ impl SpvModule {
         self.decorations[id as usize] = self.decorations[like as usize].clone();
         id
     }
+}
+
+#[derive(Clone, Copy)]
+struct CopyEdge {
+    header_to: u32,
+    onward: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Copy)]
+struct HeaderPhi {
+    dst: u32,
+    preheader_val: u32,
+    latch_val: u32,
+}
+
+fn latch_slot(phi: &SpvInst, preheader: u32) -> usize {
+    if phi.operands[1] == preheader { 2 } else { 0 }
+}
+
+fn header_phis(header: &SpvBlock, preheader: u32) -> Vec<HeaderPhi> {
+    header
+        .insts
+        .iter()
+        .filter(|i| i.opcode == spv::OPPHI)
+        .filter_map(|p| {
+            let at = latch_slot(p, preheader);
+            Some(HeaderPhi {
+                dst: p.result?,
+                preheader_val: p.operands[2 - at],
+                latch_val: p.operands[at],
+            })
+        })
+        .collect()
+}
+
+fn step_phis(phis: &[HeaderPhi], before: &BTreeMap<u32, u32>) -> BTreeMap<u32, u32> {
+    phis.iter()
+        .map(|p| (p.dst, *before.get(&p.latch_val).unwrap_or(&p.latch_val)))
+        .collect()
 }
 
 fn continued(f: &SpvFunc, blocks: &[usize], cont: u32) -> usize {
@@ -484,4 +483,140 @@ fn loop_blocks(f: &SpvFunc, h: usize, body: u32, merge: u32) -> Option<Vec<usize
     let mut blocks: Vec<usize> = seen.into_iter().collect();
     blocks.sort_by_key(|&b| (b != h, b));
     Some(blocks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spirv::{Constant, SpvConst, SpvType};
+
+    fn inst(opcode: u16, ty: Option<u32>, result: Option<u32>, operands: &[u32]) -> SpvInst {
+        SpvInst {
+            opcode,
+            ty,
+            result,
+            operands: operands.to_vec(),
+        }
+    }
+
+    fn module_with(bound: u32, single_block: bool) -> SpvModule {
+        let id_count = 16;
+        let mut types = alloc::vec![None; id_count];
+        types[1] = Some(SpvType::Int {
+            bits: 32,
+            signed: false,
+        });
+        types[2] = Some(SpvType::Bool);
+        let mut constants = alloc::vec![None; id_count];
+        constants[3] = Some(Constant {
+            ty: 1,
+            val: SpvConst::Scalar(0),
+        });
+        constants[4] = Some(Constant {
+            ty: 1,
+            val: SpvConst::Scalar(1),
+        });
+        constants[5] = Some(Constant {
+            ty: 1,
+            val: SpvConst::Scalar(bound),
+        });
+        const PRE: u32 = 6;
+        const HDR: u32 = 7;
+        const BODY: u32 = 8;
+        const MERGE: u32 = 9;
+        const K: u32 = 10;
+        const NEXT: u32 = 11;
+        const CMP: u32 = 12;
+        let blocks = if single_block {
+            alloc::vec![
+                SpvBlock {
+                    label: PRE,
+                    insts: alloc::vec![branch(HDR)],
+                },
+                SpvBlock {
+                    label: HDR,
+                    insts: alloc::vec![
+                        inst(spv::OPPHI, Some(1), Some(K), &[3, PRE, NEXT, HDR]),
+                        inst(spv::OPIADD, Some(1), Some(NEXT), &[K, 4]),
+                        inst(spv::OPULESSTHAN, Some(2), Some(CMP), &[K, 5]),
+                        inst(spv::OPLOOPMERGE, None, None, &[MERGE, HDR, 0]),
+                        inst(spv::OPBRANCHCONDITIONAL, None, None, &[CMP, HDR, MERGE]),
+                    ],
+                },
+                SpvBlock {
+                    label: MERGE,
+                    insts: alloc::vec![inst(spv::OPRETURN, None, None, &[])],
+                },
+            ]
+        } else {
+            alloc::vec![
+                SpvBlock {
+                    label: PRE,
+                    insts: alloc::vec![branch(HDR)],
+                },
+                SpvBlock {
+                    label: HDR,
+                    insts: alloc::vec![
+                        inst(spv::OPPHI, Some(1), Some(K), &[3, PRE, NEXT, BODY]),
+                        inst(spv::OPULESSTHAN, Some(2), Some(CMP), &[K, 5]),
+                        inst(spv::OPLOOPMERGE, None, None, &[MERGE, BODY, 0]),
+                        inst(spv::OPBRANCHCONDITIONAL, None, None, &[CMP, BODY, MERGE]),
+                    ],
+                },
+                SpvBlock {
+                    label: BODY,
+                    insts: alloc::vec![
+                        inst(spv::OPIADD, Some(1), Some(NEXT), &[K, 4]),
+                        branch(HDR),
+                    ],
+                },
+                SpvBlock {
+                    label: MERGE,
+                    insts: alloc::vec![inst(spv::OPRETURN, None, None, &[])],
+                },
+            ]
+        };
+        let mut functions = alloc::vec![None; id_count];
+        functions[13] = Some(SpvFunc {
+            id: 13,
+            ret_ty: 0,
+            fn_ty: 0,
+            params: Vec::new(),
+            blocks,
+        });
+        SpvModule {
+            version: 0x0001_0000,
+            bound: id_count as u32,
+            id_count,
+            glsl_std_450: None,
+            entry_points: Vec::new(),
+            local_sizes: alloc::vec![None; id_count],
+            exec_modes: alloc::vec![Vec::new(); id_count],
+            decorations: alloc::vec![None; id_count],
+            member_decorations: BTreeMap::new(),
+            types,
+            constants,
+            globals: alloc::vec![None; id_count],
+            functions,
+        }
+    }
+
+    #[test]
+    fn single_block_loop_keeps_its_exit_and_large_loop_weaves() {
+        let mut single = module_with(64, true);
+        single.unroll_constant_loops();
+        let hdr = &single.functions[13].as_ref().unwrap().blocks[1];
+        assert_eq!(hdr.insts.last().unwrap().opcode, spv::OPBRANCHCONDITIONAL);
+
+        let mut huge = module_with(2_000_000, false);
+        huge.unroll_constant_loops();
+        let f = huge.functions[13].as_ref().unwrap();
+        let adds = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter(|i| i.opcode == spv::OPIADD)
+            .count();
+        assert_eq!(adds, 8);
+    }
 }
