@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 const COPIES: usize = 32;
 const SEGMENTS: usize = 4;
+const SCRATCH_BYTES: usize = 4096;
 const RECORD_BYTES: usize = 32;
 
 struct Case {
@@ -74,7 +75,8 @@ fn read(dir: &Path, out: &Path) -> Result<(), String> {
         let words: Vec<u32> = (bytes.as_chunks::<4>().0.iter())
             .map(|c| u32::from_le_bytes(*c))
             .collect();
-        let records = words.chunks(RECORD_BYTES / 4).take(case.waves as usize);
+        let records = words.get(SCRATCH_BYTES / 4..).unwrap_or(&[]);
+        let records = records.chunks(RECORD_BYTES / 4).take(case.waves as usize);
         let waves: Vec<&[u32]> = records.map(|r| &r[..=SEGMENTS]).collect();
         let mut fits: Vec<(f64, f64)> = waves.iter().map(|w| slope(w, case.turns)).collect();
         fits.sort_by(|a, b| a.0.total_cmp(&b.0));

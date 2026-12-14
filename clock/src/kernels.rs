@@ -1,12 +1,12 @@
 //! Register convention: `s[4:7]` buffer descriptor, `s8` turns left, `s9`
 //! segment, `s10` cycle stamp, `s11` record offset, `v8..=v9` store addr/data,
-//! `v1..=v7` and `s16..=s23` ALU scratch.
+//! `v1..=v7` and `s16..=s23` ALU scratch, `v10..` load targets.
 
 use stel_compiler::gfx12::encode::{Asm, Cpol, Sdst, Src, VBuffer, Vop3Mods, WAIT_ALU_SA_SDST_0};
 use stel_compiler::gfx12::isa_defs as d;
 use stel_compiler::gfx12::raw::{self, Shape};
 
-use crate::{COPIES, RECORD_BYTES, SEGMENTS};
+use crate::{COPIES, RECORD_BYTES, SCRATCH_BYTES, SEGMENTS};
 
 /// `HW_REG_SHADER_CYCLES_LO`, all 32 bits.
 const CYCLES: u16 = 29 | 31 << 11;
@@ -14,6 +14,8 @@ const CYCLES: u16 = 29 | 31 << 11;
 const VALU_DEP_1: u16 = 1;
 const TRANS32_DEP_1: u16 = 5;
 const SALU_CYCLE_1: u16 = 9;
+
+const LOADED: u32 = 10;
 
 type Emit = Box<dyn Fn(&mut Asm)>;
 
@@ -73,6 +75,12 @@ pub(crate) fn module(k: &Kernel) -> Result<Vec<u32>, String> {
         Src::Ttmp(9),
         imm(RECORD_BYTES.ilog2()),
     );
+    a.sop2(
+        d::OP_S_ADD_CO_U32,
+        s(11),
+        Src::Sgpr(11),
+        imm(SCRATCH_BYTES as u32),
+    );
     a.sop1(d::OP_S_MOV_B32, s(9), imm(0));
     stamp(&mut a);
     let (segment, turn) = (a.new_label(), a.new_label());
@@ -97,7 +105,7 @@ pub(crate) fn module(k: &Kernel) -> Result<Vec<u32>, String> {
         a.delay_alu().map_err(|e| format!("{}: {e}", k.name))?;
     }
     let shape = Shape {
-        num_vgprs: 10,
+        num_vgprs: LOADED + COPIES as u32,
         workgroup: [32, 1, 1],
         push_dwords: 1,
     };
@@ -246,6 +254,46 @@ impl Kind {
     }
 }
 
+fn word(a: &mut Asm, op: u32, v: u8) {
+    a.vbuffer(VBuffer {
+        op,
+        vdata: v,
+        vaddr: 0,
+        srsrc: 4,
+        soffset: Sdst::Null,
+        offset: 0,
+        offen: false,
+        idxen: false,
+        cpol: Cpol::DEFAULT,
+    });
+}
+
+fn loads(flight: usize, scalar: bool, used: bool) -> Emit {
+    Box::new(move |a| {
+        for i in 0..COPIES {
+            let n = (i % flight) as u8;
+            if scalar {
+                let to = 24 + n;
+                a.smem_load(d::OP_S_LOAD_B32, to, 0, 0, Sdst::Null, Cpol::DEFAULT);
+            } else {
+                word(a, d::OP_BUFFER_LOAD_B32, LOADED as u8 + n);
+            }
+            if (i + 1) % flight != 0 {
+                continue;
+            }
+            let wait = if scalar {
+                d::OP_S_WAIT_KMCNT
+            } else {
+                d::OP_S_WAIT_LOADCNT
+            };
+            a.sopp(wait, 0);
+            if used {
+                a.vop2(d::OP_V_ADD_NC_U32, 1, Src::Vgpr(LOADED as u8), 1);
+            }
+        }
+    })
+}
+
 fn next(a: &mut Asm, branch: u32) {
     let after = a.new_label();
     a.sopp_branch(branch, after);
@@ -295,6 +343,39 @@ pub(crate) fn all() -> Vec<Kernel> {
             ..kernel(format!("lead{lead}"), false, nops, false)
         });
     }
+    for flight in [1, 2, 4, 8, 16, 32] {
+        let name = format!("buffer_load_b32.{flight}");
+        out.push(kernel(
+            name.clone(),
+            false,
+            loads(flight, false, false),
+            false,
+        ));
+        out.push(kernel(
+            format!("{name}.used"),
+            false,
+            loads(flight, false, true),
+            false,
+        ));
+        out.push(kernel(
+            format!("s_load_b32.{flight}"),
+            false,
+            loads(flight, true, false),
+            false,
+        ));
+    }
+    let store = |a: &mut Asm| word(a, d::OP_BUFFER_STORE_B32, 1);
+    out.push(kernel("buffer_store_b32".into(), false, each(store), false));
+    let waited: fn(&mut Asm) = |a| {
+        word(a, d::OP_BUFFER_STORE_B32, 1);
+        a.sopp(d::OP_S_WAIT_STORECNT, 0);
+    };
+    out.push(kernel(
+        "buffer_store_b32.waited".into(),
+        false,
+        each(waited),
+        false,
+    ));
     for k in &KINDS {
         for chains in 1..=6u8 {
             let name = format!("{}.{chains}", k.name);
@@ -316,7 +397,7 @@ pub(crate) fn all() -> Vec<Kernel> {
 }
 
 pub(crate) fn case(turns: u32, waves: u32) -> String {
-    let size = (waves as usize * RECORD_BYTES).max(4096);
+    let size = SCRATCH_BYTES + waves as usize * RECORD_BYTES;
     format!("groups {waves} 1 1\npush {turns}\nsize 0 0 {size}\nfill 0 0 zero\n")
 }
 
