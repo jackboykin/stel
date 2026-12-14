@@ -337,7 +337,8 @@ pub(crate) fn init_mmhub<P: Platform>(
         scratch,
         vmid0_pt,
         dummy_page_dma_addr,
-    )
+    )?;
+    flush_mmhub_tlb(p, ips, 1)
 }
 
 pub(crate) fn init_gfxhub<P: Platform>(
