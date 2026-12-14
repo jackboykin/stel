@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use stel_compiler::gfx12::raw;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Member {
     pub offset: u32,
@@ -222,7 +224,38 @@ pub(crate) fn words(bytes: &[u8]) -> Result<Vec<u32>, String> {
         .collect())
 }
 
+fn machine_code(shape: raw::Shape) -> Interface {
+    let words = |n| {
+        let word = Ty::Int {
+            bits: 32,
+            signed: false,
+        };
+        Ty::Array(Box::new(word), n, 4)
+    };
+    Interface {
+        local: shape.workgroup,
+        bindings: vec![Binding {
+            set: 0,
+            binding: 0,
+            count: 1,
+            uniform: false,
+            writable: true,
+            block: Ty::Struct(vec![Member {
+                offset: 0,
+                ty: words(None),
+                name: "words".into(),
+            }]),
+        }],
+        push: (shape.push_dwords != 0).then(|| words(Some(shape.push_dwords))),
+        model: 5,
+        ..Default::default()
+    }
+}
+
 pub(crate) fn interface(words: &[u32]) -> Result<Interface, String> {
+    if let Some(shape) = raw::shape(words) {
+        return Ok(machine_code(shape));
+    }
     if words[0] != 0x0723_0203 {
         return Err("not spir-v".into());
     }

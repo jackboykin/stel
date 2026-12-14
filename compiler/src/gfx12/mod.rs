@@ -4,6 +4,7 @@ pub mod emit;
 pub mod encode;
 mod hazard;
 pub mod hazardcheck;
+pub mod raw;
 mod rsrc;
 pub mod tail;
 mod wait;

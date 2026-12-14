@@ -1,6 +1,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use stel_compiler::gfx12::raw;
 use stel_compiler::{
     CompileError, ComputeShader, PipelineLayoutDesc, PixelShader, Spec, SpecEntry, VertexShader,
     compile_compute, compile_pixel, compile_vertex,
@@ -68,7 +69,9 @@ pub(crate) fn compile(
     }
     let desc = layout.to_compiler_desc();
     dump_shader("compute", spirv, entry, spec, &desc);
-    refusing(|| compile_compute(spirv, entry, spec, &desc)).map_err(|e| {
+    let raw = || raw::compute(spirv).filter(|_| super::cmd::asked("STEL_RAW_CODE"));
+    let compiled = || raw().unwrap_or_else(|| compile_compute(spirv, entry, spec, &desc));
+    refusing(compiled).map_err(|e| {
         eprintln!("[stel-vk] compiler: {e}");
         ErrorKind::Unsupported.at("compiling compute shader", 0u8, 0u8)
     })

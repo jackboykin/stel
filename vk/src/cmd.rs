@@ -494,6 +494,10 @@ pub(crate) fn dump_ib(words: &[u32]) {
     });
 }
 
+pub(crate) fn asked(var: &str) -> bool {
+    std::env::var_os(var).is_some()
+}
+
 pub(crate) fn dump(var: &str, made: impl FnOnce() -> Vec<(String, Vec<u8>)>) {
     let Some(dir) = std::env::var_os(var) else {
         return;
