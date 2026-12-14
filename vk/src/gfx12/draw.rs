@@ -1666,31 +1666,13 @@ mod tests {
 
         let mut buf2 = [0u32; 1024];
         let mut pm4_2 = Pm4Builder::new(&mut buf2);
-        emit_inputs(
-            &mut pm4_2,
-            &ips,
-            16,
-            &st,
-            &rendering,
-            draw,
-            Some(&emitted),
-        )
-        .unwrap();
+        emit_inputs(&mut pm4_2, &ips, 16, &st, &rendering, draw, Some(&emitted)).unwrap();
         assert_eq!(pm4_2.dwords().len(), 0);
 
         st.draw.scissor = Some(rect(4, 4, 32, 32));
         let mut buf3 = [0u32; 1024];
         let mut pm4_3 = Pm4Builder::new(&mut buf3);
-        emit_inputs(
-            &mut pm4_3,
-            &ips,
-            16,
-            &st,
-            &rendering,
-            draw,
-            Some(&emitted),
-        )
-        .unwrap();
+        emit_inputs(&mut pm4_3, &ips, 16, &st, &rendering, draw, Some(&emitted)).unwrap();
         assert!(!pm4_3.dwords().is_empty() && pm4_3.dwords().len() <= 8);
     }
 }

@@ -292,9 +292,11 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
             let spirv = stage_spirv(&info.stage);
             let layout_desc = layout.to_compiler_desc();
             let key = ShaderKey::new(spirv, entry, &spec, &layout_desc);
-            let cached = explicit
-                .and_then(|c| c.get_compute(&key))
-                .or_else(|| (!fail_on_compile).then(|| dev.shader_cache.get_compute(&key)).flatten());
+            let cached = explicit.and_then(|c| c.get_compute(&key)).or_else(|| {
+                (!fail_on_compile)
+                    .then(|| dev.shader_cache.get_compute(&key))
+                    .flatten()
+            });
             let shader = match cached {
                 Some(s) => s,
                 None if fail_on_compile => {
@@ -465,12 +467,16 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 data: ps_in.data,
             };
             let ps_key = ShaderKey::new(ps_in.spirv, ps_in.entry, &ps_spec, &ps_in.layout);
-            let lookup_vs = explicit
-                .and_then(|c| c.get_vertex(&vs_key))
-                .or_else(|| (!fail_on_compile).then(|| dev.shader_cache.get_vertex(&vs_key)).flatten());
-            let lookup_ps = explicit
-                .and_then(|c| c.get_pixel(&ps_key))
-                .or_else(|| (!fail_on_compile).then(|| dev.shader_cache.get_pixel(&ps_key)).flatten());
+            let lookup_vs = explicit.and_then(|c| c.get_vertex(&vs_key)).or_else(|| {
+                (!fail_on_compile)
+                    .then(|| dev.shader_cache.get_vertex(&vs_key))
+                    .flatten()
+            });
+            let lookup_ps = explicit.and_then(|c| c.get_pixel(&ps_key)).or_else(|| {
+                (!fail_on_compile)
+                    .then(|| dev.shader_cache.get_pixel(&ps_key))
+                    .flatten()
+            });
             if fail_on_compile && (lookup_vs.is_none() || lookup_ps.is_none()) {
                 status = VK_PIPELINE_COMPILE_REQUIRED;
                 if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {

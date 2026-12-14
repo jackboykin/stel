@@ -1655,7 +1655,10 @@ impl Platform for MockPlatform {
         if ptr as isize == -1 {
             return Err(ErrorKind::OutOfMemory.at("mock scratch alloc", 0u8, size));
         }
-        self.state.borrow_mut().scratch.insert(ptr as usize, alloc_size);
+        self.state
+            .borrow_mut()
+            .scratch
+            .insert(ptr as usize, alloc_size);
         // SAFETY: `ptr` owns `alloc_size >= size` bytes until `scratch_free`.
         Ok(unsafe { ScratchBuf::from_raw(ptr, size) })
     }
