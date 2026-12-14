@@ -244,7 +244,7 @@ fn layout(func: &Function) -> Vec<usize> {
     let mut entries = vec![0usize; n];
     (0..n).flat_map(succs).for_each(|s| entries[s] += 1);
     let mut order: Vec<usize> = (0..n).collect();
-    for h in (0..n).rev() {
+    for h in (1..n).rev() {
         let back = |t: &usize| matches!(func.blocks[*t].term, Term::Branch(to) if to.0 == h);
         let Some(last) = (h + 1..n).rev().find(back) else {
             continue;
@@ -253,13 +253,17 @@ fn layout(func: &Function) -> Vec<usize> {
             Term::Branch(to) => entries[b] == 1 && !(h..=last).contains(&to.0),
             _ => false,
         };
-        let stays = |b: &usize| (h + 1..=last).contains(b) && !way_out(*b);
-        if succs(h).len() != 2 || succs(h).filter(stays).count() != 1 {
+        let stays = |b: usize| (h + 1..=last).contains(&b) && !way_out(b);
+        let [a, b] = func.blocks[h].term.succs()[..] else {
             continue;
-        }
-        let leaves = |b: &usize| *b == h || succs(h).any(|s| s == *b && !stays(&s));
+        };
+        let exit = match (stays(a.0), stays(b.0)) {
+            (true, false) => b.0,
+            (false, true) => a.0,
+            _ => continue,
+        };
         let (mut body, mut end): (Vec<usize>, Vec<usize>) =
-            order[h..=last].iter().partition(|b| !leaves(b));
+            order[h..=last].iter().partition(|&&b| b != h && b != exit);
         end.sort_by_key(|&b| b != h);
         body.append(&mut end);
         order[h..=last].copy_from_slice(&body);
