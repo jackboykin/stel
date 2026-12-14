@@ -266,6 +266,44 @@ fn an_address_space_reuses_the_va_it_unmapped() {
 }
 
 #[test]
+fn bring_up_places_its_pages_where_the_display_does_not_move_them() {
+    let placed = |surface: u64| {
+        let card = MockPlatform::new(false, true);
+        card.display_reg(dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS, |w| {
+            w.wrapping_add(surface as u32)
+        });
+        let dev = Device::bring_up(card).expect("bring-up");
+        assert!(dev.props().display.lit);
+        assert_eq!(dev.props().display.surface.vram_offset, surface);
+        let trace = dev.platform().trace();
+        let zeroed: Vec<_> = (trace.lines())
+            .filter(|l| l.starts_with("z "))
+            .map(std::string::String::from)
+            .collect();
+        zeroed
+    };
+    let firmwares = placed(0);
+    assert!(!firmwares.is_empty());
+    assert_eq!(firmwares, placed(8 * BLOCK_SIZE));
+
+    let card = MockPlatform::new(false, true);
+    let arena_start = card.vram_size() / 2 / BLOCK_SIZE * BLOCK_SIZE;
+    card.display_reg(dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS, |w| {
+        w.wrapping_add(arena_start as u32)
+    });
+    let dev = Device::bring_up(card).expect("overlap darkens instead of failing bring-up");
+    assert!(!dev.props().display.lit);
+    let zeroed: Vec<_> = dev
+        .platform()
+        .trace()
+        .lines()
+        .filter(|l| l.starts_with("z "))
+        .map(std::string::String::from)
+        .collect();
+    assert_eq!(firmwares, zeroed);
+}
+
+#[test]
 fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
     dev.platform().assert_all_hardware_invariants();
@@ -725,8 +763,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1660, 0x045f_77af_1169_15d1), "cold");
-    assert_eq!(run(true), (1282, 0x1bfb_92ee_8c3f_ba11), "warm");
+    assert_eq!(run(false), (1660, 0x8537_400b_f6c6_0341), "cold");
+    assert_eq!(run(true), (1282, 0x1665_440d_7103_6d71), "warm");
 }
 
 #[test]

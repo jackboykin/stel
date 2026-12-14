@@ -9,7 +9,7 @@ use super::super::fw_defs::{
     PSP_FW_TYPE_PSP_SOS, PSP_FW_TYPE_PSP_SPL, PSP_FW_TYPE_PSP_SYS_DRV, PSP_FW_TYPE_PSP_TOC,
 };
 use super::super::gmc::v12_0::GmcConfig;
-use super::super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramBlock};
+use super::super::mem::{BLOCK_SIZE, PAGE_SIZE, Page, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::platform::{Platform, rreg32, until, wreg32};
 use super::super::props::{IpTable, IpVersion};
@@ -51,6 +51,14 @@ struct SosReady;
 
 #[derive(Debug)]
 pub(crate) struct Ready;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PspBacking {
+    pub fw_pri: VramBlock,
+    pub ring: Page,
+    pub cmd: Page,
+    pub fence: Page,
+}
 
 #[derive(Debug)]
 pub(crate) struct PspContext<S = Ready> {
@@ -121,28 +129,19 @@ impl<S> PspContext<S> {
 }
 
 impl PspContext<Allocated> {
-    fn alloc<P: Platform>(
-        p: &P,
-        vram: &mut BlockAllocator,
-        carver: &mut PageCarver,
-    ) -> Result<Self, Error> {
-        let fw_pri_block = vram.alloc_block()?;
-        let ring_vram_offset = carver.alloc_page(vram)?;
-        let cmd_vram_offset = carver.alloc_page(vram)?;
-        let fence_vram_offset = carver.alloc_page(vram)?;
+    fn new<P: Platform>(p: &P, backing: PspBacking) -> Self {
+        p.vram_zero(backing.ring.at(0), PAGE_SIZE as usize);
+        p.vram_zero(backing.cmd.at(0), PAGE_SIZE as usize);
+        p.vram_zero(backing.fence.at(0), PAGE_SIZE as usize);
 
-        p.vram_zero(ring_vram_offset.at(0), PAGE_SIZE as usize);
-        p.vram_zero(cmd_vram_offset.at(0), PAGE_SIZE as usize);
-        p.vram_zero(fence_vram_offset.at(0), PAGE_SIZE as usize);
-
-        Ok(Self {
-            fw_pri_block,
-            ring_vram_offset,
-            cmd_vram_offset,
-            fence_vram_offset,
+        Self {
+            fw_pri_block: backing.fw_pri,
+            ring_vram_offset: backing.ring,
+            cmd_vram_offset: backing.cmd,
+            fence_vram_offset: backing.fence,
             fence_seq: 0,
             _state: PhantomData,
-        })
+        }
     }
 
     fn boot_sos_if_needed<P: Platform>(
@@ -322,12 +321,11 @@ impl PspContext<Ready> {
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
-        vram: &mut BlockAllocator,
-        carver: &mut PageCarver,
+        backing: PspBacking,
         sos_blob: &[u8],
         pkg: &PspPackage,
     ) -> Result<(Self, Option<[FwReserveRegion; 2]>), Error> {
-        let mut ctx = PspContext::<Allocated>::alloc(p, vram, carver)?
+        let mut ctx = PspContext::<Allocated>::new(p, backing)
             .boot_sos_if_needed(p, ips, gmc, sos_blob, pkg)?
             .create_km_ring(p, ips, gmc)?;
         let reserves = ctx.query_fw_reserves(p, ips, gmc, sos_blob, pkg)?;

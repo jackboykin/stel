@@ -1,7 +1,7 @@
 use super::super::discovery_defs::OSSSYS_HWID;
 use super::super::error::Error;
 use super::super::gmc::v12_0::GmcConfig;
-use super::super::mem::{BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt};
+use super::super::mem::{PAGE_SIZE, Page, VramAt};
 use super::super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_IH;
 use super::super::platform::{Platform, field_get, field_set, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
@@ -155,10 +155,8 @@ pub fn init<P: Platform>(
     p: &P,
     ips: &IpTable,
     gmc: &GmcConfig,
-    vram: &mut BlockAllocator,
-    carver: &mut PageCarver,
+    [ring, wptr]: [Page; 2],
 ) -> Result<IrqHandler, Error> {
-    let [ring, wptr] = carver.alloc_pages(vram)?;
     p.vram_zero(ring.at(0), IH_RING_BYTES);
     p.vram_zero(wptr.at(0), PAGE_SIZE as usize);
 

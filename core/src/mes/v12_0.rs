@@ -37,7 +37,7 @@ use super::super::gc::v12_0_regs::{
     CP_UNMAPPED_DOORBELL_PROC_LSB, RLC_CP_SCHEDULERS,
 };
 use super::super::gmc::v12_0::GmcConfig;
-use super::super::mem::{BlockAllocator, PAGE_SIZE, Page, PageCarver};
+use super::super::mem::{PAGE_SIZE, Page};
 use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
@@ -383,16 +383,15 @@ impl MesContext {
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
-        vram: &mut BlockAllocator,
-        carver: &mut PageCarver,
+        [sched_pages, kiq_pages]: [[Page; 10]; 2],
         ucode_start_addr: u64,
     ) -> Result<Self, Error> {
         let mut aggregated_doorbells = [0u32; 5];
         for (i, slot) in aggregated_doorbells.iter_mut().enumerate() {
             *slot = (AGGREGATED_DB_BASE_QWORD + i as u32) << 1;
         }
-        let sched = alloc_pipe(p, vram, carver, AMDGPU_NAVI10_DOORBELL_MES_RING0 << 1)?;
-        let kiq = alloc_pipe(p, vram, carver, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1)?;
+        let sched = init_pipe(p, sched_pages, AMDGPU_NAVI10_DOORBELL_MES_RING0 << 1);
+        let kiq = init_pipe(p, kiq_pages, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1);
         let mut ctx = Self {
             pipes: [sched, kiq],
             hdp: Hdp::find(ips)?,
@@ -757,32 +756,37 @@ fn write_ring_frame<P: Platform>(
     p.vram_write_bytes(ps.ring_vram.at(at_dw.wrapping_mul(4)), frame);
 }
 
-fn alloc_pipe<P: Platform>(
-    p: &P,
-    vram: &mut BlockAllocator,
-    carver: &mut PageCarver,
-    doorbell_dword: u32,
-) -> Result<MesPipeState, Error> {
-    let mut page = || {
-        let page = carver.alloc_page(vram)?;
+fn init_pipe<P: Platform>(p: &P, pages: [Page; 10], doorbell_dword: u32) -> MesPipeState {
+    for page in pages {
         p.vram_zero(page.at(0), PAGE_SIZE as usize);
-        Ok::<Page, Error>(page)
-    };
-    Ok(MesPipeState {
-        ring_vram: page()?,
-        eop_vram: page()?,
-        mqd_vram: page()?,
-        rptr_vram: page()?,
-        wptr_vram: page()?,
-        fence_vram: page()?,
-        status_vram: page()?,
-        sch_ctx_vram: page()?,
-        query_fence_vram: page()?,
-        cleaner_fence_vram: page()?,
+    }
+    let [
+        ring_vram,
+        eop_vram,
+        mqd_vram,
+        rptr_vram,
+        wptr_vram,
+        fence_vram,
+        status_vram,
+        sch_ctx_vram,
+        query_fence_vram,
+        cleaner_fence_vram,
+    ] = pages;
+    MesPipeState {
+        ring_vram,
+        eop_vram,
+        mqd_vram,
+        rptr_vram,
+        wptr_vram,
+        fence_vram,
+        status_vram,
+        sch_ctx_vram,
+        query_fence_vram,
+        cleaner_fence_vram,
         doorbell_dword,
         wptr_dw: 0,
         fence_seq: 0,
-    })
+    }
 }
 
 fn enable_mes_pipes<P: Platform>(

@@ -28,7 +28,9 @@ use super::gc::v12_0::{self as gc12, Rs64StartAddrs};
 use super::gmc::v12_0::{self as gmc12, GmcConfig, MmhubContext};
 use super::ih::v7_0::{self as ih7, IrqHandler, PlatformIrqIo};
 use super::list::List;
-use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
+use super::mem::{
+    BLOCK_SIZE, BlockAllocator, PAGE_SIZE, PAGES_PER_BLOCK, Page, PageCarver, VramAt, VramBlock,
+};
 use super::mes::v12_0::MesContext;
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
@@ -44,7 +46,7 @@ use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_RS64_PFP, GFX_FW_TYPE_RS64_PFP_P0_STACK, GFX_FW_TYPE_SDMA_UCODE_TH0,
     GFX_FW_TYPE_SMU, GFX_FW_TYPE_VCN,
 };
-use super::psp::v14_0::{self as psp14, PspContext};
+use super::psp::v14_0::{self as psp14, PspBacking, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, HeatLimits, SmuMetrics, SmuState};
 use super::state::{self, QueueState, State};
 use super::vbios::{self, Vbios};
@@ -61,6 +63,16 @@ const FREE_BATCH: usize = 128;
 const FW_STAGING_BYTES: usize = 2 * 1024 * 1024;
 /// Driver-chosen conservative top-of-VRAM reservation before PSP reports exact bounds.
 const DEFAULT_TOP_RESERVE_BYTES: u64 = 80 * 1024 * 1024;
+const ARENA_BLOCKS: u64 = 3;
+const ARENA_BYTES: u64 = ARENA_BLOCKS * BLOCK_SIZE;
+const ARENA_PAGE_OWN: usize = 0;
+const ARENA_PAGE_PSP: usize = ARENA_PAGE_OWN + 3;
+const ARENA_PAGE_IH: usize = ARENA_PAGE_PSP + 3;
+const ARENA_PAGE_MES_SCHED: usize = ARENA_PAGE_IH + 2;
+const ARENA_PAGE_MES_KIQ: usize = ARENA_PAGE_MES_SCHED + 10;
+const ARENA_PAGE_HANDOFF: usize = ARENA_PAGE_MES_KIQ + 10;
+const ARENA_PAGES: usize = ARENA_PAGE_HANDOFF + 1;
+const _: () = assert!(ARENA_PAGES <= PAGES_PER_BLOCK);
 /// Minimum GFX12 firmware versions required for MES user queues (`gfx_v12_0.c:1438-1442`).
 const MIN_ME_USERQ_VERSION: u32 = 3090;
 const MIN_PFP_USERQ_VERSION: u32 = 3190;
@@ -1782,7 +1794,7 @@ impl<'a, P: Platform> BringUp<'a, P, Discovery> {
         let gc = always_on.bring_up_always_on(staging, subs.psp, subs.smu, subs.plugs)?;
         let done = gc
             .up
-            .bring_up_gc_ih_mes(gc.fw_out, gc.own, gc.plugs, subs.irq, subs.mes)?;
+            .bring_up_gc_ih_mes(gc.fw_out, gc.arena, gc.own, gc.plugs, subs.irq, subs.mes)?;
         done.core.platform.log(
             LogLevel::Info,
             format_args!(
@@ -1816,6 +1828,7 @@ impl<'a, P: Platform> BringUp<'a, P, Discovery> {
 struct GcReady<'a, P: Platform> {
     up: BringUp<'a, P, GcPowered>,
     fw_out: FwLoadOut,
+    arena: Arena,
     own: OwnPages,
     plugs: Plugs,
 }
@@ -1861,6 +1874,7 @@ impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
             Ok(out) => Ok(GcReady {
                 up: self.advance(),
                 fw_out: out.fw_out,
+                arena: out.arena,
                 own: out.own,
                 plugs: out.plugs,
             }),
@@ -1874,16 +1888,20 @@ impl<'a, P: Platform> BringUp<'a, P, GcPowered> {
     fn bring_up_gc_ih_mes(
         self,
         fw_out: FwLoadOut,
+        arena: Arena,
         own: OwnPages,
         plugs: Plugs,
         irq_slot: &mut MaybeUninit<IrqHandler>,
         mes_slot: &mut MaybeUninit<MesContext>,
     ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a, P>> {
-        if let Err(e) = self.core.bring_up_gc_and_ih(fw_out, own, plugs, irq_slot) {
+        if let Err(e) = self
+            .core
+            .bring_up_gc_and_ih(fw_out, arena, own, plugs, irq_slot)
+        {
             return Err(self.fail(e));
         }
         let mes_started = self.advance::<MesStarted>();
-        if let Err(e) = mes_started.core.bring_up_mes(fw_out, mes_slot) {
+        if let Err(e) = mes_started.core.bring_up_mes(fw_out, arena, mes_slot) {
             return Err(mes_started.fail(e));
         }
         Ok(mes_started)
@@ -1892,6 +1910,7 @@ impl<'a, P: Platform> BringUp<'a, P, GcPowered> {
 
 struct AlwaysOnOut {
     fw_out: FwLoadOut,
+    arena: Arena,
     own: OwnPages,
     plugs: Plugs,
 }
@@ -1915,12 +1934,16 @@ impl<P: Platform> Core<P> {
         let lit = dcn4::lit_route(&self.platform, &self.props.ips);
         self.route = lit.or_else(|| self.display_route());
         self.refresh_display();
-        if let Some(route) = lit {
+        let arena = Arena::at(self.props.vram_size_bytes);
+        if self.props.display.lit && arena.overlaps_surface(self.props.display.surface) {
+            self.scan = None;
+            self.darken();
+        } else if let Some(route) = lit {
             dcn4::adopt(&self.platform, &self.props.ips, route)?;
         }
-        init_vram_reservations(&mut self.vram, &self.props)?;
+        init_vram_reservations(&mut self.vram, &self.props, arena)?;
 
-        let own = OwnPages::alloc(&self.platform, &mut self.vram, &mut self.carver)?;
+        let own = OwnPages::init(&self.platform, arena);
 
         gmc12::init_mmhub(
             &self.platform,
@@ -1937,7 +1960,7 @@ impl<P: Platform> Core<P> {
             &mut self.props,
             &self.gmc,
             &mut self.vram,
-            &mut self.carver,
+            arena,
         )?;
         let fw_out =
             load_ip_firmware_table(&self.platform, staging, &self.props, &self.gmc, &mut psp)?;
@@ -1959,12 +1982,18 @@ impl<P: Platform> Core<P> {
         self.props.clocks = smu_init.clocks;
 
         gc12::wait_rlc_autoload(&self.platform, &self.props.ips)?;
-        Ok(AlwaysOnOut { fw_out, own, plugs })
+        Ok(AlwaysOnOut {
+            fw_out,
+            arena,
+            own,
+            plugs,
+        })
     }
 
     fn bring_up_gc_and_ih(
         &mut self,
         fw_out: FwLoadOut,
+        arena: Arena,
         own: OwnPages,
         plugs: Plugs,
         irq_slot: &mut MaybeUninit<IrqHandler>,
@@ -1988,13 +2017,7 @@ impl<P: Platform> Core<P> {
         gc12::finish_init(p, &self.props.ips)?;
 
         nbif6::init_ih_control(p, &self.props.ips, self.dummy_dma.device_addr)?;
-        irq_slot.write(ih7::init(
-            p,
-            &self.props.ips,
-            &self.gmc,
-            &mut self.vram,
-            &mut self.carver,
-        )?);
+        irq_slot.write(ih7::init(p, &self.props.ips, &self.gmc, arena.ih_pages())?);
         if let Some(scan) = self.scan {
             scan.watch_flips(&PlatformIrqIo(p));
         }
@@ -2005,6 +2028,7 @@ impl<P: Platform> Core<P> {
     fn bring_up_mes(
         &mut self,
         fw_out: FwLoadOut,
+        arena: Arena,
         mes_slot: &mut MaybeUninit<MesContext>,
     ) -> Result<(), Error> {
         let p = &self.platform;
@@ -2012,8 +2036,7 @@ impl<P: Platform> Core<P> {
             p,
             &self.props.ips,
             &self.gmc,
-            &mut self.vram,
-            &mut self.carver,
+            arena.mes_pipes(),
             fw_out.mes_uc_start,
         )?;
         self.props.mes_sched_version = mes.sched_version;
@@ -2094,9 +2117,96 @@ fn check_supported_device(props: &DeviceProps) -> Result<(), Error> {
     Ok(())
 }
 
-fn init_vram_reservations(vram: &mut BlockAllocator, props: &DeviceProps) -> Result<(), Error> {
+#[derive(Clone, Copy)]
+struct Arena {
+    base: VramBlock,
+}
+
+impl Arena {
+    /// The middle of vram: as far as it can be from the firmware's surface,
+    /// which grows up from the bottom, and its reservations, which grow down
+    /// from the top.
+    const fn at(total: u64) -> Self {
+        Self {
+            base: VramBlock::holding(total / 2 / BLOCK_SIZE * BLOCK_SIZE),
+        }
+    }
+
+    const fn range(self) -> core::ops::Range<u64> {
+        let start = self.base.offset();
+        start..start.saturating_add(ARENA_BYTES)
+    }
+
+    const fn fw_pri(self) -> VramBlock {
+        self.base
+    }
+
+    const fn smu_table(self) -> VramBlock {
+        VramBlock(self.base.0.wrapping_add(1))
+    }
+
+    const fn page(self, slot: usize) -> Page {
+        VramBlock(self.base.0.wrapping_add(2)).page(slot)
+    }
+
+    fn pages<const N: usize>(self, from: usize) -> [Page; N] {
+        core::array::from_fn(|i| self.page(from + i))
+    }
+
+    const fn overlaps(self, start: u64, bytes: u64) -> bool {
+        let range = self.range();
+        let end = start.saturating_add(bytes);
+        start < range.end && end > range.start
+    }
+
+    const fn overlaps_surface(self, surface: super::props::Surface) -> bool {
+        self.overlaps(surface.vram_offset, surface.bytes())
+    }
+
+    fn psp_backing(self) -> PspBacking {
+        let [ring, cmd, fence] = self.pages(ARENA_PAGE_PSP);
+        PspBacking {
+            fw_pri: self.fw_pri(),
+            ring,
+            cmd,
+            fence,
+        }
+    }
+
+    fn ih_pages(self) -> [Page; 2] {
+        self.pages(ARENA_PAGE_IH)
+    }
+
+    fn mes_pipes(self) -> [[Page; 10]; 2] {
+        [
+            self.pages(ARENA_PAGE_MES_SCHED),
+            self.pages(ARENA_PAGE_MES_KIQ),
+        ]
+    }
+}
+
+fn init_vram_reservations(
+    vram: &mut BlockAllocator,
+    props: &DeviceProps,
+    arena: Arena,
+) -> Result<(), Error> {
     let total = props.vram_size_bytes;
     vram.init(total)?;
+
+    let range = arena.range();
+    let top_reserve = DEFAULT_TOP_RESERVE_BYTES
+        .max(DISCOVERY_TMR_OFFSET)
+        .min(total / 4);
+    let top_start = total.saturating_sub(top_reserve);
+    if range.end > top_start {
+        return Err(ErrorKind::UnsupportedHardware
+            .at(
+                "bring-up arena clear of top reserve",
+                range.start,
+                range.end,
+            )
+            .want(top_start));
+    }
 
     let surface = props.display.surface;
     if props.display.lit {
@@ -2105,16 +2215,11 @@ fn init_vram_reservations(vram: &mut BlockAllocator, props: &DeviceProps) -> Res
         vram.reserve_range(0, 2 * 1024 * 1024);
     }
 
-    let top_reserve = DEFAULT_TOP_RESERVE_BYTES
-        .max(DISCOVERY_TMR_OFFSET)
-        .min(total / 4);
-    vram.reserve_range(total.saturating_sub(top_reserve), top_reserve);
+    vram.reserve_range(top_start, top_reserve);
+    vram.reserve_range(range.start, ARENA_BYTES);
     Ok(())
 }
 
-/// Pages the device holds from bring-up until it ends. Like everything the
-/// device carves for itself, they are never given back: its books end with
-/// it.
 #[derive(Clone, Copy)]
 struct OwnPages {
     scratch: Page,
@@ -2124,26 +2229,20 @@ struct OwnPages {
 }
 
 impl OwnPages {
-    fn alloc<P: Platform>(
-        p: &P,
-        vram: &mut BlockAllocator,
-        carver: &mut PageCarver,
-    ) -> Result<Self, Error> {
-        let mut zeroed = || {
-            let page = carver.alloc_page(vram)?;
+    fn init<P: Platform>(p: &P, arena: Arena) -> Self {
+        let zeroed = |slot| {
+            let page = arena.page(slot);
             p.vram_zero(page.at(0), PAGE_SIZE as usize);
-            Ok(page)
+            page
         };
-        Ok(Self {
-            scratch: zeroed()?,
-            vmid0_pt: zeroed()?,
-            csb: zeroed()?,
-            smu_table: {
-                let block = vram.alloc_block()?;
-                p.vram_zero(block.at(0), smu14::DRIVER_TABLE_BYTES);
-                block
-            },
-        })
+        let smu_table = arena.smu_table();
+        p.vram_zero(smu_table.at(0), smu14::DRIVER_TABLE_BYTES);
+        Self {
+            scratch: zeroed(ARENA_PAGE_OWN),
+            vmid0_pt: zeroed(ARENA_PAGE_OWN + 1),
+            csb: zeroed(ARENA_PAGE_OWN + 2),
+            smu_table,
+        }
     }
 }
 
@@ -2154,7 +2253,7 @@ fn boot_psp_package<P: Platform>(
     props: &mut DeviceProps,
     gmc: &GmcConfig,
     vram: &mut BlockAllocator,
-    carver: &mut PageCarver,
+    arena: Arena,
 ) -> Result<(PspContext, FwName), Error> {
     let mp0_ver = props
         .ips
@@ -2166,8 +2265,19 @@ fn boot_psp_package<P: Platform>(
     let blob = unsafe { staging.as_mut_slice(sos_len)? };
     let pkg = PspPackage::parse(blob)?;
     props.psp_sos_version = pkg.common.ucode_version;
-    let (psp, reserves) = PspContext::start(p, &props.ips, gmc, vram, carver, blob, &pkg)?;
+    let (psp, reserves) = PspContext::start(p, &props.ips, gmc, arena.psp_backing(), blob, &pkg)?;
+    let range = arena.range();
     for resv in reserves.into_iter().flatten() {
+        let end = resv.vram_offset.saturating_add(resv.size);
+        if resv.vram_offset < range.end && end > range.start {
+            return Err(ErrorKind::UnsupportedHardware
+                .at(
+                    "firmware reservation clear of the bring-up arena",
+                    resv.vram_offset,
+                    end,
+                )
+                .want(range.start));
+        }
         vram.reserve_range(resv.vram_offset, resv.size);
     }
     Ok((psp, sos_name))
