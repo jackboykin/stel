@@ -104,6 +104,12 @@ pub const VK_KHR_16BIT_STORAGE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_16bit
 pub const VK_KHR_16BIT_STORAGE_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_8BIT_STORAGE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_8bit_storage";
 pub const VK_KHR_8BIT_STORAGE_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_shader_float16_int8";
+pub const VK_KHR_SHADER_FLOAT16_INT8_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_shader_integer_dot_product";
+pub const VK_KHR_SHADER_INTEGER_DOT_PRODUCT_SPEC_VERSION: u32 = 1;
+pub const VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_subgroup_size_control";
+pub const VK_EXT_SUBGROUP_SIZE_CONTROL_SPEC_VERSION: u32 = 2;
 pub const VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME: &core::ffi::CStr = c"VK_AMD_device_coherent_memory";
 pub const VK_AMD_DEVICE_COHERENT_MEMORY_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_cooperative_matrix";
@@ -7125,6 +7131,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_external_semaphore_capabilities", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_external_semaphore", "VK_KHR_external_semaphore_capabilities"),
     ("VK_KHR_external_semaphore_fd", "VK_KHR_external_semaphore,VK_VERSION_1_1"),
+    ("VK_KHR_shader_float16_int8", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_16bit_storage", "(VK_KHR_get_physical_device_properties2+VK_KHR_storage_buffer_storage_class),VK_VERSION_1_1"),
     ("VK_KHR_descriptor_update_template", ""),
     ("VK_EXT_depth_clip_enable", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
@@ -7145,9 +7152,11 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_swapchain_mutable_format", "VK_KHR_swapchain+(VK_KHR_maintenance2,VK_VERSION_1_1)+(VK_KHR_image_format_list,VK_VERSION_1_2)"),
     ("VK_KHR_timeline_semaphore", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_scalar_block_layout", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_EXT_subgroup_size_control", "VK_VERSION_1_1"),
     ("VK_AMD_device_coherent_memory", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_line_rasterization", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_extended_dynamic_state", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_KHR_shader_integer_dot_product", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_custom_border_color", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_EXT_private_data", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
@@ -8148,15 +8157,19 @@ pub const MANDATES: &[Mandate] = &[
     Mandate { by: "VK_EXT_transform_feedback", when: &[], any: &[F::transformFeedback] },
     Mandate { by: "VK_KHR_dynamic_rendering", when: &[], any: &[F::dynamicRendering] },
     Mandate { by: "VK_KHR_multiview", when: &[], any: &[F::multiview] },
+    Mandate { by: "VK_KHR_shader_float16_int8", when: &[], any: &[F::shaderFloat16, F::shaderInt8] },
     Mandate { by: "VK_KHR_16bit_storage", when: &[], any: &[F::storageBuffer16BitAccess] },
     Mandate { by: "VK_EXT_depth_clip_enable", when: &[], any: &[F::depthClipEnable] },
     Mandate { by: "VK_KHR_8bit_storage", when: &[], any: &[F::storageBuffer8BitAccess] },
     Mandate { by: "VK_EXT_vertex_attribute_divisor", when: &[], any: &[F::vertexAttributeInstanceRateDivisor] },
     Mandate { by: "VK_KHR_timeline_semaphore", when: &[], any: &[F::timelineSemaphore] },
     Mandate { by: "VK_EXT_scalar_block_layout", when: &[], any: &[F::scalarBlockLayout] },
+    Mandate { by: "VK_EXT_subgroup_size_control", when: &[], any: &[F::subgroupSizeControl] },
+    Mandate { by: "VK_EXT_subgroup_size_control", when: &[], any: &[F::computeFullSubgroups] },
     Mandate { by: "VK_AMD_device_coherent_memory", when: &[], any: &[F::deviceCoherentMemory] },
     Mandate { by: "VK_EXT_line_rasterization", when: &[], any: &[F::rectangularLines, F::bresenhamLines, F::smoothLines, F::stippledRectangularLines, F::stippledBresenhamLines, F::stippledSmoothLines] },
     Mandate { by: "VK_EXT_extended_dynamic_state", when: &[], any: &[F::extendedDynamicState] },
+    Mandate { by: "VK_KHR_shader_integer_dot_product", when: &[], any: &[F::shaderIntegerDotProduct] },
     Mandate { by: "VK_EXT_robustness2", when: &[], any: &[F::robustBufferAccess2, F::robustImageAccess2, F::nullDescriptor] },
     Mandate { by: "VK_EXT_custom_border_color", when: &[], any: &[F::customBorderColors] },
     Mandate { by: "VK_EXT_private_data", when: &[], any: &[F::privateData] },
