@@ -13,6 +13,7 @@ pub mod opt;
 pub mod record;
 pub mod regalloc;
 pub mod regcheck;
+mod sched;
 pub mod spec;
 mod spill;
 pub mod spirv;
@@ -1339,10 +1340,16 @@ mod tests {
             .iter()
             .position(|l| l.starts_with("s_cselect_b32"))
             .unwrap_or_else(|| panic!("expected s_cselect_b32:\n{dis}"));
-        let prev = lines[sel - 1];
+        let cmp = lines[..sel]
+            .iter()
+            .rposition(|l| l.starts_with("s_cmp_eq_u32") && l.ends_with(", 1"))
+            .unwrap_or_else(|| panic!("expected s_cmp_eq_u32 ..., 1 before s_cselect_b32:\n{dis}"));
+        let clobber = lines[cmp + 1..sel].iter().find(|l| {
+            !l.starts_with("v_") && !l.starts_with("s_mov_") && !l.starts_with("s_delay_alu")
+        });
         assert!(
-            prev.starts_with("s_cmp_eq_u32") && prev.ends_with(", 1"),
-            "expected s_cmp_eq_u32 ..., 1 immediately before s_cselect_b32, got `{prev}`:\n{dis}"
+            clobber.is_none(),
+            "unexpected SCC-clobbering instruction `{clobber:?}` before s_cselect_b32:\n{dis}"
         );
     }
 

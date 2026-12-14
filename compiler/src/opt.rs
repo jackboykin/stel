@@ -1,4 +1,4 @@
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -23,10 +23,10 @@ pub fn optimize(func: &mut Function) {
     fuse_valu_ops(func);
     fuse_fma_mix(func);
     sink_loads(func);
-    hoist_loads(func);
     sink_stores(func);
     widen_stores(func);
     dce(func);
+    crate::sched::schedule(func);
 }
 
 fn merge_straight_blocks(func: &mut Function) {
@@ -1481,144 +1481,6 @@ fn sink_loads(func: &mut Function) {
     }
 }
 
-/// A load goes out ahead of loads that wait on a load, into registers to spare.
-fn hoist_loads(func: &mut Function) {
-    let room = MOST_IN_FLIGHT.min(crate::regalloc::spare_vgprs(func));
-    let banks: Vec<Bank> = func.values.iter().map(|v| v.bank).collect();
-    let widths: Vec<u8> = func.values.iter().map(|v| v.width).collect();
-    let mut waits = vec![0u32; func.values.len()];
-    for blk in &mut func.blocks {
-        let made: Vec<Val> = blk.insts.iter().filter_map(|i| i.dst).collect();
-        for inst in &blk.insts {
-            let mut most = 0;
-            inst.op.visit_uses(|u| most = most.max(waits[u.0 as usize]));
-            if let Some(d) = inst.dst {
-                waits[d.0 as usize] = most + u32::from(inst.op.is_load());
-            }
-        }
-        let mut term_reads = Vec::new();
-        blk.term.visit_uses(|u| term_reads.push(u));
-        let mut i = 0;
-        while i < blk.insts.len() {
-            if blk.insts[i].op.is_load() {
-                hoist_cone(
-                    &mut blk.insts,
-                    i,
-                    room,
-                    &widths,
-                    &banks,
-                    &waits,
-                    &term_reads,
-                );
-            }
-            i += 1;
-        }
-        made.iter().for_each(|d| waits[d.0 as usize] = 0);
-    }
-}
-
-/// Past this many dwords waiting, a hoist holds more registers than it
-const MOST_IN_FLIGHT: usize = 64;
-
-fn in_flight(insts: &[Inst], at: usize, widths: &[u8]) -> usize {
-    let mut read = BTreeSet::new();
-    let mut dwords = 0;
-    for inst in insts[..at].iter().rev() {
-        if let Some(d) = inst.dst.filter(|d| inst.op.is_load() && !read.contains(d)) {
-            dwords += usize::from(widths[d.0 as usize]);
-        }
-        inst.op.visit_uses(|u| {
-            read.insert(u);
-        });
-    }
-    dwords
-}
-
-fn scc_kept(window: &[&Inst], later: &BTreeSet<Val>, banks: &[Bank]) -> bool {
-    let in_scc = |v: Val| banks[v.0 as usize] == Bank::Scc;
-    let mut pending: BTreeMap<Val, usize> = BTreeMap::new();
-    for inst in window {
-        inst.op.visit_uses(|u| {
-            if in_scc(u) {
-                *pending.entry(u).or_default() += 1;
-            }
-        });
-    }
-    for &v in later.iter().filter(|&&v| in_scc(v)) {
-        *pending.entry(v).or_default() += 1;
-    }
-    let made: BTreeSet<Val> = window.iter().filter_map(|i| i.dst).collect();
-    let mut live: Option<Val> = pending.keys().copied().find(|v| !made.contains(v));
-    for inst in window {
-        inst.op.visit_uses(|u| {
-            if let Some(n) = pending.get_mut(&u) {
-                *n -= 1;
-            }
-        });
-        let open = live.is_some_and(|v| pending.get(&v).is_some_and(|&n| n > 0));
-        let dst = inst.dst.map(|d| banks[d.0 as usize]);
-        let writes = dst == Some(Bank::Scc) || crate::gfx12::clobbers_scc(&inst.op, dst);
-        if writes && open {
-            return false;
-        }
-        if dst == Some(Bank::Scc) {
-            live = inst.dst;
-        }
-    }
-    true
-}
-
-fn hoist_cone(
-    insts: &mut Vec<Inst>,
-    i: usize,
-    room: usize,
-    widths: &[u8],
-    banks: &[Bank],
-    waits: &[u32],
-    term_reads: &[Val],
-) {
-    let wait = |x: &Inst| x.dst.map_or(0, |d| waits[d.0 as usize]);
-    let mine = wait(&insts[i]);
-    let fence = |x: &Inst| x.op.has_side_effects() || x.op.is_load() && wait(x) <= mine;
-    let start = insts[..i].iter().rposition(fence).map_or(0, |k| k + 1);
-    let width = insts[i]
-        .dst
-        .map_or(0, |d| usize::from(widths[d.0 as usize]));
-    if in_flight(insts, start, widths) + width > room {
-        return;
-    }
-    let mut needed: Vec<Val> = Vec::new();
-    insts[i].op.visit_uses(|u| needed.push(u));
-    let mut cone = vec![false; i - start];
-    for k in (start..i).rev() {
-        if insts[k].dst.is_some_and(|d| needed.contains(&d)) {
-            cone[k - start] = true;
-            insts[k].op.visit_uses(|u| needed.push(u));
-        }
-    }
-    if cone.iter().all(|&c| c) {
-        return;
-    }
-    let first = |k: usize| k == i - start || cone[k];
-    let order: Vec<usize> = (0..=i - start)
-        .filter(|&k| first(k))
-        .chain((0..=i - start).filter(|&k| !first(k)))
-        .collect();
-    let mut later: BTreeSet<Val> = term_reads.iter().copied().collect();
-    for inst in &insts[i + 1..] {
-        inst.op.visit_uses(|u| {
-            later.insert(u);
-        });
-    }
-    let window: Vec<&Inst> = order.iter().map(|&k| &insts[start + k]).collect();
-    if !scc_kept(&window, &later, banks) {
-        return;
-    }
-    let mut taken: Vec<Option<Inst>> = insts.drain(start..=i).map(Some).collect();
-    let moved = order.iter().filter_map(|&k| taken[k].take());
-    insts.splice(start..start, moved.collect::<Vec<_>>());
-}
-
 /// Sinks each store past the pure ALU instructions after it, so stores
 /// that are neighbours in memory meet and widen.
 fn sink_stores(func: &mut Function) {
@@ -2347,7 +2209,7 @@ mod tests {
         let sum = f.emit(b, ValInfo::S1, Op::Bin(BinOp::Add, s0, s1));
         let word = f.emit(b, ValInfo::V1, Op::Copy(sum));
         load(&mut f, b, base, word);
-        hoist_loads(&mut f);
+        crate::sched::schedule(&mut f);
         let at = |v: Val| f.blocks[0].insts.iter().position(|i| i.dst == Some(v));
         let [made, read] = [c, picked].map(|v| at(v).unwrap_or(0));
         let between = &f.blocks[0].insts[made + 1..read];
@@ -2369,7 +2231,7 @@ mod tests {
         let first = load(&mut f, b, base, x);
         let gathered = load(&mut f, b, base, first);
         let plain = load(&mut f, b, base, y);
-        hoist_loads(&mut f);
+        crate::sched::schedule(&mut f);
         let at = |v: Val| f.blocks[0].insts.iter().position(|i| i.dst == Some(v));
         assert!(
             at(first) < at(plain) && at(plain) < at(gathered),

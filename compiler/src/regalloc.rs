@@ -12,11 +12,6 @@ pub fn row_vgpr(row: u8) -> u8 {
     (MAX_VGPRS - 1) as u8 - row
 }
 
-pub(crate) fn spare_vgprs(func: &Function) -> usize {
-    let limit = (MAX_VGPRS - u16::from(func.rows)).saturating_sub(2);
-    usize::from(limit).saturating_sub(Flow::new(func).peak(true) as usize)
-}
-
 pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     allocate_inner(func).map_err(|(_, e)| e)
 }
