@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::decode;
-use super::encode::{Asm, MAX_SGPRS};
+use super::encode::{Asm, MAX_SGPRS, MAX_VGPRS};
 use super::rsrc::{ComputeRsrcConfig, compute_pgm_rsrc, compute_resource_limits};
 use crate::record::{
     CompileError, ComputeShader, ComputeUserData, MAX_COMPUTE_USER_SGPRS, PushLoc,
@@ -62,8 +62,8 @@ fn record(shape: Shape, exec_words: usize, code: &[u32]) -> Result<ComputeShader
     for inst in decode::insts(exec) {
         inst.map_err(|e| CompileError::new(format!("machine code: {e}")))?;
     }
-    let user_sgprs = u32::from(PUSH_SGPR) + shape.push_dwords;
-    if shape.num_vgprs > 256 || user_sgprs > u32::from(MAX_COMPUTE_USER_SGPRS) {
+    let user_sgprs = u32::from(PUSH_SGPR).saturating_add(shape.push_dwords);
+    if shape.num_vgprs > u32::from(MAX_VGPRS) || user_sgprs > u32::from(MAX_COMPUTE_USER_SGPRS) {
         return Err(CompileError::new(
             "machine code wants registers past the wave's",
         ));
@@ -135,5 +135,7 @@ mod tests {
         assert!(compute(&garbage).unwrap().is_err());
         let short = [MAGIC, 8, 32, 1, 1, 0, 9, 0];
         assert!(compute(&short).unwrap().is_err());
+        let wrapped = [MAGIC, 8, 32, 1, 1, u32::MAX, 0];
+        assert!(compute(&wrapped).unwrap().is_err());
     }
 }

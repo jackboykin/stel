@@ -69,7 +69,11 @@ pub(crate) fn compile(
     }
     let desc = layout.to_compiler_desc();
     dump_shader("compute", spirv, entry, spec, &desc);
-    let raw = || raw::compute(spirv).filter(|_| super::cmd::asked("STEL_RAW_CODE"));
+    let raw = || {
+        (raw::shape(spirv).is_some() && super::cmd::asked("STEL_RAW_CODE"))
+            .then(|| raw::compute(spirv))
+            .flatten()
+    };
     let compiled = || raw().unwrap_or_else(|| compile_compute(spirv, entry, spec, &desc));
     refusing(compiled).map_err(|e| {
         eprintln!("[stel-vk] compiler: {e}");
