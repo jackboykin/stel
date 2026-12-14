@@ -12,6 +12,8 @@
 # that ended. The unit, not this shell, holds the payload, so a hangup here
 # stops neither it nor the restoring.
 #
+# The card is lent only after a rest (scripts/cool.sh).
+#
 # The command's output goes to STEL_VFIO_LOG (by default a new file under
 # /tmp), what vfio-lend.sh says to the unit's journal, and the command's status is
 # this script's.
@@ -44,6 +46,7 @@ rm -f "$dir/rc"
 } > "$dir/payload"
 chmod +x "$dir/payload"
 
+"$(dirname "$0")/cool.sh"
 echo "[vfio-run] lending the card (log: ${log})" >&2
 systemctl start stel-vfio-lend.service 2> /dev/null || true
 if [[ ! -e "$dir/rc" ]]; then
