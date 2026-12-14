@@ -855,8 +855,17 @@ impl LowerCtx<'_> {
         self.seal_block(h);
         self.fill_header_phis(lp, pre, lb, latch, &header_phis)?;
         self.frames.pop();
-        self.lcssa(lp, exit)?;
-        self.finish(lp.merge, exit, mark, outside, flow)
+        match lp.merge {
+            Merge::Own(_) => {
+                let b = self.enter_join(exit)?;
+                self.lcssa(lp, exit)?;
+                Ok(Some(self.skip_if_empty(b, mark, outside, flow)))
+            }
+            Merge::Flow | Merge::To(_) => {
+                self.lcssa(lp, exit)?;
+                Ok(None)
+            }
+        }
     }
 
     fn header_phis(&mut self, header: u32) -> Result<Vec<HeaderPhi>, CompileError> {
