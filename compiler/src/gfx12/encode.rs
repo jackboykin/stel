@@ -1,6 +1,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 
 use super::isa_defs as d;
 
@@ -786,54 +787,68 @@ impl Asm {
     }
 
     /// A branch reaches 16 bits of dwords. The first that goes further is
-    /// sent by way of an `s_branch` put after another branch on its way, as
-    /// far along as it reaches: after an `s_branch` nothing falls into it,
-    /// and after a conditional one a jump over it is put first. Returns
-    /// whether one was put, which may leave another out of reach.
+    /// sent by way of an `s_branch` put between two instructions on its way:
+    /// after an `s_branch` nothing falls into it, and elsewhere a jump over
+    /// it is put first. Each leg is left `SLACK` short of the reach, so that
+    /// the islands put after it do not push it out again. Returns whether
+    /// one was put, which may leave another out of reach.
     fn shorten(&mut self) -> Result<bool, AsmError> {
-        struct FarFixup {
-            index: usize,
-            pos: usize,
-            rel: isize,
-        }
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-        struct IslandSite {
-            preferred: bool,
-            dist: isize,
+        const REACH: usize = i16::MAX as usize;
+        const SLACK: usize = REACH / 8;
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        struct Site {
+            free: bool,
+            near: Reverse<usize>,
             at: usize,
             over: usize,
         }
-        const REACH: isize = i16::MAX as isize;
         let mut far = None;
         for (i, &(pos, label)) in self.fixups.iter().enumerate() {
             let rel = self.rel(pos, label)?;
             if i16::try_from(rel).is_err() {
-                far = Some(FarFixup { index: i, pos, rel });
+                far = Some((i, rel));
                 break;
             }
         }
-        let Some(FarFixup { index: i, pos, rel }) = far else {
+        let Some((i, rel)) = far else {
             return Ok(false);
         };
+        let pos = self.fixups[i].0;
+        let target = (pos as isize + 1 + rel) as usize;
         let jump = sopp(d::OP_S_BRANCH, 0);
-        let sites = self.fixups.iter().filter_map(|&(q, _)| {
-            let at = q + 1;
-            let over = usize::from(self.code[q] & 0xffff_0000 != jump);
-            // Where the new branch stands from the far one, once both have moved.
-            let gone = if at > pos {
-                (at + over) as isize - pos as isize - 1
+        let legs = |at: usize, over: usize| {
+            if at > pos {
+                (at + over - pos - 1, target - at)
             } else {
-                at as isize - pos as isize - 2
-            };
-            let on_the_way = gone != 0 && gone.signum() == rel.signum() && gone.abs() < rel.abs();
-            (on_the_way && gone.abs() <= REACH).then_some(IslandSite {
-                preferred: over == 0 && 2 * gone.abs() > REACH,
-                dist: gone.abs(),
-                at,
-                over,
-            })
-        });
-        let Some(IslandSite { at, over, .. }) = sites.max() else {
+                (pos + 2 - at, (at + over + 1).abs_diff(target))
+            }
+        };
+        let ideal = (rel.unsigned_abs() / 2).min(REACH - 2 * SLACK);
+        let (mut pc, end) = if rel > 0 {
+            (pos + 1, target)
+        } else {
+            (target, pos)
+        };
+        let mut over = 1;
+        let mut best = None;
+        while pc < end {
+            let (gone, rem) = legs(pc, over);
+            let fits = |leg: usize| leg <= REACH - SLACK;
+            let split = (self.to_data.iter()).any(|&(lit, from)| (from..=lit).contains(&pc));
+            if !split && fits(gone) && (fits(rem) || rem > REACH) {
+                best = best.max(Some(Site {
+                    free: over == 0,
+                    near: Reverse(gone.abs_diff(ideal)),
+                    at: pc,
+                    over,
+                }));
+            }
+            let inst = super::decode::decode(&self.code, pc)
+                .map_err(|e| AsmError(format!("branch offset {rel} exceeds i16: {e}")))?;
+            over = usize::from(self.code[pc] & 0xffff_0000 != jump);
+            pc += usize::from(inst.words.max(1));
+        }
+        let Some(Site { at, over, .. }) = best else {
             return Err(AsmError(format!("branch offset {rel} exceeds i16")));
         };
         let n = 1 + over;
@@ -844,12 +859,17 @@ impl Asm {
             moved(lit);
             moved(from);
         });
-        let island = [jump | 1, jump];
-        self.code.splice(at..at, island[1 - over..].iter().copied());
+        self.code.splice(at..at, core::iter::repeat_n(jump, n));
         let by_way = self.new_label();
         self.labels[by_way.0] = Some(at + over);
         self.fixups.push((at + over, self.fixups[i].1));
         self.fixups[i].1 = by_way;
+        if over == 1 {
+            // A label, so that what is put here later moves it.
+            let past = self.new_label();
+            self.labels[past.0] = Some(at + n);
+            self.fixups.push((at, past));
+        }
         Ok(true)
     }
 
@@ -901,7 +921,13 @@ impl Asm {
         if let Some(rule) = self.broken {
             return Err(AsmError(rule.into()));
         }
-        while self.shorten()? {}
+        let mut islands = 0;
+        while self.shorten()? {
+            islands += 1;
+            if islands > self.code.len() {
+                return Err(AsmError("branch islands do not settle".into()));
+            }
+        }
         for &(pos, label) in &self.fixups {
             let imm = self.rel(pos, label)? as u16;
             self.code[pos] = (self.code[pos] & 0xffff_0000) | u32::from(imm);
@@ -945,6 +971,27 @@ mod tests {
             at = (at as isize + 1 + (code[at] as u16 as i16) as isize) as usize;
         }
         at
+    }
+
+    #[test]
+    fn islands_in_straight_code_settle_and_what_falls_in_jumps_over_both() {
+        let mut a = Asm::new();
+        let (top, bottom) = (a.new_label(), a.new_label());
+        a.bind(top);
+        a.sopp(d::OP_S_NOP, 1);
+        a.sopp_branch(d::OP_S_CBRANCH_SCC0, bottom);
+        (0..40_000).for_each(|_| a.sopp(d::OP_S_NOP, 2));
+        a.sopp_branch(d::OP_S_CBRANCH_SCC1, top);
+        a.bind(bottom);
+        a.sopp(d::OP_S_NOP, 3);
+        let (code, exec) = a.finish().unwrap();
+        let nop = |n: u16| sopp(d::OP_S_NOP, n);
+        assert_eq!(code[lands(&code, 1)], nop(3), "forward");
+        assert_eq!(code[lands(&code, exec / 4 - 2)], nop(1), "backward");
+        let jump = sopp(d::OP_S_BRANCH, 0);
+        let over = code.iter().position(|w| w & 0xffff_0000 == jump).unwrap();
+        assert!(code[over..over + 3].iter().all(|w| w & 0xffff_0000 == jump));
+        assert_eq!(lands(&code, over), over + 3, "falling in");
     }
 
     #[test]
