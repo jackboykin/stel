@@ -1,0 +1,10 @@
+#!/bin/sh
+# next is the local work branch and is never pushed: master is matched to
+# it once the work is done, and master is pushed. Deleting a next that
+# reached the remote anyway is let through.
+while read -r _ local ref _; do
+  [ "$ref" = refs/heads/next ] || continue
+  case $local in *[!0]*) ;; *) continue ;; esac
+  echo "next is never pushed: move master to it, then push master" >&2
+  exit 1
+done
