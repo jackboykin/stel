@@ -1,6 +1,11 @@
+use core::alloc::Layout;
 use core::fmt;
+use core::ptr::NonNull;
 use core::sync::atomic::{Ordering, fence};
 
+use kernel::alloc::allocator::Vmalloc;
+use kernel::alloc::flags::GFP_KERNEL;
+use kernel::alloc::{Allocator, NumaNode};
 use kernel::bindings;
 use kernel::device::Device;
 use kernel::firmware::Firmware;
@@ -9,7 +14,7 @@ use kernel::str::CStr;
 use super::stel::error::{Error, ErrorKind};
 use super::stel::ih::v7_0::IrqIo;
 use super::stel::mem::VramAt;
-use super::stel::platform::{Bar, Barrier, DmaBuf, LogLevel, Platform};
+use super::stel::platform::{Bar, Barrier, DmaBuf, LogLevel, Platform, ScratchBuf};
 use super::stel::reg::RegAt;
 use super::stel::waits::{Wait, Waits};
 
@@ -241,6 +246,26 @@ impl Platform for Kp {
         unsafe {
             bindings::dma_free_attrs(self.dev(), buf.size, buf.cpu_ptr.cast(), buf.device_addr, 0)
         };
+    }
+
+    fn scratch_alloc(&mut self, size: usize) -> Result<ScratchBuf, Error> {
+        let layout = Layout::from_size_align(size, 1)
+            .map_err(|_| ErrorKind::InvalidArgument.at("scratch layout", 0u8, size))?;
+        let slice = Vmalloc::alloc(layout, GFP_KERNEL, NumaNode::NO_NODE)
+            .map_err(|_| ErrorKind::OutOfMemory.at("scratch allocation", 0u8, size))?;
+        // SAFETY: `Vmalloc::alloc` returned `size` bytes of uniquely owned memory.
+        Ok(unsafe { ScratchBuf::from_raw(slice.as_ptr().cast::<u8>(), size) })
+    }
+
+    fn scratch_free(&mut self, buf: ScratchBuf) {
+        let Some(ptr) = NonNull::new(buf.as_ptr()) else {
+            return;
+        };
+        let Ok(layout) = Layout::from_size_align(buf.len(), 1) else {
+            return;
+        };
+        // SAFETY: `ptr` came from `Vmalloc::alloc` with `layout` in `scratch_alloc`.
+        unsafe { Vmalloc::free(ptr, layout) };
     }
 
     fn delay_us(&self, us: u32) {

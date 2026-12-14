@@ -34,7 +34,7 @@ use super::mem::{
 use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
-use super::platform::{DmaBuf, LogLevel, Platform};
+use super::platform::{DmaBuf, LogLevel, Platform, ScratchBuf};
 use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
@@ -808,14 +808,10 @@ impl<P: Platform> Device<P> {
             .version(UVD_HWID, 0)
             .ok_or(ErrorKind::UnsupportedHardware.at("ip block in discovery", UVD_HWID, 0u8))?;
         let name = FwName::format("vcn", version, None)?;
-        let mut staging = self
-            .core
-            .platform
-            .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize)?;
+        let mut staging = self.core.platform.scratch_alloc(FW_STAGING_BYTES)?;
         let loaded =
             load_fw_into(&self.core.platform, &mut staging, name.as_str()).and_then(|len| {
-                // SAFETY: the staging buffer is this call's own.
-                let blob = unsafe { staging.as_mut_slice(len)? };
+                let blob = staging.as_mut_slice(len)?;
                 let firmware = CommonHeader::parse(blob)?.payload(blob)?;
                 self.psp.load_ip_fw(
                     &self.core.platform,
@@ -825,7 +821,7 @@ impl<P: Platform> Device<P> {
                     firmware,
                 )
             });
-        self.core.platform.dma_free(staging);
+        self.core.platform.scratch_free(staging);
         loaded?;
         let block = self.core.vram.alloc_block()?;
         let gb_addr_config = self.core.props.gc.gb_addr_config;
@@ -877,15 +873,11 @@ impl<P: Platform> Device<P> {
         }
         let ips = &self.core.props.ips;
         let block = self.core.vram.alloc_block()?;
-        let staging = self
-            .core
-            .platform
-            .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize);
+        let staging = self.core.platform.scratch_alloc(FW_STAGING_BYTES);
         let started = staging.and_then(|mut staging| {
             let name = micro::FIRMWARE;
             let started = load_fw_into(&self.core.platform, &mut staging, name).and_then(|len| {
-                // SAFETY: the staging buffer is this call's own.
-                let whole = unsafe { staging.as_mut_slice(FW_STAGING_BYTES)? };
+                let whole = staging.as_mut_slice(FW_STAGING_BYTES)?;
                 let (blob, rest) = whole.split_at_mut_checked(len).ok_or(
                     ErrorKind::InvalidArgument
                         .at("microcontroller firmware length", 0u8, len)
@@ -903,7 +895,7 @@ impl<P: Platform> Device<P> {
                     vbios,
                 )
             });
-            self.core.platform.dma_free(staging);
+            self.core.platform.scratch_free(staging);
             started
         });
         match started {
@@ -1861,11 +1853,7 @@ impl<P: Platform> Core<P> {
 impl<'a, P: Platform> BringUp<'a, P, Discovery> {
     #[inline(never)]
     fn run(self, subs: Subsystems<'_>) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a, P>> {
-        let mut staging = match self
-            .core
-            .platform
-            .dma_alloc(FW_STAGING_BYTES, PAGE_SIZE as usize)
-        {
+        let mut staging = match self.core.platform.scratch_alloc(FW_STAGING_BYTES) {
             Ok(s) => s,
             Err(e) => return Err(self.fail(e)),
         };
@@ -1876,13 +1864,13 @@ impl<'a, P: Platform> BringUp<'a, P, Discovery> {
         {
             Ok(d) => d,
             Err(e) => {
-                self.core.platform.dma_free(staging);
+                self.core.platform.scratch_free(staging);
                 return Err(self.fail(e));
             }
         };
         if let Err(e) = dummy_dma.zero(0, PAGE_SIZE as usize) {
             self.core.platform.dma_free(dummy_dma);
-            self.core.platform.dma_free(staging);
+            self.core.platform.scratch_free(staging);
             return Err(self.fail(e));
         }
         self.core.dummy_dma = dummy_dma;
@@ -1890,11 +1878,11 @@ impl<'a, P: Platform> BringUp<'a, P, Discovery> {
         let res = self.run_stages(&mut staging, subs);
         match res {
             Ok(done) => {
-                done.core.platform.dma_free(staging);
+                done.core.platform.scratch_free(staging);
                 Ok(done)
             }
             Err(failed) => {
-                failed.core.platform.dma_free(staging);
+                failed.core.platform.scratch_free(staging);
                 Err(failed)
             }
         }
@@ -1902,7 +1890,7 @@ impl<'a, P: Platform> BringUp<'a, P, Discovery> {
 
     fn run_stages(
         self,
-        staging: &mut DmaBuf,
+        staging: &mut ScratchBuf,
         subs: Subsystems<'_>,
     ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a, P>> {
         let always_on = self.discover_and_check(staging)?;
@@ -1936,7 +1924,7 @@ impl<'a, P: Platform> BringUp<'a, P, Discovery> {
 
     fn discover_and_check(
         self,
-        staging: &mut DmaBuf,
+        staging: &mut ScratchBuf,
     ) -> Result<BringUp<'a, P, AlwaysOn>, FailedBringUp<'a, P>> {
         if let Err(e) = discover_into(&self.core.platform, staging, &mut self.core.props)
             .and_then(|()| check_supported_device(&self.core.props))
@@ -1963,7 +1951,7 @@ enum AdoptOutcome<'a, 'b, P: Platform> {
 impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
     fn try_adopt<'b>(
         self,
-        staging: &mut DmaBuf,
+        staging: &mut ScratchBuf,
         mut subs: Subsystems<'b>,
     ) -> Result<AdoptOutcome<'a, 'b, P>, FailedBringUp<'a, P>> {
         let alive = match psp14::is_sos_alive(&self.core.platform, &self.core.props.ips) {
@@ -2009,7 +1997,7 @@ impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
     /// touching potentially power-gated GC registers) and re-run IP discovery.
     fn reset_if_sos_alive(
         self,
-        staging: &mut DmaBuf,
+        staging: &mut ScratchBuf,
     ) -> Result<BringUp<'a, P, AlwaysOn>, FailedBringUp<'a, P>> {
         let alive = match psp14::is_sos_alive(&self.core.platform, &self.core.props.ips) {
             Ok(a) => a,
@@ -2033,7 +2021,7 @@ impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
     #[inline(never)]
     fn bring_up_always_on(
         self,
-        staging: &mut DmaBuf,
+        staging: &mut ScratchBuf,
         psp_slot: &mut MaybeUninit<PspContext>,
         smu_slot: &mut MaybeUninit<SmuState>,
         plugs_slot: &mut MaybeUninit<Plugs>,
@@ -2090,7 +2078,7 @@ impl<P: Platform> Core<P> {
     #[inline(never)]
     fn adopt_body(
         &mut self,
-        staging: &mut DmaBuf,
+        staging: &mut ScratchBuf,
         fw: HashedFirmware,
         subs: &mut Subsystems<'_>,
     ) -> Result<bool, Error> {
@@ -2139,7 +2127,7 @@ impl<P: Platform> Core<P> {
 
     fn bring_up_always_on_body(
         &mut self,
-        staging: &mut DmaBuf,
+        staging: &mut ScratchBuf,
         psp_slot: &mut MaybeUninit<PspContext>,
         smu_slot: &mut MaybeUninit<SmuState>,
         plugs_slot: &mut MaybeUninit<Plugs>,
@@ -2295,22 +2283,20 @@ struct FwLoadOut {
 #[inline(never)]
 fn discover_into<P: Platform>(
     p: &P,
-    staging: &mut DmaBuf,
+    staging: &mut ScratchBuf,
     props: &mut DeviceProps,
 ) -> Result<(), Error> {
-    // SAFETY: host staging buffer is exclusively owned here.
-    let buf = unsafe { staging.as_mut_slice(16 * 1024)? };
+    let buf = staging.as_mut_slice(16 * 1024)?;
     discover_device(p, buf, props)
 }
 
 #[inline(never)]
 fn read_connectors<P: Platform>(
     p: &P,
-    staging: &mut DmaBuf,
+    staging: &mut ScratchBuf,
     props: &mut DeviceProps,
 ) -> Result<(), Error> {
-    // SAFETY: host staging buffer is exclusively owned here.
-    let buf = unsafe { staging.as_mut_slice(vbios::MAX_BYTES)? };
+    let buf = staging.as_mut_slice(vbios::MAX_BYTES)?;
     let vbios = Vbios::read(p, &props.ips, buf)?;
     dcn4::connectors(&props.ips, &vbios, &mut props.connectors)
 }
@@ -2545,15 +2531,14 @@ struct HashedFirmware {
 #[inline(never)]
 fn hash_bring_up_firmware<P: Platform>(
     p: &P,
-    staging: &mut DmaBuf,
+    staging: &mut ScratchBuf,
     props: &DeviceProps,
 ) -> Result<HashedFirmware, Error> {
     let mut hasher = HandoffHasher::for_layout(props.vram_size_bytes);
     let sos_name = sos_name(&props.ips)?;
     let sos_len = load_fw_into(p, staging, sos_name.as_str())?;
     let (psp_ucode_version, psp_sos_version) = {
-        // SAFETY: exclusive host staging access.
-        let blob = unsafe { staging.as_mut_slice(sos_len)? };
+        let blob = staging.as_mut_slice(sos_len)?;
         hasher.mix_blob(sos_name.as_str(), blob);
         let pkg = PspPackage::parse(blob)?;
         (
@@ -2567,8 +2552,7 @@ fn hash_bring_up_firmware<P: Platform>(
             continue;
         };
         let len = load_fw_into(p, staging, name.as_str())?;
-        // SAFETY: exclusive host staging access.
-        let blob = unsafe { staging.as_mut_slice(len)? };
+        let blob = staging.as_mut_slice(len)?;
         hasher.mix_blob(name.as_str(), blob);
     }
 
@@ -2602,7 +2586,7 @@ fn reserve_fw_regions(
 #[inline(never)]
 fn boot_psp_package<P: Platform>(
     p: &P,
-    staging: &mut DmaBuf,
+    staging: &mut ScratchBuf,
     props: &mut DeviceProps,
     gmc: &GmcConfig,
     vram: &mut BlockAllocator,
@@ -2611,8 +2595,7 @@ fn boot_psp_package<P: Platform>(
 ) -> Result<(PspContext, FwName), Error> {
     let sos_name = sos_name(&props.ips)?;
     let sos_len = load_fw_into(p, staging, sos_name.as_str())?;
-    // SAFETY: exclusive host staging access.
-    let blob = unsafe { staging.as_mut_slice(sos_len)? };
+    let blob = staging.as_mut_slice(sos_len)?;
     hasher.mix_blob(sos_name.as_str(), blob);
     let pkg = PspPackage::parse(blob)?;
     props.psp_sos_version = pkg.common.ucode_version;
@@ -2624,15 +2607,14 @@ fn boot_psp_package<P: Platform>(
 #[inline(never)]
 fn load_psp_reg_list<P: Platform>(
     p: &P,
-    staging: &mut DmaBuf,
+    staging: &mut ScratchBuf,
     ips: &IpTable,
     gmc: &GmcConfig,
     psp: &mut PspContext,
     sos_name: &str,
 ) -> Result<(), Error> {
     let sos_len = load_fw_into(p, staging, sos_name)?;
-    // SAFETY: exclusive host staging access.
-    let sos_slice = unsafe { staging.as_mut_slice(sos_len)? };
+    let sos_slice = staging.as_mut_slice(sos_len)?;
     let sos_pkg = PspPackage::parse(sos_slice)?;
     psp.load_reg_list(p, ips, gmc, sos_slice, &sos_pkg)
 }
@@ -2640,7 +2622,7 @@ fn load_psp_reg_list<P: Platform>(
 #[inline(never)]
 fn load_ip_firmware_table<P: Platform>(
     p: &P,
-    staging: &mut DmaBuf,
+    staging: &mut ScratchBuf,
     props: &DeviceProps,
     gmc: &GmcConfig,
     psp: &mut PspContext,
@@ -2653,8 +2635,7 @@ fn load_ip_firmware_table<P: Platform>(
             continue;
         };
         let len = load_fw_into(p, staging, name.as_str())?;
-        // SAFETY: exclusive host staging access.
-        let blob = unsafe { staging.as_mut_slice(len)? };
+        let blob = staging.as_mut_slice(len)?;
         hasher.mix_blob(name.as_str(), blob);
         dispatch_fw_step(p, &props.ips, gmc, psp, step.kind, blob, &mut out)?;
     }
@@ -2747,9 +2728,9 @@ fn require_fw_version(what: &'static str, have: u32, min: u32) -> Result<(), Err
     Ok(())
 }
 
-fn load_fw_into<P: Platform>(p: &P, staging: &mut DmaBuf, name: &str) -> Result<usize, Error> {
-    // SAFETY: staging buffer is exclusively owned during firmware load.
-    let dst = unsafe { staging.as_mut_slice(staging.size)? };
+fn load_fw_into<P: Platform>(p: &P, staging: &mut ScratchBuf, name: &str) -> Result<usize, Error> {
+    let len = staging.len();
+    let dst = staging.as_mut_slice(len)?;
     let res = p.load_firmware(name, dst);
     if let Err(e) = res {
         // The error cannot hold a name; the log can.

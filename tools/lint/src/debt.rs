@@ -166,6 +166,7 @@ pub(crate) const ASKS: &[&str] = &[
     "rust_helper_krealloc_node_align",
     "rust_helper_mutex_assert_is_held",
     "rust_helper_udelay",
+    "rust_helper_vrealloc_node_align",
     "stel_glue_bo_create",
     "stel_glue_bo_lookup",
     "stel_glue_card",

@@ -13,7 +13,7 @@ use super::gc::v12_0_regs as gc;
 use super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 use super::mem::{BLOCK_SIZE, VramAt, VramBlock};
 use super::nbif::v6_3_1_regs as nbif;
-use super::platform::{Barrier, DmaBuf, LogLevel, Platform};
+use super::platform::{Barrier, DmaBuf, LogLevel, Platform, ScratchBuf};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
 use super::reg::{Reg, RegAt};
@@ -151,9 +151,11 @@ struct OracleState {
     vram: MockVram,
     /// Dma memory not yet freed, by device address.
     dma: BTreeMap<u64, (*mut u8, Layout)>,
+    scratch: BTreeMap<usize, usize>,
     /// A device address freed that was not live.
     dma_freed_dead: Option<u64>,
     dma_freed_reachable: Option<u64>,
+    scratch_freed_dead: Option<usize>,
     /// The first bus address the card touched that no live dma memory backs,
     /// and whether it wrote.
     bad_bus_access: core::cell::Cell<Option<(u64, bool)>>,
@@ -337,8 +339,10 @@ impl Default for OracleState {
             regs: BTreeMap::new(),
             vram: MockVram::default(),
             dma: BTreeMap::new(),
+            scratch: BTreeMap::new(),
             dma_freed_dead: None,
             dma_freed_reachable: None,
+            scratch_freed_dead: None,
             bad_bus_access: core::cell::Cell::new(None),
             next_iova: 0,
             trace: Vec::new(),
@@ -559,9 +563,9 @@ impl MockPlatform {
         self.state.borrow().choices.made.len() as u64
     }
 
-    /// Dma allocations not yet freed.
     pub fn dma_live(&self) -> usize {
-        self.state.borrow().dma.len()
+        let st = self.state.borrow();
+        st.dma.len() + st.scratch.len()
     }
 
     pub fn trace(&self) -> std::string::String {
@@ -987,6 +991,10 @@ impl MockPlatform {
         assert_eq!(
             st.dma_freed_dead, None,
             "dma memory freed that was not live"
+        );
+        assert_eq!(
+            st.scratch_freed_dead, None,
+            "host scratch memory freed that was not live"
         );
         assert_eq!(
             st.dma_freed_reachable, None,
@@ -1622,6 +1630,48 @@ impl Platform for MockPlatform {
                 unsafe { _ = munmap(cpu_ptr.cast(), layout.size()) };
             }
             None => st.dma_freed_dead = Some(buf.device_addr),
+        }
+    }
+
+    fn scratch_alloc(&mut self, size: usize) -> Result<ScratchBuf, Error> {
+        self.fault("scratch_alloc", size as u64)?;
+        let alloc_size = size
+            .div_ceil(4096)
+            .max(1)
+            .checked_mul(4096)
+            .ok_or(ErrorKind::InvalidArgument.at("mock scratch size", 0u8, size))?;
+        // SAFETY: fresh anonymous pages, unmapped in `scratch_free` by the
+        // size recorded beside the pointer.
+        let ptr = unsafe {
+            mmap(
+                core::ptr::null_mut(),
+                alloc_size,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if ptr as isize == -1 {
+            return Err(ErrorKind::OutOfMemory.at("mock scratch alloc", 0u8, size));
+        }
+        self.state.borrow_mut().scratch.insert(ptr as usize, alloc_size);
+        // SAFETY: `ptr` owns `alloc_size >= size` bytes until `scratch_free`.
+        Ok(unsafe { ScratchBuf::from_raw(ptr, size) })
+    }
+
+    fn scratch_free(&mut self, buf: ScratchBuf) {
+        if buf.is_empty() {
+            return;
+        }
+        let key = buf.as_ptr() as usize;
+        let mut st = self.state.borrow_mut();
+        match st.scratch.remove(&key) {
+            Some(alloc_size) => {
+                // SAFETY: mapped by `scratch_alloc` at `alloc_size`.
+                unsafe { _ = munmap(buf.as_ptr().cast(), alloc_size) };
+            }
+            None => st.scratch_freed_dead = Some(key),
         }
     }
 

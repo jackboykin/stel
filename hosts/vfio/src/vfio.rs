@@ -10,7 +10,7 @@ use std::{fmt, ptr, thread};
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::mem::{BLOCK_SIZE, VramAt};
-use stel_core::platform::{Bar, Barrier, DmaBuf, LogLevel, Platform};
+use stel_core::platform::{Bar, Barrier, DmaBuf, LogLevel, Platform, ScratchBuf};
 use stel_core::reg::RegAt;
 use stel_core::waits::{Wait, Waits};
 
@@ -489,6 +489,37 @@ impl Platform for VfioPlatform {
         unsafe {
             let _ = ioctl(self.container.as_raw_fd(), VFIO_IOMMU_UNMAP_DMA, &mut unmap);
             munmap(buf.cpu_ptr.cast::<c_void>(), buf.size);
+        }
+    }
+
+    fn scratch_alloc(&mut self, size: usize) -> Result<ScratchBuf, Error> {
+        let page = 4096usize;
+        let alloc_size = size.div_ceil(page).saturating_mul(page).max(page);
+        // SAFETY: anonymous private mapping of `alloc_size` bytes.
+        let ptr = unsafe {
+            mmap(
+                ptr::null_mut(),
+                alloc_size,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if ptr == MAP_FAILED {
+            return Err(ErrorKind::OutOfMemory.at("scratch mmap (errno)", alloc_size, errno()));
+        }
+        // SAFETY: `ptr` owns `alloc_size` bytes until `scratch_free`.
+        Ok(unsafe { ScratchBuf::from_raw(ptr.cast::<u8>(), alloc_size) })
+    }
+
+    fn scratch_free(&mut self, buf: ScratchBuf) {
+        if buf.is_empty() {
+            return;
+        }
+        // SAFETY: `buf` came from `scratch_alloc` via `mmap` with length `buf.len()`.
+        unsafe {
+            munmap(buf.as_ptr().cast::<c_void>(), buf.len());
         }
     }
 

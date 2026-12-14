@@ -178,15 +178,43 @@ impl DmaBuf {
         }
         Ok(())
     }
+}
 
-    /// Mutable byte slice view over the DMA buffer for host firmware loading.
-    ///
+/// Host memory the card never sees, freed by `Platform::scratch_free`.
+#[derive(Debug)]
+pub struct ScratchBuf {
+    ptr: *mut u8,
+    size: usize,
+}
+
+impl ScratchBuf {
     /// # Safety
-    /// Caller must ensure the GPU is not concurrently accessing `[0..len)`.
-    pub unsafe fn as_mut_slice(&mut self, len: usize) -> Result<&mut [u8], Error> {
-        self.check_span(0, len)?;
-        // SAFETY: caller guarantees exclusive access and bounds are checked.
-        Ok(unsafe { core::slice::from_raw_parts_mut(self.cpu_ptr, len) })
+    /// `ptr` must point to `size` bytes of exclusively owned host memory valid
+    /// until released via `Platform::scratch_free`.
+    pub const unsafe fn from_raw(ptr: *mut u8, size: usize) -> Self {
+        Self { ptr, size }
+    }
+
+    pub const fn as_ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+
+    pub const fn len(&self) -> usize {
+        self.size
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.ptr.is_null() || self.size == 0
+    }
+
+    pub fn as_mut_slice(&mut self, len: usize) -> Result<&mut [u8], Error> {
+        if self.ptr.is_null() || len > self.size {
+            return Err(ErrorKind::InvalidArgument
+                .at("scratch span end", 0u8, len)
+                .want(self.size));
+        }
+        // SAFETY: `ScratchBuf` uniquely owns `[ptr..ptr+size)` and `len <= size`.
+        Ok(unsafe { core::slice::from_raw_parts_mut(self.ptr, len) })
     }
 }
 
@@ -240,6 +268,9 @@ pub trait Platform {
 
     fn dma_alloc(&mut self, size: usize, align: usize) -> Result<DmaBuf, Error>;
     fn dma_free(&mut self, buf: DmaBuf);
+
+    fn scratch_alloc(&mut self, size: usize) -> Result<ScratchBuf, Error>;
+    fn scratch_free(&mut self, buf: ScratchBuf);
 
     fn delay_us(&self, us: u32);
     fn sleep_ms(&self, ms: u32);
