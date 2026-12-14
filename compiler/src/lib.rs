@@ -1771,4 +1771,45 @@ mod tests {
             "unexpected quarter-rate v_mul_lo_u32:\n{dis}"
         );
     }
+
+    #[test]
+    fn scalar_phi_accepts_zero_lane_skip_predecessor() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 32) in;
+            layout(set = 0, binding = 0) buffer Out { uint dst[]; };
+            layout(push_constant) uniform P { uint n; uint mode; };
+            void main() {
+                uint lid = gl_LocalInvocationID.x;
+                uint acc = 0u;
+                for (uint k = 0u; k < n; ) {
+                    uint step;
+                    if (mode != 0u) {
+                        acc += k + lid;
+                        step = 4u;
+                    } else {
+                        if (k + lid >= n) break;
+                        acc += dst[k + lid];
+                        step = 1u;
+                    }
+                    k += step;
+                }
+                dst[lid] = acc;
+            }
+            "#,
+        );
+        let opt_in = scratch("in.spv");
+        let opt_out = scratch("out.spv");
+        let bytes: Vec<u8> = spv.iter().flat_map(|w| w.to_le_bytes()).collect();
+        std::fs::write(&opt_in, &bytes).unwrap();
+        run(Command::new("spirv-opt")
+            .args(["-O", "-o"])
+            .arg(&opt_out)
+            .arg(&opt_in));
+        let opt_spv = words(&std::fs::read(&opt_out).unwrap());
+        std::fs::remove_file(&opt_in).unwrap();
+        std::fs::remove_file(&opt_out).unwrap();
+        let _ = compile_compute(&opt_spv, "main", &Spec::default(), &ssbo_layout(1, 8)).unwrap();
+    }
 }
