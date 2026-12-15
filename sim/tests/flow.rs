@@ -300,6 +300,42 @@ fn divergent_switch_with_fallthrough() {
     });
 }
 
+fn swdef(x: u32, sel: u32) -> u32 {
+    let a = match sel & 7 {
+        1 => 5,
+        2 => 11 ^ x,
+        3 => x,
+        4 => 0,
+        _ => (x >> 3) + 5,
+    };
+    let b = match (sel >> 3) & 7 {
+        0 => 2,
+        5 => x.wrapping_mul(3).wrapping_add(9),
+        6 => 10,
+        _ => 1,
+    };
+    let c = match (sel >> 6) & 3 {
+        0 => 4 + (x & 15),
+        2 => 6,
+        _ => 2 + (x & 15),
+    };
+    a.wrapping_mul(31)
+        .wrapping_add(b.wrapping_mul(17))
+        .wrapping_add(c)
+}
+
+#[test]
+fn divergent_switch_with_its_default_first_between_and_absent() {
+    check("swdef", [0, 0], |x| swdef(x, x));
+}
+
+#[test]
+fn uniform_switch_with_its_default_first_between_and_absent() {
+    for pu0 in [0o000, 0o151, 0o262, 0o313, 0o054, 0o125, 0o236, 0o377] {
+        check("swdefu", [pu0, 0], |x| swdef(x, pu0));
+    }
+}
+
 #[test]
 fn do_while_with_a_divergent_back_edge() {
     check("dowhile", [0, 0], |x| {

@@ -114,7 +114,6 @@ pub struct Switch {
     pub id: usize,
     pub from: u32,
     pub sel: u32,
-    /// In operand order, which is the only order fallthrough may follow.
     pub cases: Vec<Case>,
     /// Literals whose target is the merge itself, and whether default is.
     pub merge_lits: Vec<u32>,
@@ -526,6 +525,56 @@ impl<'a> Builder<'a> {
         Ok((lp, next))
     }
 
+    fn default_place(
+        &self,
+        default: u32,
+        labels: &[u32],
+        bounds: [u32; 2],
+    ) -> Result<usize, CompileError> {
+        let mut seen = vec![false; self.seen.len()];
+        for &l in labels.iter().chain(&bounds).chain([&default]) {
+            *self.mark(&mut seen, l)? = true;
+        }
+        if let Some(k) = self.runs_into(default, labels, &mut seen)? {
+            return Ok(k);
+        }
+        for (k, &l) in labels.iter().enumerate() {
+            if self.runs_into(l, &[default], &mut seen)?.is_some() {
+                return Ok(k + 1);
+            }
+        }
+        Ok(labels.len())
+    }
+
+    fn mark<'s>(&self, seen: &'s mut [bool], lbl: u32) -> Result<&'s mut bool, CompileError> {
+        seen.get_mut(lbl as usize)
+            .ok_or_else(|| CompileError::new(format!("branch to unknown block %{lbl}")))
+    }
+
+    fn runs_into(
+        &self,
+        start: u32,
+        ends: &[u32],
+        seen: &mut [bool],
+    ) -> Result<Option<usize>, CompileError> {
+        let targets = |b| -> Result<Vec<u32>, CompileError> {
+            Ok(self
+                .insts(b)?
+                .last()
+                .map_or_else(Vec::new, SpvInst::targets))
+        };
+        let mut work = targets(start)?;
+        while let Some(b) = work.pop() {
+            if let Some(k) = ends.iter().position(|&e| e == b) {
+                return Ok(Some(k));
+            }
+            if !core::mem::replace(self.mark(seen, b)?, true) {
+                work.extend(targets(b)?);
+            }
+        }
+        Ok(None)
+    }
+
     fn switch(
         &mut self,
         lbl: u32,
@@ -549,12 +598,8 @@ impl<'a> Builder<'a> {
             lits: Vec<u32>,
             default: bool,
         }
-        // Default first, then the literal targets: OpSwitch operand order.
-        let mut order: Vec<PendingCase> = vec![PendingCase {
-            label: op(term, 1)?,
-            lits: Vec::new(),
-            default: true,
-        }];
+        let default = op(term, 1)?;
+        let mut order: Vec<PendingCase> = Vec::new();
         for pair in term.operands[2..].chunks(2) {
             let [lit, target] = pair else {
                 return Err(CompileError::new(format!(
@@ -566,19 +611,26 @@ impl<'a> Builder<'a> {
                 None => order.push(PendingCase {
                     label: *target,
                     lits: vec![*lit],
-                    default: false,
+                    default: *target == default,
                 }),
             }
         }
-        let (mut merge_lits, mut merge_default) = (Vec::new(), false);
+        let (mut merge_lits, mut merge_default) = (Vec::new(), default == m);
         order.retain(|c| {
-            let to_merge = c.label == m;
-            if to_merge {
+            if c.label == m {
                 merge_lits.extend(&c.lits);
-                merge_default |= c.default;
             }
-            !to_merge
+            c.label != m
         });
+        if !merge_default && !order.iter().any(|c| c.default) {
+            let labels: Vec<u32> = order.iter().map(|c| c.label).collect();
+            let case = PendingCase {
+                label: default,
+                lits: Vec::new(),
+                default: true,
+            };
+            order.insert(self.default_place(default, &labels, [lbl, m])?, case);
+        }
         let known = (self.known)(sel);
         if let Some(v) = known {
             let mask = u32::MAX >> (32 - bits);
