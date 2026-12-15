@@ -2011,12 +2011,13 @@ impl<'a> Emitter<'a> {
                     BufAtomic::Or => d::OP_DS_OR_RTN_B32,
                     BufAtomic::Xor => d::OP_DS_XOR_RTN_B32,
                 };
-                // Only the compare and store reads a second register.
-                let second = vdata + (op.dwords() - 1);
-                self.asm.ds_atomic(ds_op, vd, va, [vdata, second], offset);
+                // Only compare-and-swap reads a second data register; llvm rejects non-zero on the rest.
+                let second = (op.dwords() > 1).then_some(vdata + 1);
+                let data = [vdata, second.unwrap_or(0)];
+                self.asm.ds_atomic(ds_op, vd, va, data, offset);
                 self.wait
                     .ds
-                    .issue([vd, va].into_iter().chain(vdata..=second));
+                    .issue([vd, va, vdata].into_iter().chain(second));
             }
 
             // aco waits the same counters out at a memory barrier

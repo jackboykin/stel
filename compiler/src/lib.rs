@@ -767,6 +767,30 @@ OpFunctionEnd
     }
 
     #[test]
+    fn an_lds_atomic_names_a_second_register_only_to_compare() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) buffer Out { uint o[]; };
+            shared uint hits[4];
+            void main() {
+                uint i = gl_LocalInvocationID.x;
+                uint was = atomicAdd(hits[i & 3u], i ^ 5u);
+                uint then = atomicCompSwap(hits[(i + 1u) & 3u], was, i * 7u);
+                o[gl_GlobalInvocationID.x] = was + then + gl_LocalInvocationID.x;
+            }
+            "#,
+        );
+        for wave in WaveSize::BOTH {
+            let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 0), wave)
+                .unwrap_or_else(|e| panic!("{wave:?}: {e}"));
+            let dis = disassemble_at(wave, &sh.code[..sh.exec_size / 4]);
+            assert!(dis.contains("ds_add_rtn_u32") && dis.contains("ds_cmpstore_rtn_b32"));
+        }
+    }
+
+    #[test]
     fn register_exhaustion_returns_compile_error_without_panicking() {
         let mut func = ir::Function::new(0, 0, 1);
         let b0 = func.new_block();
