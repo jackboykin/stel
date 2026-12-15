@@ -113,8 +113,8 @@ const fn alu(kind: Kind, latency: i8, issue: i8) -> Alu {
     }
 }
 
-/// `aco_statistics.cpp:get_perf_info`, gfx10 and later.
 const SALU: Alu = alu(Kind::Salu, 2, 1);
+const SALU_MUL: Alu = alu(Kind::Salu, 3, 2);
 const VALU: Alu = alu(Kind::Valu, 5, 1);
 const VALU_QUARTER: Alu = alu(Kind::Valu, 8, 4);
 const VALU_WIDE: Alu = alu(Kind::Valu, 22, 16);
@@ -129,6 +129,7 @@ const SENDMSG: i8 = 3;
 const _: () = {
     let all = [
         SALU,
+        SALU_MUL,
         VALU,
         VALU_QUARTER,
         VALU_WIDE,
@@ -145,7 +146,10 @@ const _: () = {
 
 fn cost(i: &Inst) -> Result<Alu, i8> {
     match i.unit {
-        Unit::Salu => Ok(SALU),
+        Unit::Salu => Ok(match i.op {
+            Op::SMulI32 => SALU_MUL,
+            _ => SALU,
+        }),
         Unit::Valu => match i.op {
             Op::VNop => Err(0),
             Op::VExpF32
@@ -410,5 +414,24 @@ mod tests {
             a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(1), 1);
         });
         assert_eq!(got, []);
+    }
+
+    #[test]
+    fn a_scalar_multiply_is_there_in_three_cycles_and_issues_for_two() {
+        let got = hints(|a| {
+            a.sop2(d::OP_S_MUL_I32, Sdst::Sgpr(2), S::Sgpr(2), S::Sgpr(3));
+            a.sop2(d::OP_S_LSHL_B32, Sdst::Sgpr(4), S::Sgpr(2), S::Sgpr(3));
+        });
+        assert_eq!(got, [(1, SALU_CYCLE_1)]);
+        let after_two = |op: u32| {
+            hints(|a| {
+                a.vop2(d::OP_V_ADD_NC_U32, 1, S::Vgpr(0), 0);
+                a.sop2(op, Sdst::Sgpr(2), S::Sgpr(3), S::Sgpr(3));
+                a.sop2(op, Sdst::Sgpr(4), S::Sgpr(3), S::Sgpr(3));
+                a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(1), 1);
+            })
+        };
+        assert_eq!(after_two(d::OP_S_ADD_CO_U32), [(3, VALU_DEP_1)]);
+        assert_eq!(after_two(d::OP_S_MUL_I32), []);
     }
 }
