@@ -7,6 +7,7 @@ extern crate std;
 pub mod case;
 #[cfg(test)]
 mod corpus;
+mod dom;
 pub mod gfx12;
 pub mod ir;
 pub mod lower;
