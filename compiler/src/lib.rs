@@ -230,15 +230,24 @@ mod tests {
     }
 
     pub(crate) fn assemble(text: &str) -> Vec<u32> {
+        assemble_at(WaveSize::W32, text)
+    }
+
+    fn wavefront(wave: WaveSize) -> String {
+        format!("+wavefrontsize{}", wave.lanes())
+    }
+
+    pub(crate) fn assemble_at(wave: WaveSize, text: &str) -> Vec<u32> {
         let asm = scratch("s");
         let obj = scratch("o");
         let bin = scratch("bin");
         std::fs::write(&asm, format!(".text\n{text}\n")).unwrap();
         run(Command::new("clang")
-            .args(["-target", "amdgcn-amd-amdhsa", "-mcpu=gfx1201", "-c"])
-            .arg(&asm)
-            .arg("-o")
-            .arg(&obj));
+            .args(["-cc1as", "-triple", "amdgcn-amd-amdhsa", "-target-cpu"])
+            .args(["gfx1201", "-target-feature", &wavefront(wave)])
+            .args(["-filetype", "obj", "-o"])
+            .arg(&obj)
+            .arg(&asm));
         run(Command::new("llvm-objcopy")
             .args(["-O", "binary", "--only-section=.text"])
             .arg(&obj)
@@ -251,6 +260,10 @@ mod tests {
     }
 
     pub(crate) fn disassemble_gfx12(dwords: &[u32]) -> String {
+        disassemble_at(WaveSize::W32, dwords)
+    }
+
+    pub(crate) fn disassemble_at(wave: WaveSize, dwords: &[u32]) -> String {
         let (asm, obj) = (scratch("s"), scratch("o"));
         let longs: String = dwords
             .iter()
@@ -264,6 +277,7 @@ mod tests {
             .arg(&obj));
         let text = run(Command::new("llvm-objdump")
             .args(["--mcpu=gfx1201", "-d"])
+            .arg(format!("--mattr={}", wavefront(wave)))
             .arg(&obj));
         std::fs::remove_file(&asm).unwrap();
         std::fs::remove_file(&obj).unwrap();

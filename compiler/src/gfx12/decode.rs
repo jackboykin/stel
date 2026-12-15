@@ -45,6 +45,10 @@ ops! {
     SAndNot1WrexecB32 "s_and_not1_wrexec_b32", SGetpcB64 "s_getpc_b64", SSetpcB64 "s_setpc_b64",
     SCtzI32B32 "s_ctz_i32_b32", SClzI32U32 "s_clz_i32_u32", SBcnt1I32B32 "s_bcnt1_i32_b32",
     SSextI32I16 "s_sext_i32_i16",
+    SWqmB64 "s_wqm_b64", SAndSaveexecB64 "s_and_saveexec_b64",
+    SOrSaveexecB64 "s_or_saveexec_b64", SXorSaveexecB64 "s_xor_saveexec_b64",
+    SAndNot1SaveexecB64 "s_and_not1_saveexec_b64", SAndNot1WrexecB64 "s_and_not1_wrexec_b64",
+    SCtzI32B64 "s_ctz_i32_b64", SClzI32U64 "s_clz_i32_u64", SBcnt1I32B64 "s_bcnt1_i32_b64",
     SBarrierSignal "s_barrier_signal",
     SAddCoU32 "s_add_co_u32", SSubCoU32 "s_sub_co_u32", SAddCoI32 "s_add_co_i32",
     SSubCoI32 "s_sub_co_i32", SAddCoCiU32 "s_add_co_ci_u32", SSubCoCiU32 "s_sub_co_ci_u32",
@@ -53,12 +57,16 @@ ops! {
     SAndNot1B32 "s_and_not1_b32", SOrNot1B32 "s_or_not1_b32", SLshlB32 "s_lshl_b32",
     SLshrB32 "s_lshr_b32", SAshrI32 "s_ashr_i32", SBfeU32 "s_bfe_u32", SBfeI32 "s_bfe_i32",
     SMulI32 "s_mul_i32", SMulHiU32 "s_mul_hi_u32", SMulHiI32 "s_mul_hi_i32",
+    SCselectB64 "s_cselect_b64", SAndB64 "s_and_b64", SOrB64 "s_or_b64", SXorB64 "s_xor_b64",
+    SAndNot1B64 "s_and_not1_b64", SOrNot1B64 "s_or_not1_b64", SLshlB64 "s_lshl_b64",
+    SLshrB64 "s_lshr_b64", SBfmB64 "s_bfm_b64",
     SMovkI32 "s_movk_i32", SAddkCoI32 "s_addk_co_i32", SMulkI32 "s_mulk_i32",
     SGetregB32 "s_getreg_b32",
     SCmpEqI32 "s_cmp_eq_i32", SCmpLgI32 "s_cmp_lg_i32", SCmpGtI32 "s_cmp_gt_i32",
     SCmpGeI32 "s_cmp_ge_i32", SCmpLtI32 "s_cmp_lt_i32", SCmpLeI32 "s_cmp_le_i32",
     SCmpEqU32 "s_cmp_eq_u32", SCmpLgU32 "s_cmp_lg_u32", SCmpGtU32 "s_cmp_gt_u32",
     SCmpGeU32 "s_cmp_ge_u32", SCmpLtU32 "s_cmp_lt_u32", SCmpLeU32 "s_cmp_le_u32",
+    SCmpEqU64 "s_cmp_eq_u64", SCmpLgU64 "s_cmp_lg_u64",
     SNop "s_nop", SClause "s_clause", SDelayAlu "s_delay_alu", SWaitAlu "s_wait_alu",
     SWaitIdle "s_wait_idle", SWaitLoadcnt "s_wait_loadcnt", SWaitStorecnt "s_wait_storecnt",
     SWaitSamplecnt "s_wait_samplecnt", SWaitBvhcnt "s_wait_bvhcnt",
@@ -109,6 +117,7 @@ ops! {
     VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VLshlOrB32 "v_lshl_or_b32",
     VAndOrB32 "v_and_or_b32", VOr3B32 "v_or3_b32", VAddLshlU32 "v_add_lshl_u32",
     VMadU32U24 "v_mad_u32_u24", VBcntU32B32 "v_bcnt_u32_b32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
+    VMbcntHiU32B32 "v_mbcnt_hi_u32_b32",
     VCvtPknormU16F32 "v_cvt_pk_norm_u16_f32", VCvtPknormI16F32 "v_cvt_pk_norm_i16_f32",
     VCvtPkU16U32 "v_cvt_pk_u16_u32", VCvtPkI16I32 "v_cvt_pk_i16_i32", VReadlaneB32 "v_readlane_b32",
     VWritelaneB32 "v_writelane_b32",
@@ -205,10 +214,45 @@ ops! {
 
 impl Op {
     pub fn sdst_width(self) -> u8 {
-        if matches!(self, Op::SMovB64 | Op::SNotB64 | Op::SGetpcB64) {
-            2
-        } else {
-            1
+        self.salu_dwords().0
+    }
+
+    /// The dwords an SALU instruction writes at its destination and reads
+    /// at each source.
+    pub fn salu_dwords(self) -> (u8, [u8; 2]) {
+        match self {
+            Op::SGetpcB64 | Op::SBfmB64 => (2, [1, 1]),
+            Op::SSetpcB64 | Op::SCtzI32B64 | Op::SClzI32U64 | Op::SBcnt1I32B64 => (1, [2, 1]),
+            Op::SCmpEqU64 | Op::SCmpLgU64 => (1, [2, 2]),
+            Op::SMovB64 | Op::SNotB64 | Op::SWqmB64 | Op::SLshlB64 | Op::SLshrB64 => (2, [2, 1]),
+            Op::SCselectB64
+            | Op::SAndB64
+            | Op::SOrB64
+            | Op::SXorB64
+            | Op::SAndNot1B64
+            | Op::SOrNot1B64 => (2, [2, 2]),
+            op => match op.exec_dwords() {
+                0 => (1, [1, 1]),
+                n => (n, [n, 1]),
+            },
+        }
+    }
+
+    /// The dwords of EXEC an SALU instruction reads and then writes beside
+    /// its own operands, which only SAVEEXEC and WREXEC do.
+    pub fn exec_dwords(self) -> u8 {
+        match self {
+            Op::SAndSaveexecB32
+            | Op::SOrSaveexecB32
+            | Op::SXorSaveexecB32
+            | Op::SAndNot1SaveexecB32
+            | Op::SAndNot1WrexecB32 => 1,
+            Op::SAndSaveexecB64
+            | Op::SOrSaveexecB64
+            | Op::SXorSaveexecB64
+            | Op::SAndNot1SaveexecB64
+            | Op::SAndNot1WrexecB64 => 2,
+            _ => 0,
         }
     }
 
@@ -263,6 +307,15 @@ const SOP1: &[(u32, Op)] = &[
     (d::OP_S_CLZ_I32_U32, Op::SClzI32U32),
     (d::OP_S_BCNT1_I32_B32, Op::SBcnt1I32B32),
     (d::OP_S_SEXT_I32_I16, Op::SSextI32I16),
+    (d::OP_S_WQM_B64, Op::SWqmB64),
+    (d::OP_S_AND_SAVEEXEC_B64, Op::SAndSaveexecB64),
+    (d::OP_S_OR_SAVEEXEC_B64, Op::SOrSaveexecB64),
+    (d::OP_S_XOR_SAVEEXEC_B64, Op::SXorSaveexecB64),
+    (d::OP_S_AND_NOT1_SAVEEXEC_B64, Op::SAndNot1SaveexecB64),
+    (d::OP_S_AND_NOT1_WREXEC_B64, Op::SAndNot1WrexecB64),
+    (d::OP_S_CTZ_I32_B64, Op::SCtzI32B64),
+    (d::OP_S_CLZ_I32_U64, Op::SClzI32U64),
+    (d::OP_S_BCNT1_I32_B64, Op::SBcnt1I32B64),
     (d::OP_S_BARRIER_SIGNAL, Op::SBarrierSignal),
 ];
 
@@ -291,6 +344,15 @@ const SOP2: &[(u32, Op)] = &[
     (d::OP_S_MUL_I32, Op::SMulI32),
     (d::OP_S_MUL_HI_U32, Op::SMulHiU32),
     (d::OP_S_MUL_HI_I32, Op::SMulHiI32),
+    (d::OP_S_CSELECT_B64, Op::SCselectB64),
+    (d::OP_S_AND_B64, Op::SAndB64),
+    (d::OP_S_OR_B64, Op::SOrB64),
+    (d::OP_S_XOR_B64, Op::SXorB64),
+    (d::OP_S_AND_NOT1_B64, Op::SAndNot1B64),
+    (d::OP_S_OR_NOT1_B64, Op::SOrNot1B64),
+    (d::OP_S_LSHL_B64, Op::SLshlB64),
+    (d::OP_S_LSHR_B64, Op::SLshrB64),
+    (d::OP_S_BFM_B64, Op::SBfmB64),
 ];
 
 const SOPK: &[(u32, Op)] = &[
@@ -313,6 +375,8 @@ const SOPC: &[(u32, Op)] = &[
     (d::OP_S_CMP_GE_U32, Op::SCmpGeU32),
     (d::OP_S_CMP_LT_U32, Op::SCmpLtU32),
     (d::OP_S_CMP_LE_U32, Op::SCmpLeU32),
+    (d::OP_S_CMP_EQ_U64, Op::SCmpEqU64),
+    (d::OP_S_CMP_LG_U64, Op::SCmpLgU64),
 ];
 
 const SOPP: &[(u32, Op)] = &[
@@ -450,6 +514,7 @@ const VOP3: &[(u32, Op)] = &[
     (d::OP_V_MAD_U32_U24, Op::VMadU32U24),
     (d::OP_V_BCNT_U32_B32, Op::VBcntU32B32),
     (d::OP_V_MBCNT_LO_U32_B32, Op::VMbcntLoU32B32),
+    (d::OP_V_MBCNT_HI_U32_B32, Op::VMbcntHiU32B32),
     (d::OP_V_CVT_PK_NORM_U16_F32, Op::VCvtPknormU16F32),
     (d::OP_V_CVT_PK_NORM_I16_F32, Op::VCvtPknormI16F32),
     (d::OP_V_CVT_PK_U16_U32, Op::VCvtPkU16U32),
@@ -1832,7 +1897,8 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::tests::assemble;
+    use crate::WaveSize;
+    use crate::tests::{assemble, assemble_at, disassemble_at};
 
     fn data(file: char, op: Op) -> String {
         let n = data_dwords(op);
@@ -1887,6 +1953,7 @@ mod tests {
             | Op::VMulHiI32
             | Op::VBcntU32B32
             | Op::VMbcntLoU32B32
+            | Op::VMbcntHiU32B32
             | Op::VCvtPknormU16F32
             | Op::VCvtPknormI16F32
             | Op::VCvtPkU16U32
@@ -1930,8 +1997,13 @@ mod tests {
     fn sample(op: Op) -> Vec<String> {
         let n = op.name();
         let one = |s: String| vec![s];
+        let (result, source) = op.salu_dwords();
+        let s = |r: u8, dwords: u8| match dwords {
+            1 => format!("s{r}"),
+            _ => format!("s[{r}:{}]", r + dwords - 1),
+        };
+        let (s4, s6) = (s(4, result), s(6, source[0]));
         match op {
-            Op::SMovB64 | Op::SNotB64 => one(format!("{n} s[4:5], s[6:7]")),
             Op::SSetpcB64 | Op::SGetpcB64 => one(format!("{n} s[4:5]")),
             Op::SBarrierSignal => one(format!("{n} -1")),
             Op::ImageLoad => one(format!(
@@ -1981,10 +2053,10 @@ mod tests {
             }
             Op::LdsDirectLoad => one("ds_direct_load v5 wait_va_vdst:1 wait_vm_vsrc:0".into()),
             Op::Exp => one("export mrt0, v1, v2, v3, v4 done".into()),
-            _ if SOP1.iter().any(|t| t.1 == op) => one(format!("{n} s5, s7")),
-            _ if SOP2.iter().any(|t| t.1 == op) => one(format!("{n} s5, s7, 0x12345")),
+            _ if SOP1.iter().any(|t| t.1 == op) => one(format!("{n} {s4}, {s6}")),
+            _ if SOP2.iter().any(|t| t.1 == op) => one(format!("{n} {s4}, {s6}, 0x12345")),
             _ if SOPK.iter().any(|t| t.1 == op) => one(format!("{n} s5, 0x1234")),
-            _ if SOPC.iter().any(|t| t.1 == op) => one(format!("{n} s5, 17")),
+            _ if SOPC.iter().any(|t| t.1 == op) => one(format!("{n} {s6}, 17")),
             _ if SOPP.iter().any(|t| t.1 == op) => one(sopp_sample(op)),
             _ if SMEM.iter().any(|t| t.1 == op) => {
                 let base = if is_smem_buffer(op) {
@@ -2162,6 +2234,27 @@ mod tests {
             i.dst == Dst::None && i.src[0] == Src::Sgpr(6)
         }),
         ("s_branch 0xfffd", |i| i.imm == 0xfffd),
+        ("s_and_b64 s[4:5], exec, vcc", |i| {
+            i.dst == Dst::Sgpr(4) && i.src[..2] == [Src::Sgpr(EXEC_LO), Src::Sgpr(VCC_LO)]
+        }),
+        ("s_and_not1_saveexec_b64 s[8:9], vcc", |i| {
+            i.dst == Dst::Sgpr(8) && i.src[0] == Src::Sgpr(VCC_LO) && i.op.exec_dwords() == 2
+        }),
+        ("s_lshl_b64 s[4:5], 1, s8", |i| {
+            i.dst == Dst::Sgpr(4) && i.src[..2] == [Src::Inline(129), Src::Sgpr(8)]
+        }),
+        ("s_bfm_b64 exec, s6, 0", |i| {
+            i.dst == Dst::Sgpr(EXEC_LO) && i.src[..2] == [Src::Sgpr(6), Src::Inline(128)]
+        }),
+        ("s_ctz_i32_b64 s5, exec", |i| {
+            i.dst == Dst::Sgpr(5) && i.src[0] == Src::Sgpr(EXEC_LO)
+        }),
+        ("s_cmp_lg_u64 s[6:7], 0", |i| {
+            i.dst == Dst::None && i.src[..2] == [Src::Sgpr(6), Src::Inline(128)]
+        }),
+        ("v_mbcnt_hi_u32_b32 v5, exec_hi, v9", |i| {
+            i.dst == Dst::Vgpr(5) && i.src[..2] == [Src::Sgpr(EXEC_HI), Src::Vgpr(9)]
+        }),
         ("s_add_co_u32 s5, scc, exec_lo", |i| {
             i.dst == Dst::Sgpr(5) && i.src[..2] == [Src::Scc, Src::Sgpr(EXEC_LO)]
         }),
@@ -2241,6 +2334,65 @@ mod tests {
             },
         ),
     ];
+
+    #[test]
+    fn a_lane_mask_is_the_same_words_at_either_wave_size() {
+        const MASKS: &[[&str; 2]] = &[
+            [
+                "v_cmp_eq_u32_e32 vcc_lo, v5, v7",
+                "v_cmp_eq_u32_e32 vcc, v5, v7",
+            ],
+            [
+                "v_cmp_lt_f32_e64 s4, v5, v7",
+                "v_cmp_lt_f32_e64 s[4:5], v5, v7",
+            ],
+            [
+                "v_cmp_ge_f64_e64 exec_lo, v[5:6], v[7:8]",
+                "v_cmp_ge_f64_e64 exec, v[5:6], v[7:8]",
+            ],
+            [
+                "v_cndmask_b32_e32 v5, v7, v9, vcc_lo",
+                "v_cndmask_b32_e32 v5, v7, v9, vcc",
+            ],
+            [
+                "v_cndmask_b32_e64 v5, v7, v9, s10",
+                "v_cndmask_b32_e64 v5, v7, v9, s[10:11]",
+            ],
+            [
+                "v_add_co_u32 v5, s6, v9, v8",
+                "v_add_co_u32 v5, s[6:7], v9, v8",
+            ],
+            [
+                "v_sub_co_u32 v5, vcc_lo, v9, v8",
+                "v_sub_co_u32 v5, vcc, v9, v8",
+            ],
+            [
+                "v_add_co_ci_u32_e64 v5, s12, s7, v9, s10",
+                "v_add_co_ci_u32_e64 v5, s[12:13], s7, v9, s[10:11]",
+            ],
+            ["s_cbranch_vccz 3", "s_cbranch_vccz 3"],
+        ];
+        let text = |k: usize| MASKS.iter().map(|m| m[k]).collect::<Vec<_>>().join("\n");
+        let words = assemble_at(WaveSize::W32, &text(0));
+        assert_eq!(words, assemble_at(WaveSize::W64, &text(1)));
+        let named = disassemble_at(WaveSize::W64, &words);
+        for m in MASKS {
+            assert!(
+                named.contains(m[1]),
+                "llvm does not read back {}:\n{named}",
+                m[1]
+            );
+        }
+        let insts = decode_all(&words);
+        assert_eq!(insts[1].sdst, Dst::Sgpr(4));
+        assert_eq!(insts[2].sdst, Dst::Sgpr(EXEC_LO));
+        assert_eq!(insts[4].src[2], Src::Sgpr(10));
+        assert_eq!(insts[5].sdst, Dst::Sgpr(6));
+        assert_eq!(
+            (insts[7].sdst, insts[7].src[2]),
+            (Dst::Sgpr(12), Src::Sgpr(10))
+        );
+    }
 
     #[test]
     fn operand_fields_decode_as_llvm_assembles_them() {

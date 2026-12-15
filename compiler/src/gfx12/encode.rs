@@ -954,7 +954,8 @@ pub const EXP_DUAL_SRC_BLEND1: u8 = 22;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::assemble;
+    use crate::WaveSize;
+    use crate::tests::{assemble, assemble_at, disassemble_at};
 
     fn lands(code: &[u32], pos: usize) -> usize {
         let jump = sopp(d::OP_S_BRANCH, 0);
@@ -1262,6 +1263,83 @@ mod tests {
             format!("{emitted:08x?}"),
             format!("{:08x?}", assemble(ref_asm))
         );
+    }
+
+    #[test]
+    fn the_64_bit_mask_forms_are_the_words_llvm_writes() {
+        const SOP1: &[(u32, &str)] = &[
+            (d::OP_S_MOV_B64, "s_mov_b64 s[4:5], vcc"),
+            (d::OP_S_NOT_B64, "s_not_b64 s[4:5], vcc"),
+            (d::OP_S_WQM_B64, "s_wqm_b64 s[4:5], vcc"),
+            (d::OP_S_AND_SAVEEXEC_B64, "s_and_saveexec_b64 s[4:5], vcc"),
+            (d::OP_S_OR_SAVEEXEC_B64, "s_or_saveexec_b64 s[4:5], vcc"),
+            (d::OP_S_XOR_SAVEEXEC_B64, "s_xor_saveexec_b64 s[4:5], vcc"),
+            (
+                d::OP_S_AND_NOT1_SAVEEXEC_B64,
+                "s_and_not1_saveexec_b64 s[4:5], vcc",
+            ),
+            (
+                d::OP_S_AND_NOT1_WREXEC_B64,
+                "s_and_not1_wrexec_b64 s[4:5], vcc",
+            ),
+            (d::OP_S_CTZ_I32_B64, "s_ctz_i32_b64 s4, vcc"),
+            (d::OP_S_CLZ_I32_U64, "s_clz_i32_u64 s4, vcc"),
+            (d::OP_S_BCNT1_I32_B64, "s_bcnt1_i32_b64 s4, vcc"),
+        ];
+        const SOP2: &[(u32, &str)] = &[
+            (d::OP_S_CSELECT_B64, "s_cselect_b64 exec, s[6:7], 0"),
+            (d::OP_S_AND_B64, "s_and_b64 exec, s[6:7], 0"),
+            (d::OP_S_OR_B64, "s_or_b64 exec, s[6:7], 0"),
+            (d::OP_S_XOR_B64, "s_xor_b64 exec, s[6:7], 0"),
+            (d::OP_S_AND_NOT1_B64, "s_and_not1_b64 exec, s[6:7], 0"),
+            (d::OP_S_OR_NOT1_B64, "s_or_not1_b64 exec, s[6:7], 0"),
+            (d::OP_S_LSHL_B64, "s_lshl_b64 exec, s[6:7], 0"),
+            (d::OP_S_LSHR_B64, "s_lshr_b64 exec, s[6:7], 0"),
+            (d::OP_S_BFM_B64, "s_bfm_b64 exec, s6, 0"),
+        ];
+        const SOPC: &[(u32, &str)] = &[
+            (d::OP_S_CMP_EQ_U64, "s_cmp_eq_u64 exec, 0"),
+            (d::OP_S_CMP_LG_U64, "s_cmp_lg_u64 exec, 0"),
+        ];
+        const VOP3: &[(u32, &str)] = &[
+            (
+                d::OP_V_MBCNT_LO_U32_B32,
+                "v_mbcnt_lo_u32_b32 v5, exec_lo, v9",
+            ),
+            (
+                d::OP_V_MBCNT_HI_U32_B32,
+                "v_mbcnt_hi_u32_b32 v5, exec_hi, v9",
+            ),
+        ];
+        let mut a = Asm::new();
+        for &(op, _) in SOP1 {
+            a.sop1(op, Sdst::Sgpr(4), Src::VccLo);
+        }
+        for &(op, _) in SOP2 {
+            a.sop2(op, Sdst::ExecLo, Src::Sgpr(6), Src::imm_u32(0));
+        }
+        for &(op, _) in SOPC {
+            a.sopc(op, Src::ExecLo, Src::imm_u32(0));
+        }
+        for (&(op, _), half) in VOP3.iter().zip([Src::ExecLo, Src::ExecHi]) {
+            let mods = Vop3Mods::default();
+            a.vop3(op, 5, half, Src::Vgpr(9), Src::imm_u32(0), mods);
+        }
+        let (padded, exec_size) = a.finish().unwrap();
+        let emitted = &padded[..exec_size / 4];
+        let lines: Vec<&str> = [SOP1, SOP2, SOPC, VOP3]
+            .iter()
+            .flat_map(|t| t.iter().map(|x| x.1))
+            .collect();
+        assert_eq!(emitted, assemble_at(WaveSize::W64, &lines.join("\n")));
+        let text = disassemble_at(WaveSize::W64, emitted);
+        let mut rest = text.as_str();
+        for line in lines {
+            let (_, after) = rest
+                .split_once(line)
+                .unwrap_or_else(|| panic!("llvm does not read back {line}:\n{text}"));
+            rest = after;
+        }
     }
 
     #[test]
