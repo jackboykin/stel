@@ -39,6 +39,18 @@ enum LoweredVal {
     Scalar(Val),
     Vec(Vec<Val>),
     Ptr(Ptr),
+    /// An address in memory an access chain made: its two dwords, low
+    /// first, and what the chain passed on its way.
+    Addr([Val; 2], Passed),
+}
+
+/// What the members an access chain passed say of where it arrives. An
+/// address read from memory or made of a number has passed nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Passed {
+    coherent: bool,
+    readonly: bool,
+    lay: Lay,
 }
 
 /// A pixel input's attribute as `v_interp` takes it, a value per component,
@@ -245,11 +257,31 @@ impl LoweredVal {
         }
     }
 
+    /// The value's dwords, as what is only a number. An address that must
+    /// be read coherently or by its member's layout is more than that, and
+    /// is refused: what it passed would be lost without a word.
     fn as_components(&self) -> Result<Vec<Val>, CompileError> {
         match self {
             Self::Scalar(v) => Ok(vec![*v]),
             Self::Vec(vs) => Ok(vs.clone()),
             Self::Ptr(_) => Err(CompileError::new("expected data value, found pointer")),
+            Self::Addr(at, passed) if (passed.coherent, passed.lay) == (false, Lay::default()) => {
+                Ok(at.to_vec())
+            }
+            Self::Addr(..) => Err(CompileError::new(
+                "an address into a coherent or laid-out member is used as a number",
+            )),
+        }
+    }
+
+    /// The value as an address in memory, with what its chain passed.
+    fn as_address(&self) -> Option<([Val; 2], Passed)> {
+        match *self {
+            Self::Addr(at, passed) => Some((at, passed)),
+            Self::Vec(ref vs) => <[Val; 2]>::try_from(&vs[..])
+                .ok()
+                .map(|at| (at, Passed::default())),
+            _ => None,
         }
     }
 }
@@ -610,14 +642,6 @@ struct LowerCtx<'a> {
     bank_log: Vec<usize>,
     consts: BTreeMap<Val, u32>,
     tables: BTreeMap<Vec<u32>, u32>,
-    /// Pointers held as addresses that entered a coherent member, by id: an
-    /// address has nowhere to say so.
-    coherent_ptrs: BTreeSet<u32>,
-    readonly_ptrs: BTreeSet<u32>,
-    /// How what an address in memory points to is laid out, where its
-    /// access chain passed a member that says: an address is two dwords
-    /// and carries nothing.
-    ptr_lays: BTreeMap<u32, Lay>,
     phis_resolved: Vec<bool>,
 }
 
@@ -686,9 +710,6 @@ impl<'a> LowerCtx<'a> {
             bank_log: Vec::new(),
             consts: BTreeMap::new(),
             tables: BTreeMap::new(),
-            coherent_ptrs: BTreeSet::new(),
-            readonly_ptrs: BTreeSet::new(),
-            ptr_lays: BTreeMap::new(),
             phis_resolved: vec![false; id_count],
         }
     }
@@ -703,7 +724,7 @@ impl<'a> LowerCtx<'a> {
                 [low, high] if self.is_int64_id(id) && known(&high) == Some(0) => known(&low),
                 _ => None,
             },
-            Some(LoweredVal::Ptr(_)) => None,
+            Some(LoweredVal::Ptr(_) | LoweredVal::Addr(..)) => None,
         }
     }
 
@@ -1221,7 +1242,7 @@ impl<'a> LowerCtx<'a> {
                 let ptr_elem = matches!(op, spv::OPPTRACCESSCHAIN | spv::OPINBOUNDSPTRACCESSCHAIN);
                 if self.is_phys_ptr_id(base_id) {
                     let indices = &inst.operands[1..];
-                    let v = self.lower_phys_access_chain(blk, res, base_id, indices, ptr_elem)?;
+                    let v = self.lower_phys_access_chain(blk, base_id, indices, ptr_elem)?;
                     self.set_val(res, v);
                 } else {
                     let ptr = self.resolve_ptr(blk, base_id)?;

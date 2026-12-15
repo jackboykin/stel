@@ -1,7 +1,7 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, Rows, Slot, need_op, need_result};
+use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Passed, Ptr, Rows, Slot, need_op, need_result};
 use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Op, Part, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{Lay, SpvInst, SpvType};
@@ -624,30 +624,29 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn resolve_ptr(&mut self, blk: BlockId, id: u32) -> Result<Ptr, CompileError> {
-        match self.get_val(blk, id)? {
-            LoweredVal::Ptr(p) => Ok(p),
-            LoweredVal::Vec(vs) if vs.len() == 2 => {
-                let Some(&SpvType::Pointer {
-                    storage: spv::STORAGE_PHYSICALSTORAGEBUFFER,
-                    pointee,
-                }) = self.spv.ty(self.ty_of(id)?)
-                else {
-                    return Err(CompileError::new("operand is not a pointer"));
-                };
-                Ok(Ptr::Mem {
-                    mem: Mem::Global {
-                        base: [vs[0], vs[1]],
-                        coherent: self.coherent_ptrs.contains(&id),
-                        readonly: self.readonly_ptrs.contains(&id),
-                        align: 1,
-                    },
-                    offset: AddrExpr::Const(0),
-                    pointee_ty: pointee,
-                    lay: self.ptr_lays.get(&id).copied().unwrap_or_default(),
-                })
-            }
-            _ => Err(CompileError::new("operand is not a pointer")),
+        let val = self.get_val(blk, id)?;
+        if let LoweredVal::Ptr(p) = val {
+            return Ok(p);
         }
+        let (Some((base, passed)), Some(&SpvType::Pointer { storage, pointee })) =
+            (val.as_address(), self.spv.ty(self.ty_of(id)?))
+        else {
+            return Err(CompileError::new("operand is not a pointer"));
+        };
+        if storage != spv::STORAGE_PHYSICALSTORAGEBUFFER {
+            return Err(CompileError::new("operand is not a pointer"));
+        }
+        Ok(Ptr::Mem {
+            mem: Mem::Global {
+                base,
+                coherent: passed.coherent,
+                readonly: passed.readonly,
+                align: 1,
+            },
+            offset: AddrExpr::Const(0),
+            pointee_ty: pointee,
+            lay: passed.lay,
+        })
     }
 
     fn scale_ptr_index(
@@ -737,7 +736,6 @@ impl LowerCtx<'_> {
     pub(super) fn lower_phys_access_chain(
         &mut self,
         blk: BlockId,
-        res: u32,
         base_id: u32,
         indices: &[u32],
         ptr_elem: bool,
@@ -750,13 +748,11 @@ impl LowerCtx<'_> {
         else {
             return Err(CompileError::new("expected PhysicalStorageBuffer pointer"));
         };
-        let comps = self.get_val(blk, base_id)?.as_components()?;
-        if comps.len() != 2 {
+        let Some((mut addr, passed)) = self.get_val(blk, base_id)?.as_address() else {
             return Err(CompileError::new(
                 "PhysicalStorageBuffer pointer not 64-bit",
             ));
-        }
-        let mut addr = [comps[0], comps[1]];
+        };
         let mut rest = indices;
         if ptr_elem {
             let (&first, tail) = indices
@@ -768,27 +764,21 @@ impl LowerCtx<'_> {
             addr = self.add_u64_pair(blk, addr, delta);
         }
         let mut offset = AddrExpr::Const(0);
-        let lay = self.ptr_lays.get(&base_id).copied().unwrap_or_default();
-        let mut at = (pointee, lay);
+        let mut at = (pointee, passed.lay);
         let mut flags = (
-            self.coherent_ptrs.contains(&base_id),
-            self.readonly_ptrs.contains(&base_id)
-                || self.spv.decoration(base_id).is_some_and(|d| d.non_writable),
+            passed.coherent,
+            passed.readonly || self.spv.decoration(base_id).is_some_and(|d| d.non_writable),
         );
         for &idx_id in rest {
             (offset, at) = self.step_offset(blk, offset, at, idx_id, &mut flags)?;
         }
-        if flags.0 {
-            self.coherent_ptrs.insert(res);
-        }
-        if flags.1 {
-            self.readonly_ptrs.insert(res);
-        }
-        if at.1 != Lay::default() {
-            self.ptr_lays.insert(res, at.1);
-        }
+        let passed = Passed {
+            coherent: flags.0,
+            readonly: flags.1,
+            lay: at.1,
+        };
         let addr = self.apply_addr_expr_u64(blk, addr, offset);
-        Ok(LoweredVal::Vec(Vec::from(addr)))
+        Ok(LoweredVal::Addr(addr, passed))
     }
 
     fn apply_addr_expr_u64(&mut self, blk: BlockId, base: [Val; 2], at: AddrExpr) -> [Val; 2] {

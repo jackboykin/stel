@@ -211,6 +211,21 @@ fn a_matrix_by_address_is_laid_as_its_member_says() {
     }
 }
 
+/// The same, its address copied on the way to the load (`laid.spv` with an
+/// `OpCopyObject` put in by hand): what an address passed goes where it goes.
+#[test]
+fn a_copied_address_is_laid_as_its_member_says() {
+    let mem: Vec<u32> = (0..320u32)
+        .map(|i| i.wrapping_mul(0x9e37_79b1) >> 9)
+        .collect();
+    let out = run_at("laid_copied", &mem, |at| [at, 0]);
+    for i in 0..LANES {
+        let (column, row) = (i & 1, (i >> 1) % 3);
+        let want = mem[row * 4 + column].wrapping_add(mem[12]);
+        assert_eq!(out[256 + i], want, "lane {i}");
+    }
+}
+
 #[test]
 fn a_word_written_is_read_after() {
     let mem: Vec<u32> = (0..320u32).map(|i| i.wrapping_mul(0x9e37_79b1)).collect();

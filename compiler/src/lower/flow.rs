@@ -933,9 +933,10 @@ impl LowerCtx<'_> {
         };
         let own = matches!(lp.merge, Merge::Own(_));
         for id in ids {
-            let comps = match self.val(id) {
-                Some(LoweredVal::Scalar(v)) => vec![*v],
-                Some(LoweredVal::Vec(vs)) => vs.clone(),
+            let (comps, passed) = match self.val(id) {
+                Some(LoweredVal::Scalar(v)) => (vec![*v], None),
+                Some(LoweredVal::Vec(vs)) => (vs.clone(), None),
+                Some(LoweredVal::Addr(at, passed)) => (at.to_vec(), Some(*passed)),
                 Some(LoweredVal::Ptr(_)) => {
                     return Err(CompileError::new(format!(
                         "pointer %{id} is used after a loop that lanes leave at different iterations"
@@ -962,7 +963,11 @@ impl LowerCtx<'_> {
                 self.func.blocks[at.0].phis.push(Phi { dst, incoming });
                 out.push(dst);
             }
-            self.set_val(id, LoweredVal::from_components(out));
+            let out = match passed {
+                Some(passed) => LoweredVal::Addr([out[0], out[1]], passed),
+                None => LoweredVal::from_components(out),
+            };
+            self.set_val(id, out);
         }
         Ok(())
     }
