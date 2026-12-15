@@ -883,11 +883,12 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
-    /// A barrier's scope operand `k`, which SPIR-V requires to be a constant.
+    /// A scope or memory semantics operand `k`, which SPIR-V requires to be
+    /// a constant.
     fn scope(&self, inst: &SpvInst, k: usize) -> Result<u32, CompileError> {
-        let id = need_op(&inst.operands, k, "a barrier")?;
+        let id = need_op(&inst.operands, k, "a scope")?;
         self.known(id)
-            .ok_or_else(|| CompileError::new("a barrier's scope is not a constant"))
+            .ok_or_else(|| CompileError::new("a scope or memory semantics is not a constant"))
     }
 
     /// Whether a barrier's memory scope `k` reaches past the wave, which is
@@ -895,6 +896,23 @@ impl<'a> LowerCtx<'a> {
     fn wider_than_a_wave(&self, inst: &SpvInst, k: usize) -> Result<bool, CompileError> {
         let scope = self.scope(inst, k)?;
         Ok(scope != spv::SCOPE_SUBGROUP && scope != spv::SCOPE_INVOCATION)
+    }
+
+    /// Whether an atomic operation releases what its invocation wrote before
+    /// it to the others of its scope, and whether it acquires what they
+    /// released: a memory barrier before it, and one after. The card
+    /// completes a wave's accesses in no order of its own.
+    fn ordering(&self, inst: &SpvInst) -> Result<(bool, bool), CompileError> {
+        if !self.wider_than_a_wave(inst, 1)? {
+            return Ok((false, false));
+        }
+        let unequal = inst.opcode == spv::OPATOMICCOMPAREEXCHANGE;
+        let semantics = self.scope(inst, 2)? | if unequal { self.scope(inst, 3)? } else { 0 };
+        let both = spv::MEM_SEMANTICS_ACQUIRERELEASE | spv::MEM_SEMANTICS_SEQUENTIALLYCONSISTENT;
+        Ok((
+            semantics & (spv::MEM_SEMANTICS_RELEASE | both) != 0,
+            semantics & (spv::MEM_SEMANTICS_ACQUIRE | both) != 0,
+        ))
     }
 
     fn get_val(&mut self, blk: BlockId, id: u32) -> Result<LoweredVal, CompileError> {
@@ -1239,7 +1257,14 @@ impl<'a> LowerCtx<'a> {
                 if self.takes_long(inst) {
                     return Err(CompileError::new("an atomic operation on 64 bits"));
                 }
+                let (release, acquire) = self.ordering(inst)?;
+                if release {
+                    self.func.emit_void(blk, Op::Barrier { meet: false });
+                }
                 self.lower_atomic(blk, inst)?;
+                if acquire {
+                    self.func.emit_void(blk, Op::Barrier { meet: false });
+                }
             }
             spv::OPIMAGETEXELPOINTER => self.texel_pointer(blk, inst)?,
             spv::OPIMAGEREAD

@@ -1313,6 +1313,69 @@ OpFunctionEnd
         }
     }
 
+    /// Message passing as `dEQP-VK.memory_model` has it: a payload stored,
+    /// then a guard released; the partner's guard acquired, then its payload
+    /// loaded. The card completes a wave's accesses in no order of its own.
+    #[test]
+    fn an_atomic_that_releases_or_acquires_is_a_memory_barrier() {
+        let passing = |release: &str, acquire: &str| {
+            let spv = compile_glsl_stage(
+                "comp",
+                &format!(
+                    "#version 450\n\
+                     #pragma use_vulkan_memory_model\n\
+                     #extension GL_KHR_memory_scope_semantics : enable\n\
+                     layout(local_size_x = 64) in;\n\
+                     layout(set = 0, binding = 0) buffer Payload {{ uint x[]; }} payload;\n\
+                     layout(set = 0, binding = 1) buffer Guard {{ uint x[]; }} guard;\n\
+                     layout(set = 0, binding = 2) buffer Seen {{ uint x[]; }} seen;\n\
+                     void main() {{\n\
+                         uint me = gl_GlobalInvocationID.x;\n\
+                         uint partner = 63u - me;\n\
+                         payload.x[me] = me;\n\
+                         atomicStore(guard.x[me], 1u{release});\n\
+                         uint g = atomicLoad(guard.x[partner]{acquire});\n\
+                         seen.x[me] = g + payload.x[partner];\n\
+                     }}\n"
+                ),
+            );
+            let layout = ssbo_layout(3, 0);
+            let cs = compile_compute(&spv, "main", &Spec::default(), &layout, WaveSize::W32);
+            let dis = disassemble_gfx12(&cs.unwrap().code);
+            let at = |op: &str, nth: usize| {
+                let mut found = dis.lines().enumerate().filter(|(_, l)| l.contains(op));
+                found
+                    .nth(nth)
+                    .unwrap_or_else(|| panic!("no {op}:\n{dis}"))
+                    .0
+            };
+            let between = |wait: &str, from: usize, to: usize| {
+                dis.lines()
+                    .skip(from)
+                    .take(to - from)
+                    .any(|l| l.contains(wait))
+            };
+            (
+                between(
+                    "s_wait_storecnt 0x0",
+                    at("buffer_store_b32", 0),
+                    at("buffer_store_b32", 1),
+                ),
+                between(
+                    "s_wait_loadcnt 0x0",
+                    at("buffer_load_b32", 0),
+                    at("buffer_load_b32", 1),
+                ),
+            )
+        };
+        let device = |semantics: &str| format!(", gl_ScopeDevice, {semantics}");
+        let release = device("gl_StorageSemanticsBuffer, gl_SemanticsRelease");
+        let acquire = device("gl_StorageSemanticsBuffer, gl_SemanticsAcquire");
+        let relaxed = device("0, gl_SemanticsRelaxed");
+        assert_eq!(passing(&release, &acquire), (true, true));
+        assert_eq!(passing(&relaxed, &relaxed), (false, false));
+    }
+
     #[test]
     fn a_whole_quad_pixel_shader_masks_helper_lanes_around_writes_and_atomics() {
         let layout = ssbo_layout(2, 4);
