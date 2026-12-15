@@ -1,0 +1,22 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, r32ui) uniform uimage2D words;
+layout(set = 0, binding = 1, r32i) uniform iimage2D ints;
+layout(set = 0, binding = 2, std430) buffer Held { uint held[]; };
+
+void main() {
+    ivec2 at = ivec2(gl_LocalInvocationID.xy);
+    uint i = gl_LocalInvocationIndex;
+    uint k = i * 10u;
+    held[k] = imageAtomicAdd(words, at, i + 1u);
+    held[k + 1u] = imageAtomicMin(words, at, 0x80000000u + i * 0x04000000u);
+    held[k + 2u] = imageAtomicMax(words, at, i * 0x03000000u);
+    held[k + 3u] = imageAtomicAnd(words, at, ~(0xffu << (i & 24u)));
+    held[k + 4u] = imageAtomicOr(words, at, 1u << (i & 31u));
+    held[k + 5u] = imageAtomicXor(words, at, 0x5a5a5a5au);
+    held[k + 6u] = imageAtomicExchange(words, at, i * 7u);
+    held[k + 7u] = imageAtomicCompSwap(words, at, (i & 1u) * i * 7u, 0xc0de0000u + i);
+    held[k + 8u] = uint(imageAtomicMin(ints, at, int(i) - 32));
+    held[k + 9u] = uint(imageAtomicMax(ints, at, -5));
+    imageAtomicAdd(words, ivec2(0, 8), i);
+}

@@ -63,7 +63,7 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
         Op::ImageLoad { coords, .. } | Op::ImageSample { coords, .. } => {
             coords.iter().for_each(|v| f(*v));
         }
-        Op::ImageStore { coords, data, .. } => {
+        Op::ImageStore { coords, data, .. } | Op::ImageAtomic { coords, data, .. } => {
             coords.iter().for_each(|v| f(*v));
             f(*data);
         }
@@ -1718,6 +1718,41 @@ impl<'a> Emitter<'a> {
                 let read = (vdata..vdata + dmask.count_ones() as u8).chain(coords);
                 self.wait.store.issue(read);
             }
+            Op::ImageAtomic {
+                op,
+                rsrc,
+                ref coords,
+                data,
+                dim,
+            } => {
+                let srsrc = self.sgpr_num(rsrc)?;
+                let mut vaddrs = [0u8; 5];
+                for (i, &c) in coords.iter().take(5).enumerate() {
+                    vaddrs[i] = self.vgpr_num(c)?;
+                }
+                let vdata_in = self.vgpr_num(data)?;
+                let w = op.dwords();
+                let (vdata, cpol) = match dst {
+                    Some(d) => (self.vdst_of(d)?, Cpol { scope: 2, th: 1 }),
+                    None => (vdata_in, Cpol::DEVICE_COHERENT),
+                };
+                self.copy_vgpr_range(vdata, vdata_in, w);
+                self.asm.vimage(VImage {
+                    op: image_atomic(op),
+                    vdata,
+                    vaddrs,
+                    srsrc,
+                    dmask: (1 << w) - 1,
+                    dim,
+                    cpol,
+                });
+                if dst.is_some() {
+                    self.wait.load.issue(vdata..vdata + w);
+                } else {
+                    let coords = vaddrs.iter().take(coords.len()).copied();
+                    self.wait.store.issue((vdata..vdata + w).chain(coords));
+                }
+            }
             Op::SetM0(s) => {
                 let ss = self.src_of(s)?;
                 self.emit_s_mov(Sdst::M0, ss);
@@ -2155,6 +2190,22 @@ fn sized(width: u8, what: &str, ops: &[u32]) -> Result<u32, CompileError> {
     let op = usize::from(width).checked_sub(1).and_then(|k| ops.get(k));
     op.copied()
         .ok_or_else(|| CompileError::new(format!("unsupported {what} width {width}")))
+}
+
+fn image_atomic(op: BufAtomic) -> u32 {
+    match op {
+        BufAtomic::Swap => d::OP_IMAGE_ATOMIC_SWAP,
+        BufAtomic::Cmpswap => d::OP_IMAGE_ATOMIC_CMPSWAP,
+        BufAtomic::AddU32 => d::OP_IMAGE_ATOMIC_ADD_UINT,
+        BufAtomic::SubU32 => d::OP_IMAGE_ATOMIC_SUB_UINT,
+        BufAtomic::MinI32 => d::OP_IMAGE_ATOMIC_MIN_INT,
+        BufAtomic::MaxI32 => d::OP_IMAGE_ATOMIC_MAX_INT,
+        BufAtomic::MinU32 => d::OP_IMAGE_ATOMIC_MIN_UINT,
+        BufAtomic::MaxU32 => d::OP_IMAGE_ATOMIC_MAX_UINT,
+        BufAtomic::And => d::OP_IMAGE_ATOMIC_AND,
+        BufAtomic::Or => d::OP_IMAGE_ATOMIC_OR,
+        BufAtomic::Xor => d::OP_IMAGE_ATOMIC_XOR,
+    }
 }
 
 fn cpol(coherent: bool) -> Cpol {

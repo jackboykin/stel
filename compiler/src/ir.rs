@@ -464,6 +464,13 @@ pub enum Op {
         dmask: u8,
         coherent: bool,
     },
+    ImageAtomic {
+        op: BufAtomic,
+        rsrc: Val,
+        coords: Vec<Val>,
+        data: Val,
+        dim: u8,
+    },
     /// GFX12 `image_sample*` (`op` names which) through an 8-SGPR T# and a
     /// 4-SGPR S#, at `coords` with any lod last.
     ImageSample {
@@ -702,6 +709,9 @@ macro_rules! each_use {
             }
             Op::ImageStore {
                 rsrc, coords, data, ..
+            }
+            | Op::ImageAtomic {
+                rsrc, coords, data, ..
             } => {
                 f(rsrc);
                 coords.$iter().for_each(&mut f);
@@ -752,6 +762,7 @@ impl Op {
                 | Self::BufferAtomic { .. }
                 | Self::BufferStoreFormat { .. }
                 | Self::ImageStore { .. }
+                | Self::ImageAtomic { .. }
                 | Self::GlobalAtomic { .. }
                 | Self::GlobalStore { .. }
                 | Self::ScratchStore { .. }
@@ -1016,6 +1027,7 @@ impl Function {
             | Op::BufferStoreFormat { .. }
             | Op::ImageLoad { .. }
             | Op::ImageStore { .. }
+            | Op::ImageAtomic { .. }
             | Op::ImageSample { .. }
             | Op::Derivative { .. }
             | Op::GlobalAtomic { .. }

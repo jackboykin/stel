@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use super::{LowerCtx, LoweredVal, Ptr, need_op, need_result, need_ty};
 use crate::gfx12::isa_defs as d;
-use crate::ir::{BinOp, BlockId, CmpOp, Op, UnOp, Val, ValInfo};
+use crate::ir::{BinOp, BlockId, BufAtomic, CmpOp, Op, UnOp, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::SpvInst;
 use crate::spirv_defs as spv;
@@ -20,6 +20,25 @@ struct Operands {
     lod: Option<u32>,
     offset: Option<u32>,
     sample: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Texel {
+    rsrc: Val,
+    dim: u8,
+    coords: Vec<Val>,
+}
+
+impl Texel {
+    pub(super) fn atomic(self, op: BufAtomic, data: Val) -> Op {
+        Op::ImageAtomic {
+            op,
+            rsrc: self.rsrc,
+            coords: self.coords,
+            data,
+            dim: self.dim,
+        }
+    }
 }
 
 struct Image {
@@ -565,6 +584,62 @@ impl LowerCtx<'_> {
         }
         self.set_val(res, LoweredVal::from_components(each));
         Ok(())
+    }
+
+    pub(super) fn texel_pointer(
+        &mut self,
+        blk: BlockId,
+        inst: &SpvInst,
+    ) -> Result<(), CompileError> {
+        let res = need_result(inst, "OpImageTexelPointer")?;
+        let img_id = need_op(&inst.operands, 0, "OpImageTexelPointer")?;
+        let coord_id = need_op(&inst.operands, 1, "OpImageTexelPointer")?;
+        let sample_id = need_op(&inst.operands, 2, "OpImageTexelPointer")?;
+        let Ptr::Image { rsrc, dim, .. } = self.resolve_ptr(blk, img_id)? else {
+            return Err(CompileError::new(
+                "OpImageTexelPointer into what is no image with texels of its own",
+            ));
+        };
+        let mut coords: Vec<Val> = self
+            .get_val(blk, coord_id)?
+            .as_components()?
+            .into_iter()
+            .map(|c| self.ensure_vgpr(blk, c))
+            .collect();
+        if matches!(dim, 6 | 7) {
+            let s = self.get_val(blk, sample_id)?.as_scalar()?;
+            coords.push(self.ensure_vgpr(blk, s));
+        }
+        let dim = if dim == CUBE { 5 } else { dim };
+        let texel = Ptr::Texel(Texel { rsrc, dim, coords });
+        self.set_val(res, LoweredVal::Ptr(texel));
+        Ok(())
+    }
+
+    pub(super) fn texel_load(&mut self, blk: BlockId, texel: Texel) -> Val {
+        let Texel { rsrc, dim, coords } = texel;
+        let load = Op::ImageLoad {
+            op: d::OP_IMAGE_LOAD,
+            rsrc,
+            coords,
+            dim,
+            dmask: 1,
+            coherent: true,
+        };
+        self.func.emit(blk, ValInfo::V1, load)
+    }
+
+    pub(super) fn texel_store(&mut self, blk: BlockId, texel: Texel, data: Val) {
+        let Texel { rsrc, dim, coords } = texel;
+        let store = Op::ImageStore {
+            rsrc,
+            coords,
+            data: self.ensure_vgpr(blk, data),
+            dim,
+            dmask: 1,
+            coherent: true,
+        };
+        self.without_helpers(blk, |this| this.func.emit_void(blk, store));
     }
 
     fn image_read(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {

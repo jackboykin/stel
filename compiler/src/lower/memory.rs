@@ -503,11 +503,13 @@ impl LowerCtx<'_> {
                     _ => self.lower_access_chain(blk, one, rest),
                 }
             }
-            Ptr::Image { .. } | Ptr::Sampler(_) | Ptr::Subpass { .. } | Ptr::TexelBuffer { .. } => {
-                Err(CompileError::new(
-                    "cannot OpAccessChain an image or sampler handle",
-                ))
-            }
+            Ptr::Image { .. }
+            | Ptr::Sampler(_)
+            | Ptr::Texel(_)
+            | Ptr::Subpass { .. }
+            | Ptr::TexelBuffer { .. } => Err(CompileError::new(
+                "cannot OpAccessChain an image or sampler handle",
+            )),
         }
     }
 
@@ -867,16 +869,6 @@ impl LowerCtx<'_> {
             return self.lower_store(blk, ptr, val);
         }
         let res = need_result(inst, "OpAtomic")?;
-        let Ptr::Mem {
-            mem: mem @ (Mem::Buffer { .. } | Mem::Global { .. } | Mem::Workgroup),
-            offset,
-            ..
-        } = ptr
-        else {
-            return Err(CompileError::new(
-                "an atomic on memory that is no buffer's, no address's and not the workgroup's",
-            ));
-        };
         let (op, data) = match inst.opcode {
             spv::OPATOMICCOMPAREEXCHANGE => {
                 let v = self
@@ -915,8 +907,12 @@ impl LowerCtx<'_> {
                 (buf_op, self.ensure_vgpr(blk, v))
             }
         };
-        let old = match mem {
-            Mem::Buffer { rsrc, .. } => {
+        let old = match ptr {
+            Ptr::Mem {
+                mem: Mem::Buffer { rsrc, .. },
+                offset,
+                ..
+            } => {
                 let (voff, offset) = self.split_buffer_addr(blk, offset);
                 let atomic = Op::BufferAtomic {
                     op,
@@ -925,14 +921,14 @@ impl LowerCtx<'_> {
                     data,
                     offset,
                 };
-                let held = ValInfo::vgpr(op.dwords());
-                let held = self.without_helpers(blk, |this| this.func.emit(blk, held, atomic));
-                match op {
-                    BufAtomic::Cmpswap => self.func.emit(blk, ValInfo::V1, Op::Extract(held, 0)),
-                    _ => held,
-                }
+                self.held_before(blk, op, atomic)
             }
-            Mem::Global { base, .. } => {
+            Ptr::Texel(texel) => self.held_before(blk, op, texel.atomic(op, data)),
+            Ptr::Mem {
+                mem: Mem::Global { base, .. },
+                offset,
+                ..
+            } => {
                 let addr = self.global_addr(blk, base, offset);
                 let atomic = Op::GlobalAtomic {
                     op: Atomic::Dword(op),
@@ -943,7 +939,11 @@ impl LowerCtx<'_> {
                 };
                 self.without_helpers(blk, |this| this.func.emit(blk, ValInfo::V1, atomic))
             }
-            _ => {
+            Ptr::Mem {
+                mem: Mem::Workgroup,
+                offset,
+                ..
+            } => {
                 let (vaddr, offset) = self.split_ds_addr(blk, offset);
                 let atomic = Op::DsAtomic {
                     op,
@@ -953,9 +953,23 @@ impl LowerCtx<'_> {
                 };
                 self.func.emit(blk, ValInfo::V1, atomic)
             }
+            _ => {
+                return Err(CompileError::new(
+                    "an atomic on what is no buffer's memory, no address's, not the workgroup's and no texel",
+                ));
+            }
         };
         self.set_val(res, LoweredVal::Scalar(old));
         Ok(())
+    }
+
+    fn held_before(&mut self, blk: BlockId, op: BufAtomic, atomic: Op) -> Val {
+        let held = ValInfo::vgpr(op.dwords());
+        let held = self.without_helpers(blk, |this| this.func.emit(blk, held, atomic));
+        match op {
+            BufAtomic::Cmpswap => self.func.emit(blk, ValInfo::V1, Op::Extract(held, 0)),
+            _ => held,
+        }
     }
 
     pub(super) fn lower_load(
@@ -974,6 +988,7 @@ impl LowerCtx<'_> {
             Ptr::Image { .. } | Ptr::Sampler(_) | Ptr::Subpass { .. } | Ptr::TexelBuffer { .. } => {
                 Ok(LoweredVal::Ptr(ptr))
             }
+            Ptr::Texel(texel) => Ok(LoweredVal::Scalar(self.texel_load(blk, texel))),
             Ptr::Builtin { builtin, comp } => self.load_builtin(blk, builtin, comp),
             Ptr::StageInput { vals, comp, .. } => {
                 if let Some(c) = comp {
@@ -1495,6 +1510,13 @@ impl LowerCtx<'_> {
                     }
                     Ok(())
                 })
+            }
+            Ptr::Texel(texel) => {
+                let [data] = comps[..] else {
+                    return Err(CompileError::new("a texel stored as more than one word"));
+                };
+                self.texel_store(blk, texel, data);
+                Ok(())
             }
             Ptr::Builtin { .. }
             | Ptr::Bindings { .. }

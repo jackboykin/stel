@@ -73,6 +73,7 @@ enum Ptr {
         coherent: bool,
     },
     Sampler(Val),
+    Texel(image::Texel),
     /// An input attachment, read at the fragment, by its 8-SGPR descriptor.
     Subpass {
         rsrc: Val,
@@ -1150,6 +1151,7 @@ impl<'a> LowerCtx<'a> {
                 }
                 self.lower_atomic(blk, inst)?;
             }
+            spv::OPIMAGETEXELPOINTER => self.texel_pointer(blk, inst)?,
             spv::OPIMAGEREAD
             | spv::OPIMAGEWRITE
             | spv::OPSAMPLEDIMAGE

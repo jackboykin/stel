@@ -124,6 +124,7 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::BufferStoreFormat { .. }
         | Op::ImageLoad { .. }
         | Op::ImageStore { .. }
+        | Op::ImageAtomic { .. }
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
         | Op::GlobalAtomic { .. }

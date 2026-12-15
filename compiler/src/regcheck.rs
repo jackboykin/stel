@@ -888,6 +888,37 @@ fn check_inst_constraints(
             }
             require_vgpr(func, ra, block, site, *data)?;
         }
+        Op::ImageAtomic {
+            op,
+            rsrc,
+            coords,
+            data,
+            ..
+        } => {
+            require_sgpr(func, ra, block, site, *rsrc, 4)?;
+            require_vgpr(func, ra, block, site, *data)?;
+            let w = op.dwords();
+            let mut held = [Some(*data), inst.dst].into_iter().flatten();
+            if held.any(|v| func.info(v).width != w) {
+                return Err(CheckError::InvalidOperand {
+                    block,
+                    site,
+                    msg: "ImageAtomic width differs from its operation's",
+                });
+            }
+            let lands = inst.dst.map(|v| require_vgpr(func, ra, block, site, v));
+            let lands = lands.transpose()?;
+            for &c in coords {
+                let c = require_vgpr(func, ra, block, site, c)?;
+                if lands.is_some_and(|d| (d..d + w).contains(&c)) {
+                    return Err(CheckError::InvalidOperand {
+                        block,
+                        site,
+                        msg: "an image atomic's result lands on a coordinate it reads",
+                    });
+                }
+            }
+        }
         Op::ImageSample {
             rsrc, samp, coords, ..
         } => {
@@ -1276,6 +1307,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::BufferStoreFormat { .. }
         | Op::ImageLoad { .. }
         | Op::ImageStore { .. }
+        | Op::ImageAtomic { .. }
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
         | Op::GlobalAtomic { .. }
@@ -1354,6 +1386,7 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::BufferStoreFormat { .. }
         | Op::ImageLoad { .. }
         | Op::ImageStore { .. }
+        | Op::ImageAtomic { .. }
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
         | Op::GlobalAtomic { .. }
@@ -2477,6 +2510,38 @@ mod tests {
         assert!(matches!(
             check(&f_tail, &ra),
             Err(CheckError::ScratchOverlapTailOutput { vgpr: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn plant_image_atomic_result_on_a_coordinate() {
+        let mut func = Function::new(0, 8, 1);
+        let b0 = func.new_block();
+        let rsrc = func.emit(b0, ValInfo::sgpr(8), Op::UserSgpr { idx: 0, width: 8 });
+        let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+        let c1 = func.emit(b0, ValInfo::S1, Op::Const(1));
+        let x = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, lid, c1));
+        let y = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Mul, lid, c1));
+        let data = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, x, y));
+        let atomic = Op::ImageAtomic {
+            op: crate::ir::BufAtomic::AddU32,
+            rsrc,
+            coords: vec![x, y],
+            data,
+            dim: 1,
+        };
+        let held = func.emit(b0, ValInfo::V1, atomic);
+        func.blocks[b0.0].term = Term::EndPgm;
+        let mut ra = regalloc::allocate(&func).unwrap();
+        assert_eq!(check(&func, &ra), Ok(()));
+
+        ra.loc[held.0 as usize] = ra.loc[y.0 as usize];
+        assert!(matches!(
+            check(&func, &ra),
+            Err(CheckError::InvalidOperand {
+                msg: "an image atomic's result lands on a coordinate it reads",
+                ..
+            })
         ));
     }
 

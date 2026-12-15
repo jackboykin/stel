@@ -27,7 +27,7 @@
     "OpBitwiseAnd", "OpNot", "OpBitCount", "OpBitFieldInsert", "OpBitFieldSExtract", "OpBitFieldUExtract",
     "OpControlBarrier", "OpMemoryBarrier", "OpPhi", "OpLoopMerge", "OpSelectionMerge",
     "OpLabel", "OpBranch", "OpBranchConditional", "OpSwitch", "OpReturn", "OpReturnValue",
-    "OpUnreachable", "OpTypeImage", "OpImageRead", "OpImageWrite", "OpKill",
+    "OpUnreachable", "OpTypeImage", "OpImageRead", "OpImageWrite", "OpImageTexelPointer", "OpKill",
     "OpTerminateInvocation", "OpDemoteToHelperInvocation", "OpVectorTimesScalar",
     "OpMatrixTimesVector", "OpTypeSampler", "OpTypeSampledImage", "OpSampledImage",
     "OpImage", "OpImageSampleImplicitLod", "OpImageSampleExplicitLod",

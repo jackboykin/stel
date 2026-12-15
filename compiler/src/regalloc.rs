@@ -819,6 +819,9 @@ impl<'a> Flow<'a> {
                 if let Op::Wmma { a, b, .. } = inst.op {
                     [a, b].iter().for_each(|u| live.put(u.0 as usize));
                 }
+                if let Op::ImageAtomic { ref coords, .. } = inst.op {
+                    coords.iter().for_each(|u| live.put(u.0 as usize));
+                }
                 def(d, &live, true);
             }
             inst.op.visit_uses(|u| live.put(u.0 as usize));
