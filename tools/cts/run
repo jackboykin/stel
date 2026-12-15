@@ -1,14 +1,18 @@
 #!/bin/sh
 # Run cases of the Vulkan conformance suite against the driver over the
 # model of the card, which needs no card:
-#   tools/cts/run [--census] [regex...]
+#   tools/cts/run [--census] [--wave64] [regex...]
 # Inside `nix develop`, which gives the suite and deqp-runner. The model
 # draws nothing, and its host computes (`hosts/mock`), so it can judge a
 # case that asks, or computes, and never looks at what was drawn: by
 # default the device-information cases, which hold every limit and format
 # a version requires, the compute cases, the subgroup operations in compute
-# shaders, and the storage buffer layouts of one basic type. A regex names other cases to run instead, for what the
-# driver says of them.
+# shaders with the sizes a subgroup may be, and the storage buffer layouts
+# of one basic type. A regex names other cases to run instead, for what the
+# driver says of them. With --wave64 a compute stage that requires no
+# subgroup size runs in waves of 64 lanes (`STEL_WAVE64`) and the run is
+# kept under target/cts/model64: the same cases are expected to pass at
+# either size.
 #
 # A case that fails must be in model.csv, and a case in model.csv must
 # fail: the list only shrinks, and tools/cts/strike takes out of it what
@@ -31,7 +35,14 @@ census=
   census=1
   shift
 }
-[ $# -gt 0 ] || set -- 'dEQP-VK\.((api\.)?info|compute\.pipeline|spirv_assembly\.instruction\.compute|ssbo\.layout\.single_basic_type|subgroups\.[a-z_]+\.compute)\.'
+model=model
+wave=
+[ "${1:-}" != --wave64 ] || {
+  model=model64
+  wave=STEL_WAVE64=1
+  shift
+}
+[ $# -gt 0 ] || set -- 'dEQP-VK\.((api\.)?info|compute\.pipeline|spirv_assembly\.instruction\.compute|ssbo\.layout\.single_basic_type|subgroups\.[a-z_]+\.compute|subgroups\.size_control\.generic)\.'
 cargo build --quiet --profile suite --manifest-path "$root/Cargo.toml" --package stel-mock
 # A run judges its own copy of the driver: a build beside it rewrites the
 # library under target/suite.
@@ -43,10 +54,10 @@ suite() {
   cp "$root/target/suite/libstel_mock.so" "$into/"
   "$root/scripts/icd-json.sh" "$into/libstel_mock.so" > "$into/icd.json"
   deqp-runner run --deqp "$cts/bin/deqp-vk" --caselist "$cts"/vk-default/*.txt "$cts"/vk-default/*/*.txt \
-    --output "$into" --timeout 30 --env VK_DRIVER_FILES="$into/icd.json" STEL_UNPROVEN=1 "$@"
+    --output "$into" --timeout 30 --env VK_DRIVER_FILES="$into/icd.json" STEL_UNPROVEN=1 $wave "$@"
 }
 if [ -z "$census" ]; then
-  suite "$out/model" --baseline "$here/model.csv" --skips "$here/model-skips.txt" \
+  suite "$out/$model" --baseline "$here/model.csv" --skips "$here/model-skips.txt" \
     --include-tests "$@"
   exit
 fi

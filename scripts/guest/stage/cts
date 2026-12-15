@@ -17,6 +17,7 @@ with-stel sh -c '
     --timeout 30 \
     --env "VK_DRIVER_FILES=$icd"
   [ -z "${UNPROVEN:-}" ] || set -- "$@" --env "STEL_UNPROVEN=1"
+  [ -z "${WAVE64:-}" ] || set -- "$@" --env "STEL_WAVE64=1"
   [ ! -f /out/baseline.csv ] || set -- "$@" --baseline /out/baseline.csv
   rc=0
   if [ -n "${RUN_TIMEOUT:-}" ]; then
