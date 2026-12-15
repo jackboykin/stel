@@ -788,13 +788,13 @@ impl<'a> LowerCtx<'a> {
             Bank::Vgpr => {
                 let zero = self.emit_const_s(blk, 0);
                 self.func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, v, zero))
+                    .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::NeU32, v, zero))
             }
             Bank::Sgpr => {
                 let vg = self.ensure_vgpr(blk, v);
                 let zero = self.emit_const_s(blk, 0);
                 self.func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, vg, zero))
+                    .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::NeU32, vg, zero))
             }
             Bank::Scc => {
                 let cond = self.remat_scc(blk, v).unwrap_or(v);
@@ -802,7 +802,7 @@ impl<'a> LowerCtx<'a> {
                 let zero = self.emit_const_s(blk, 0);
                 self.func.emit(
                     blk,
-                    ValInfo::VCC,
+                    self.func.vcc(),
                     Op::Select {
                         cond,
                         if_true: all,
@@ -1378,8 +1378,11 @@ impl<'a> LowerCtx<'a> {
                         let h = self.un(blk, ValInfo::V1, UnOp::CvtF16F32, x);
                         let q = self.un(blk, ValInfo::V1, UnOp::CvtF32F16, h);
                         let m = self.bin(blk, ValInfo::V1, BinOp::And, q, mag);
-                        let tiny =
-                            (self.func).emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, m, normal));
+                        let tiny = (self.func).emit(
+                            blk,
+                            self.func.vcc(),
+                            Op::Cmp(CmpOp::LtU32, m, normal),
+                        );
                         let zero = self.bin(blk, ValInfo::V1, BinOp::And, q, sign);
                         self.select(blk, ValInfo::V1, tiny, zero, q)
                     })
@@ -1421,9 +1424,9 @@ impl<'a> LowerCtx<'a> {
                 }
                 let lane = self.func.emit(blk, ValInfo::V1, Op::LaneId);
                 let first = self.func.emit(blk, ValInfo::S1, Op::ReadFirstLane(lane));
-                let elected = self
-                    .func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, first, lane));
+                let elected =
+                    self.func
+                        .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::EqU32, first, lane));
                 self.set_val(res, LoweredVal::Scalar(elected));
             }
             spv::OPGROUPNONUNIFORMIADD

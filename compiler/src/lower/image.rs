@@ -177,7 +177,7 @@ impl LowerCtx<'_> {
         let k = |this: &mut Self, k: f32| this.emit_const_s(blk, k.to_bits());
         let un = |this: &mut Self, op, a| this.func.emit(blk, V, Op::Un(op, a));
         let pick = |this: &mut Self, cmp, a, b, yes, no| {
-            let when = this.func.emit(blk, ValInfo::VCC, Op::Cmp(cmp, a, b));
+            let when = this.func.emit(blk, this.func.vcc(), Op::Cmp(cmp, a, b));
             this.select(blk, V, when, yes, no)
         };
         let [ax, ay, az] = [x, y, z].map(|c| un(self, UnOp::AbsF, c));

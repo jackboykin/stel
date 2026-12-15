@@ -185,7 +185,7 @@ impl LowerCtx<'_> {
         let here = (group != spv::GROUP_OP_REDUCE).then(|| {
             let me = self.func.emit(body, ValInfo::V1, Op::LaneId);
             self.func
-                .emit(body, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, me, lane))
+                .emit(body, self.func.vcc(), Op::Cmp(CmpOp::EqU32, me, lane))
         });
         let mut out = Vec::with_capacity(xs.len());
         for x in xs.chunks_exact(unit.len()) {
@@ -464,7 +464,7 @@ impl LowerCtx<'_> {
                     (c, self.first_lane(blk, c))
                 }
             };
-            let same = self.func.emit(blk, ValInfo::VCC, Op::Cmp(cmp, c, first));
+            let same = self.func.emit(blk, self.func.vcc(), Op::Cmp(cmp, c, first));
             let same = self.lanes_where(blk, same);
             all = self.bin(blk, ValInfo::S1, BinOp::And, all, same);
         }
@@ -480,7 +480,7 @@ impl LowerCtx<'_> {
         let hit = self.bin(blk, ValInfo::V1, BinOp::And, w, bit);
         let zero = self.emit_const_s(blk, 0);
         self.func
-            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, hit, zero))
+            .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::NeU32, hit, zero))
     }
 
     fn word_op(&mut self, blk: BlockId, op: UnOp, w: Val) -> Val {

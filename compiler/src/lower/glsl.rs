@@ -60,7 +60,7 @@ impl LowerCtx<'_> {
         let (one, quarter) = (self.float(blk, 1.0), self.float(blk, 0.25));
         let large = self
             .func
-            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GtF, most, one));
+            .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::GtF, most, one));
         let scale = self.select(blk, V, large, quarter, one);
         let scaled = self.mulf(blk, most, scale);
         let over = self.un(blk, V, UnOp::Rcp, scaled);
@@ -105,13 +105,13 @@ impl LowerCtx<'_> {
         {
             let from = self.float(blk, from);
             let other = self.bin(blk, V, BinOp::SubF, from, angle);
-            let when = self.func.emit(blk, ValInfo::VCC, Op::Cmp(cmp, a, b));
+            let when = self.func.emit(blk, self.func.vcc(), Op::Cmp(cmp, a, b));
             angle = self.select(blk, V, when, other, angle);
         }
         let minus = self.un(blk, V, UnOp::NegF, angle);
         let below = self
             .func
-            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtF, y, zero));
+            .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::LtF, y, zero));
         self.select(blk, V, below, minus, angle)
     }
 
@@ -186,7 +186,7 @@ impl LowerCtx<'_> {
                 let ln = self.ln(blk, sum);
                 let minus = self.un(blk, V, UnOp::NegF, ln);
                 let zero = k(self, 0.0);
-                let below = (self.func).emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtF, x, zero));
+                let below = (self.func).emit(blk, self.func.vcc(), Op::Cmp(CmpOp::LtF, x, zero));
                 self.select(blk, V, below, minus, ln)
             }
             spv::GLSL_STD_450_ACOSH => {
@@ -312,7 +312,7 @@ impl LowerCtx<'_> {
                 let mut out = Vec::with_capacity(x.len());
                 for (k, &x) in x.iter().enumerate() {
                     let below = Op::Cmp(CmpOp::LtF, x, at(&a, k));
-                    let below = self.func.emit(blk, ValInfo::VCC, below);
+                    let below = self.func.emit(blk, self.func.vcc(), below);
                     out.push(self.select(blk, V, below, zero, one));
                 }
                 out
@@ -413,7 +413,7 @@ impl LowerCtx<'_> {
                 let facing = self.sum_of_products(blk, nref.into_iter().zip(i))?;
                 let zero = self.float_like(blk, facing, 0.0);
                 let opposed = Op::Cmp(CmpOp::LtF, facing, zero);
-                let opposed = self.func.emit(blk, ValInfo::VCC, opposed);
+                let opposed = self.func.emit(blk, self.func.vcc(), opposed);
                 let mut out = Vec::with_capacity(a.len());
                 for &n in &a {
                     let turned = self.un(blk, V, UnOp::NegF, n);
@@ -445,7 +445,7 @@ impl LowerCtx<'_> {
                 let k = self.bin(blk, V, BinOp::SubF, one, lost);
                 let none = self
                     .func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtF, k, zero));
+                    .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::LtF, k, zero));
                 let root = self.un(blk, V, UnOp::Sqrt, k);
                 let ed = self.mulf(blk, eta, d);
                 let along = self.bin(blk, V, BinOp::AddF, ed, root);
@@ -499,7 +499,7 @@ impl LowerCtx<'_> {
             };
             let l = self.bin(blk, V, whole, a, b);
             let cmp = |this: &mut Self, x, y| {
-                (this.func).emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, x, y))
+                (this.func).emit(blk, this.func.vcc(), Op::Cmp(CmpOp::LtU32, x, y))
             };
             let above = |this: &mut Self, shift| {
                 let by = this.emit_const_s(blk, bits);

@@ -765,7 +765,7 @@ impl LowerCtx<'_> {
         let four = self.emit_const_s(blk, 4);
         let first = self
             .func
-            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, n, four));
+            .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::LtU32, n, four));
         let word = self.func.emit(
             blk,
             ValInfo::V1,

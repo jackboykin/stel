@@ -393,7 +393,7 @@ impl LowerCtx<'_> {
         let lim = self.emit_const_s(hdr, dwords);
         let cond = self
             .func
-            .emit(hdr, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, cur, lim));
+            .emit(hdr, self.func.vcc(), Op::Cmp(CmpOp::LtU32, cur, lim));
         let _ = self.func.emit(hdr, ValInfo::S1, Op::ExecSaveAnd(cond));
         self.func.blocks[hdr.0].term = Term::CondBranchExecZ {
             if_zero: done,
@@ -667,7 +667,7 @@ impl LowerCtx<'_> {
                 let zero = self.emit_const_s(blk, 0);
                 let mask = self
                     .func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, ff, zero));
+                    .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::NeU32, ff, zero));
                 Ok(LoweredVal::Scalar(mask))
             }
             spv::BUILTIN_SAMPLEID => {

@@ -256,7 +256,7 @@ impl LowerCtx<'_> {
     pub(super) fn is_element(&mut self, blk: BlockId, idx: Val, k: usize) -> Val {
         let at = self.emit_const_s(blk, k as u32);
         self.func
-            .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, idx, at))
+            .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::EqU32, idx, at))
     }
 
     /// The rows of `slot`, where it lives in rows and `idx` steps through

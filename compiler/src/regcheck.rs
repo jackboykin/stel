@@ -2620,9 +2620,9 @@ mod tests {
         let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
         let c0 = func.emit(b0, ValInfo::S1, Op::Const(0));
         let c1 = func.emit(b0, ValInfo::S1, Op::Const(1));
-        let mask = func.emit(b0, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, lid, c0));
-        let saved = func.emit(b0, ValInfo::S1, Op::ExecSaveAnd(mask));
-        let else_m = func.emit(b0, ValInfo::S1, Op::Bin(BinOp::AndN2, saved, mask));
+        let mask = func.emit(b0, func.vcc(), Op::Cmp(CmpOp::EqU32, lid, c0));
+        let saved = func.emit(b0, func.mask(), Op::ExecSaveAnd(mask));
+        let else_m = func.emit(b0, func.mask(), Op::Bin(BinOp::AndN2, saved, mask));
         func.blocks[b0.0].term = Term::CondBranchExecZ {
             if_zero: b_else,
             if_nonzero: b_then,

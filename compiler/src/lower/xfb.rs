@@ -356,7 +356,7 @@ impl LowerCtx<'_> {
             let k = self.emit_const_s(blk, b as u32);
             let here = self
                 .func
-                .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, lane, k));
+                .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::EqU32, lane, k));
             acc = self.select(blk, ValInfo::V1, here, v, acc);
         }
         acc
@@ -407,7 +407,7 @@ impl LowerCtx<'_> {
         let four = self.emit_const_s(meet, 4);
         let claims = self
             .func
-            .emit(meet, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, feed.tid, four));
+            .emit(meet, self.func.vcc(), Op::Cmp(CmpOp::LtU32, feed.tid, four));
         self.func.emit(meet, ValInfo::S1, Op::ExecSaveAnd(claims));
         let to_claim = Term::CondBranchExecZ {
             if_zero: share,
@@ -447,10 +447,10 @@ impl LowerCtx<'_> {
         let zero = self.emit_const_s(share, 0);
         let emit = self.bin(share, ValInfo::V1, BinOp::MaxI, least, zero);
         let past = Op::Cmp(CmpOp::LtI32, least, zero);
-        let past = self.func.emit(share, ValInfo::VCC, past);
+        let past = self.func.emit(share, self.func.vcc(), past);
         let four = self.emit_const_s(share, 4);
         let lanes = Op::Cmp(CmpOp::LtU32, feed.tid, four);
-        let lanes = self.func.emit(share, ValInfo::VCC, lanes);
+        let lanes = self.func.emit(share, self.func.vcc(), lanes);
         self.func.emit(share, ValInfo::S1, Op::ExecSaveAnd(lanes));
         let to_settle = Term::CondBranchExecZ {
             if_zero: store,
@@ -468,7 +468,7 @@ impl LowerCtx<'_> {
 
         self.func.emit_void(store, Op::ExecSet(wave.all));
         let emits = Op::Cmp(CmpOp::LtU32, feed.tid, emit);
-        let emits = self.func.emit(store, ValInfo::VCC, emits);
+        let emits = self.func.emit(store, self.func.vcc(), emits);
         self.func.emit(store, ValInfo::S1, Op::ExecSaveAnd(emits));
         let to_store = Term::CondBranchExecZ {
             if_zero: done,
@@ -508,7 +508,7 @@ impl LowerCtx<'_> {
         let zero = self.emit_const_s(setup, 0);
         let valid = self
             .func
-            .emit(setup, ValInfo::VCC, Op::Cmp(CmpOp::NeU32, bytes, zero));
+            .emit(setup, self.func.vcc(), Op::Cmp(CmpOp::NeU32, bytes, zero));
         let all = self.bin(setup, V, BinOp::Mul, feed.prims, stride);
         let size = self.select(setup, V, valid, all, zero);
         let data = Op::Combine(vec![feed.ordered_id, size]);
@@ -529,7 +529,7 @@ impl LowerCtx<'_> {
         let old = self.func.emit(c.retry, ValInfo::V2, add);
         let id = self.func.emit(c.retry, V, Op::Extract(old, 0));
         let ours = Op::Cmp(CmpOp::EqU32, id, feed.ordered_id);
-        let ours = self.func.emit(c.retry, ValInfo::VCC, ours);
+        let ours = self.func.emit(c.retry, self.func.vcc(), ours);
         let ours = self.scc_cond(c.retry, ours)?;
         let again = Term::CondBranchScc {
             cond: ours,
@@ -544,7 +544,7 @@ impl LowerCtx<'_> {
         let left = self.bin(at, V, BinOp::Sub, bytes, offset);
         let room = self.lower_bin_elem(at, spv::OPSDIV, left, stride)?;
         let over = Op::Cmp(CmpOp::GtU32, offset, bytes);
-        let over = self.func.emit(at, ValInfo::VCC, over);
+        let over = self.func.emit(at, self.func.vcc(), over);
         let most = self.bin(at, V, BinOp::MinI, feed.prims, room);
         let none = self.emit_const_s(at, u32::MAX);
         let fit = self.select(at, V, over, none, most);
@@ -595,7 +595,7 @@ impl LowerCtx<'_> {
         let offset = self.per_buffer(blk, lane, &offsets);
         let zero = self.emit_const_s(blk, 0);
         let valid = Op::Cmp(CmpOp::NeU32, bytes, zero);
-        let valid = self.func.emit(blk, ValInfo::VCC, valid);
+        let valid = self.func.emit(blk, self.func.vcc(), valid);
         let claim = self.bin(blk, V, BinOp::Mul, feed.prims, stride);
         let claim = self.select(blk, V, valid, claim, zero);
         let back = self.bin(blk, V, BinOp::Sub, zero, claim);

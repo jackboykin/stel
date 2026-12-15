@@ -199,7 +199,11 @@ impl LowerCtx<'_> {
 
     fn flag(&mut self, blk: BlockId, info: ValInfo, cmp: CmpOp, a: Val, b: Val) -> Val {
         let per_lane = info.bank == Bank::Vgpr;
-        let met = if per_lane { ValInfo::VCC } else { ValInfo::SCC };
+        let met = if per_lane {
+            self.func.vcc()
+        } else {
+            ValInfo::SCC
+        };
         let met = self.func.emit(blk, met, Op::Cmp(cmp, a, b));
         let one = self.emit_const_s(blk, 1);
         let mut zero = self.emit_const_s(blk, 0);
@@ -333,7 +337,7 @@ impl LowerCtx<'_> {
         let zero = self.emit_const_s(blk, 0);
         let sixth = self.dword(blk, BinOp::And, by, dword);
         let info = match self.func.info(sixth).bank {
-            Bank::Vgpr => ValInfo::VCC,
+            Bank::Vgpr => self.func.vcc(),
             _ => ValInfo::SCC,
         };
         let whole = self

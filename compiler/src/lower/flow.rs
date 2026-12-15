@@ -748,7 +748,7 @@ impl LowerCtx<'_> {
             let jc = if when {
                 c
             } else {
-                self.func.emit(cur, ValInfo::VCC, Op::Un(UnOp::Not, c))
+                self.func.emit(cur, self.func.vcc(), Op::Un(UnOp::Not, c))
             };
             let saved = self.func.emit(cur, ValInfo::S1, Op::ExecSaveAnd(jc));
             let stay_mask = self
@@ -1083,7 +1083,7 @@ impl LowerCtx<'_> {
         for lit in lits {
             let lit = self.emit_const_s(b, lit);
             let eq = Op::Cmp(CmpOp::EqU32, unclaimed.sel, lit);
-            let eq = self.func.emit(b, ValInfo::VCC, eq);
+            let eq = self.func.emit(b, self.func.vcc(), eq);
             let eq = self.func.emit(b, ValInfo::S1, Op::Copy(eq));
             picked = Some(picked.map_or(eq, |p| {
                 self.func.emit(b, ValInfo::S1, Op::Bin(BinOp::Or, p, eq))

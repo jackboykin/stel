@@ -196,7 +196,7 @@ impl LowerCtx<'_> {
             if_true: all,
             if_false: zero,
         };
-        let lanes = self.func.emit(blk, ValInfo::VCC, lanes);
+        let lanes = self.func.emit(blk, self.func.vcc(), lanes);
         let pick = Op::Select {
             cond: lanes,
             if_false: vertex,
@@ -329,7 +329,7 @@ impl LowerCtx<'_> {
         );
         let is_es = self
             .func
-            .emit(entry, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, lane, num_es));
+            .emit(entry, self.func.vcc(), Op::Cmp(CmpOp::LtU32, lane, num_es));
         let wave_exec = self.func.emit(entry, ValInfo::S1, Op::ExecSaveAnd(is_es));
         self.sealed.insert(entry);
 
@@ -571,7 +571,7 @@ impl LowerCtx<'_> {
         );
         let is_gs = self.func.emit(
             prim_check_blk,
-            ValInfo::VCC,
+            self.func.vcc(),
             Op::Cmp(CmpOp::LtU32, lane, num_gs),
         );
         self.func

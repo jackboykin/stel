@@ -2638,7 +2638,7 @@ mod tests {
         let b = f.new_block();
         let [zero, one] = [0, 1].map(|c| f.emit(b, ValInfo::S1, Op::Const(c)));
         let [x, y] = [0; 2].map(|_| f.emit(b, ValInfo::V1, Op::LaneId));
-        let cond = f.emit(b, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, zero, one));
+        let cond = f.emit(b, f.vcc(), Op::Cmp(CmpOp::LtU32, zero, one));
         let pick = Op::Select {
             cond,
             if_true: x,
@@ -2750,8 +2750,8 @@ mod tests {
         let b = f.new_block();
         let x = f.emit(b, ValInfo::V1, Op::LaneId);
         let twice = |f: &mut Function| f.emit(b, ValInfo::V1, Op::Bin(BinOp::Add, x, x));
-        let some = f.emit(b, ValInfo::VCC, Op::Cmp(CmpOp::LtU32, x, x));
-        let all = f.emit(b, ValInfo::S1, Op::ExecSaveAnd(some));
+        let some = f.emit(b, f.vcc(), Op::Cmp(CmpOp::LtU32, x, x));
+        let all = f.emit(b, f.mask(), Op::ExecSaveAnd(some));
         let [few, again] = [0; 2].map(|_| twice(&mut f));
         f.emit_void(b, Op::ExecSet(all));
         let every = twice(&mut f);

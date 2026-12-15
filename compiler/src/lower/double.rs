@@ -47,7 +47,7 @@ impl LowerCtx<'_> {
     }
 
     fn met(&mut self, blk: BlockId, cmp: CmpOp, a: Val, b: Val) -> Val {
-        self.func.emit(blk, ValInfo::VCC, Op::Cmp(cmp, a, b))
+        self.func.emit(blk, self.func.vcc(), Op::Cmp(cmp, a, b))
     }
 
     pub(super) fn double_un(&mut self, blk: BlockId, op: UnOp, x: Val) -> Val {

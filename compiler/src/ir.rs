@@ -2,6 +2,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
+use crate::WaveSize;
 use crate::record::CompileError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,11 +96,6 @@ impl ValInfo {
         bank: Bank::Scc,
         width: 1,
     };
-    pub const VCC: Self = Self {
-        bank: Bank::Vcc,
-        width: 1,
-    };
-
     pub const fn sgpr(width: u8) -> Self {
         Self {
             bank: Bank::Sgpr,
@@ -942,6 +938,7 @@ pub struct Function {
     pub rows: u8,
     /// Per-lane scratch memory in bytes.
     pub scratch_bytes: u32,
+    pub wave: WaveSize,
 }
 
 impl Function {
@@ -960,7 +957,19 @@ impl Function {
             data: Vec::new(),
             rows: 0,
             scratch_bytes: 0,
+            wave: WaveSize::W32,
         }
+    }
+
+    pub fn vcc(&self) -> ValInfo {
+        ValInfo {
+            bank: Bank::Vcc,
+            width: self.wave.mask_dwords(),
+        }
+    }
+
+    pub fn mask(&self) -> ValInfo {
+        ValInfo::sgpr(self.wave.mask_dwords())
     }
 
     pub fn alloc_scratch(&mut self, bytes: u32) -> Result<i32, CompileError> {
@@ -980,13 +989,13 @@ impl Function {
         Ok(off as i32)
     }
 
-    /// Per-wave scratch size on GFX12 (wave32, 256-byte granularity).
+    /// Per-wave scratch size in 256-byte granules (`aco_spill.cpp:1812`).
     pub fn scratch_bytes_per_wave(&self) -> Result<u32, CompileError> {
         if self.scratch_bytes == 0 {
             return Ok(0);
         }
         self.scratch_bytes
-            .checked_mul(crate::WAVE_SIZE)
+            .checked_mul(self.wave.lanes())
             .and_then(|b| b.checked_next_multiple_of(256))
             .ok_or_else(|| CompileError::new("per-wave scratch size overflow"))
     }

@@ -52,8 +52,8 @@ impl LowerCtx<'_> {
 
     fn opposite(&mut self, blk: BlockId, x: Val) -> Val {
         let (x, info) = match self.func.info(x).bank {
-            Bank::Vcc => return self.un(blk, ValInfo::VCC, UnOp::Not, x),
-            Bank::Vgpr => (x, ValInfo::VCC),
+            Bank::Vcc => return self.un(blk, self.func.vcc(), UnOp::Not, x),
+            Bank::Vgpr => (x, self.func.vcc()),
             Bank::Sgpr | Bank::Scc => (self.ensure_bank(blk, x, Bank::Sgpr), ValInfo::SCC),
         };
         let zero = self.emit_const_s(blk, 0);
@@ -140,7 +140,7 @@ impl LowerCtx<'_> {
                 let met = if per_lane(a) || per_lane(b) {
                     let va = self.ensure_vcc(blk, a);
                     let vb = self.ensure_vcc(blk, b);
-                    self.bin(blk, ValInfo::VCC, bop, va, vb)
+                    self.bin(blk, self.func.vcc(), bop, va, vb)
                 } else {
                     let sa = self.ensure_bank(blk, a, Bank::Sgpr);
                     let sb = self.ensure_bank(blk, b, Bank::Sgpr);
@@ -184,7 +184,7 @@ impl LowerCtx<'_> {
 
                 let ge1 = self
                     .func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GeU32, rem0, b));
+                    .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::GeU32, rem0, b));
                 let q1_inc = self.bin(blk, V, BinOp::Add, q0, one);
                 let q1 = self.select(blk, V, ge1, q1_inc, q0);
                 let rem1_dec = self.bin(blk, V, BinOp::Sub, rem0, b);
@@ -192,7 +192,7 @@ impl LowerCtx<'_> {
 
                 let ge2 = self
                     .func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GeU32, rem1, b));
+                    .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::GeU32, rem1, b));
                 let q2_inc = self.bin(blk, V, BinOp::Add, q1, one);
                 self.select(blk, V, ge2, q2_inc, q1)
             }
@@ -221,16 +221,18 @@ impl LowerCtx<'_> {
                 let zero = self.emit_const_s(blk, 0);
                 let signs = self.bin(blk, V, BinOp::Xor, rem, b);
                 let cmp = |c, x| Op::Cmp(c, x, zero);
-                let some = self.func.emit(blk, ValInfo::VCC, cmp(CmpOp::NeU32, rem));
-                let differ = self.func.emit(blk, ValInfo::VCC, cmp(CmpOp::LtI32, signs));
-                let moves = self.bin(blk, ValInfo::VCC, BinOp::And, some, differ);
+                let some = self.func.emit(blk, self.func.vcc(), cmp(CmpOp::NeU32, rem));
+                let differ = self
+                    .func
+                    .emit(blk, self.func.vcc(), cmp(CmpOp::LtI32, signs));
+                let moves = self.bin(blk, self.func.vcc(), BinOp::And, some, differ);
                 let moved = self.bin(blk, V, BinOp::Add, rem, b);
                 self.select(blk, V, moves, moved, rem)
             }
             _ => match (int_cmp, float_cmp) {
                 (Some(c), _) if !div => self.func.emit(blk, ValInfo::SCC, Op::Cmp(c, a, b)),
                 (Some(c), _) | (None, Some(c)) => {
-                    self.func.emit(blk, ValInfo::VCC, Op::Cmp(c, a, b))
+                    self.func.emit(blk, self.func.vcc(), Op::Cmp(c, a, b))
                 }
                 (None, None) => return Err(unsupported(op)),
             },
@@ -308,7 +310,7 @@ impl LowerCtx<'_> {
                         let infinity = self.float_like(blk, x, f64::INFINITY);
                         Op::Cmp(CmpOp::EqF, size, infinity)
                     };
-                    out.push(self.func.emit(blk, ValInfo::VCC, cmp));
+                    out.push(self.func.emit(blk, self.func.vcc(), cmp));
                 }
                 Ok(LoweredVal::from_components(out))
             }
@@ -524,10 +526,10 @@ impl LowerCtx<'_> {
                 let [zero, one, minus_one] = [0.0, 1.0, -1.0].map(|k| self.float_like(blk, x, k));
                 let above = self
                     .func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::GtF, x, zero));
+                    .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::GtF, x, zero));
                 let below = self
                     .func
-                    .emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtF, x, zero));
+                    .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::LtF, x, zero));
                 let s = self.select(blk, V, below, minus_one, x);
                 out.push(self.select(blk, V, above, one, s));
             }
@@ -703,7 +705,7 @@ impl LowerCtx<'_> {
         let out = match (bits, signed) {
             (32, false) => {
                 let wraps = Op::Cmp(CmpOp::LtU32, sum, acc);
-                let wraps = self.func.emit(blk, ValInfo::VCC, wraps);
+                let wraps = self.func.emit(blk, self.func.vcc(), wraps);
                 let most = self.emit_const_s(blk, u32::MAX);
                 self.select(blk, V, wraps, most, sum)
             }
@@ -715,7 +717,7 @@ impl LowerCtx<'_> {
                 let xd = self.bin(blk, V, BinOp::Xor, dot, sum);
                 let both = self.bin(blk, V, BinOp::And, xa, xd);
                 let below = |this: &mut Self, x| {
-                    (this.func).emit(blk, ValInfo::VCC, Op::Cmp(CmpOp::LtI32, x, zero))
+                    (this.func).emit(blk, this.func.vcc(), Op::Cmp(CmpOp::LtI32, x, zero))
                 };
                 let (wraps, down) = (below(self, both), below(self, dot));
                 let most = self.emit_const_s(blk, i32::MAX as u32);
@@ -828,7 +830,7 @@ impl LowerCtx<'_> {
             self.bin(blk, ValInfo::V1, BinOp::And, v, size)
         });
         let past = Op::Cmp(CmpOp::GtF, reached, asked);
-        let past = self.func.emit(blk, ValInfo::VCC, past);
+        let past = self.func.emit(blk, self.func.vcc(), past);
         let one = self.emit_const_s(blk, 1);
         let inward = self.bin(blk, ValInfo::V1, BinOp::Sub, near, one);
         self.select(blk, ValInfo::V1, past, inward, near)
