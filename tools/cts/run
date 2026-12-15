@@ -69,13 +69,20 @@ done
 [ $# -gt 0 ] || [ -z "$cases" ] || set -- "$cases"
 
 if [ $on = card ]; then
-  held=$(grep -ls 0x7550 /sys/bus/pci/devices/*/device | head -n 1)
-  [ "$(basename "$(readlink "${held%/device}/driver")")" = stel ] || {
-    echo "stel does not hold the card: gpu stel" >&2
+  dev=$(grep -ls 0x7550 /sys/bus/pci/devices/*/device | head -n 1)
+  dev=${dev%/device}
+  [ "$(basename "$(readlink "$dev/driver")")" = stel ] || {
+    echo "stel does not hold the card: scripts/card.sh bind stel" >&2
     exit 1
   }
-  ! systemctl --quiet is-active plasma || [ -n "${STEL_UNDER_PLASMA:-}" ] || {
-    echo "plasma is on the card and a reset would end its session: plasma off, or STEL_UNDER_PLASMA=1" >&2
+  nodes=$(for n in "$dev"/drm/*; do echo "/dev/dri/${n##*/}"; done)
+  users=$(for fd in /proc/[0-9]*/fd/*; do
+    readlink "$fd" 2> /dev/null | grep -qxF "$nodes" || continue
+    pid=${fd#/proc/} pid=${pid%%/*}
+    echo "$pid $(cat "/proc/$pid/comm")"
+  done | sort -u)
+  [ -z "$users" ] || [ -n "${STEL_SHARE_CARD:-}" ] || {
+    printf 'these are on the card, and a reset would end them (STEL_SHARE_CARD=1 runs anyway):\n%s\n' "$users" >&2
     exit 1
   }
 fi
