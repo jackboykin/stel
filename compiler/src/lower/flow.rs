@@ -5,8 +5,8 @@
 //! other live lane waits at one join ahead in layout: a merge, a continue
 //! target, a loop's latch or exit, the next case, or the function's exit.
 //!
-//! - A split computes, before anything runs, the lanes of every region it
-//!   chooses between; entering a region sets exec to its lanes.
+//! - A split computes each region's lane mask up front; a switch instead tracks
+//!   unclaimed lanes and claims each case's mask on entry.
 //! - An arrival at a join that is not next in layout adds exec to that
 //!   join's waiting mask and leaves exec empty; the program then goes to
 //!   the next point where waiting lanes resume. Entering a join ORs its
@@ -984,30 +984,26 @@ impl LowerCtx<'_> {
             }
         }
         self.frames.push(Frame::Sel(divergent));
-        let masks = if divergent {
-            self.switch_masks(b0, s, sel, &entries, j)?
+        let unclaimed = if divergent {
+            Some(self.switch_head(b0, s, sel, &entries, j))
         } else {
             self.switch_chain(b0, s, sel, &entries, j)?;
-            Vec::new()
+            None
         };
         let last = Self::last_flow(s.merge, j, flow);
         for (k, c) in s.cases.iter().enumerate() {
             let next = entries.get(k + 1).copied();
-            let cb = match masks.get(k) {
-                Some(&m) => {
+            let cb = match unclaimed {
+                Some(unclaimed) => {
                     let skip = next.map_or(self.after(last), |n| self.joins[n].blk);
                     self.resume.push((skip, false));
-                    self.case_entry(
-                        entries[k],
-                        CaseEntrySpec {
-                            first: k == 0,
-                            label: c.label,
-                            from: s.from,
-                        },
-                        m,
-                        b0,
-                        skip,
-                    )?
+                    let case = CaseEntry {
+                        of: s,
+                        k,
+                        unclaimed,
+                        merge: j,
+                    };
+                    self.case_entry(entries[k], case, b0, skip)?
                 }
                 None => {
                     // Lanes that break out of a uniform switch wait at its
@@ -1032,104 +1028,111 @@ impl LowerCtx<'_> {
         self.finish(s.merge, j, mark, outside, flow)
     }
 
-    /// The lanes of each case of a divergent switch, computed before any case
-    /// runs. Lanes whose target is the merge itself arrive there at once.
-    fn switch_masks(
+    fn switch_head(
         &mut self,
         b0: BlockId,
         s: &Switch,
         sel: Val,
         entries: &[usize],
         merge: usize,
-    ) -> Result<Vec<Val>, CompileError> {
+    ) -> Unclaimed {
         let sel = self.ensure_vgpr(b0, sel);
         let all = self.func.emit(b0, ValInfo::S1, Op::ExecRead);
-        let mut taken: Option<Val> = None;
-        let mut lits_mask = |this: &mut Self, lits: &[u32]| -> Option<Val> {
-            let mut m: Option<Val> = None;
-            for &lit in lits {
-                let k = this.emit_const_s(b0, lit);
-                let c = this
-                    .func
-                    .emit(b0, ValInfo::VCC, Op::Cmp(CmpOp::EqU32, sel, k));
-                let c = this.func.emit(b0, ValInfo::S1, Op::Copy(c));
-                m = Some(m.map_or(c, |p| {
-                    this.func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Or, p, c))
-                }));
+        let left = self.alloc_local_var(b0, Bank::Sgpr, 1, None);
+        self.write_var(b0, left, 0, all);
+        match entries.first() {
+            Some(&e) => self.link(b0, self.joins[e].blk),
+            None => {
+                let xm = self.open(b0);
+                self.link(b0, xm);
+                self.enter(xm);
+                let am = self.head_to_merge(xm, s.from, merge);
+                self.link(am, self.joins[merge].blk);
             }
-            if let Some(m) = m {
-                taken = Some(taken.map_or(m, |t| {
-                    this.func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Or, t, m))
-                }));
-            }
-            m
-        };
-        let case_lits: Vec<Option<Val>> =
-            s.cases.iter().map(|c| lits_mask(self, &c.lits)).collect();
-        let merge_lits = lits_mask(self, &s.merge_lits);
-        let rest = match taken {
-            Some(t) => self
-                .func
-                .emit(b0, ValInfo::S1, Op::Bin(BinOp::AndN2, all, t)),
-            None => all,
-        };
-        let zero = self.emit_const_s(b0, 0);
-        let with_default = |this: &mut Self, m: Option<Val>, d: bool| match (m, d) {
-            (Some(m), true) => this.func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Or, m, rest)),
-            (Some(m), false) => m,
-            (None, true) => rest,
-            (None, false) => zero,
-        };
-        let masks: Vec<Val> = s
-            .cases
-            .iter()
-            .zip(case_lits)
-            .map(|(c, m)| with_default(self, m, c.default))
-            .collect();
-        let to_merge = with_default(self, merge_lits, s.merge_default);
-        let first = entries
-            .first()
-            .map_or(self.joins[merge].blk, |&e| self.joins[e].blk);
-        if merge_lits.is_some() || s.merge_default {
-            let xm = self.open(b0);
-            self.link(b0, xm);
-            self.enter(xm);
-            self.func.emit_void(xm, Op::ExecSet(to_merge));
-            self.joins[merge].edges.push((s.from, xm));
-            let lb = self.joins[merge].lblk;
-            self.lpred(lb, xm);
-            let am = self.func.new_block();
-            self.link(xm, am);
-            self.enter(am);
-            self.bank(am, merge);
-            self.link(am, first);
-        } else {
-            self.link(b0, first);
         }
-        Ok(masks)
+        Unclaimed { sel, left }
+    }
+
+    fn head_to_merge(&mut self, at: BlockId, from: u32, merge: usize) -> BlockId {
+        self.joins[merge].edges.push((from, at));
+        let lb = self.joins[merge].lblk;
+        self.lpred(lb, at);
+        let am = self.open(at);
+        self.link(at, am);
+        self.enter(am);
+        self.bank(am, merge);
+        am
+    }
+
+    fn case_lanes(&mut self, b: BlockId, case: CaseEntry) -> Val {
+        let CaseEntry {
+            of, k, unclaimed, ..
+        } = case;
+        let own = &of.cases[k];
+        let ahead = of.cases[k + 1..].iter().flat_map(|c| &c.lits);
+        let lits: Vec<u32> = if own.default {
+            ahead.chain(&of.merge_lits).copied().collect()
+        } else {
+            own.lits.clone()
+        };
+        let left = self.read_var(b, unclaimed.left, 0);
+        if k > 0 && !lits.is_empty() {
+            self.func.emit_void(b, Op::ExecSet(left));
+        }
+        let mut picked: Option<Val> = None;
+        for lit in lits {
+            let lit = self.emit_const_s(b, lit);
+            let eq = Op::Cmp(CmpOp::EqU32, unclaimed.sel, lit);
+            let eq = self.func.emit(b, ValInfo::VCC, eq);
+            let eq = self.func.emit(b, ValInfo::S1, Op::Copy(eq));
+            picked = Some(picked.map_or(eq, |p| {
+                self.func.emit(b, ValInfo::S1, Op::Bin(BinOp::Or, p, eq))
+            }));
+        }
+        let (mine, left) = match (picked, own.default) {
+            (Some(picked), default) => {
+                let rest = Op::Bin(BinOp::AndN2, left, picked);
+                let rest = self.func.emit(b, ValInfo::S1, rest);
+                if default {
+                    (rest, picked)
+                } else {
+                    (picked, rest)
+                }
+            }
+            (None, true) => (left, self.emit_const_s(b, 0)),
+            (None, false) => (self.emit_const_s(b, 0), left),
+        };
+        self.write_var(b, unclaimed.left, 0, left);
+        mine
     }
 
     fn case_entry(
         &mut self,
         e: usize,
-        spec: CaseEntrySpec,
-        mask: Val,
+        case: CaseEntry,
         b0: BlockId,
         skip: BlockId,
     ) -> Result<BlockId, CompileError> {
-        let CaseEntrySpec { first, label, from } = spec;
+        let CaseEntry { of, k, merge, .. } = case;
         let y = self.joins[e].lblk;
         let falls = self.joins[e].banked || !self.joins[e].edges.is_empty();
-        let b = self.enter_join(e)?;
+        let mut b = self.enter_join(e)?;
         self.lpred(b, b0);
-        let fallen = (!first && falls).then(|| self.func.emit(b, ValInfo::S1, Op::ExecRead));
-        self.func.emit_void(b, Op::ExecSet(mask));
+        let fallen = (k > 0 && falls).then(|| self.func.emit(b, ValInfo::S1, Op::ExecRead));
+        let mine = self.case_lanes(b, case);
+        let to_merge = of.merge_default || !of.merge_lits.is_empty();
+        if k + 1 == of.cases.len() && to_merge {
+            let left = self.read_var(b, case.unclaimed.left, 0);
+            self.func.emit_void(b, Op::ExecSet(left));
+            b = self.head_to_merge(b, of.from, merge);
+        }
+        self.func.emit_void(b, Op::ExecSet(mine));
         self.lpred(y, b);
         self.link(b, y);
         self.enter(y);
-        let mut edges = vec![(from, b)];
+        let mut edges = vec![(of.from, b)];
         edges.extend(self.joins[e].edges.iter().copied());
-        self.resolve_phis(label, y, &edges, &[])?;
+        self.resolve_phis(of.cases[k].label, y, &edges, &[])?;
         if let Some(f) = fallen {
             self.func.emit_void(y, Op::ExecOr(f));
         }
@@ -1194,8 +1197,15 @@ impl LowerCtx<'_> {
 }
 
 #[derive(Clone, Copy)]
-struct CaseEntrySpec {
-    first: bool,
-    label: u32,
-    from: u32,
+struct Unclaimed {
+    sel: Val,
+    left: usize,
+}
+
+#[derive(Clone, Copy)]
+struct CaseEntry<'a> {
+    of: &'a Switch,
+    k: usize,
+    unclaimed: Unclaimed,
+    merge: usize,
 }

@@ -300,6 +300,14 @@ fn divergent_switch_with_fallthrough() {
     });
 }
 
+#[test]
+fn divergent_switch_of_more_cases_than_masks_can_be_held() {
+    check("widesw", [0, 0], |x| match x & 255 {
+        k @ 0..128 => (x >> 8).wrapping_mul(2 * k + 1) ^ k,
+        _ => x.wrapping_add(7),
+    });
+}
+
 fn swdef(x: u32, sel: u32) -> u32 {
     let a = match sel & 7 {
         1 => 5,
