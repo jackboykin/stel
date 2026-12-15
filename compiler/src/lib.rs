@@ -316,6 +316,59 @@ mod tests {
     }
 
     #[test]
+    fn a_woven_loop_loads_and_stores_whole_vectors() {
+        let woven = |body: &str| {
+            let glsl = format!(
+                r#"
+                #version 450
+                layout(local_size_x = 64) in;
+                layout(set = 0, binding = 0) readonly buffer In {{ uint src[]; }};
+                layout(set = 0, binding = 1) writeonly buffer Out {{ uint dst[]; }};
+                void main() {{
+                    uint i = gl_GlobalInvocationID.x;
+                    uint s = src[i];
+                    for (uint k = 0u; k < 64u; k++) {body}
+                    dst[i] = s;
+                }}
+                "#
+            );
+            let spv = compile_glsl(&glsl);
+            let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+            disassemble_gfx12(&sh.code[..sh.exec_size / 4])
+        };
+        let dis = woven("s += src[64u + i * 64u + k];");
+        assert_eq!(dis.matches("buffer_load_b128").count(), 2, "{dis}");
+        assert_eq!(dis.matches("buffer_load_b32").count(), 1, "{dis}");
+        let dis = woven("dst[k + (i << 6u) + 64u] = s + k;");
+        assert_eq!(dis.matches("buffer_store_b128").count(), 2, "{dis}");
+        assert_eq!(dis.matches("buffer_store_b32").count(), 1, "{dis}");
+    }
+
+    #[test]
+    fn an_unrolled_loop_loads_and_stores_one_vector_whatever_its_order() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) readonly buffer In { uint src[]; };
+            layout(set = 0, binding = 1) writeonly buffer Out { uint dst[]; };
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                uint t[4];
+                for (uint k = 0u; k < 4u; k++) t[k] = src[(3u - k) + i * 4u];
+                for (uint k = 0u; k < 4u; k++) dst[(i << 2u) + (3u - k)] = t[k] + k;
+            }
+            "#,
+        );
+        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+        assert_eq!(dis.matches("buffer_load_b").count(), 1, "{dis}");
+        assert_eq!(dis.matches("buffer_store_b").count(), 1, "{dis}");
+        assert!(dis.contains("buffer_load_b128"), "{dis}");
+        assert!(dis.contains("buffer_store_b128"), "{dis}");
+    }
+
+    #[test]
     fn compile_lds_and_split_barrier() {
         let spv = compile_glsl(
             r#"

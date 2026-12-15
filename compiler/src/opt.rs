@@ -10,15 +10,16 @@ use crate::ir::{
 
 pub fn optimize(func: &mut Function) {
     merge_straight_blocks(func);
-    fold_constants_and_offsets(func);
+    fold_constants(func);
     bytes_reassembled(func);
     share_values(func);
-    fold_constants_and_offsets(func);
+    fold_constants(func);
     global_addresses(func);
-    fold_constants_and_offsets(func);
+    share_addresses(func);
+    fold_constants(func);
     widen_loads(func);
     bytes_reassembled(func);
-    fold_constants_and_offsets(func);
+    fold_constants(func);
     share_values(func);
     dce(func);
     fuse_valu_ops(func);
@@ -107,15 +108,58 @@ fn merge_straight_blocks(func: &mut Function) {
     }
 }
 
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Affine {
+    terms: Terms,
+    add: u32,
+}
+
+type Terms = Vec<(Val, u32)>;
+
+const MOST_TERMS: usize = 8;
+
+impl Affine {
+    fn of(v: Val) -> Self {
+        Self {
+            terms: vec![(v, 1)],
+            add: 0,
+        }
+    }
+
+    fn constant(add: u32) -> Self {
+        Self {
+            terms: Vec::new(),
+            add,
+        }
+    }
+
+    fn times(mut self, by: u32) -> Self {
+        for term in &mut self.terms {
+            term.1 = term.1.wrapping_mul(by);
+        }
+        self.terms.retain(|term| term.1 != 0);
+        self.add = self.add.wrapping_mul(by);
+        self
+    }
+
+    fn plus(mut self, other: Self) -> Self {
+        for (v, by) in other.terms {
+            match self.terms.binary_search_by_key(&v, |term| term.0) {
+                Ok(at) => self.terms[at].1 = self.terms[at].1.wrapping_add(by),
+                Err(at) => self.terms.insert(at, (v, by)),
+            }
+        }
+        self.terms.retain(|term| term.1 != 0);
+        self.add = self.add.wrapping_add(other.add);
+        self
+    }
+}
+
 /// What the pass knows of a value from its one definition.
 #[derive(Clone)]
 enum Known {
     Nothing,
-    Const(u32),
-    /// `base + c`.
-    Plus(Val, u32),
-    /// `(base + c) << k`, held as the base, `k` and the bytes `c << k`.
-    ShiftedPlus(Val, u32, u32),
+    Sum(Affine),
     /// The parts a `Combine` made.
     Parts(Vec<Val>),
     /// The part an `Extract` took, of the whole it took it from.
@@ -126,26 +170,16 @@ enum Known {
 struct Fold {
     known: Vec<Known>,
     copy_of: Vec<Option<Val>>,
-    /// `(base, k)` to the value `base << k` defined in this block, so
-    /// `(base + c) << k` folds to it and the byte offset `c << k` without
-    /// reusing a shift across sibling branches that do not dominate.
-    shifts: BTreeMap<(Val, u32), Val>,
+    most: Vec<u32>,
 }
 
-fn fold_constants_and_offsets(func: &mut Function) {
-    let n = func.values.len();
-    let mut fold = Fold {
-        known: vec![Known::Nothing; n],
-        copy_of: vec![None; n],
-        shifts: BTreeMap::new(),
-    };
+fn fold_constants(func: &mut Function) {
+    let mut fold = Fold::new(func.values.len());
     for bi in 0..func.blocks.len() {
-        fold.shifts.clear();
         let old = core::mem::take(&mut func.blocks[bi].insts);
         let mut out = Vec::with_capacity(old.len());
         for mut inst in old {
             inst.op.map_uses(|u| *u = fold.source(&func.values, *u));
-            fold.offset(&func.values, &mut inst.op);
             let Some(dst) = inst.dst else {
                 out.push(inst);
                 continue;
@@ -163,27 +197,75 @@ fn fold_constants_and_offsets(func: &mut Function) {
     }
 }
 
+fn dword(values: &[ValInfo], v: Val) -> bool {
+    let info = values[v.0 as usize];
+    info.width == 1 && matches!(info.bank, Bank::Sgpr | Bank::Vgpr)
+}
+
 impl Fold {
-    fn emit_const(&mut self, func: &mut Function, out: &mut Vec<Inst>, c: u32) -> Val {
-        let v = func.new_val(ValInfo::S1);
-        self.known.push(Known::Const(c));
+    fn new(values: usize) -> Self {
+        Self {
+            known: vec![Known::Nothing; values],
+            copy_of: vec![None; values],
+            most: vec![u32::MAX; values],
+        }
+    }
+
+    fn learned(func: &Function) -> Self {
+        let mut fold = Self::new(func.values.len());
+        for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+            if let Some(dst) = inst.dst {
+                fold.learn(&func.values, dst, &inst.op);
+            }
+        }
+        fold
+    }
+
+    fn emit(&mut self, func: &mut Function, out: &mut Vec<Inst>, info: ValInfo, op: Op) -> Val {
+        let v = func.new_val(info);
+        self.known.push(Known::Nothing);
         self.copy_of.push(None);
-        out.push(Inst {
-            dst: Some(v),
-            op: Op::Const(c),
-        });
+        self.most.push(u32::MAX);
+        self.learn(&func.values, v, &op);
+        out.push(Inst { dst: Some(v), op });
         v
+    }
+
+    fn emit_const(&mut self, func: &mut Function, out: &mut Vec<Inst>, c: u32) -> Val {
+        self.emit(func, out, ValInfo::S1, Op::Const(c))
     }
 
     fn known(&self, v: Val) -> &Known {
         &self.known[v.0 as usize]
     }
 
+    fn sum(&self, mut v: Val) -> Affine {
+        loop {
+            match (self.known(v), self.copy_of[v.0 as usize]) {
+                (Known::Sum(sum), _) => return sum.clone(),
+                (_, Some(src)) => v = src,
+                (_, None) => return Affine::of(v),
+            }
+        }
+    }
+
     fn constant(&self, v: Val) -> Option<u32> {
-        match *self.known(v) {
-            Known::Const(c) => Some(c),
+        match self.known(v) {
+            Known::Sum(sum) if sum.terms.is_empty() => Some(sum.add),
             _ => None,
         }
+    }
+
+    /// True when splitting `low` out of `sum` cannot change 32-bit carry into a wider address.
+    fn carries_none(&self, sum: &Affine, low: u32) -> bool {
+        let terms = sum.terms.iter();
+        let most = terms.fold(u64::from(sum.add), |most, &(v, by)| {
+            most.saturating_add(u64::from(by) * u64::from(self.most[v.0 as usize]))
+        });
+        let fits = most <= u64::from(u32::MAX);
+        let zeros = sum.terms.iter().map(|term| term.1.trailing_zeros()).min();
+        let under = zeros.is_some_and(|zeros| (sum.add ^ low) >> zeros == 0);
+        low <= sum.add && (fits || under)
     }
 
     /// The value `v` copies, through every copy within its bank.
@@ -207,123 +289,26 @@ impl Fold {
         (in_order && values[whole.0 as usize] == values[dst.0 as usize]).then_some(whole)
     }
 
-    fn offset(&self, values: &[ValInfo], op: &mut Op) {
-        let bank = |v: Val| values[v.0 as usize].bank;
-        if let Op::SLoad {
-            soffset, offset, ..
-        } = op
-        {
-            let Some(so) = *soffset else { return };
-            let sgpr = |v: Val| bank(v) == Bank::Sgpr;
-            let (base, bytes) = match *self.known(so) {
-                Known::Const(c) => (None, c),
-                Known::Plus(base, c) if sgpr(base) => (Some(base), c),
-                Known::ShiftedPlus(base, k, bytes) => match self.shifts.get(&(base, k)) {
-                    Some(&shifted) if sgpr(shifted) => (Some(shifted), bytes),
-                    _ => return,
-                },
-                _ => return,
-            };
-            if let Ok(add) = i32::try_from(bytes)
-                && let Some(sum) = offset.checked_add(add)
-                && (0..1 << 23).contains(&sum)
-            {
-                *offset = sum;
-                *soffset = base;
-            }
-            return;
+    fn summed(&self, values: &[ValInfo], dst: Val, op: &Op) -> Option<Affine> {
+        let mut dwords = dword(values, dst);
+        op.visit_uses(|u| dwords &= dword(values, u));
+        if !dwords {
+            return None;
         }
-        if let Op::GlobalLoad {
-            base: Some(_),
-            addr,
-            offset,
-            ..
-        }
-        | Op::GlobalStore {
-            base: Some(_),
-            addr,
-            offset,
-            ..
-        } = op
-        {
-            let vgpr = |v: Val| bank(v) == Bank::Vgpr;
-            let (base, bytes) = match *self.known(*addr) {
-                Known::Plus(base, c) if vgpr(base) => (base, c),
-                Known::ShiftedPlus(base, k, bytes) => match self.shifts.get(&(base, k)) {
-                    Some(&shifted) if vgpr(shifted) => (shifted, bytes),
-                    _ => return,
-                },
-                _ => return,
-            };
-            if let Ok(add) = i32::try_from(bytes)
-                && let Some(sum) = offset.checked_add(add)
-                && (0..1 << 23).contains(&sum)
-            {
-                *offset = sum;
-                *addr = base;
-            }
-            return;
-        }
-        if let Op::DsLoad { vaddr, offset, .. } | Op::DsStore { vaddr, offset, .. } = op {
-            let vgpr = |v: Val| bank(v) == Bank::Vgpr;
-            let (base, bytes) = match *self.known(*vaddr) {
-                Known::Plus(base, c) if vgpr(base) => (base, c),
-                Known::ShiftedPlus(base, k, bytes) => match self.shifts.get(&(base, k)) {
-                    Some(&shifted) if vgpr(shifted) => (shifted, bytes),
-                    _ => return,
-                },
-                _ => return,
-            };
-            if let Ok(add) = u16::try_from(bytes)
-                && let Some(sum) = offset.checked_add(add)
-            {
-                *offset = sum;
-                *vaddr = base;
-            }
-            return;
-        }
-        if let Op::ScratchLoad { voff, offset, .. } | Op::ScratchStore { voff, offset, .. } = op {
-            let Some(vo) = *voff else { return };
-            let vgpr = |v: Val| bank(v) == Bank::Vgpr;
-            let (base, bytes) = match *self.known(vo) {
-                Known::Const(c) => (None, c),
-                Known::Plus(base, c) if vgpr(base) => (Some(base), c),
-                Known::ShiftedPlus(base, k, bytes) => match self.shifts.get(&(base, k)) {
-                    Some(&shifted) if vgpr(shifted) => (Some(shifted), bytes),
-                    _ => return,
-                },
-                _ => return,
-            };
-            if let Ok(add) = i32::try_from(bytes)
-                && let Some(sum) = offset.checked_add(add)
-                && (0..1 << 23).contains(&sum)
-            {
-                *offset = sum;
-                *voff = base;
-            }
-            return;
-        }
-        let (Op::BufferLoad { voff, offset, .. } | Op::BufferStore { voff, offset, .. }) = op
-        else {
-            return;
-        };
-        let Some(vo) = *voff else { return };
-        let vgpr = |v: Val| bank(v) == Bank::Vgpr;
-        let (base, bytes) = match *self.known(vo) {
-            Known::Const(c) => (None, c),
-            Known::Plus(base, c) if vgpr(base) => (Some(base), c),
-            Known::ShiftedPlus(base, k, bytes) => match self.shifts.get(&(base, k)) {
-                Some(&shifted) if vgpr(shifted) => (Some(shifted), bytes),
-                _ => return,
+        let sum = match *op {
+            Op::Bin(BinOp::Add, a, b) => self.sum(a).plus(self.sum(b)),
+            Op::Bin(BinOp::Sub, a, b) => self.sum(a).plus(self.sum(b).times(u32::MAX)),
+            Op::Bin(BinOp::Mul, a, b) => match (self.constant(a), self.constant(b)) {
+                (Some(by), _) => self.sum(b).times(by),
+                (None, by) => self.sum(a).times(by?),
             },
-            _ => return,
+            Op::Bin(BinOp::Shl, a, by) => self.sum(a).times(1 << (self.constant(by)? & 31)),
+            Op::VLshlAddU32 { a, shift, b } => {
+                self.sum(a).times(1 << (shift & 31)).plus(self.sum(b))
+            }
+            _ => return None,
         };
-        if let Some(sum) = offset.checked_add(bytes)
-            && sum < (1 << 24)
-        {
-            *offset = sum;
-            *voff = base;
-        }
+        (sum.terms.len() <= MOST_TERMS).then_some(sum)
     }
 
     /// An op that computes what `op` does more simply, if there is one.
@@ -404,28 +389,7 @@ impl Fold {
             )
             | (BinOp::Mul, None, Some(1))
             | (BinOp::And, None, Some(u32::MAX)) => Some(Op::Copy(a)),
-            (BinOp::Add, None, Some(c2)) => {
-                let Known::Plus(x, c1) = *self.known(a) else {
-                    return None;
-                };
-                if bank == Bank::Vgpr || func.values[x.0 as usize].bank == bank {
-                    let sum = self.emit_const(func, out, c1.wrapping_add(c2));
-                    Some(Op::Bin(BinOp::Add, x, sum))
-                } else {
-                    None
-                }
-            }
-            (BinOp::Add, Some(c2), None) => {
-                let Known::Plus(x, c1) = *self.known(b) else {
-                    return None;
-                };
-                if bank == Bank::Vgpr || func.values[x.0 as usize].bank == bank {
-                    let sum = self.emit_const(func, out, c1.wrapping_add(c2));
-                    Some(Op::Bin(BinOp::Add, x, sum))
-                } else {
-                    None
-                }
-            }
+            (BinOp::Add | BinOp::Sub, _, _) => self.one_step(func, out, dst, &Op::Bin(bin, a, b)),
             (BinOp::Mul, Some(m), None) | (BinOp::Mul, None, Some(m)) if m.is_power_of_two() => {
                 let x = if ca.is_some() { b } else { a };
                 let sh = self.emit_const(func, out, m.trailing_zeros());
@@ -441,18 +405,38 @@ impl Fold {
                     b: x,
                 })
             }
-            (BinOp::Shl, _, Some(k)) if k < 31 && !matches!(self.known(a), Known::Plus(..)) => {
-                let &prev = self.shifts.get(&(a, k))?;
-                (func.values[prev.0 as usize].bank == bank).then_some(Op::Copy(prev))
-            }
             _ => None,
         }
+    }
+
+    fn one_step(
+        &mut self,
+        func: &mut Function,
+        out: &mut Vec<Inst>,
+        dst: Val,
+        op: &Op,
+    ) -> Option<Op> {
+        let sum = self.summed(&func.values, dst, op)?;
+        let &[(x, 1)] = &sum.terms[..] else {
+            return sum.terms.is_empty().then_some(Op::Const(sum.add));
+        };
+        let mut direct = false;
+        op.visit_uses(|u| direct |= u == x);
+        let bank = func.values[dst.0 as usize].bank;
+        if direct || bank != Bank::Vgpr && func.values[x.0 as usize].bank != bank {
+            return None;
+        }
+        if sum.add == 0 {
+            return Some(Op::Copy(x));
+        }
+        let add = self.emit_const(func, out, sum.add);
+        Some(Op::Bin(BinOp::Add, x, add))
     }
 
     /// Records what `op`, as simple as it will get, says of `dst`.
     fn learn(&mut self, values: &[ValInfo], dst: Val, op: &Op) {
         let known = match *op {
-            Op::Const(c) => Known::Const(c),
+            Op::Const(c) => Known::Sum(Affine::constant(c)),
             Op::Copy(s) => {
                 self.copy_of[dst.0 as usize] = Some(s);
                 self.known(s).clone()
@@ -468,24 +452,11 @@ impl Fold {
                 (Some(x), Some(y)) => found(cmp, x, y).map_or(Known::Nothing, Known::Found),
                 _ => Known::Nothing,
             },
-            Op::Bin(BinOp::Add, a, b) => match (self.constant(a), self.constant(b)) {
-                (Some(c), None) => Known::Plus(b, c),
-                (None, Some(c)) => Known::Plus(a, c),
-                _ => Known::Nothing,
-            },
-            Op::Bin(BinOp::Shl, a, b) => match (self.known(a), self.constant(b)) {
-                (&Known::Plus(base, c), Some(k)) if k < 31 => c
-                    .checked_shl(k)
-                    .map_or(Known::Nothing, |bytes| Known::ShiftedPlus(base, k, bytes)),
-                (_, Some(k)) if k < 31 => {
-                    self.shifts.insert((a, k), dst);
-                    Known::Nothing
-                }
-                _ => Known::Nothing,
-            },
-            _ => Known::Nothing,
+            _ => (self.summed(values, dst, op)).map_or(Known::Nothing, Known::Sum),
         };
         self.known[dst.0 as usize] = known;
+        let top = most(op, |v| self.most[v.0 as usize], |v| self.constant(v));
+        self.most[dst.0 as usize] = top;
     }
 }
 
@@ -720,7 +691,46 @@ enum Place {
 }
 
 impl Place {
-    /// The bank the dword and what is loaded are held in.
+    fn word(self) -> Option<Val> {
+        match self {
+            Self::Global { base, addr, .. } => base.map(|_| addr),
+            Self::Buffer { voff: word, .. }
+            | Self::Scratch { voff: word }
+            | Self::Smem { soffset: word, .. } => word,
+            Self::Ds { vaddr } => Some(vaddr),
+        }
+    }
+
+    fn at(self, word: Option<Val>) -> Option<Self> {
+        Some(match self {
+            Self::Global { base, coherent, .. } => Self::Global {
+                base,
+                addr: word?,
+                coherent,
+            },
+            Self::Buffer { rsrc, coherent, .. } => Self::Buffer {
+                rsrc,
+                voff: word,
+                coherent,
+            },
+            Self::Ds { .. } => Self::Ds { vaddr: word? },
+            Self::Scratch { .. } => Self::Scratch { voff: word },
+            Self::Smem { base, coherent, .. } => Self::Smem {
+                base,
+                soffset: word,
+                coherent,
+            },
+        })
+    }
+
+    /// Buffer and LDS add offsets in 32 bits; global, scratch, and SMEM zero-extend first.
+    fn wraps(self) -> bool {
+        match self {
+            Self::Buffer { .. } | Self::Ds { .. } => true,
+            Self::Global { .. } | Self::Scratch { .. } | Self::Smem { .. } => false,
+        }
+    }
+
     fn bank(self) -> Bank {
         match self {
             Self::Smem { .. } => Bank::Sgpr,
@@ -1013,6 +1023,30 @@ impl Access {
     }
 }
 
+fn scc_held(blk: &Block, values: &[ValInfo]) -> Vec<bool> {
+    let n = blk.insts.len();
+    let mut held = vec![false; n];
+    for (made, inst) in blk.insts.iter().enumerate() {
+        let scc = |d: &Val| values[d.0 as usize].bank == Bank::Scc;
+        let Some(flag) = inst.dst.filter(scc) else {
+            continue;
+        };
+        let reads = |op: &Op| {
+            let mut reads = false;
+            op.visit_uses(|u| reads |= u == flag);
+            reads
+        };
+        let mut leaves = false;
+        blk.term.visit_uses(|u| leaves |= u == flag);
+        let until = match blk.insts.iter().rposition(|i| reads(&i.op)) {
+            Some(last) if !leaves => last + 1,
+            _ => n,
+        };
+        held[made + 1..until.max(made + 1)].fill(true);
+    }
+    held
+}
+
 struct Address {
     root: [Val; 2],
     word: Option<Val>,
@@ -1272,6 +1306,139 @@ fn readdressed(func: &mut Function, plans: Vec<AddressPlan>, splans: Vec<Address
     made.inserts.sort_by_key(|ins| (ins.block, ins.inst_idx));
     for ins in made.inserts.into_iter().rev() {
         func.blocks[ins.block].insts.insert(ins.inst_idx, ins.inst);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Anchor {
+    reg: Val,
+    add: u32,
+}
+
+#[derive(Default)]
+struct Near {
+    least: BTreeMap<Terms, u32>,
+    holds: BTreeMap<(Bank, Affine), Val>,
+    anchors: BTreeMap<(Bank, Terms), Anchor>,
+}
+
+struct Sharing<'a> {
+    func: &'a mut Function,
+    fold: Fold,
+    out: Vec<Inst>,
+    near: Near,
+}
+
+impl Sharing<'_> {
+    fn stretch(&mut self, rest: &[Inst]) {
+        self.near = Near::default();
+        let stretch = rest.iter().take_while(|i| !i.op.writes_exec());
+        let words = stretch.filter_map(|i| access(&i.op)?.place.word());
+        for word in words {
+            let sum = self.fold.sum(word);
+            let least = self.near.least.entry(sum.terms).or_insert(sum.add);
+            if (sum.add as i32) < (*least as i32) {
+                *least = sum.add;
+            }
+        }
+    }
+
+    fn holds(&self, bank: Bank, terms: &Terms, add: u32) -> Option<Val> {
+        if let (&[(v, 1)], 0) = (&terms[..], add)
+            && self.func.values[v.0 as usize].bank == bank
+        {
+            return Some(v);
+        }
+        let sum = Affine {
+            terms: terms.clone(),
+            add,
+        };
+        self.near.holds.get(&(bank, sum)).copied()
+    }
+
+    fn anchor(&mut self, bank: Bank, sum: &Affine, word: Val, may_sum: bool) -> Option<Anchor> {
+        let key = (bank, sum.terms.clone());
+        if let Some(&anchor) = self.near.anchors.get(&key) {
+            return Some(anchor);
+        }
+        let least = *self.near.least.get(&sum.terms)?;
+        let low = if (least as i32) < 0 { least } else { 0 };
+        let at_hand = [low, least].into_iter().find_map(|add| {
+            let reg = self.holds(bank, &sum.terms, add)?;
+            Some(Anchor { reg, add })
+        });
+        let anchor = match at_hand {
+            Some(anchor) => anchor,
+            None if sum.add == least => Anchor {
+                reg: word,
+                add: least,
+            },
+            None if may_sum => {
+                let Self {
+                    func, fold, out, ..
+                } = self;
+                let back = fold.emit_const(func, out, least.wrapping_sub(sum.add));
+                let lower = Op::Bin(BinOp::Add, word, back);
+                let reg = fold.emit(func, out, ValInfo { bank, width: 1 }, lower);
+                Anchor { reg, add: least }
+            }
+            None => return None,
+        };
+        self.near.anchors.insert(key, anchor);
+        Some(anchor)
+    }
+
+    fn reached(&mut self, a: Access, scc_held: bool) -> Option<Op> {
+        let word = a.place.word()?;
+        let sum = self.fold.sum(word);
+        if sum.terms.is_empty()
+            && let Some(place) = a.place.at(None)
+        {
+            let offset = a.offset + i64::from(sum.add);
+            let bare = Access { place, offset, ..a };
+            return place.valid_offset(offset).then(|| bare.op());
+        }
+        let bank = a.place.bank();
+        let wraps = a.place.wraps();
+        let least = self.near.least.get(&sum.terms).copied();
+        let reaches = |low: u32| wraps || self.fold.carries_none(&sum, low);
+        let may_sum = !(bank == Bank::Sgpr && scc_held) && least.is_some_and(reaches);
+        let anchor = self.anchor(bank, &sum, word, may_sum)?;
+        let offset = a.offset + i64::from(sum.add.wrapping_sub(anchor.add));
+        let place = a.place.at(Some(anchor.reg))?;
+        let sound = wraps || self.fold.carries_none(&sum, anchor.add);
+        let near = Access { place, offset, ..a };
+        (sound && place.valid_offset(offset)).then(|| near.op())
+    }
+}
+
+fn share_addresses(func: &mut Function) {
+    let mut sharing = Sharing {
+        fold: Fold::learned(func),
+        func,
+        out: Vec::new(),
+        near: Near::default(),
+    };
+    for b in 0..sharing.func.blocks.len() {
+        let scc_held = scc_held(&sharing.func.blocks[b], &sharing.func.values);
+        let old = core::mem::take(&mut sharing.func.blocks[b].insts);
+        let mut fresh = true;
+        for (i, inst) in old.iter().enumerate() {
+            if core::mem::take(&mut fresh) {
+                sharing.stretch(&old[i..]);
+            }
+            let mut inst = inst.clone();
+            if let Some(near) = access(&inst.op).and_then(|a| sharing.reached(a, scc_held[i])) {
+                inst.op = near;
+            }
+            if let Some(d) = inst.dst.filter(|&d| dword(&sharing.func.values, d)) {
+                let held = (sharing.func.values[d.0 as usize].bank, sharing.fold.sum(d));
+                sharing.near.holds.entry(held).or_insert(d);
+            }
+            fresh = inst.op.writes_exec();
+            sharing.out.push(inst);
+        }
+        sharing.func.blocks[b].insts = core::mem::take(&mut sharing.out);
     }
 }
 
@@ -2140,6 +2307,32 @@ mod tests {
         f.emit(b, ValInfo::V1, Op::Copy(s))
     }
 
+    fn konst(f: &mut Function, b: BlockId, c: u32) -> Val {
+        f.emit(b, ValInfo::S1, Op::Const(c))
+    }
+
+    fn plus(f: &mut Function, b: BlockId, x: Val, c: u32) -> Val {
+        let c = konst(f, b, c);
+        f.emit(b, ValInfo::V1, Op::Bin(BinOp::Add, x, c))
+    }
+
+    fn shl(f: &mut Function, b: BlockId, x: Val, by: u32) -> Val {
+        let by = konst(f, b, by);
+        f.emit(b, ValInfo::V1, Op::Bin(BinOp::Shl, x, by))
+    }
+
+    fn buffer_load(f: &mut Function, b: BlockId, rsrc: Val, voff: Val) -> Val {
+        let op = Op::BufferLoad {
+            rsrc,
+            voff: Some(voff),
+            offset: 0,
+            width: 1,
+            part: Part::Dwords,
+            coherent: false,
+        };
+        f.emit(b, ValInfo::V1, op)
+    }
+
     fn buffer_store(f: &mut Function, b: BlockId, rsrc: Val, voff: Val, offset: u32) {
         let op = Op::BufferStore {
             rsrc,
@@ -2164,6 +2357,49 @@ mod tests {
 
     fn spans(f: &Function) -> Vec<(i64, u8)> {
         accesses(f).iter().map(|a| (a.offset, a.width)).collect()
+    }
+
+    #[test]
+    fn a_dword_sum_that_may_wrap_keeps_its_constant_from_a_wider_sum() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let base = f.emit(b, ValInfo::sgpr(2), Op::UserSgpr { idx: 0, width: 2 });
+        let rsrc = rsrc(&mut f, b, 2);
+        let x = dword_in_lanes(&mut f, b, 6);
+        let next = plus(&mut f, b, x, 4);
+        load(&mut f, b, base, x);
+        let wide = load(&mut f, b, base, next);
+        buffer_load(&mut f, b, rsrc, x);
+        let wraps = buffer_load(&mut f, b, rsrc, next);
+        share_addresses(&mut f);
+        let op = |v: Val| f.blocks[0].insts.iter().find(|i| i.dst == Some(v));
+        let reached = |v: Val| op(v).and_then(|i| access(&i.op));
+        let reached = [wide, wraps].map(|v| reached(v).map(|a| (a.place.word(), a.offset)));
+        assert_eq!(reached[0], Some((Some(next), 0)), "a 64-bit sum took it");
+        assert_eq!(reached[1], Some((Some(x), 4)), "a 32-bit sum left it");
+    }
+
+    #[test]
+    fn a_dword_sum_that_cannot_wrap_gives_a_wider_sum_its_constant() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let base = f.emit(b, ValInfo::sgpr(2), Op::UserSgpr { idx: 0, width: 2 });
+        let x = dword_in_lanes(&mut f, b, 2);
+        let row = shl(&mut f, b, x, 4);
+        let within = plus(&mut f, b, row, 12);
+        let beyond = plus(&mut f, b, row, 16);
+        let mask = konst(&mut f, b, 0xffff);
+        let small = f.emit(b, ValInfo::V1, Op::Bin(BinOp::And, x, mask));
+        let bounded = plus(&mut f, b, small, 4);
+        let loads = [row, within, beyond, small, bounded].map(|at| load(&mut f, b, base, at));
+        share_addresses(&mut f);
+        let op = |v: Val| f.blocks[0].insts.iter().find(|i| i.dst == Some(v));
+        let reached = |v: Val| op(v).and_then(|i| access(&i.op));
+        let reached = loads.map(|v| reached(v).map(|a| (a.place.word(), a.offset)));
+        let through = |word: Val, offset: i64| Some((Some(word), offset));
+        assert_eq!(reached[1], through(row, 12));
+        assert_eq!(reached[2], through(beyond, 0), "sixteen more may carry");
+        assert_eq!(reached[4], through(small, 4));
     }
 
     #[test]
@@ -2225,6 +2461,21 @@ mod tests {
     }
 
     #[test]
+    fn a_load_past_a_store_is_not_one_with_a_load_before_it() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let [from, to] = [0, 4].map(|idx| rsrc(&mut f, b, idx));
+        let x = dword_in_lanes(&mut f, b, 8);
+        let next = plus(&mut f, b, x, 4);
+        buffer_load(&mut f, b, from, x);
+        buffer_store(&mut f, b, to, x, 0);
+        buffer_load(&mut f, b, from, next);
+        share_addresses(&mut f);
+        widen_loads(&mut f);
+        assert_eq!(spans(&f), [(0, 1), (0, 1), (4, 1)]);
+    }
+
+    #[test]
     fn a_narrow_load_is_its_own_low_bits() {
         let mut f = Function::new(0, 0, 0);
         let b = f.new_block();
@@ -2277,9 +2528,58 @@ mod tests {
             if_false: y,
         };
         let picked = f.emit(b, ValInfo::V1, pick);
-        fold_constants_and_offsets(&mut f);
+        fold_constants(&mut f);
         let made = f.blocks[0].insts.iter().find(|i| i.dst == Some(picked));
         assert_eq!(made.map(|i| &i.op), Some(&Op::Copy(x)));
+    }
+
+    #[test]
+    fn loads_in_a_row_are_one_load_however_their_dwords_were_summed() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let rsrc = rsrc(&mut f, b, 0);
+        let [x, y] = [4, 5].map(|idx| dword_in_lanes(&mut f, b, idx));
+        let add = |f: &mut Function, a, b2| f.emit(b, ValInfo::V1, Op::Bin(BinOp::Add, a, b2));
+        let at = add(&mut f, x, y);
+        let at = plus(&mut f, b, at, 2);
+        let at = shl(&mut f, b, at, 2);
+        let third = buffer_load(&mut f, b, rsrc, at);
+        let [x4, y4] = [x, y].map(|v| shl(&mut f, b, v, 2));
+        let at = add(&mut f, y4, x4);
+        let first = buffer_load(&mut f, b, rsrc, at);
+        let at = plus(&mut f, b, y, 3);
+        let at = add(&mut f, at, x);
+        let at = shl(&mut f, b, at, 2);
+        let fourth = buffer_load(&mut f, b, rsrc, at);
+        let at = plus(&mut f, b, x4, 4);
+        let at = add(&mut f, at, y4);
+        let second = buffer_load(&mut f, b, rsrc, at);
+        share_addresses(&mut f);
+        widen_loads(&mut f);
+        assert_eq!(spans(&f), [(0, 4)]);
+        let wide = f.blocks[0].insts.iter().find(|i| i.op.is_load());
+        let wide = wide.and_then(|i| i.dst);
+        let op = |v: Val| f.blocks[0].insts.iter().find(|i| i.dst == Some(v));
+        let part = |v: Val| op(v).map(|i| i.op.clone());
+        let parts = [first, second, third, fourth].map(part);
+        let taken = [0, 1, 2, 3].map(|k| wide.map(|w| Op::Extract(w, k)));
+        assert_eq!(parts, taken);
+    }
+
+    #[test]
+    fn loads_that_overlap_or_stand_apart_stay_as_they_were() {
+        for apart in [2, 8] {
+            let mut f = Function::new(0, 0, 0);
+            let b = f.new_block();
+            let rsrc = rsrc(&mut f, b, 0);
+            let x = dword_in_lanes(&mut f, b, 4);
+            let next = plus(&mut f, b, x, apart);
+            buffer_load(&mut f, b, rsrc, x);
+            buffer_load(&mut f, b, rsrc, next);
+            share_addresses(&mut f);
+            widen_loads(&mut f);
+            assert_eq!(spans(&f), [(0, 1), (apart.into(), 1)]);
+        }
     }
 
     #[test]
