@@ -544,8 +544,8 @@ impl LowerCtx<'_> {
             return Ok((v, true));
         }
         let v = match self.func.info(v).bank {
-            Bank::Vgpr | Bank::Vcc => self.ensure_bank(cur, v, Bank::Sgpr),
-            _ => v,
+            Bank::Vgpr => self.ensure_bank(cur, v, Bank::Sgpr),
+            Bank::Sgpr | Bank::Vcc | Bank::Scc => v,
         };
         Ok((v, false))
     }
@@ -557,7 +557,8 @@ impl LowerCtx<'_> {
                     "uniform branch condition was computed in scc and is no longer there",
                 )
             }),
-            _ => {
+            Bank::Vcc => Ok(self.ensure_bank(cur, v, Bank::Scc)),
+            Bank::Sgpr | Bank::Vgpr => {
                 let s = self.ensure_bank(cur, v, Bank::Sgpr);
                 let zero = self.emit_const_s(cur, 0);
                 Ok(self

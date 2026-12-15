@@ -1689,6 +1689,40 @@ fn undefined_handles_and_unsized_arrays_hold_nothing() {
     run(&["undefs.spv".into()], [0, 0], |x| x.wrapping_add(9));
 }
 
+#[test]
+fn a_negated_uniform_mask_ignores_inactive_lanes() {
+    let vals: [u64; 3] = [0x1_0000_0000, 0x1_0000_0000, 0x2_0000_0000];
+    let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+    for spv in ["notuni.spv", "notuni_o.spv"] {
+        let sh = compiled(spv);
+        for ([a, b], want) in [([0, 1], 2u32), ([0, 2], 1u32)] {
+            let d = Dispatch {
+                groups: [1, 1, 1],
+                buffers: vec![
+                    Buffer {
+                        set: 0,
+                        binding: 0,
+                        element: 0,
+                        data: data.clone(),
+                    },
+                    Buffer {
+                        set: 0,
+                        binding: 1,
+                        element: 0,
+                        data: vec![0u8; 4],
+                    },
+                ],
+                images: vec![],
+                push: vec![a, b],
+                max_steps: 100_000,
+            };
+            let out = run_compute(&sh, &d).unwrap();
+            let got = u32::from_le_bytes(out.buffers[1][..4].try_into().unwrap());
+            assert_eq!(got, want, "{spv} ({a}, {b}) at {:?}", WAVE.get());
+        }
+    }
+}
+
 mod wave64 {
     use super::{WAVE, WaveSize};
 
@@ -1773,5 +1807,6 @@ mod wave64 {
         the_highest_bit_set_and_the_highest_unlike_the_sign
         the_one_device_of_a_group_is_its_device_zero
         undefined_handles_and_unsized_arrays_hold_nothing
+        a_negated_uniform_mask_ignores_inactive_lanes
     }
 }

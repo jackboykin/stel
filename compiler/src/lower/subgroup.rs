@@ -475,10 +475,7 @@ impl LowerCtx<'_> {
 
     fn lanes_where(&mut self, blk: BlockId, p: Val) -> Val {
         let truth = self.ensure_vcc(blk, p);
-        let lanes = self.lanes_of(blk, truth);
-        let on = self.func.emit(blk, self.func.mask(), Op::ExecRead);
-        self.func
-            .emit(blk, self.func.mask(), Op::Bin(BinOp::And, lanes, on))
+        self.lanes_of(blk, truth)
     }
 
     /// The lanes that are on whose `x` equals the first such lane's.

@@ -752,9 +752,12 @@ impl<'a> LowerCtx<'a> {
         s
     }
 
-    /// The lanes a truth a lane holds for, as an integer.
+    /// Active lanes where `truth` holds; clears inactive bits that `Not` may have flipped.
     fn lanes_of(&mut self, blk: BlockId, truth: Val) -> Val {
-        self.func.emit(blk, self.func.mask(), Op::Copy(truth))
+        let lanes = self.func.emit(blk, self.func.mask(), Op::Copy(truth));
+        let on = self.func.emit(blk, self.func.mask(), Op::ExecRead);
+        self.func
+            .emit(blk, self.func.mask(), Op::Bin(BinOp::And, lanes, on))
     }
 
     fn lane_words(&mut self, blk: BlockId, lanes: Val) -> Vec<Val> {
@@ -826,22 +829,26 @@ impl<'a> LowerCtx<'a> {
                 }
                 Bank::Vgpr => self.func.emit(blk, ValInfo::S1, Op::ReadFirstLane(v)),
                 Bank::Vcc => {
-                    let lanes = self.lanes_of(blk, v);
-                    let words = self.lane_words(blk, lanes);
-                    let or = |this: &mut Self, a, b| {
-                        this.func.emit(blk, ValInfo::S1, Op::Bin(BinOp::Or, a, b))
-                    };
-                    words[1..].iter().fold(words[0], |any, &w| or(self, any, w))
+                    let scc = self.ensure_bank(blk, v, Bank::Scc);
+                    self.ensure_bank(blk, scc, Bank::Sgpr)
                 }
                 Bank::Sgpr => v,
             },
             Bank::Vcc => self.ensure_vcc(blk, v),
-            Bank::Scc => {
-                let s = self.ensure_bank(blk, v, Bank::Sgpr);
-                let zero = self.emit_const_s(blk, 0);
-                self.func
-                    .emit(blk, ValInfo::SCC, Op::Cmp(CmpOp::NeU32, s, zero))
-            }
+            Bank::Scc => match got {
+                Bank::Vcc => {
+                    let lanes = self.lanes_of(blk, v);
+                    let zero = self.emit_const_lanes(blk, 0);
+                    self.func
+                        .emit(blk, ValInfo::SCC, Op::Cmp(CmpOp::NeU32, lanes, zero))
+                }
+                Bank::Sgpr | Bank::Vgpr | Bank::Scc => {
+                    let s = self.ensure_bank(blk, v, Bank::Sgpr);
+                    let zero = self.emit_const_s(blk, 0);
+                    self.func
+                        .emit(blk, ValInfo::SCC, Op::Cmp(CmpOp::NeU32, s, zero))
+                }
+            },
         }
     }
 
