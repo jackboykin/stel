@@ -28,7 +28,7 @@
     "OpControlBarrier", "OpMemoryBarrier", "OpPhi", "OpLoopMerge", "OpSelectionMerge",
     "OpLabel", "OpBranch", "OpBranchConditional", "OpSwitch", "OpReturn", "OpReturnValue",
     "OpUnreachable", "OpTypeImage", "OpImageRead", "OpImageWrite", "OpImageTexelPointer", "OpKill",
-    "OpTerminateInvocation", "OpDemoteToHelperInvocation", "OpVectorTimesScalar",
+    "OpTerminateInvocation", "OpDemoteToHelperInvocation", "OpIsHelperInvocationEXT", "OpVectorTimesScalar",
     "OpMatrixTimesVector", "OpTypeSampler", "OpTypeSampledImage", "OpSampledImage",
     "OpImage", "OpImageSampleImplicitLod", "OpImageSampleExplicitLod",
     "OpImageSampleProjImplicitLod", "OpImageFetch", "OpImageGather",
@@ -104,7 +104,7 @@
       "BUILTIN",
       [
         "Position", "PointSize", "VertexIndex", "InstanceIndex", "FragCoord", "FrontFacing",
-        "FragDepth", "SampleId", "SamplePosition", "SampleMask", "PrimitiveId", "Layer", "ViewportIndex",
+        "FragDepth", "SampleId", "SamplePosition", "SampleMask", "PrimitiveId", "Layer", "ViewportIndex", "HelperInvocation",
         "NumWorkgroups", "WorkgroupSize", "WorkgroupId", "LocalInvocationId",
         "GlobalInvocationId", "LocalInvocationIndex", "DeviceIndex", "ViewIndex", "ClipDistance",
         "CullDistance", "SubgroupSize", "NumSubgroups", "SubgroupId", "SubgroupLocalInvocationId",
@@ -130,6 +130,11 @@
       "MemoryAccess",
       "MEM_ACCESS",
       ["Volatile", "Aligned", "MakePointerAvailable", "MakePointerVisible", "NonPrivatePointer"]
+    ],
+    [
+      "MemorySemantics",
+      "MEM_SEMANTICS",
+      ["Acquire", "Release", "AcquireRelease", "SequentiallyConsistent"]
     ],
     [
       "GroupOperation",
