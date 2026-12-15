@@ -233,8 +233,20 @@ mod tests {
         words(&bytes)
     }
 
-    pub(crate) fn refusal(globals: &str, body: &str) -> String {
+    pub(crate) fn assemble_spirv(module: &str) -> Vec<u32> {
         let (text, spv) = (scratch("spvasm"), scratch("spv"));
+        std::fs::write(&text, module).unwrap();
+        run(Command::new("spirv-as")
+            .args(["--target-env", "spv1.5", "-o"])
+            .arg(&spv)
+            .arg(&text));
+        let words = words(&std::fs::read(&spv).unwrap());
+        std::fs::remove_file(&text).unwrap();
+        std::fs::remove_file(&spv).unwrap();
+        words
+    }
+
+    pub(crate) fn refusal(globals: &str, body: &str) -> String {
         let module = format!(
             "OpCapability Shader
 OpMemoryModel Logical GLSL450
@@ -250,14 +262,7 @@ OpReturn
 OpFunctionEnd
 "
         );
-        std::fs::write(&text, module).unwrap();
-        run(Command::new("spirv-as")
-            .args(["--target-env", "spv1.5", "-o"])
-            .arg(&spv)
-            .arg(&text));
-        let words = words(&std::fs::read(&spv).unwrap());
-        std::fs::remove_file(&text).unwrap();
-        std::fs::remove_file(&spv).unwrap();
+        let words = assemble_spirv(&module);
         let bound = case::Pipeline::parse("set\nbinding 0 SingleSlot 1")
             .unwrap()
             .layout;
@@ -1374,6 +1379,44 @@ OpFunctionEnd
         let relaxed = device("0, gl_SemanticsRelaxed");
         assert_eq!(passing(&release, &acquire), (true, true));
         assert_eq!(passing(&relaxed, &relaxed), (false, false));
+    }
+
+    /// As `depth_stencil_write_conditions.depth_*_initialize` has it.
+    #[test]
+    fn an_output_no_function_names_leaves_with_its_initializer() {
+        let spv = assemble_spirv(
+            "OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main \"main\" %color %depth
+OpExecutionMode %main OriginUpperLeft
+OpExecutionMode %main DepthReplacing
+OpDecorate %color Location 0
+OpDecorate %depth BuiltIn FragDepth
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%v4 = OpTypeVector %float 4
+%one = OpConstant %float 1
+%ones = OpConstantComposite %v4 %one %one %one %one
+%fifth = OpConstant %float 0.2
+%out_v4 = OpTypePointer Output %v4
+%out_float = OpTypePointer Output %float
+%color = OpVariable %out_v4 Output %ones
+%depth = OpVariable %out_float Output %fifth
+%main = OpFunction %void None %fn
+%entry = OpLabel
+OpReturn
+OpFunctionEnd
+",
+        );
+        let layout = ssbo_layout(0, 0);
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        assert!(ps.writes_depth);
+        assert_eq!(ps.outputs_written, 1);
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        for bits in [1.0f32, 0.2].map(f32::to_bits) {
+            assert!(dis.contains(&format!("{bits:#x}")), "no {bits:#x}:\n{dis}");
+        }
     }
 
     #[test]
