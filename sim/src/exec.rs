@@ -347,7 +347,7 @@ impl Wave {
         }
     }
 
-    /// Where lane `lane` of VGPR `r` is held.
+    #[inline]
     fn slot(&self, r: usize, lane: usize) -> Result<usize, SimError> {
         let lanes = self.lanes();
         if r < self.vdef.len() && lane < lanes {
@@ -389,6 +389,7 @@ impl Wave {
         self.exec_words(self.size.mask_dwords())
     }
 
+    #[inline]
     fn v(&self, r: usize, lane: usize) -> Result<u32, SimError> {
         let at = self.slot(r, lane)?;
         if self.vdef[r] >> lane & 1 == 0 {
@@ -405,6 +406,7 @@ impl Wave {
         ))
     }
 
+    #[inline]
     fn put_v(&mut self, r: usize, lane: usize, x: u32) -> Result<(), SimError> {
         let at = self.slot(r, lane)?;
         self.vgpr[at] = x;
@@ -734,12 +736,17 @@ impl Wave {
         Ok(())
     }
 
-    fn lane_sources(&self, i: &Inst, lane: usize) -> Result<[u64; 3], SimError> {
-        let (_, dwords) = i.op.valu_dwords();
+    fn lane_sources(
+        &self,
+        i: &Inst,
+        dwords: [u8; 3],
+        picks: Option<u64>,
+        lane: usize,
+    ) -> Result<[u64; 3], SimError> {
         let mut s = [0u64; 3];
         for (k, v) in s.iter_mut().enumerate() {
-            if k == 2 && i.op.takes_mask() {
-                *v = self.mask(i.src[k])? >> lane & 1;
+            if let (2, Some(picks)) = (k, picks) {
+                *v = picks >> lane & 1;
                 continue;
             }
             let double = dwords[k] == 2;
@@ -834,12 +841,11 @@ impl Wave {
     fn wmma(&mut self, i: &Inst) -> Result<(), SimError> {
         let bytes = i.op == Op::VWmmaI32Iu8;
         let signs = if bytes { 0b11 } else { 0 };
-        // A 64-lane wave lays the matrices out in other registers, unmodelled.
-        let whole = self.size == WaveSize::W32 && self.exec() == u64::from(u32::MAX);
+        let whole = self.exec() == u64::MAX >> (64 - self.lanes());
         let whole = whole && i.abs == 0 && i.neg & !signs == 0 && i.omod == 0 && !i.clamp;
         let bad = || {
             SimError::Unsupported(format!(
-                "{} at 64 lanes, over part of a wave, with modifiers or on constants at byte {:#x}",
+                "{} over part of a wave, with modifiers or on constants at byte {:#x}",
                 i.op.name(),
                 self.pc * 4
             ))
@@ -858,9 +864,11 @@ impl Wave {
         let mut ma = [[0u32; 16]; 16];
         let mut mb = [[0u32; 16]; 16];
         let mut mc = [[0u32; 16]; 16];
+        let per = self.size.matrix_elems();
+        let place = |lane: usize| (lane % 16, (lane >> 1 & 8) + (lane >> 3 & 4));
         for lane in 0..self.lanes() {
-            let (line, base) = (lane % 16, lane / 16 * 8);
-            for k in 0..8 {
+            let (line, base) = place(lane);
+            for k in 0..per {
                 ma[line][base + k] = elem(self, a, lane, k)?;
                 mb[base + k][line] = elem(self, b, lane, k)?;
                 mc[base + k][line] = self.v(usize::from(c) + k, lane)?;
@@ -872,8 +880,8 @@ impl Wave {
         };
         let half = |x: u32| crate::math::f32_of_f16(x as u16);
         for lane in 0..self.lanes() {
-            let (col, base) = (lane % 16, lane / 16 * 8);
-            for k in 0..8 {
+            let (col, base) = place(lane);
+            for k in 0..per {
                 let row = base + k;
                 let (ar, acc) = (&ma[row], mc[row][col]);
                 let sum = if bytes {
@@ -948,9 +956,14 @@ impl Wave {
         if decode::is_trans(i.op) && exec != 0 && !approx.contains(&i.op.name()) {
             approx.push(i.op.name());
         }
+        let (result, dwords) = i.op.valu_dwords();
+        let picks = match i.op.takes_mask() {
+            true => Some(self.mask(i.src[2])?),
+            false => None,
+        };
         let mut mask = 0u64;
         for lane in on(exec) {
-            let s = self.lane_sources(i, lane)?;
+            let s = self.lane_sources(i, dwords, picks, lane)?;
             let (wide, bit) = valu::eval(i.op, s, lane as u32, fp)?;
             let mut r = wide as u32;
             if valu::float_result(i.op) {
@@ -964,7 +977,7 @@ impl Wave {
                     r = kept & 0xffff_0000 | r & 0xffff;
                 }
                 self.put_v(d, lane, r)?;
-                if i.op.valu_dwords().0 == 2 {
+                if result == 2 {
                     self.put_v(d + 1, lane, (wide >> 32) as u32)?;
                 }
             }

@@ -46,6 +46,7 @@ pub enum WaveSize {
 impl WaveSize {
     pub const BOTH: [WaveSize; 2] = [WaveSize::W32, WaveSize::W64];
 
+    #[inline]
     pub const fn lanes(self) -> u32 {
         match self {
             WaveSize::W32 => 32,
@@ -53,6 +54,7 @@ impl WaveSize {
         }
     }
 
+    #[inline]
     pub const fn mask_dwords(self) -> u8 {
         match self {
             WaveSize::W32 => 1,
@@ -60,8 +62,7 @@ impl WaveSize {
         }
     }
 
-    /// How many elements of a 16x16 cooperative matrix a lane holds: the
-    /// wave holds the matrix whole, each lane as much as any other.
+    #[inline]
     pub const fn matrix_elems(self) -> usize {
         256 / self.lanes() as usize
     }

@@ -214,8 +214,7 @@ ops! {
 }
 
 impl Op {
-    /// The dwords an SALU instruction writes at its destination and reads
-    /// at each source.
+    #[inline]
     pub fn salu_dwords(self) -> (u8, [u8; 2]) {
         match self {
             Op::SGetpcB64 | Op::SBfmB64 => (2, [1, 1]),
@@ -235,8 +234,7 @@ impl Op {
         }
     }
 
-    /// The dwords of EXEC an SALU instruction reads and then writes beside
-    /// its own operands, which only SAVEEXEC and WREXEC do.
+    #[inline]
     pub fn exec_dwords(self) -> u8 {
         match self {
             Op::SAndSaveexecB32
@@ -253,9 +251,7 @@ impl Op {
         }
     }
 
-    /// Whether the third source is a lane mask, a bit per lane and as wide
-    /// as the wave: what a conditional move selects by, and a carry in.
-    /// `Inst::sdst` is such a mask wherever it is set.
+    #[inline]
     pub fn takes_mask(self) -> bool {
         matches!(self, Op::VCndmaskB32 | Op::VAddCoCiU32)
     }
@@ -270,8 +266,7 @@ impl Op {
         }
     }
 
-    /// The dwords of a lane's result and sources where each lane works by
-    /// itself: two for a double.
+    #[inline]
     pub fn valu_dwords(self) -> (u8, [u8; 3]) {
         let (result, source) = match self {
             Op::VLdexpF64 => return (2, [2, 1, 1]),

@@ -387,21 +387,35 @@ fn at_32_lanes_a_mask_is_one_register() {
     assert_eq!(pair(&w, 10), 0x1234_5678_0000_0000 & 0xdead_beef_0000_0000);
 }
 
-/// The registers a matrix spans depend on the lanes, and only the 32-lane
-/// layout is modelled.
 #[test]
-fn a_wave_matrix_multiply_at_64_lanes_is_refused() {
-    let line = "v_wmma_i32_16x16x16_iu8 v[16:23], v[0:1], v[8:9], v[16:23]";
-    let words = assemble_at(WaveSize::W32, &[line.into()]);
+fn a_wave_matrix_multiply_lays_its_matrices_over_64_lanes() {
+    const BEGINS: [usize; 4] = [0, 8, 4, 12];
+    let a = |r: usize, c: usize| ((r * 7 + c * 3) % 11) as u32;
+    let b = |r: usize, c: usize| ((r * 5 + c) % 13) as u32;
+    let acc = |r: usize, c: usize| (r * 16 + c) as u32;
+    let bytes = |of: &dyn Fn(usize) -> u32| (0..4).fold(0, |x, k| x | of(k) << (8 * k));
+    let mut w = wave(24, u64::MAX);
+    for lane in 0..64 {
+        let (line, begin) = (lane % 16, BEGINS[lane / 16]);
+        w.set_vgpr(0, lane, bytes(&|k| a(line, begin + k)));
+        w.set_vgpr(8, lane, bytes(&|k| b(begin + k, line)));
+        (0..4).for_each(|k| w.set_vgpr(16 + k, lane, acc(begin + k, line)));
+    }
+    let line = "v_wmma_i32_16x16x16_iu8 v[16:19], v0, v8, v[16:19]";
+    run(&mut w, &[line]);
+    for (lane, k) in (0..64).flat_map(|l| (0..4).map(move |k| (l, k))) {
+        let (r, c) = (BEGINS[lane / 16] + k, lane % 16);
+        let want = (0..16).fold(acc(r, c), |t, j| t + a(r, j) * b(j, c));
+        assert_eq!(w.v(16 + k, lane).unwrap(), want, "row {r} column {c}");
+    }
+
+    let words = assemble_at(WaveSize::W64, &[line.into()]);
     let mut prog = Program::new(Code::Words(&words), Fp::from_float_mode(0).unwrap());
     let mut env = Env {
         mem: &mut Memory::default(),
         lds: &mut [],
         approx: &mut Vec::new(),
     };
-    let refused = wave(24, u64::MAX).step(&mut prog, &mut env);
-    assert!(
-        matches!(refused, Err(SimError::Unsupported(_))),
-        "{refused:?}"
-    );
+    let part = wave(24, u64::MAX >> 1).step(&mut prog, &mut env);
+    assert!(matches!(part, Err(SimError::Unsupported(_))), "{part:?}");
 }
