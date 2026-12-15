@@ -515,8 +515,12 @@ impl LowerCtx<'_> {
                     "uniform phi %{first:?} reached from %{pred} by lanes that diverged"
                 )));
             }
-            for &(_, b) in via.iter().filter(|e| e.0 == pred) {
-                let vs = self.get_val(b, val)?.as_components()?;
+            // A value comes to its phi's bank where its lanes arrive, not
+            // where the wave's branches do: by then the lanes' copies for
+            // the join have run, and may have taken a vector's register.
+            let arrivals = edges.iter().filter(|e| e.0 == pred);
+            for (&(_, b), &(_, arrival)) in via.iter().filter(|e| e.0 == pred).zip(arrivals) {
+                let vs = self.get_val(arrival, val)?.as_components()?;
                 if vs.len() != dsts.len() {
                     return Err(CompileError::new(format!(
                         "a phi of {} components is handed {}",
@@ -525,7 +529,7 @@ impl LowerCtx<'_> {
                     )));
                 }
                 for (incoming, v) in incoming.iter_mut().zip(vs) {
-                    incoming.push((b, self.ensure_bank(b, v, bank)));
+                    incoming.push((b, self.ensure_bank(arrival, v, bank)));
                 }
             }
         }

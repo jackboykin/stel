@@ -1381,6 +1381,43 @@ OpFunctionEnd
         assert_eq!(passing(&relaxed, &relaxed), (false, false));
     }
 
+    /// As `dEQP-VK.glsl.loops.generic.do_while_uniform_iterations.basic_*_float_*`
+    /// has it. The sum every lane agrees on is made in a vector register
+    /// and read as a scalar on the way round. Read after the lanes' copies
+    /// for the next turn, it was whatever vector took its register.
+    #[test]
+    fn a_sum_read_as_a_scalar_is_read_before_its_lanes_copies() {
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450\n\
+             layout(location = 0) out vec4 color;\n\
+             layout(location = 0) in vec4 coords;\n\
+             layout(set = 0, binding = 0) uniform A { float third; };\n\
+             layout(set = 0, binding = 1) uniform B { float one; };\n\
+             void main() {\n\
+                 vec4 res = coords;\n\
+                 float turn = 0.05;\n\
+                 do {\n\
+                     res = res.yzwx + vec4(1.0);\n\
+                     turn += third;\n\
+                 } while (turn < one);\n\
+                 color = vec4(res.rgb - vec3(3.0), 1.0);\n\
+             }\n",
+        );
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        let lines: Vec<&str> = dis.lines().map(str::trim).collect();
+        let read = (lines.iter())
+            .position(|l| l.starts_with("v_readfirstlane_b32 "))
+            .unwrap_or_else(|| panic!("the sum is not read as a scalar:\n{dis}"));
+        let sum = lines[read].split([' ', ',']).nth(3).unwrap();
+        let round = (lines[..read].iter())
+            .rposition(|l| l.starts_with("s_branch "))
+            .unwrap_or_else(|| panic!("no way round before the read:\n{dis}"));
+        let writes = |l: &&str| l.starts_with("v_") && l.split([' ', ',']).nth(1) == Some(sum);
+        assert!(!lines[round..read].iter().any(writes), "{dis}");
+    }
+
     #[test]
     fn a_byte_of_a_bounded_range_is_not_loaded_as_a_scalar() {
         let spv = compile_glsl_stage(
