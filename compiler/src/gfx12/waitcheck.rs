@@ -356,34 +356,19 @@ pub(super) fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &m
 }
 
 fn collect_salu_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
-    match inst.op {
-        Op::SMovB64 | Op::SNotB64 => {
-            push_src(reads, inst.src[0], 2);
-            push_dst(writes, inst.dst, 2);
-        }
-        Op::SSetpcB64 => push_src(reads, inst.src[0], 2),
-        Op::SAndSaveexecB32
-        | Op::SOrSaveexecB32
-        | Op::SXorSaveexecB32
-        | Op::SAndNot1SaveexecB32
-        | Op::SAndNot1WrexecB32 => {
-            push_src(reads, inst.src[0], 1);
-            reads.push(sgpr(EXEC_LO));
-            push_dst(writes, inst.dst, 1);
-            writes.push(sgpr(EXEC_LO));
-        }
-        Op::SAddkCoI32 | Op::SMulkI32 => {
-            if let Dst::Sgpr(r) = inst.dst {
-                push_src(reads, Src::Sgpr(r), 1);
-            }
-            push_dst(writes, inst.dst, 1);
-        }
-        _ => {
-            for &s in &inst.src {
-                push_src(reads, s, 1);
-            }
-            push_dst(writes, inst.dst, inst.op.sdst_width());
-        }
+    let (result, source) = inst.op.salu_dwords();
+    if matches!(inst.op, Op::SAddkCoI32 | Op::SMulkI32)
+        && let Dst::Sgpr(r) = inst.dst
+    {
+        push_src(reads, Src::Sgpr(r), 1);
+    }
+    for (&s, dwords) in inst.src.iter().zip(source) {
+        push_src(reads, s, dwords);
+    }
+    push_dst(writes, inst.dst, result);
+    for k in 0..inst.op.exec_dwords() {
+        reads.push(sgpr(EXEC_LO + k));
+        writes.push(sgpr(EXEC_LO + k));
     }
 }
 

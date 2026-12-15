@@ -213,10 +213,6 @@ ops! {
 }
 
 impl Op {
-    pub fn sdst_width(self) -> u8 {
-        self.salu_dwords().0
-    }
-
     /// The dwords an SALU instruction writes at its destination and reads
     /// at each source.
     pub fn salu_dwords(self) -> (u8, [u8; 2]) {
@@ -254,6 +250,13 @@ impl Op {
             | Op::SAndNot1WrexecB64 => 2,
             _ => 0,
         }
+    }
+
+    /// Whether the third source is a lane mask, a bit per lane and as wide
+    /// as the wave: what a conditional move selects by, and a carry in.
+    /// `Inst::sdst` is such a mask wherever it is set.
+    pub fn takes_mask(self) -> bool {
+        matches!(self, Op::VCndmaskB32 | Op::VAddCoCiU32)
     }
 
     pub fn valu_dwords(self) -> (u8, [u8; 3]) {

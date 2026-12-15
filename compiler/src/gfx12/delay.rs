@@ -271,7 +271,7 @@ impl Pending {
         };
         for d in [i.dst, i.sdst] {
             let Dst::Sgpr(r) = d else { continue };
-            for k in 0..u16::from(i.op.sdst_width()) {
+            for k in 0..u16::from(i.op.salu_dwords().0) {
                 self.wrote(u16::from(r) + k, mask);
             }
         }
@@ -309,7 +309,10 @@ impl Pending {
 fn dwords(i: &Inst) -> (u8, [u8; 3]) {
     match i.unit {
         Unit::Valu => i.op.valu_dwords(),
-        _ => (i.op.sdst_width(), [i.op.sdst_width(); 3]),
+        _ => {
+            let (result, [a, b]) = i.op.salu_dwords();
+            (result, [a, b, 1])
+        }
     }
 }
 

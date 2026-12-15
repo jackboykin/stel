@@ -121,18 +121,14 @@ fn parse_depctr_wait(inst: &Inst) -> DepctrWait {
                     w.va_vcc = 0;
                 }
             };
-            for &s in &inst.src {
+            let (result, source) = inst.op.salu_dwords();
+            for (&s, dwords) in inst.src.iter().zip(source) {
                 if let Src::Sgpr(r) = s {
-                    note_sgpr(r);
-                    if matches!(inst.op, Op::SMovB64 | Op::SNotB64 | Op::SSetpcB64) {
-                        note_sgpr(r.saturating_add(1));
-                    }
+                    (0..dwords).for_each(|k| note_sgpr(r.saturating_add(k)));
                 }
             }
             if let Dst::Sgpr(r) = inst.dst {
-                for k in 0..inst.op.sdst_width() {
-                    note_sgpr(r.saturating_add(k));
-                }
+                (0..result).for_each(|k| note_sgpr(r.saturating_add(k)));
             }
         }
     }
@@ -293,12 +289,9 @@ fn collect_sgpr_reads(inst: &Inst, out: &mut Vec<u8>) {
             {
                 push(r);
             }
-            for &s in &inst.src {
+            for (&s, dwords) in inst.src.iter().zip(inst.op.salu_dwords().1) {
                 if let Src::Sgpr(r) = s {
-                    push(r);
-                    if matches!(inst.op, Op::SMovB64 | Op::SNotB64 | Op::SSetpcB64) {
-                        push(r.saturating_add(1));
-                    }
+                    (0..dwords).for_each(|k| push(r.saturating_add(k)));
                 }
             }
         }
@@ -363,7 +356,7 @@ fn check_and_step_valu_read_sgpr(
     } else if inst.unit == Unit::Salu
         && let Dst::Sgpr(r) = inst.dst
     {
-        for k in 0..inst.op.sdst_width() {
+        for k in 0..inst.op.salu_dwords().0 {
             let reg = r.saturating_add(k);
             if reg < NULL && (state.sgpr_read_by_valu >> (reg / 2)) & 1 != 0 {
                 state.valu_then_salu[usize::from(reg)] = 0;
