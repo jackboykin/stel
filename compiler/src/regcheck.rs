@@ -171,6 +171,10 @@ fn set_intersect(a: &mut Vec<SlotVal>, b: &[SlotVal]) {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct RegMap {
     regs: BTreeMap<u8, Vec<SlotVal>>,
+    /// What a register holds for the lanes that are not running, where the
+    /// running lanes' copies for a join further on have taken it. The
+    /// running lanes read the copy there until exec is next written.
+    away: BTreeMap<u8, Vec<SlotVal>>,
 }
 
 impl RegMap {
@@ -179,6 +183,7 @@ impl RegMap {
     }
 
     fn set_single(&mut self, r: u8, sv: SlotVal) {
+        self.away.remove(&r);
         self.regs.insert(r, vec![sv]);
     }
 
@@ -186,7 +191,30 @@ impl RegMap {
         set_insert(self.regs.entry(r).or_default(), sv);
     }
 
+    /// The running lanes' copies wrote `written`, leaving there what
+    /// `taken` holds; what was there is kept for the lanes away.
+    fn take_for_running_lanes(&mut self, written: &BTreeSet<u8>, taken: &Self) {
+        for &r in written {
+            let held = self.regs.remove(&r).unwrap_or_default();
+            self.away.insert(r, held);
+            self.copy_from_slice_kept(r, taken.get(r));
+        }
+    }
+
+    /// Exec is written: the lanes that run from here are taken to be the
+    /// ones that were away.
+    fn lanes_change(&mut self) {
+        for (r, held) in core::mem::take(&mut self.away) {
+            self.copy_from_slice_kept(r, &held);
+        }
+    }
+
     fn copy_from_slice(&mut self, dst: u8, src_vals: &[SlotVal]) {
+        self.away.remove(&dst);
+        self.copy_from_slice_kept(dst, src_vals);
+    }
+
+    fn copy_from_slice_kept(&mut self, dst: u8, src_vals: &[SlotVal]) {
         if src_vals.is_empty() {
             self.regs.remove(&dst);
         } else {
@@ -195,17 +223,31 @@ impl RegMap {
     }
 
     fn clear(&mut self, r: u8) {
+        self.away.remove(&r);
         self.regs.remove(&r);
     }
 
     fn remove_val(&mut self, val: Val) {
-        self.regs.retain(|_, vs| {
-            vs.retain(|sv| sv.val != val);
-            !vs.is_empty()
-        });
+        for held in [&mut self.regs, &mut self.away] {
+            held.retain(|_, vs| {
+                vs.retain(|sv| sv.val != val);
+                !vs.is_empty()
+            });
+        }
     }
 
     fn meet_with(&mut self, other: &Self) {
+        // Where one side's lanes took no register, the lanes away hold what
+        // the running ones do. A register known to be taken stays so, even
+        // with nothing known of what it held.
+        let taken: BTreeSet<u8> = self.away.keys().chain(other.away.keys()).copied().collect();
+        for r in taken {
+            let theirs = other.away.get(&r).map_or(other.get(r), Vec::as_slice);
+            let ours = self.away.get(&r).map_or(self.get(r), Vec::as_slice);
+            let mut both = ours.to_vec();
+            set_intersect(&mut both, theirs);
+            self.away.insert(r, both);
+        }
         self.regs.retain(|r, vs| match other.regs.get(r) {
             Some(ov) => {
                 set_intersect(vs, ov);
@@ -1460,6 +1502,13 @@ impl Ctx<'_> {
     }
 
     fn step_exec(&self, state: &mut BlockState, block: BlockId, op: &Op) {
+        let writes = matches!(
+            op,
+            Op::ExecSet(_) | Op::ExecOr(_) | Op::ExecSaveAnd(_) | Op::ExecMaskOff(_) | Op::ExecWqm
+        );
+        if let (true, VectorState::Known(vk)) = (writes, &mut state.active.vector) {
+            vk.lanes_change();
+        }
         match *op {
             Op::ExecSet(mask) => {
                 if self.cfg.const_zero[mask.0 as usize] {
@@ -1625,6 +1674,21 @@ impl Ctx<'_> {
             bi,
         );
         self.rename(&mut v_edge, &pairs);
+        // The block's lanes ran their copies for the joins further on, and
+        // run on down this branch.
+        let mut left = vk.clone();
+        let mut written = BTreeSet::new();
+        for &target in &self.cfg.logical_targets[bi.0] {
+            let copies = self.ra.edge_copies.get(&(bi, target));
+            let copies = copies.map_or(&[][..], Vec::as_slice);
+            apply_vector_copies(&mut left, s_ref, copies);
+            for c in copies {
+                if let PhysLoc::Vgpr(d) = c.dst {
+                    written.extend(d..d + c.width);
+                }
+            }
+        }
+        v_edge.take_for_running_lanes(&written, &left);
         VectorState::Known(v_edge)
     }
 
@@ -2621,6 +2685,65 @@ mod tests {
             check(&func, &ra),
             Err(CheckError::MissingValue { val, sub: 1, .. }) if val == phi_w
         ));
+    }
+
+    /// Lanes that leave for a join run their copies and then run on down
+    /// the branch until exec is written. A copy may take the register of
+    /// what only the other lanes read, which is read after that write and
+    /// not before it.
+    #[test]
+    fn a_register_lanes_copied_into_is_theirs_until_exec_is_written() {
+        let planted = |early: bool| {
+            let mut func = Function::new(0, 1, 1);
+            let [b0, b_then, b_else, b_join] = [(); 4].map(|()| func.new_block());
+            let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+            let c0 = func.emit(b0, ValInfo::S1, Op::Const(0));
+            let c1 = func.emit(b0, ValInfo::S1, Op::Const(1));
+            let keep = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, lid, c1));
+            let mask = func.emit(b0, func.vcc(), Op::Cmp(CmpOp::EqU32, lid, c0));
+            let saved = func.emit(b0, func.mask(), Op::ExecSaveAnd(mask));
+            let else_m = func.emit(b0, func.mask(), Op::Bin(BinOp::AndN2, saved, mask));
+            func.blocks[b0.0].term = Term::CondBranchExecZ {
+                if_zero: b_else,
+                if_nonzero: b_then,
+            };
+            let v_then = func.emit(b_then, ValInfo::V1, Op::Bin(BinOp::Add, lid, c1));
+            func.blocks[b_then.0].term = Term::Branch(b_else);
+            if early {
+                func.emit(b_else, ValInfo::V1, Op::Bin(BinOp::Add, keep, c1));
+            }
+            func.emit_void(b_else, Op::ExecSet(else_m));
+            let v_else = func.emit(b_else, ValInfo::V1, Op::Bin(BinOp::Add, keep, c1));
+            func.blocks[b_else.0].term = Term::Branch(b_join);
+            let phi_v = func.new_val(ValInfo::V1);
+            func.blocks[b_join.0].phis.push(Phi {
+                dst: phi_v,
+                incoming: vec![(b_then, v_then), (b_else, v_else)],
+            });
+            func.emit_void(b_join, Op::ExecOr(saved));
+            func.emit(b_join, ValInfo::V1, Op::Bin(BinOp::Add, phi_v, c1));
+            func.blocks[b_join.0].term = Term::EndPgm;
+
+            // The join's value in the register of what the other lanes keep.
+            let mut ra = regalloc::allocate(&func).unwrap();
+            let home = ra.loc[keep.0 as usize];
+            ra.loc[phi_v.0 as usize] = home;
+            for (from, v) in [(b_then, v_then), (b_else, v_else)] {
+                let copy = EdgeCopy {
+                    dst: home.unwrap(),
+                    src: ra.loc[v.0 as usize].unwrap(),
+                    width: 1,
+                };
+                ra.edge_copies.insert((from, b_join), vec![copy]);
+            }
+            (check(&func, &ra), keep)
+        };
+        assert_eq!(planted(false).0, Ok(()));
+        let (read_early, keep) = planted(true);
+        assert!(
+            matches!(read_early, Err(CheckError::MissingValue { val, .. }) if val == keep),
+            "{read_early:?}"
+        );
     }
 
     #[test]

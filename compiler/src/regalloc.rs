@@ -574,7 +574,9 @@ impl Webs {
 /// (`lower::flow`). Copies on an edge end what they overwrite on that edge.
 /// Lanes leaving for a join further on are the only ones running at their
 /// copies, so those copies keep clear of what those lanes carry there and
-/// nothing else: the waiting lanes' registers are not theirs to write.
+/// nothing else: the waiting lanes' registers are not theirs to write. The
+/// lanes run on down the wave's branch until exec is written, and nothing
+/// there may read for them what a copy took (`regcheck` holds it to that).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PhiCopy {
     dst: Val,
