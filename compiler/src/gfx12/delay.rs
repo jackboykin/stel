@@ -13,14 +13,15 @@ use alloc::vec::Vec;
 
 use super::decode::{self, DecodeError, Dst, Inst, Op, Src, Unit, VCC_HI, VCC_LO};
 use super::encode::{SALU_CYCLE_1, TRANS32_DEP_1, VALU_DEP_1};
+use super::waitcheck::{self, VGPR_BASE};
 
 /// The instruction field can name a VALU result up to 4 instructions back
 /// and a transcendental one up to 3.
 const VALU_GONE: u8 = 5;
 const TRANS_GONE: u8 = 4;
 
-const SCC: u16 = 128;
-const VGPR0: u16 = 256;
+const VGPR0: u16 = VGPR_BASE;
+const SCC: u16 = VGPR0 + 256;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Wait {
@@ -212,6 +213,10 @@ impl Pending {
         });
     }
 
+    fn overwritten(&mut self, regs: &[u16]) {
+        self.0.retain(|e| !regs.contains(&e.0));
+    }
+
     fn needed_by(&self, i: &Inst) -> Wait {
         let (_, source) = dwords(i);
         let mut need = Wait::NONE;
@@ -322,6 +327,7 @@ fn src_reg(s: Src) -> Option<u16> {
 pub(super) fn plan(code: &[u32]) -> Result<Vec<(usize, u16)>, DecodeError> {
     let mut out = Vec::new();
     let mut pending = Pending::default();
+    let (mut reads, mut writes) = (Vec::new(), Vec::new());
     for inst in decode::insts(code) {
         let (pc, i) = inst?;
         if i.op == Op::SWaitAlu {
@@ -338,7 +344,11 @@ pub(super) fn plan(code: &[u32]) -> Result<Vec<(usize, u16)>, DecodeError> {
                 let trans = alu.kind == Kind::Trans;
                 pending.pass(alu.kind != Kind::Salu, trans, alu.issue);
             }
-            Err(issue) => pending.pass(false, false, issue),
+            Err(issue) => {
+                waitcheck::collect_reads_writes(&i, &mut reads, &mut writes);
+                pending.overwritten(&writes);
+                pending.pass(false, false, issue);
+            }
         }
         if matches!(i.op, Op::SEndpgm | Op::SSetpcB64) {
             pending.0.clear();
@@ -350,7 +360,7 @@ pub(super) fn plan(code: &[u32]) -> Result<Vec<(usize, u16)>, DecodeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gfx12::encode::{Asm, Sdst, Src as S};
+    use crate::gfx12::encode::{Asm, Cpol, Sdst, Src as S, VBuffer};
     use crate::gfx12::isa_defs as d;
 
     fn hints(build: impl FnOnce(&mut Asm)) -> Vec<(usize, u16)> {
@@ -433,5 +443,38 @@ mod tests {
         };
         assert_eq!(after_two(d::OP_S_ADD_CO_U32), [(3, VALU_DEP_1)]);
         assert_eq!(after_two(d::OP_S_MUL_I32), []);
+    }
+
+    #[test]
+    fn a_load_over_a_register_ends_the_wait_on_what_it_held() {
+        let load = |a: &mut Asm, vdata: u8| {
+            a.vbuffer(VBuffer {
+                op: d::OP_BUFFER_LOAD_B32,
+                vdata,
+                vaddr: 0,
+                srsrc: 4,
+                soffset: Sdst::Null,
+                offset: 0,
+                offen: false,
+                idxen: false,
+                cpol: Cpol::DEFAULT,
+            });
+        };
+        let read_after_load_to = |vdata: u8| {
+            hints(|a| {
+                a.vop2(d::OP_V_ADD_NC_U32, 1, S::Vgpr(0), 0);
+                load(a, vdata);
+                a.sopp(d::OP_S_WAIT_LOADCNT, 0);
+                a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(1), 1);
+            })
+        };
+        assert_eq!(read_after_load_to(3), [(5, VALU_DEP_1)]);
+        assert_eq!(read_after_load_to(1), []);
+        let got = hints(|a| {
+            a.vop2(d::OP_V_ADD_NC_U32, 26, S::Vgpr(0), 0);
+            a.smem_load(d::OP_S_LOAD_B32, 26, 0, 0, Sdst::Null, Cpol::DEFAULT);
+            a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(26), 26);
+        });
+        assert_eq!(got, [(3, VALU_DEP_1)]);
     }
 }

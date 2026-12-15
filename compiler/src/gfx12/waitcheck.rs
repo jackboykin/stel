@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 use super::decode::{self, Dst, EXEC_LO, Inst, M0, NULL, Op, Src, Unit, VCC_LO};
 use crate::record::CompileError;
 
-const VGPR_BASE: u16 = 128;
+pub(super) const VGPR_BASE: u16 = 128;
 
 /// Hardware wait counters on GFX12 (`aco_ir.cpp:wait_imm::max(GFX12)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -262,7 +262,9 @@ fn exp_event(target: u8) -> u32 {
     }
 }
 
-fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
+/// The registers `inst` reads and writes: an SGPR by its number, a VGPR
+/// `VGPR_BASE` above its own.
+pub(super) fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
     reads.clear();
     writes.clear();
     match inst.unit {
