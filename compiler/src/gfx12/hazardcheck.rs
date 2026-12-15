@@ -466,7 +466,7 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
         }
         Unit::Image => {
             let g = inst.img;
-            let is_store = inst.op == Op::ImageStore;
+            let is_store = decode::image_returns_nothing(inst);
             let target = if is_store {
                 &mut state.vgpr_vmem_store
             } else if decode::is_image_sample(inst.op) {
@@ -487,7 +487,8 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             if n_coords > slots {
                 target.set_range(g.addr[slots - 1], (n_coords - slots + 1) as u8);
             }
-            target.set_range(g.data, decode::image_data_dwords(inst.op, g, is_store));
+            let reads_data = decode::image_reads_data(inst.op);
+            target.set_range(g.data, decode::image_data_dwords(inst.op, g, reads_data));
         }
         Unit::Lds => {
             state.vgpr_ds.set(inst.mem.base);

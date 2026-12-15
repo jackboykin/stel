@@ -353,6 +353,17 @@ pub const OP_IMAGE_LOAD: u32 = 0x000;
 pub const OP_IMAGE_STORE: u32 = 0x006;
 pub const OP_IMAGE_LOAD_MIP: u32 = 0x001;
 pub const OP_IMAGE_GET_RESINFO: u32 = 0x017;
+pub const OP_IMAGE_ATOMIC_SWAP: u32 = 0x00a;
+pub const OP_IMAGE_ATOMIC_CMPSWAP: u32 = 0x00b;
+pub const OP_IMAGE_ATOMIC_ADD_UINT: u32 = 0x00c;
+pub const OP_IMAGE_ATOMIC_SUB_UINT: u32 = 0x00d;
+pub const OP_IMAGE_ATOMIC_MIN_INT: u32 = 0x00e;
+pub const OP_IMAGE_ATOMIC_MAX_INT: u32 = 0x010;
+pub const OP_IMAGE_ATOMIC_MIN_UINT: u32 = 0x00f;
+pub const OP_IMAGE_ATOMIC_MAX_UINT: u32 = 0x011;
+pub const OP_IMAGE_ATOMIC_AND: u32 = 0x012;
+pub const OP_IMAGE_ATOMIC_OR: u32 = 0x013;
+pub const OP_IMAGE_ATOMIC_XOR: u32 = 0x014;
 // ENC_VSAMPLE
 pub const OP_IMAGE_SAMPLE: u32 = 0x01b;
 pub const OP_IMAGE_SAMPLE_L: u32 = 0x01d;

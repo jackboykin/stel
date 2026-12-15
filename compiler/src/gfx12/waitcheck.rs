@@ -441,11 +441,12 @@ fn collect_image_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
             reads.push(vgpr(last.saturating_add(extra as u8)));
         }
     }
-    let is_store = inst.op == Op::ImageStore;
-    let data_n = decode::image_data_dwords(inst.op, g, is_store);
-    if is_store {
+    let reads_data = decode::image_reads_data(inst.op);
+    let data_n = decode::image_data_dwords(inst.op, g, reads_data);
+    if reads_data {
         push_src(reads, Src::Vgpr(g.data), data_n);
-    } else {
+    }
+    if !decode::image_returns_nothing(inst) {
         push_dst(writes, Dst::Vgpr(g.data), data_n);
     }
 }
@@ -603,7 +604,7 @@ fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
             }
         }
         Unit::Image => {
-            if inst.op == Op::ImageStore {
+            if decode::image_returns_nothing(inst) {
                 state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
                 state.vmem_store = Some(0);
             } else if decode::is_image_sample(inst.op) {

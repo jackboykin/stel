@@ -954,7 +954,7 @@ impl Wave {
                 let off = u64::from(m.offset.wrapping_add(voff));
                 let oob = rsrc.out_of_bounds(u64::from(idx), off, soff, 4);
                 let addr = rsrc.base + soff + rsrc.stride * u64::from(idx) + off;
-                self.buffer_atomic(i, oob, addr, lane, mem)?;
+                self.atomic_at(i, m.data, (!oob).then_some(addr), lane, mem)?;
                 continue;
             }
             for k in 0..usize::from(decode::data_dwords(i.op)) {
@@ -979,27 +979,27 @@ impl Wave {
         Ok(())
     }
 
-    fn buffer_atomic(
+    fn atomic_at(
         &mut self,
         i: &Inst,
-        oob: bool,
-        addr: u64,
+        reg: u8,
+        addr: Option<u64>,
         lane: usize,
         mem: &mut dyn Space,
     ) -> Result<(), SimError> {
-        let reg = usize::from(i.mem.data);
-        if oob {
+        let reg = usize::from(reg);
+        let Some(addr) = addr else {
             if i.dst != Dst::None {
                 self.put_v(reg, lane, 0)?;
             }
             return Ok(());
-        }
+        };
         let mut w = [0u8; 4];
         mem.read(addr, &mut w)?;
         let old = u32::from_le_bytes(w);
         let val = self.v(reg, lane)?;
         let cmp = match i.op {
-            Op::BufferAtomicCmpswapB32 => self.v(reg + 1, lane)?,
+            Op::BufferAtomicCmpswapB32 | Op::ImageAtomicCmpswap => self.v(reg + 1, lane)?,
             _ => old,
         };
         if old == cmp {
@@ -1130,10 +1130,15 @@ impl Wave {
         let samp = match i.op {
             Op::ImageSampleLz => Some(Ssharp::parse(self.descriptor(g.samp)?)?),
             Op::ImageLoad | Op::ImageLoadMip | Op::ImageStore | Op::ImageGetResinfo => None,
+            op if decode::is_image_atomic(op) => None,
             op => return Err(SimError::Unsupported(op.name().into())),
         };
-        if i.op == Op::ImageStore {
+        if decode::image_reads_data(i.op) {
             t.check_store()?;
+        }
+        if decode::is_image_atomic(i.op) && t.texel_bytes() != 4 {
+            let what = format!("{} on a texel that is no one dword", i.op.name());
+            return Err(SimError::Unsupported(what));
         }
         let exec = self.exec();
         let approx = samp.is_some_and(|s| s.filter == Filter::Linear) && exec != 0;
@@ -1180,6 +1185,10 @@ impl Wave {
                         }
                         t.store(c, bytes);
                         env.mem.write(at, bytes)?;
+                        continue;
+                    }
+                    if decode::is_image_atomic(i.op) {
+                        self.atomic_at(i, g.data, Some(at), lane, env.mem)?;
                         continue;
                     }
                     env.mem.read(at, bytes)?;
@@ -1277,19 +1286,39 @@ impl Wave {
 
 fn atomic(op: Op, old: u32, val: u32) -> u32 {
     match op {
-        Op::BufferAtomicAddU32 | Op::GlobalAtomicAddU32 | Op::DsAddRtnU32 => old.wrapping_add(val),
-        Op::BufferAtomicSubU32 | Op::GlobalAtomicSubU32 | Op::DsSubRtnU32 => old.wrapping_sub(val),
-        Op::BufferAtomicMinI32 | Op::GlobalAtomicMinI32 | Op::DsMinRtnI32 => {
-            (old as i32).min(val as i32) as u32
+        Op::BufferAtomicAddU32
+        | Op::GlobalAtomicAddU32
+        | Op::DsAddRtnU32
+        | Op::ImageAtomicAddUint => old.wrapping_add(val),
+        Op::BufferAtomicSubU32
+        | Op::GlobalAtomicSubU32
+        | Op::DsSubRtnU32
+        | Op::ImageAtomicSubUint => old.wrapping_sub(val),
+        Op::BufferAtomicMinI32
+        | Op::GlobalAtomicMinI32
+        | Op::DsMinRtnI32
+        | Op::ImageAtomicMinInt => (old as i32).min(val as i32) as u32,
+        Op::BufferAtomicMaxI32
+        | Op::GlobalAtomicMaxI32
+        | Op::DsMaxRtnI32
+        | Op::ImageAtomicMaxInt => (old as i32).max(val as i32) as u32,
+        Op::BufferAtomicMinU32
+        | Op::GlobalAtomicMinU32
+        | Op::DsMinRtnU32
+        | Op::ImageAtomicMinUint => old.min(val),
+        Op::BufferAtomicMaxU32
+        | Op::GlobalAtomicMaxU32
+        | Op::DsMaxRtnU32
+        | Op::ImageAtomicMaxUint => old.max(val),
+        Op::BufferAtomicAndB32 | Op::GlobalAtomicAndB32 | Op::DsAndRtnB32 | Op::ImageAtomicAnd => {
+            old & val
         }
-        Op::BufferAtomicMaxI32 | Op::GlobalAtomicMaxI32 | Op::DsMaxRtnI32 => {
-            (old as i32).max(val as i32) as u32
+        Op::BufferAtomicOrB32 | Op::GlobalAtomicOrB32 | Op::DsOrRtnB32 | Op::ImageAtomicOr => {
+            old | val
         }
-        Op::BufferAtomicMinU32 | Op::GlobalAtomicMinU32 | Op::DsMinRtnU32 => old.min(val),
-        Op::BufferAtomicMaxU32 | Op::GlobalAtomicMaxU32 | Op::DsMaxRtnU32 => old.max(val),
-        Op::BufferAtomicAndB32 | Op::GlobalAtomicAndB32 | Op::DsAndRtnB32 => old & val,
-        Op::BufferAtomicOrB32 | Op::GlobalAtomicOrB32 | Op::DsOrRtnB32 => old | val,
-        Op::BufferAtomicXorB32 | Op::GlobalAtomicXorB32 | Op::DsXorRtnB32 => old ^ val,
+        Op::BufferAtomicXorB32 | Op::GlobalAtomicXorB32 | Op::DsXorRtnB32 | Op::ImageAtomicXor => {
+            old ^ val
+        }
         _ => val,
     }
 }

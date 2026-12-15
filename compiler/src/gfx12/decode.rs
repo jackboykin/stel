@@ -189,6 +189,12 @@ ops! {
     DsCmpstoreRtnB32 "ds_cmpstore_rtn_b32",
     ImageLoad "image_load", ImageLoadMip "image_load_mip", ImageStore "image_store",
     ImageGetResinfo "image_get_resinfo",
+    ImageAtomicSwap "image_atomic_swap", ImageAtomicCmpswap "image_atomic_cmpswap",
+    ImageAtomicAddUint "image_atomic_add_uint", ImageAtomicSubUint "image_atomic_sub_uint",
+    ImageAtomicMinInt "image_atomic_min_int", ImageAtomicMaxInt "image_atomic_max_int",
+    ImageAtomicMinUint "image_atomic_min_uint", ImageAtomicMaxUint "image_atomic_max_uint",
+    ImageAtomicAnd "image_atomic_and", ImageAtomicOr "image_atomic_or",
+    ImageAtomicXor "image_atomic_xor",
     ImageSample "image_sample", ImageSampleL "image_sample_l",
     ImageSampleLz "image_sample_lz", ImageSampleD "image_sample_d",
     ImageSampleB "image_sample_b", ImageGetLod "image_get_lod",
@@ -617,6 +623,17 @@ const VIMAGE: &[(u32, Op)] = &[
     (d::OP_IMAGE_LOAD_MIP, Op::ImageLoadMip),
     (d::OP_IMAGE_STORE, Op::ImageStore),
     (d::OP_IMAGE_GET_RESINFO, Op::ImageGetResinfo),
+    (d::OP_IMAGE_ATOMIC_SWAP, Op::ImageAtomicSwap),
+    (d::OP_IMAGE_ATOMIC_CMPSWAP, Op::ImageAtomicCmpswap),
+    (d::OP_IMAGE_ATOMIC_ADD_UINT, Op::ImageAtomicAddUint),
+    (d::OP_IMAGE_ATOMIC_SUB_UINT, Op::ImageAtomicSubUint),
+    (d::OP_IMAGE_ATOMIC_MIN_INT, Op::ImageAtomicMinInt),
+    (d::OP_IMAGE_ATOMIC_MAX_INT, Op::ImageAtomicMaxInt),
+    (d::OP_IMAGE_ATOMIC_MIN_UINT, Op::ImageAtomicMinUint),
+    (d::OP_IMAGE_ATOMIC_MAX_UINT, Op::ImageAtomicMaxUint),
+    (d::OP_IMAGE_ATOMIC_AND, Op::ImageAtomicAnd),
+    (d::OP_IMAGE_ATOMIC_OR, Op::ImageAtomicOr),
+    (d::OP_IMAGE_ATOMIC_XOR, Op::ImageAtomicXor),
 ];
 
 const VSAMPLE: &[(u32, Op)] = &[
@@ -1303,6 +1320,31 @@ pub fn is_buffer_store(op: Op) -> bool {
     )
 }
 
+pub fn is_image_atomic(op: Op) -> bool {
+    matches!(
+        op,
+        Op::ImageAtomicSwap
+            | Op::ImageAtomicCmpswap
+            | Op::ImageAtomicAddUint
+            | Op::ImageAtomicSubUint
+            | Op::ImageAtomicMinInt
+            | Op::ImageAtomicMaxInt
+            | Op::ImageAtomicMinUint
+            | Op::ImageAtomicMaxUint
+            | Op::ImageAtomicAnd
+            | Op::ImageAtomicOr
+            | Op::ImageAtomicXor
+    )
+}
+
+pub fn image_reads_data(op: Op) -> bool {
+    op == Op::ImageStore || is_image_atomic(op)
+}
+
+pub fn image_returns_nothing(inst: &Inst) -> bool {
+    inst.op == Op::ImageStore || (is_image_atomic(inst.op) && inst.dst == Dst::None)
+}
+
 pub fn is_image_sample(op: Op) -> bool {
     matches!(
         op,
@@ -1544,6 +1586,9 @@ fn vimage(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         lwe: false,
         unrm: false,
     };
+    if is_image_atomic(op) && bits(w1, 20, 20) != 0 {
+        i.dst = Dst::Vgpr(w1 as u8);
+    }
     Ok(i)
 }
 
@@ -1901,6 +1946,15 @@ mod tests {
             Op::ImageStore => one(format!(
                 "{n} v[4:5], [v1, v2], s[8:15] dmask:0x3 dim:SQ_RSRC_IMG_2D"
             )),
+            Op::ImageAtomicCmpswap => one(format!(
+                "{n} v[4:5], [v1, v2], s[8:15] dmask:0x3 dim:SQ_RSRC_IMG_2D th:TH_ATOMIC_RETURN"
+            )),
+            _ if is_image_atomic(op) => vec![
+                format!("{n} v4, [v1, v2, v3], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D_ARRAY"),
+                format!(
+                    "{n} v4, [v1, v2], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D th:TH_ATOMIC_RETURN"
+                ),
+            ],
             Op::ImageSample => one(format!(
                 "{n} v[4:7], [v1, v2], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
             )),
