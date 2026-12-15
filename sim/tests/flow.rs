@@ -1625,6 +1625,11 @@ fn the_highest_bit_set_and_the_highest_unlike_the_sign() {
 }
 
 #[test]
+fn the_one_device_of_a_group_is_its_device_zero() {
+    check("device", [0, 0], |x| x.wrapping_add(3));
+}
+
+#[test]
 fn undefined_handles_and_unsized_arrays_hold_nothing() {
     run(&["undefs.spv".into()], [0, 0], |x| x.wrapping_add(9));
 }

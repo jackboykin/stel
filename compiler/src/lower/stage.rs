@@ -726,6 +726,7 @@ impl LowerCtx<'_> {
                     None => Ok(LoweredVal::Vec(pos.to_vec())),
                 }
             }
+            spv::BUILTIN_DEVICEINDEX => Ok(LoweredVal::Scalar(self.emit_const_s(blk, 0))),
             spv::BUILTIN_SUBGROUPSIZE => Ok(LoweredVal::Scalar(self.emit_const_s(blk, WAVE_SIZE))),
             spv::BUILTIN_SUBGROUPLOCALINVOCATIONID => Ok(LoweredVal::Scalar(self.func.emit(
                 blk,
