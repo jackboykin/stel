@@ -123,7 +123,7 @@ pub(crate) const MODIFIER_64K_2D: Status = Proven;
 
 pub(crate) const VIDEO: Status = Proven;
 
-const WAVE64: Status = Unproven;
+const WAVE64: Status = Proven;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Waves {
@@ -145,11 +145,11 @@ pub(crate) fn waves_of(shown: bool, asked: bool) -> Waves {
 const SUBGROUP: [(VkSubgroupFeatureFlags, Status); 4] = [
     (
         VK_SUBGROUP_FEATURE_SHUFFLE_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT,
-        Unproven,
+        Proven,
     ),
-    (VK_SUBGROUP_FEATURE_ARITHMETIC_BIT, Unproven),
-    (VK_SUBGROUP_FEATURE_VOTE_BIT, Unproven),
-    (VK_SUBGROUP_FEATURE_BALLOT_BIT, Unproven),
+    (VK_SUBGROUP_FEATURE_ARITHMETIC_BIT, Proven),
+    (VK_SUBGROUP_FEATURE_VOTE_BIT, Proven),
+    (VK_SUBGROUP_FEATURE_BALLOT_BIT, Proven),
 ];
 
 pub(crate) fn subgroup_operations() -> VkSubgroupFeatureFlags {
@@ -446,7 +446,7 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
         VK_EXT_SUBGROUP_SIZE_CONTROL_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME,
@@ -535,10 +535,11 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::imageCubeArray, Proven),
     (Feature::multiDrawIndirect, Proven),
     (Feature::drawIndirectFirstInstance, Proven),
-    // The draw path writes their state; nothing draws on the card yet.
-    (Feature::independentBlend, Unproven),
+    (Feature::independentBlend, Proven),
+    // A second source in an array of outputs does not compile, and some
+    // blends of two sources come out wrong.
     (Feature::dualSrcBlend, Unproven),
-    (Feature::logicOp, Unproven),
+    (Feature::logicOp, Proven),
     (Feature::depthClamp, Proven),
     // Fragments shaded once per sample, by the pipeline's fraction or by a
     // shader that names its sample.
@@ -547,8 +548,8 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::shaderFloat64, WIDTHS),
     (Feature::shaderInt64, WIDTHS),
     (Feature::shaderInt16, WIDTHS),
-    (Feature::depthBiasClamp, Unproven),
-    (Feature::depthBounds, Unproven),
+    (Feature::depthBiasClamp, Proven),
+    (Feature::depthBounds, Proven),
     // Helper lanes are kept from memory; a writing shader without early
     // tests draws with late Z.
     (Feature::fragmentStoresAndAtomics, Proven),
@@ -588,7 +589,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::vertexAttributeInstanceRateZeroDivisor, DIVISOR),
     (Feature::occlusionQueryPrecise, Proven),
     (Feature::hostQueryReset, Proven),
-    (Feature::drawIndirectCount, Unproven),
+    (Feature::drawIndirectCount, Proven),
     (Feature::imagelessFramebuffer, Proven),
     (Feature::separateDepthStencilLayouts, Proven),
     // Strictly weaker than `scalarBlockLayout`, already proven.
@@ -598,20 +599,21 @@ const FEATURES: &[(Feature, Status)] = &[
     // an 8-, 16- or 64-bit type wherever a shader may compute with one.
     (Feature::subgroupBroadcastDynamicId, Proven),
     (Feature::shaderSubgroupExtendedTypes, Proven),
-    (Feature::shaderTerminateInvocation, Unproven),
-    (Feature::shaderDemoteToHelperInvocation, Unproven),
+    (Feature::shaderTerminateInvocation, Proven),
+    (Feature::shaderDemoteToHelperInvocation, Proven),
     (Feature::privateData, Proven),
     (Feature::pipelineCreationCacheControl, Proven),
     (Feature::synchronization2, Proven),
+    // A sample by explicit gradients does not compile.
     (Feature::robustImageAccess, Unproven),
     (Feature::subgroupSizeControl, Proven),
-    (Feature::computeFullSubgroups, Unproven),
-    (Feature::maintenance4, Unproven),
+    (Feature::computeFullSubgroups, Proven),
+    (Feature::maintenance4, Proven),
     (Feature::inlineUniformBlock, Proven),
     (Feature::shaderZeroInitializeWorkgroupMemory, Proven),
     (Feature::shaderIntegerDotProduct, Proven),
-    (Feature::vulkanMemoryModel, Unproven),
-    (Feature::vulkanMemoryModelDeviceScope, Unproven),
+    (Feature::vulkanMemoryModel, Proven),
+    (Feature::vulkanMemoryModelDeviceScope, Proven),
     (Feature::bufferDeviceAddress, Proven),
 ];
 

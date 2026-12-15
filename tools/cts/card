@@ -11,9 +11,8 @@
 # last run. With `--census` nothing is expected of the cases and the driver's
 # refusal counts are printed; with `--proven`, `STEL_UNPROVEN` is left unset.
 # With `--wave64` a compute stage that requires no subgroup size runs in waves
-# of 64 lanes (`STEL_WAVE64`), which the driver offers only while unproven. The
-# stage that passes it on is in the guest's pack, so the first such run takes
-# `--pack`.
+# of 64 lanes (`STEL_WAVE64`). The stage that passes it on is in the guest's
+# pack, so the first such run takes `--pack`.
 # `libstel_drm.so` is passed in over `/out`, so userspace edits need no repack.
 set -euo pipefail
 
@@ -88,7 +87,7 @@ else
       '^dEQP-VK\.api\.command_buffers\.trim_command_pool$'
       '^dEQP-VK\.(device_group|imageless_framebuffer|drm_format_modifiers)\.'
       '^dEQP-VK\.memory\.(binding|requirements|allocation)\.'
-      '^dEQP-VK\.subgroups\.(basic|builtin_var|size_control)\.'
+      '^dEQP-VK\.(subgroups|compute|memory_model|ssbo|ubo)\.'
       '^dEQP-VK\.query_pool\.occlusion_query\.'
       '^dEQP-VK\.pipeline\.monolithic\.timestamp\.(basic|misc_tests\.[^.]*primary|calibrated)'
       '^dEQP-VK\.pipeline\.monolithic\.creation_cache_control\.'
@@ -102,8 +101,10 @@ else
       '^dEQP-VK\.spirv_assembly\.instruction\.compute\.'
       '^dEQP-VK\.spirv_assembly\.instruction\.graphics\.(16bit_storage|8bit_storage|float16|.*(int8|int16|int64|i8|i16|i64|f16|f64|float64))'
       '^dEQP-VK\.glsl\.builtin\.precision_(fp16_storage|double)'
-      '^dEQP-VK\.compute\.pipeline\.cooperative_matrix\.'
-      '^dEQP-VK\.compute\.pipeline\.zero_initialize_workgroup_memory\.'
+      '^dEQP-VK\.glsl\.(demote|discard|terminate_invocation|helper_invocations|loops)\.'
+      '^dEQP-VK\.pipeline\.monolithic\.(blend\.format|logic_op|depth)\.'
+      '^dEQP-VK\.draw\.renderpass\.indirect_draw\.'
+      '^dEQP-VK\.api\.pipeline\.pipeline_invalid_pointers_unused_structs\.'
       '^dEQP-VK\.clipping\.clip_volume\.clipped\.wide_lines_'
       '^dEQP-VK\.api\.copy_and_blit\.core\.blit_image\.all_formats\.color\.2d\.(r8g8b8a8_unorm|b8g8r8a8_srgb)\.(r8g8b8a8_srgb|b8g8r8a8_srgb|a8b8g8r8_srgb_pack32)\.'
     )
