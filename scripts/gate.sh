@@ -3,7 +3,8 @@
 #
 #   scripts/gate.sh             the gate: every step master's tip must pass
 #   scripts/gate.sh step...     only these steps; `mutants` takes a file to keep to,
-#                               `seeds`, `faults` and `seams` how many seeds to run
+#                               `seeds`, `faults` and `seams` how many seeds to run,
+#                               `card` how many cases to count for each it runs
 #   scripts/gate.sh --list      each step, how long it last took here, and the
 #                               bare command behind it
 #   scripts/gate.sh --passed [revision]
@@ -16,6 +17,9 @@
 # fails it: work that wide belongs to a step that is not the gate. A step that
 # passes is recorded against the tree it passed on, as a git note on the tree
 # object (refs/notes/gate), so a rebase that changes no file keeps its passes.
+# Nothing but the card judges what is drawn, so on a machine that has one the
+# gate runs one case in sixteen of the conformance suite on it (`card`), and
+# `scripts/gate.sh card 1` runs them all. Elsewhere the step is not the gate's.
 # The pinned linux, mesa, Vulkan-Headers and SPIRV-Headers trees and AMD ISA
 # archive the extractors read are the dev shell's.
 set -u
@@ -48,6 +52,7 @@ vbios="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include -o 
 conform="STEL_UNPROVEN=1 cargo run --quiet --package stel-conform -- --icd target/suite/libstel_mock.so --no-draw --seeds 2000 --out $O"
 # The conformance suite judges compute in waves of 32 lanes, then of 64.
 cts="tools/cts/run && tools/cts/run --wave64"
+card=$(grep -qs 0x7550 /sys/bus/pci/devices/*/device && echo gate)
 
 # name | in the gate | command
 steps() {
@@ -61,6 +66,7 @@ object|gate|nix build .#module.obj --out-link $O/module && cargo lint object $O/
 extract|gate|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $spirv & s=\$!; $isa & i=\$!; $av1 & a=\$!; $h264 & h=\$!; $discovery && $vbios; d=\$?; wait \$r && wait \$m && wait \$v && wait \$s && wait \$i && wait \$a && wait \$h && [ \$d = 0 ]
 proofs|gate|proofs/extract.sh --check && proofs/build.sh
 cts|gate|$cts
+card|$card|tools/cts/run --card --every \${1:-16}
 conform|gate|cargo build --quiet --profile suite --package stel-mock && $conform/conform && STEL_LAZY_QUEUES=1 $conform/conform-lazy
 codec|gate|cargo run --quiet --profile suite --package stel-codec-judge -- av1 \$STEL_AV1_VECTORS codec/judge/av1.txt && cargo run --quiet --profile suite --package stel-codec-judge -- h264 \$STEL_H264_VECTORS codec/judge/h264.txt --part
 argon||nix build .#av1-argon --out-link $O/argon && cargo run --quiet --profile suite --package stel-codec-judge -- argon $O/argon codec/judge/argon.txt
