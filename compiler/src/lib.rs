@@ -1381,6 +1381,25 @@ OpFunctionEnd
         assert_eq!(passing(&relaxed, &relaxed), (false, false));
     }
 
+    #[test]
+    fn a_byte_of_a_bounded_range_is_not_loaded_as_a_scalar() {
+        let spv = compile_glsl_stage(
+            "comp",
+            "#version 450\n\
+             #extension GL_EXT_shader_8bit_storage : enable\n\
+             layout(local_size_x = 1) in;\n\
+             layout(set = 0, binding = 0) readonly buffer In { int8_t byte; uint dword; };\n\
+             layout(set = 0, binding = 1) buffer Out { int sum; };\n\
+             void main() { sum = int(byte) + int(dword); }\n",
+        );
+        let layout = ssbo_layout(2, 0);
+        let cs = compile_compute(&spv, "main", &Spec::default(), &layout, WaveSize::W32).unwrap();
+        let dis = disassemble_gfx12(&cs.code);
+        assert!(dis.contains("s_buffer_load_b32 "), "{dis}");
+        assert!(dis.contains("\tbuffer_load_u8 "), "{dis}");
+        assert!(!dis.contains("s_buffer_load_u8 "), "{dis}");
+    }
+
     /// As `depth_stencil_write_conditions.depth_*_initialize` has it.
     #[test]
     fn an_output_no_function_names_leaves_with_its_initializer() {

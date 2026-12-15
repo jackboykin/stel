@@ -1290,7 +1290,11 @@ impl LowerCtx<'_> {
                 coherent,
                 readonly,
             } => {
-                if let Some((soffset, offset)) = self.smem_offset(readonly, coherent, part, &at) {
+                // A scalar load is bounded by whole dwords: a byte or a half
+                // in the last, partial dword of its range would read as zero.
+                if part == Part::Dwords
+                    && let Some((soffset, offset)) = self.smem_offset(readonly, coherent, part, &at)
+                {
                     let load = Op::SLoad {
                         base: rsrc,
                         soffset,

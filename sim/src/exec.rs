@@ -710,7 +710,11 @@ impl Wave {
             for k in 0..n {
                 let at = base_off.wrapping_add(4 * k as u64);
                 let mut w = [0u8; 4];
-                if !rsrc.out_of_bounds(0, at, 0, bytes as u64) {
+                // The card bounds a scalar load by the dword it lies in: a
+                // byte in a range of one to three read as zero through
+                // `s_buffer_load_u8` (orion's card, 2026-12-15,
+                // `dEQP-VK.ssbo.readonly.layout.*.int8_t`).
+                if !rsrc.out_of_bounds(0, at & !3, 0, 4) {
                     mem.read(rsrc.base.wrapping_add(at), &mut w[..bytes])?;
                 }
                 let r = d.saturating_add(k as u8);
