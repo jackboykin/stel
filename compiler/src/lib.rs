@@ -40,6 +40,33 @@ pub use spec::{Spec, SpecEntry};
 /// The lanes of a wave, which is the subgroup.
 pub const WAVE_SIZE: u32 = 32;
 
+/// How many lanes a wave has, which the dispatch that launches it chooses.
+/// A lane mask (EXEC, VCC, a compare's result) is one SGPR at 32 lanes and
+/// an even-aligned pair at 64.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WaveSize {
+    W32,
+    W64,
+}
+
+impl WaveSize {
+    pub const BOTH: [WaveSize; 2] = [WaveSize::W32, WaveSize::W64];
+
+    pub const fn lanes(self) -> u32 {
+        match self {
+            WaveSize::W32 => 32,
+            WaveSize::W64 => 64,
+        }
+    }
+
+    pub const fn mask_dwords(self) -> u8 {
+        match self {
+            WaveSize::W32 => 1,
+            WaveSize::W64 => 2,
+        }
+    }
+}
+
 /// The workgroups a dispatch counts along each axis at most: a workgroup's id
 /// arrives whole in ttmp9 for x, and in a half of ttmp7 each for y and z.
 pub const MAX_WORKGROUPS: [u32; 3] = [u32::MAX, 1 << 16, 1 << 16];
