@@ -35,6 +35,7 @@ use crate::vk_defs::{
     VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY,
     VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY,
     VK_PRIMITIVE_TOPOLOGY_PATCH_LIST, VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VkRect2D, VkViewport,
+    zeroed,
 };
 
 pub(crate) const CONTEXT: Space = Space {
@@ -533,11 +534,17 @@ fn emit_state(
     rendering: &Rendering,
     prev: Option<&EmittedDraw>,
 ) -> Result<(VkViewport, VkRect2D), Error> {
-    let vp = st
+    // A draw that rasterizes nothing is placed nowhere, and its pipeline
+    // need say no place: an empty one serves.
+    let nowhere = st
         .draw
-        .viewport
-        .ok_or(invalid("a draw without a viewport"))?;
-    let sc = st.draw.scissor.ok_or(invalid("a draw without a scissor"))?;
+        .raster
+        .discard
+        .then_some((zeroed::<VkViewport>(), zeroed::<VkRect2D>()));
+    let vp =
+        (st.draw.viewport.or(nowhere.map(|n| n.0))).ok_or(invalid("a draw without a viewport"))?;
+    let sc =
+        (st.draw.scissor.or(nowhere.map(|n| n.1))).ok_or(invalid("a draw without a scissor"))?;
     let colors_dirty = prev.is_none_or(|e| e.colors != rendering.colors);
     let depth_dirty = prev.is_none_or(|e| e.depth != rendering.depth);
     let blend_dirty = colors_dirty || prev.is_none_or(|e| e.blend != st.draw.blend);

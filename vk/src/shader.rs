@@ -20,7 +20,8 @@ use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
 use super::pipeline_cache::{PipelineCache, ShaderKey};
 use super::vertex::VertexInput;
 use super::vk_defs::{
-    VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, VK_DYNAMIC_STATE_VIEWPORT,
+    VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE, VK_DYNAMIC_STATE_SCISSOR,
+    VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, VK_DYNAMIC_STATE_VIEWPORT,
     VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_ERROR_UNKNOWN, VK_LINE_RASTERIZATION_MODE_DEFAULT,
     VK_PIPELINE_COMPILE_REQUIRED, VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT,
     VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -637,9 +638,12 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             };
             let leaves = |s| dynamic::is_dynamic(dynamic, s);
 
+            // What a pipeline that rasterizes nothing says of rasterizing is
+            // not there to be read: its pointers may be anything.
+            let drawn = !raster.discard || leaves(VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE);
             let mut viewport = None;
             let mut scissor = None;
-            if let Some(vp) = info.pViewportState.as_ref() {
+            if drawn && let Some(vp) = info.pViewportState.as_ref() {
                 let counted = leaves(VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT);
                 if !leaves(VK_DYNAMIC_STATE_VIEWPORT)
                     && !counted
@@ -659,7 +663,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             }
 
             let mut multisample = Multisample::default();
-            if let Some(ms) = info.pMultisampleState.as_ref() {
+            if drawn && let Some(ms) = info.pMultisampleState.as_ref() {
                 multisample.samples = ms.rasterizationSamples.max(1);
                 if !ms.pSampleMask.is_null() {
                     multisample.mask = *ms.pSampleMask;
@@ -675,7 +679,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             }
 
             let mut depth = DepthStencil::default();
-            if let Some(ds) = info.pDepthStencilState.as_ref() {
+            if drawn && let Some(ds) = info.pDepthStencilState.as_ref() {
                 let face = |s: VkStencilOpState| StencilFace {
                     fail: s.failOp,
                     pass: s.passOp,
@@ -698,7 +702,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             }
 
             let mut blend = Blend::default();
-            if let Some(cb) = info.pColorBlendState.as_ref() {
+            if drawn && let Some(cb) = info.pColorBlendState.as_ref() {
                 blend.logic_op = (cb.logicOpEnable != 0).then_some(cb.logicOp);
                 blend.constants = cb.blendConstants;
                 for (slot, a) in blend
