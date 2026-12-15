@@ -274,6 +274,23 @@ impl LowerCtx<'_> {
                     .map(|&x| self.un(blk, self.like(&[x]), UnOp::Ctz, x));
                 each.collect()
             }
+            spv::GLSL_STD_450_FINDUMSB | spv::GLSL_STD_450_FINDSMSB => {
+                let [top, none] = [31, 32].map(|k| self.emit_const_s(blk, k));
+                let mut out = Vec::with_capacity(a.len());
+                for &x in &a {
+                    let info = self.like(&[x]);
+                    let x = if op == spv::GLSL_STD_450_FINDSMSB {
+                        let sign = self.bin(blk, info, BinOp::Ashr, x, top);
+                        self.bin(blk, info, BinOp::Xor, x, sign)
+                    } else {
+                        x
+                    };
+                    let zeros = self.un(blk, info, UnOp::Clz, x);
+                    let zeros = self.bin(blk, info, BinOp::MinU, zeros, none);
+                    out.push(self.bin(blk, info, BinOp::Sub, top, zeros));
+                }
+                out
+            }
             spv::GLSL_STD_450_ATAN2 => {
                 let x = arg(self, 1)?;
                 let each = a.iter().zip(&x).map(|(&y, &x)| self.atan2(blk, y, x));

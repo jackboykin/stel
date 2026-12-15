@@ -5,5 +5,3 @@ dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.1
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.64,Timeout
 dEQP-VK.spirv_assembly.instruction.compute.opphi.wide,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opunreachable.unreachable-switch-merge-in-loop,Fail
-dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_int_findumsb,Fail
-dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_uint_findsmsb,Fail

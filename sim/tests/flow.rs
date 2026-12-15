@@ -1602,6 +1602,28 @@ fn a_word_packed_from_its_own_bytes_is_the_word() {
     );
 }
 
+fn msb(v: u32) -> u32 {
+    31u32.wrapping_sub(v.leading_zeros())
+}
+
+fn smsb(v: u32) -> u32 {
+    msb(if v >> 31 != 0 { !v } else { v })
+}
+
+#[test]
+fn the_highest_bit_set_and_the_highest_unlike_the_sign() {
+    for [pu0, pu1] in [[0, !0], [1, 0], [!0, 1 << 31], [0x0100_0000, !5]] {
+        check("msb", [pu0, pu1], |x| {
+            let u = (x >> (x & 31)) * u32::from(x & 7 != 3);
+            let s = ((x as i32) >> (x >> 27)) as u32 | u32::from(x & 7 == 5).wrapping_neg();
+            let z = msb(pu0).wrapping_add(smsb(pu1));
+            let hi = msb(u).wrapping_mul(19);
+            let lo = smsb(s).wrapping_mul(23);
+            hi.wrapping_add(lo).wrapping_add(z.wrapping_mul(29))
+        });
+    }
+}
+
 #[test]
 fn undefined_handles_and_unsized_arrays_hold_nothing() {
     run(&["undefs.spv".into()], [0, 0], |x| x.wrapping_add(9));
