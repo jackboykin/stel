@@ -159,13 +159,7 @@ pub(crate) fn subgroup_operations() -> VkSubgroupFeatureFlags {
         .fold(VK_SUBGROUP_FEATURE_BASIC_BIT, |ops, (bits, _)| ops | bits)
 }
 
-const REST: [Option<Status>; 5] = [
-    Some(Proven),
-    Some(Proven),
-    Some(Proven),
-    Some(Unproven),
-    None,
-];
+const REST: [Option<Status>; 5] = [Some(Proven), Some(Proven), Some(Proven), Some(Proven), None];
 
 fn minor(shown: &dyn Fn(Status) -> bool) -> u32 {
     let whole = |&m: &usize| REST[m].is_some_and(shown) && lacking(m, shown).is_empty();
@@ -604,8 +598,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::privateData, Proven),
     (Feature::pipelineCreationCacheControl, Proven),
     (Feature::synchronization2, Proven),
-    // A sample by explicit gradients does not compile.
-    (Feature::robustImageAccess, Unproven),
+    (Feature::robustImageAccess, Proven),
     (Feature::subgroupSizeControl, Proven),
     (Feature::computeFullSubgroups, Proven),
     (Feature::maintenance4, Proven),
@@ -763,7 +756,7 @@ mod tests {
 
     #[test]
     fn a_version_is_advertised_once_nothing_of_it_is_lacking() {
-        assert_eq!((minor(&|s| s == Proven), minor(&|_| true)), (2, 3));
+        assert_eq!((minor(&|s| s == Proven), minor(&|_| true)), (3, 3));
         let built: [Vec<String>; REST.len()] = core::array::from_fn(|m| lacking(m, &|_| true));
         assert_eq!(built, LACKING.map(|names| names.to_vec()));
     }
