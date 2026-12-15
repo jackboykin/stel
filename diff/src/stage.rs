@@ -92,11 +92,13 @@ pub(crate) fn checked<L, S>(
     }
     let module = spirv::SpvModule::parse(&case.words, &case.pipeline.spec()).map_err(refused)?;
     let (mut l, ra) = placed(|rows| lower(&module, rows), &func).map_err(refused)?;
-    regcheck::check(func(&mut l), &ra).map_err(failed)?;
+    let f = func(&mut l);
+    let wave = f.wave;
+    regcheck::check(f, &ra).map_err(failed)?;
     let sh = emit(&l, &ra).map_err(refused)?;
     let words = exec(&sh);
-    gfx12::waitcheck::check(words).map_err(failed)?;
-    gfx12::hazardcheck::check(words).map_err(failed)?;
+    gfx12::waitcheck::check(words, wave).map_err(failed)?;
+    gfx12::hazardcheck::check(words, wave).map_err(failed)?;
     Ok(sh)
 }
 

@@ -119,10 +119,12 @@ impl HazardState {
         }
     }
 
-    pub(super) fn after_valu_sdst(&mut self, sdst: Sdst) {
-        let r = sdst.enc() as usize;
-        if r < 124 && self.sgpr_pair_read_by_valu[r / 2] {
-            self.valu_wr_pending[r] = true;
+    pub(super) fn after_valu_sdst(&mut self, sdst: Sdst, width: u8) {
+        let base = sdst.enc() as usize;
+        for r in base..base + width as usize {
+            if r < 124 && self.sgpr_pair_read_by_valu[r / 2] {
+                self.valu_wr_pending[r] = true;
+            }
         }
     }
 

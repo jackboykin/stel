@@ -659,13 +659,26 @@ fn require_scc(
 fn widths_agree(func: &Function, inst: &Inst) -> bool {
     let w = |v: Val| func.info(v).width;
     let dst = inst.dst.map_or(1, w);
+    let lanes = func.wave.mask_dwords();
+    if inst.dst.is_some_and(|d| func.info(d).bank == Bank::Vcc) && dst != lanes {
+        return false;
+    }
     match inst.op {
         Op::Un(UnOp::CvtF64I32 | UnOp::CvtF64U32 | UnOp::CvtF64F32, a) => (dst, w(a)) == (2, 1),
         Op::Un(UnOp::CvtI32F64 | UnOp::CvtU32F64 | UnOp::CvtF32F64, a) => (dst, w(a)) == (1, 2),
         Op::Un(UnOp::FrexpExp, _) => dst == 1,
-        Op::Un(_, a) => w(a) == dst,
-        Op::Bin(BinOp::Ldexp, a, b) => w(a) == dst && w(b) == 1,
+        Op::Un(UnOp::Ctz | UnOp::Clz | UnOp::BitCount, a) => {
+            dst == 1 && (w(a) == 1 || func.info(a).bank != Bank::Vgpr)
+        }
+        Op::Un(_, a) | Op::Copy(a) => w(a) == dst,
+        Op::Bin(BinOp::Ldexp | BinOp::Shl | BinOp::Lshr, a, b) => w(a) == dst && w(b) == 1,
         Op::Bin(_, a, b) => w(a) == dst && w(b) == dst,
+        Op::Select {
+            if_true, if_false, ..
+        } => w(if_true) == dst && w(if_false) == dst,
+        Op::ExecSaveAnd(m) => [w(m), dst] == [lanes; 2],
+        Op::ExecSet(m) | Op::ExecOr(m) | Op::ExecMaskOff(m) => w(m) == lanes,
+        Op::ExecRead => dst == lanes,
         Op::AddU64(a, b) => dst == 2 && a.iter().chain(&b).all(|&v| w(v) == 1),
         Op::VFma(a, b, c) => [a, b, c].iter().all(|&v| w(v) == dst),
         Op::VFmaMix { src, .. } => src.iter().all(|&v| w(v) == 1) && dst == 1,

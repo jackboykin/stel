@@ -15,6 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::decode::{self, Dst, EXEC_LO, Inst, M0, NULL, Op, Src, Unit, VCC_LO};
+use crate::WaveSize;
 use crate::record::CompileError;
 
 pub(super) const VGPR_BASE: u16 = 128;
@@ -262,16 +263,23 @@ fn exp_event(target: u8) -> u32 {
     }
 }
 
-/// The registers `inst` reads and writes: an SGPR by its number, a VGPR
-/// `VGPR_BASE` above its own.
-pub(super) fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
+pub(super) fn collect_reads_writes(
+    inst: &Inst,
+    wave: WaveSize,
+    reads: &mut Vec<u16>,
+    writes: &mut Vec<u16>,
+) {
     reads.clear();
     writes.clear();
+    let lanes = wave.mask_dwords();
+    if !matches!(inst.unit, Unit::Salu | Unit::Sopp | Unit::Smem) && inst.op != Op::VNop {
+        push_src(reads, Src::Sgpr(EXEC_LO), lanes);
+    }
     match inst.unit {
         Unit::Salu => collect_salu_rw(inst, reads, writes),
         Unit::Sopp => match inst.op {
-            Op::SCbranchVccz | Op::SCbranchVccnz => reads.push(sgpr(VCC_LO)),
-            Op::SCbranchExecz | Op::SCbranchExecnz => reads.push(sgpr(EXEC_LO)),
+            Op::SCbranchVccz | Op::SCbranchVccnz => push_src(reads, Src::Sgpr(VCC_LO), lanes),
+            Op::SCbranchExecz | Op::SCbranchExecnz => push_src(reads, Src::Sgpr(EXEC_LO), lanes),
             _ => {}
         },
         Unit::Smem => {
@@ -286,19 +294,17 @@ pub(super) fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &m
         }
         Unit::Valu => {
             if inst.op != Op::VNop {
-                let (result, source) = inst.op.valu_dwords();
-                reads.push(sgpr(EXEC_LO));
+                let (result, source) = inst.op.valu_dwords_in(wave);
                 for (&s, &dwords) in inst.src.iter().zip(&source) {
                     push_src(reads, s, dwords);
                 }
                 push_dst(writes, inst.dst, result);
-                push_dst(writes, inst.sdst, 1);
+                push_dst(writes, inst.sdst, lanes);
             }
         }
         Unit::Buffer => collect_buffer_rw(inst, reads, writes),
         Unit::Global => {
             let n = decode::data_dwords(inst.op);
-            reads.push(sgpr(EXEC_LO));
             if inst.mem.base != NULL {
                 push_src(reads, Src::Sgpr(inst.mem.base), 2);
                 push_src(reads, Src::Vgpr(inst.mem.vaddr), 1);
@@ -312,7 +318,6 @@ pub(super) fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &m
         }
         Unit::Scratch => {
             let n = decode::data_dwords(inst.op);
-            reads.push(sgpr(EXEC_LO));
             if inst.mem.base != NULL {
                 push_src(reads, Src::Sgpr(inst.mem.base), 1);
             }
@@ -325,7 +330,6 @@ pub(super) fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &m
             push_dst(writes, inst.dst, decode::returned_dwords(inst.op));
         }
         Unit::Lds => {
-            reads.push(sgpr(EXEC_LO));
             reads.push(vgpr(inst.mem.base));
             let n = decode::data_dwords(inst.op);
             if decode::ds_reads_data(inst.op) {
@@ -340,12 +344,10 @@ pub(super) fn collect_reads_writes(inst: &Inst, reads: &mut Vec<u16>, writes: &m
         }
         Unit::Image => collect_image_rw(inst, reads, writes),
         Unit::LdsDir => {
-            reads.push(sgpr(EXEC_LO));
             reads.push(sgpr(M0));
             push_dst(writes, inst.dst, 1);
         }
         Unit::Export => {
-            reads.push(sgpr(EXEC_LO));
             for k in 0..4 {
                 if (inst.exp.en >> k) & 1 != 0 {
                     reads.push(vgpr(inst.exp.vsrc[k]));
@@ -373,7 +375,6 @@ fn collect_salu_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
 }
 
 fn collect_buffer_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
-    reads.push(sgpr(EXEC_LO));
     push_src(reads, Src::Sgpr(inst.mem.base), 4);
     push_src(reads, Src::Sgpr(inst.mem.soffset), 1);
     let addr_n = u8::from(inst.mem.idxen) + u8::from(inst.mem.offen);
@@ -399,7 +400,6 @@ fn collect_buffer_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
 
 fn collect_image_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
     let g = inst.img;
-    reads.push(sgpr(EXEC_LO));
     let rsrc_n = if g.r128 { 4 } else { 8 };
     push_src(reads, Src::Sgpr(g.rsrc), rsrc_n);
     if decode::is_image_sample(inst.op) {
@@ -632,13 +632,14 @@ fn step_block(
     blk_idx: usize,
     state: &mut WaitState,
     verify: bool,
+    wave: WaveSize,
 ) -> Result<(), CompileError> {
     let blk = &cfg.blocks[blk_idx];
     let mut reads = Vec::new();
     let mut writes = Vec::new();
     for di in &cfg.insts[blk.start..blk.end] {
         apply_inst_waits(&di.inst, state);
-        collect_reads_writes(&di.inst, &mut reads, &mut writes);
+        collect_reads_writes(&di.inst, wave, &mut reads, &mut writes);
         if verify {
             check_inst_operands(di.pc, &di.inst, state, &reads, &writes)?;
         }
@@ -647,10 +648,14 @@ fn step_block(
     Ok(())
 }
 
-/// Verify GFX12 wait-counter safety over the emitted executable words
-/// (`&code[..exec_size / 4]`).
-pub fn check(code: &[u32]) -> Result<(), CompileError> {
-    super::check_cfg("waitcheck", code, WaitState::join, step_block)
+/// Verify GFX12 wait-counter safety over `&code[..exec_size / 4]`.
+pub fn check(code: &[u32], wave: WaveSize) -> Result<(), CompileError> {
+    super::check_cfg(
+        "waitcheck",
+        code,
+        WaitState::join,
+        |cfg, b, state, verify| step_block(cfg, b, state, verify, wave),
+    )
 }
 
 #[cfg(test)]
@@ -660,6 +665,10 @@ mod tests {
     use crate::{PipelineLayoutDesc, compile_compute, compile_pixel, compile_vertex};
 
     const S_NOP_0: u32 = 0xbf80_0000;
+
+    fn check(code: &[u32]) -> Result<(), CompileError> {
+        super::check(code, WaveSize::W32)
+    }
 
     #[test]
     fn plant_dropped_kmcnt_and_loadcnt_on_compiled_shader() {

@@ -28,6 +28,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::decode::{self, Dst, EXEC_HI, EXEC_LO, Inst, M0, NULL, Op, Src, Unit, VCC_HI, VCC_LO};
+use crate::WaveSize;
 use crate::record::CompileError;
 
 const NUM_SGPRS: usize = NULL as usize;
@@ -268,7 +269,7 @@ fn sgpr_name(r: u8) -> String {
     }
 }
 
-fn collect_sgpr_reads(inst: &Inst, out: &mut Vec<u8>) {
+fn collect_sgpr_reads(inst: &Inst, wave: WaveSize, out: &mut Vec<u8>) {
     out.clear();
     let mut push = |r: u8| {
         if r < NULL {
@@ -277,9 +278,9 @@ fn collect_sgpr_reads(inst: &Inst, out: &mut Vec<u8>) {
     };
     match inst.unit {
         Unit::Valu => {
-            for &s in &inst.src {
+            for (&s, dwords) in inst.src.iter().zip(inst.op.valu_dwords_in(wave).1) {
                 if let Src::Sgpr(r) = s {
-                    push(r);
+                    (0..dwords).for_each(|k| push(r.saturating_add(k)));
                 }
             }
         }
@@ -296,7 +297,7 @@ fn collect_sgpr_reads(inst: &Inst, out: &mut Vec<u8>) {
             }
         }
         Unit::Sopp if matches!(inst.op, Op::SCbranchVccz | Op::SCbranchVccnz) => {
-            push(VCC_LO);
+            (0..wave.mask_dwords()).for_each(|k| push(VCC_LO + k));
         }
         _ => {}
     }
@@ -308,6 +309,7 @@ fn check_and_step_valu_read_sgpr(
     wait: DepctrWait,
     state: &mut HazardState,
     verify: bool,
+    wave: WaveSize,
 ) -> Result<(), CompileError> {
     let is_valu = inst.unit == Unit::Valu;
     let is_salu_read =
@@ -315,7 +317,7 @@ fn check_and_step_valu_read_sgpr(
 
     if is_valu || is_salu_read {
         let mut reads = Vec::new();
-        collect_sgpr_reads(inst, &mut reads);
+        collect_sgpr_reads(inst, wave, &mut reads);
         for r in reads {
             if verify {
                 check_sgpr_read(pc, inst, wait, state, r)?;
@@ -345,12 +347,12 @@ fn check_and_step_valu_read_sgpr(
     }
 
     if is_valu {
-        for dst in [inst.dst, inst.sdst] {
-            if let Dst::Sgpr(r) = dst
-                && r < NULL
-                && (state.sgpr_read_by_valu >> (r / 2)) & 1 != 0
-            {
-                state.valu_then_valu |= 1u128 << r;
+        for (dst, dwords) in [(inst.dst, 1), (inst.sdst, wave.mask_dwords())] {
+            let Dst::Sgpr(r) = dst else { continue };
+            for reg in (r..NULL).take(usize::from(dwords)) {
+                if (state.sgpr_read_by_valu >> (reg / 2)) & 1 != 0 {
+                    state.valu_then_valu |= 1u128 << reg;
+                }
             }
         }
     } else if inst.unit == Unit::Salu
@@ -636,6 +638,7 @@ fn step_block(
     blk_idx: usize,
     state: &mut HazardState,
     verify: bool,
+    wave: WaveSize,
 ) -> Result<(), CompileError> {
     let blk = &cfg.blocks[blk_idx];
     for di in &cfg.insts[blk.start..blk.end] {
@@ -652,7 +655,7 @@ fn step_block(
             )));
         }
         let wait = parse_depctr_wait(inst);
-        check_and_step_valu_read_sgpr(di.pc, inst, wait, state, verify)?;
+        check_and_step_valu_read_sgpr(di.pc, inst, wait, state, verify, wave)?;
         check_and_step_ldsdir_hazards(di.pc, inst, wait, state, verify)?;
         check_and_step_wmma(di.pc, inst, state, verify)?;
         state.prev_is_snop = inst.op == Op::SNop;
@@ -660,10 +663,14 @@ fn step_block(
     Ok(())
 }
 
-/// Verify GFX12 hardware hazard mitigations over the emitted executable words
-/// (`&code[..exec_size / 4]`).
-pub fn check(code: &[u32]) -> Result<(), CompileError> {
-    super::check_cfg("hazardcheck", code, HazardState::join, step_block)
+/// Verify GFX12 hardware hazard mitigations over `&code[..exec_size / 4]`.
+pub fn check(code: &[u32], wave: WaveSize) -> Result<(), CompileError> {
+    super::check_cfg(
+        "hazardcheck",
+        code,
+        HazardState::join,
+        |cfg, b, state, verify| step_block(cfg, b, state, verify, wave),
+    )
 }
 
 #[cfg(test)]
@@ -671,6 +678,10 @@ mod tests {
     use super::*;
     use crate::compile_compute;
     use crate::tests::{assemble, replace_first_op, ssbo_layout, words};
+
+    fn check(code: &[u32]) -> Result<(), CompileError> {
+        super::check(code, WaveSize::W32)
+    }
 
     const S_NOP_0: u32 = 0xbf80_0000;
 
@@ -813,6 +824,25 @@ mod tests {
         let err = check(&sdst_bad).unwrap_err();
         assert!(
             err.msg.contains("depctr_va_sdst(0)") && err.msg.contains("s5"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn a_lane_mask_is_read_as_wide_as_the_wave() {
+        let code = crate::tests::assemble_at(
+            WaveSize::W64,
+            r#"
+            v_cndmask_b32_e64 v0, v1, v2, s[4:5]
+            s_mov_b32 s5, 0
+            v_cndmask_b32_e64 v3, v1, v2, s[4:5]
+            s_endpgm
+            "#,
+        );
+        super::check(&code, WaveSize::W32).unwrap();
+        let err = super::check(&code, WaveSize::W64).unwrap_err();
+        assert!(
+            err.msg.contains("VALUReadSGPRHazard") && err.msg.contains("s5"),
             "got: {err}"
         );
     }

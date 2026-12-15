@@ -2,6 +2,7 @@
 //! segment, `s10` cycle stamp, `s11` record offset, `v8..=v9` store addr/data,
 //! `v1..=v7` and `s16..=s23` ALU scratch, `v10..` load targets.
 
+use stel_compiler::WaveSize;
 use stel_compiler::gfx12::encode::{
     Asm, Cpol, SALU_CYCLE_1, Sdst, Src, TRANS32_DEP_1, VALU_DEP_1, VBuffer, Vop3Mods,
     WAIT_ALU_SA_SDST_0,
@@ -104,7 +105,8 @@ pub(crate) fn module(k: &Kernel) -> Result<Vec<u32>, String> {
     a.sopp_branch(d::OP_S_CBRANCH_SCC1, segment);
     a.sopp(d::OP_S_ENDPGM, 0);
     if k.planned {
-        a.delay_alu().map_err(|e| format!("{}: {e}", k.name))?;
+        a.delay_alu(WaveSize::W32)
+            .map_err(|e| format!("{}: {e}", k.name))?;
     }
     let shape = Shape {
         num_vgprs: LOADED + COPIES as u32,
@@ -420,8 +422,8 @@ mod tests {
             let words = module(&k).unwrap();
             let sh = raw::compute(&words).unwrap().unwrap();
             let code = &sh.code[..sh.exec_size / 4];
-            waitcheck::check(code).unwrap_or_else(|e| panic!("{}: {e}", k.name));
-            hazardcheck::check(code).unwrap_or_else(|e| panic!("{}: {e}", k.name));
+            waitcheck::check(code, WaveSize::W32).unwrap_or_else(|e| panic!("{}: {e}", k.name));
+            hazardcheck::check(code, WaveSize::W32).unwrap_or_else(|e| panic!("{}: {e}", k.name));
         }
     }
 }

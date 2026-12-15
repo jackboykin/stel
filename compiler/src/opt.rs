@@ -356,8 +356,12 @@ impl Fold {
     ) -> Option<Op> {
         let bank = func.values[dst.0 as usize].bank;
         let (ca, cb) = (self.constant(a), self.constant(b));
+        let bitwise = matches!(bin, BinOp::And | BinOp::Or | BinOp::Xor);
         if let (Some(x), Some(y)) = (ca, cb) {
-            return fold_bin_const(bank, bin, x, y).map(Op::Const);
+            let whole = func.values[dst.0 as usize].width == 1 || bitwise;
+            return fold_bin_const(bank, bin, x, y)
+                .filter(|_| whole)
+                .map(Op::Const);
         }
         if a == b && func.values[dst.0 as usize].width == 1 {
             match bin {

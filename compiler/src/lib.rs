@@ -102,11 +102,13 @@ fn compile_stage<L, S>(
     #[cfg(debug_assertions)]
     {
         let mut lowered = lowered;
-        regcheck::check(func(&mut lowered), &ra)?;
+        let func = func(&mut lowered);
+        let wave = func.wave;
+        regcheck::check(func, &ra)?;
         let sh = emit(&lowered, &ra)?;
         let words = exec_words(&sh);
-        gfx12::waitcheck::check(words)?;
-        gfx12::hazardcheck::check(words)?;
+        gfx12::waitcheck::check(words, wave)?;
+        gfx12::hazardcheck::check(words, wave)?;
         Ok(sh)
     }
     #[cfg(not(debug_assertions))]
@@ -168,8 +170,8 @@ pub fn compile_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError>
     let tail = gfx12::tail::emit_pixel_tail(key)?;
     #[cfg(debug_assertions)]
     {
-        gfx12::waitcheck::check(&tail.code[..tail.exec_size / 4])?;
-        gfx12::hazardcheck::check(&tail.code[..tail.exec_size / 4])?;
+        gfx12::waitcheck::check(&tail.code[..tail.exec_size / 4], WaveSize::W32)?;
+        gfx12::hazardcheck::check(&tail.code[..tail.exec_size / 4], WaveSize::W32)?;
     }
     Ok(tail)
 }

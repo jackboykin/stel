@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use core::cmp::Reverse;
 
 use super::isa_defs as d;
+use crate::WaveSize;
 
 /// Architectural register file sizes on GFX12 (`s0..s105`, `v0..v255`).
 pub const MAX_SGPRS: u8 = 106;
@@ -219,6 +220,15 @@ pub struct VSample {
 }
 
 impl Src {
+    pub const fn above(self) -> Self {
+        match self {
+            Self::Sgpr(r) => Self::Sgpr(r + 1),
+            Self::VccLo => Self::VccHi,
+            Self::ExecLo => Self::ExecHi,
+            other => other,
+        }
+    }
+
     pub const fn imm_u32(v: u32) -> Self {
         let s = v as i32;
         if s >= 0 && s <= 64 {
@@ -873,11 +883,9 @@ impl Asm {
         Ok(true)
     }
 
-    /// Puts an `s_delay_alu` before each ALU instruction that waits on
-    /// another's result (`delay::plan`), so the SIMD runs other waves
-    /// meanwhile. A label keeps naming what it named, hint first.
-    pub fn delay_alu(&mut self) -> Result<(), AsmError> {
-        let plan = super::delay::plan(&self.code).map_err(|e| AsmError(e.0))?;
+    /// Inserts `s_delay_alu` hints from `delay::plan`, preserving label targets.
+    pub fn delay_alu(&mut self, wave: WaveSize) -> Result<(), AsmError> {
+        let plan = super::delay::plan(&self.code, wave).map_err(|e| AsmError(e.0))?;
         if plan.is_empty() {
             return Ok(());
         }

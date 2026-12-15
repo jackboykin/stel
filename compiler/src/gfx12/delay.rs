@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 use super::decode::{self, DecodeError, Dst, Inst, Op, Src, Unit, VCC_HI, VCC_LO};
 use super::encode::{SALU_CYCLE_1, TRANS32_DEP_1, VALU_DEP_1};
 use super::waitcheck::{self, VGPR_BASE};
+use crate::WaveSize;
 
 /// The instruction field can name a VALU result up to 4 instructions back
 /// and a transcendental one up to 3.
@@ -217,8 +218,8 @@ impl Pending {
         self.0.retain(|e| !regs.contains(&e.0));
     }
 
-    fn needed_by(&self, i: &Inst) -> Wait {
-        let (_, source) = dwords(i);
+    fn needed_by(&self, i: &Inst, wave: WaveSize) -> Wait {
+        let (_, source) = dwords(i, wave);
         let mut need = Wait::NONE;
         for (k, &s) in i.src.iter().enumerate() {
             let Some(first) = src_reg(s) else { continue };
@@ -247,8 +248,8 @@ impl Pending {
         });
     }
 
-    fn written_by(&mut self, i: &Inst, alu: Alu) {
-        let (result, _) = dwords(i);
+    fn written_by(&mut self, i: &Inst, alu: Alu, wave: WaveSize) {
+        let (result, _) = dwords(i, wave);
         let kind = alu.kind;
         let mut w = Wait {
             forwarded: false,
@@ -269,9 +270,10 @@ impl Pending {
                 && !matches!(i.op, Op::VReadfirstlaneB32 | Op::VReadlaneB32),
             ..w
         };
-        for d in [i.dst, i.sdst] {
+        let lanes = wave.mask_dwords();
+        for (d, dwords) in [(i.dst, i.op.salu_dwords().0), (i.sdst, lanes)] {
             let Dst::Sgpr(r) = d else { continue };
-            for k in 0..u16::from(i.op.salu_dwords().0) {
+            for k in 0..u16::from(dwords) {
                 self.wrote(u16::from(r) + k, mask);
             }
         }
@@ -306,9 +308,9 @@ impl Pending {
     }
 }
 
-fn dwords(i: &Inst) -> (u8, [u8; 3]) {
+fn dwords(i: &Inst, wave: WaveSize) -> (u8, [u8; 3]) {
     match i.unit {
-        Unit::Valu => i.op.valu_dwords(),
+        Unit::Valu => i.op.valu_dwords_in(wave),
         _ => {
             let (result, [a, b]) = i.op.salu_dwords();
             (result, [a, b, 1])
@@ -325,9 +327,8 @@ fn src_reg(s: Src) -> Option<u16> {
     }
 }
 
-/// Each place in `code` an `s_delay_alu` belongs before, in order, with
-/// its fields.
-pub(super) fn plan(code: &[u32]) -> Result<Vec<(usize, u16)>, DecodeError> {
+/// Each place in `code` an `s_delay_alu` belongs before, in order, with its fields.
+pub(super) fn plan(code: &[u32], wave: WaveSize) -> Result<Vec<(usize, u16)>, DecodeError> {
     let mut out = Vec::new();
     let mut pending = Pending::default();
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
@@ -338,17 +339,17 @@ pub(super) fn plan(code: &[u32]) -> Result<Vec<(usize, u16)>, DecodeError> {
         }
         match cost(&i) {
             Ok(alu) => {
-                let need = pending.needed_by(&i);
+                let need = pending.needed_by(&i, wave);
                 if !need.none() {
                     out.push((pc, need.imm()));
                     pending.waited_for(need);
                 }
-                pending.written_by(&i, alu);
+                pending.written_by(&i, alu, wave);
                 let trans = alu.kind == Kind::Trans;
                 pending.pass(alu.kind != Kind::Salu, trans, alu.issue);
             }
             Err(issue) => {
-                waitcheck::collect_reads_writes(&i, &mut reads, &mut writes);
+                waitcheck::collect_reads_writes(&i, wave, &mut reads, &mut writes);
                 pending.overwritten(&writes);
                 pending.pass(false, false, issue);
             }
@@ -370,7 +371,7 @@ mod tests {
         let mut a = Asm::new();
         build(&mut a);
         let bare = a.dwords().to_vec();
-        a.delay_alu().unwrap();
+        a.delay_alu(WaveSize::W32).unwrap();
         let hint = (0b101111111u32 << 23) | (d::OP_S_DELAY_ALU << 16);
         let mut out = Vec::new();
         for &w in a.dwords() {

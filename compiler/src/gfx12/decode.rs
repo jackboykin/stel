@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::isa_defs as d;
+use crate::WaveSize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodeError(pub String);
@@ -257,6 +258,16 @@ impl Op {
     /// `Inst::sdst` is such a mask wherever it is set.
     pub fn takes_mask(self) -> bool {
         matches!(self, Op::VCndmaskB32 | Op::VAddCoCiU32)
+    }
+
+    /// `valu_dwords` in a wave of `wave`, whose lanes the mask it takes
+    /// has a bit each for.
+    pub fn valu_dwords_in(self, wave: WaveSize) -> (u8, [u8; 3]) {
+        let (result, mut source) = self.valu_dwords();
+        if self.takes_mask() {
+            source[2] = wave.mask_dwords();
+        }
+        (result, source)
     }
 
     pub fn valu_dwords(self) -> (u8, [u8; 3]) {
@@ -1900,7 +1911,6 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::WaveSize;
     use crate::tests::{assemble, assemble_at, disassemble_at};
 
     fn data(file: char, op: Op) -> String {
