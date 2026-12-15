@@ -1825,4 +1825,27 @@ mod tests {
         std::fs::remove_file(&opt_out).unwrap();
         let _ = compile_compute(&opt_spv, "main", &Spec::default(), &ssbo_layout(1, 8)).unwrap();
     }
+
+    #[test]
+    fn a_scalar_made_in_skipped_code_is_read_past_it() {
+        let spv = compile_glsl(
+            r#"
+            #version 450
+            layout(local_size_x = 32) in;
+            layout(set = 0, binding = 0) buffer Out { uint dst[]; };
+            layout(push_constant) uniform P { uint n; uint step; };
+            void main() {
+                uint lid = gl_LocalInvocationID.x;
+                uint k = gl_WorkGroupID.x;
+                do {
+                    uint i = k * 32u + lid;
+                    if (i >= n) return;
+                    dst[i] = i;
+                    k += step;
+                } while (k * 32u < n);
+            }
+            "#,
+        );
+        let _ = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 8)).unwrap();
+    }
 }

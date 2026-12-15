@@ -332,6 +332,13 @@ fn return_and_continue_in_one_loop() {
 }
 
 #[test]
+fn a_count_whose_step_is_skipped_once_every_lane_returned() {
+    check("retcount", [0, 1], |x| {
+        (0..x & 7).fold(x, |s, k| s.wrapping_mul(3).wrapping_add(k))
+    });
+}
+
+#[test]
 fn constant_tables_read_at_running_and_uniform_indices() {
     let big = |k: u32| [k.wrapping_mul(2_654_435_761), k ^ 0xa5a5_a5a5];
     let small = [3, 1, 4, 1];

@@ -386,14 +386,13 @@ impl LowerCtx<'_> {
         v
     }
 
-    /// Names in every phi what its incoming values gave way to. Lowering
-    /// ends with this.
     pub(super) fn settle_phis(&mut self) {
         for b in &mut self.func.blocks {
             for (_, x) in b.phis.iter_mut().flat_map(|p| &mut p.incoming) {
                 *x = current(&self.replaced, *x);
             }
         }
+        super::laneless::define(self.func);
     }
 }
 

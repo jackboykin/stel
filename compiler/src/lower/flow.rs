@@ -524,18 +524,6 @@ impl LowerCtx<'_> {
                 }
             }
         }
-        if bank != Bank::Vgpr {
-            let preds = self.ir_preds.get(&at).cloned().unwrap_or_default();
-            for p in preds {
-                if incoming[0].iter().any(|&(b, _)| b == p) {
-                    continue;
-                }
-                for incoming in &mut incoming {
-                    let u = self.func.emit(p, ValInfo { bank, width: 1 }, Op::Undef);
-                    incoming.push((p, u));
-                }
-            }
-        }
         for (&dst, incoming) in dsts.iter().zip(incoming) {
             self.func.blocks[at.0].phis.push(Phi { dst, incoming });
         }
