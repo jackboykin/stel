@@ -18,6 +18,8 @@ struct Operands {
     mask: u32,
     bias: Option<u32>,
     lod: Option<u32>,
+    /// The address's change across a pixel, then down one.
+    grad: Option<[u32; 2]>,
     offset: Option<u32>,
     sample: Option<u32>,
 }
@@ -181,16 +183,27 @@ impl LowerCtx<'_> {
             mask,
             bias: take(spv::IMAGE_OPERANDS_BIAS)?,
             lod: take(spv::IMAGE_OPERANDS_LOD)?,
+            grad: match take(spv::IMAGE_OPERANDS_GRAD)? {
+                Some(across) => take(spv::IMAGE_OPERANDS_GRAD)?.map(|down| [across, down]),
+                None => None,
+            },
             offset: take(OFFSET)?,
             sample: take(spv::IMAGE_OPERANDS_SAMPLE)?,
         })
     }
 
     /// Where a direction lands on a cube, as the card takes it: across and
-    /// down the face it meets, each from 0 to 1, then the face's number.
+    /// down the face it meets, each from 1 to 2, then the face's number.
     /// The face is z's if no axis is longer, else y's if x is not longer;
     /// the across and down axes of each are OpenGL's table of cube faces.
-    fn cube_coords(&mut self, blk: BlockId, [x, y, z]: [Val; 3]) -> Vec<Val> {
+    /// With them, how each of `grads`, a change of the direction, moves
+    /// the place on the face: across, then down.
+    fn cube_coords(
+        &mut self,
+        blk: BlockId,
+        [x, y, z]: [Val; 3],
+        grads: &[[Val; 3]],
+    ) -> (Vec<Val>, Vec<Val>) {
         const V: ValInfo = ValInfo::V1;
         let k = |this: &mut Self, k: f32| this.emit_const_s(blk, k.to_bits());
         let un = |this: &mut Self, op, a| this.func.emit(blk, V, Op::Un(op, a));
@@ -203,42 +216,71 @@ impl LowerCtx<'_> {
         let one = k(self, 1.0);
         let two = k(self, 2.0);
         let longer_xy = pick(self, CmpOp::GeF, ay, ax, ay, ax);
-        let of_xy = |this: &mut Self, y, x| pick(this, CmpOp::GeF, ay, ax, y, x);
+        // One of three by the face's axis: z's, y's or x's.
         let of = |this: &mut Self, z, y, x| {
-            let xy = of_xy(this, y, x);
+            let xy = pick(this, CmpOp::GeF, ay, ax, y, x);
             pick(this, CmpOp::GeF, az, longer_xy, z, xy)
         };
         let major = of(self, z, y, x);
         let minus_one = k(self, -1.0);
         let sign = pick(self, CmpOp::LtF, major, zero, minus_one, one);
-        let signed_x = self.bin(blk, V, BinOp::MulF, sign, x);
-        let signed_z = self.bin(blk, V, BinOp::MulF, sign, z);
-        let (minus_y, minus_signed_z) = (un(self, UnOp::NegF, y), un(self, UnOp::NegF, signed_z));
-        let across = of(self, signed_x, x, minus_signed_z);
-        let down = of(self, minus_y, signed_z, minus_y);
+        // A direction's part along the face's axis, across it and down it.
+        // Each is linear, so a change of the direction goes the same way.
+        let along = |this: &mut Self, [x, y, z]: [Val; 3]| {
+            let major = of(this, z, y, x);
+            this.bin(blk, V, BinOp::MulF, sign, major)
+        };
+        let on_face = |this: &mut Self, [x, y, z]: [Val; 3]| {
+            let signed_x = this.bin(blk, V, BinOp::MulF, sign, x);
+            let signed_z = this.bin(blk, V, BinOp::MulF, sign, z);
+            let minus_y = un(this, UnOp::NegF, y);
+            let minus_signed_z = un(this, UnOp::NegF, signed_z);
+            [
+                of(this, signed_x, x, minus_signed_z),
+                of(this, minus_y, signed_z, minus_y),
+            ]
+        };
         let four = k(self, 4.0);
         let pair = of(self, four, two, zero);
         let odd = pick(self, CmpOp::LtF, major, zero, one, zero);
         let face = self.bin(blk, V, BinOp::AddF, pair, odd);
-        let length = un(self, UnOp::AbsF, major);
+        let length = along(self, [x, y, z]);
         let twice = self.bin(blk, V, BinOp::MulF, length, two);
         let scale = un(self, UnOp::Rcp, twice);
+        // From the face's middle, -1/2 to 1/2.
+        let place = on_face(self, [x, y, z]).map(|c| self.bin(blk, V, BinOp::MulF, c, scale));
+        // The place is p / 2m for a part p on the face and m along its
+        // axis, so it moves by (dp - 2 place dm) / 2m.
+        let mut moves = Vec::new();
+        for &grad in grads {
+            let along = along(self, grad);
+            let twice = self.bin(blk, V, BinOp::MulF, along, two);
+            let on_face = on_face(self, grad);
+            for (part, place) in on_face.into_iter().zip(place) {
+                let drawn = self.bin(blk, V, BinOp::MulF, place, twice);
+                let rest = self.bin(blk, V, BinOp::SubF, part, drawn);
+                moves.push(self.bin(blk, V, BinOp::MulF, rest, scale));
+            }
+        }
         // Hardware cube sampling expects face coordinates in [1, 2], subtracting
         // 1 internally so the exponent stays uniform across the face (`ac_nir_lower_tex_coords.c`).
         let middle = k(self, 1.5);
-        let [across, down] = [across, down].map(|c| {
-            let c = self.bin(blk, V, BinOp::MulF, c, scale);
-            self.bin(blk, V, BinOp::AddF, c, middle)
-        });
-        Vec::from([across, down, face])
+        let [across, down] = place.map(|c| self.bin(blk, V, BinOp::AddF, c, middle));
+        (Vec::from([across, down, face]), moves)
     }
 
     /// Fold a cube direction (and optional cube-array layer) into the card's
     /// cube coordinates `(s, t, face_or_layer)`. Hardware `SQ_RSRC_IMG_CUBE`
     /// keeps the face in the low 3 bits and the cube slice above them
     /// (`roundEven(layer) * 8 + face`).
-    fn cube_address(&mut self, blk: BlockId, coords: &[Val], arrayed: bool) -> Vec<Val> {
-        let mut out = self.cube_coords(blk, [coords[0], coords[1], coords[2]]);
+    fn cube_address(
+        &mut self,
+        blk: BlockId,
+        coords: &[Val],
+        arrayed: bool,
+        grads: &[[Val; 3]],
+    ) -> (Vec<Val>, Vec<Val>) {
+        let (mut out, moves) = self.cube_coords(blk, [coords[0], coords[1], coords[2]], grads);
         if arrayed {
             let zero = self.emit_const_s(blk, 0.0f32.to_bits());
             let layer = self
@@ -249,19 +291,47 @@ impl LowerCtx<'_> {
             let scaled = self.bin(blk, ValInfo::V1, BinOp::MulF, layer, eight);
             out[2] = self.bin(blk, ValInfo::V1, BinOp::AddF, scaled, out[2]);
         }
-        out
+        (out, moves)
+    }
+
+    /// A sample of `op` at `addresses`, in the card's order, of `img` as an
+    /// image of `dim`. Its
+    /// instruction names four registers; past them the addresses run on
+    /// from the fourth, so the fourth and the rest are made one value.
+    fn sample(
+        &mut self,
+        blk: BlockId,
+        op: u32,
+        (img, dim): (&Image, u8),
+        mut addresses: Vec<Val>,
+        dmask: u8,
+        results: u8,
+    ) -> Result<Val, CompileError> {
+        let samp = (img.sampler)
+            .ok_or_else(|| CompileError::new("a sample of an image with no sampler"))?;
+        if addresses.len() > 4 {
+            let rest = addresses.split_off(3);
+            let wide = ValInfo::vgpr(rest.len() as u8);
+            addresses.push(self.func.emit(blk, wide, Op::Combine(rest)));
+        }
+        let op = Op::ImageSample {
+            op,
+            rsrc: img.rsrc,
+            samp,
+            coords: addresses,
+            dim,
+            dmask,
+        };
+        Ok(self.func.emit(blk, ValInfo::vgpr(results), op))
     }
 
     fn image_sample(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
         let what = "an image sample";
         let res = need_result(inst, what)?;
         let img = self.image(blk, need_op(&inst.operands, 0, what)?)?;
-        let samp = img
-            .sampler
-            .ok_or_else(|| CompileError::new("a sample of an image with no sampler"))?;
         let coord_id = need_op(&inst.operands, 1, what)?;
         let n = address_count(img.dim, img.arrayed);
-        let takes = spv::IMAGE_OPERANDS_BIAS | spv::IMAGE_OPERANDS_LOD;
+        let takes = spv::IMAGE_OPERANDS_BIAS | spv::IMAGE_OPERANDS_LOD | spv::IMAGE_OPERANDS_GRAD;
         let ops = Self::image_operands(inst, 2, takes, "a sample")?;
         let (implicit, projected) = match inst.opcode {
             spv::OPIMAGESAMPLEIMPLICITLOD => (true, false),
@@ -282,8 +352,20 @@ impl LowerCtx<'_> {
         } else {
             self.coords(blk, coord_id, n)?
         };
+        // A layer is no part of how an address changes.
+        let changing = match img.dim {
+            0 | 4 => 1,
+            1 | 5 => 2,
+            _ => 3,
+        };
+        let mut grads = Vec::new();
+        for id in ops.grad.iter().flatten() {
+            grads.push(self.coords(blk, *id, changing)?);
+        }
+        let mut moves = grads.concat();
         if img.dim == CUBE {
-            coords = self.cube_address(blk, &coords, img.arrayed);
+            let grads: Vec<[Val; 3]> = grads.iter().map(|g| [g[0], g[1], g[2]]).collect();
+            (coords, moves) = self.cube_address(blk, &coords, img.arrayed, &grads);
         }
         let op = match (implicit, ops.bias, ops.lod) {
             (true, _, None) if !self.whole_quads => {
@@ -309,6 +391,10 @@ impl LowerCtx<'_> {
                     }
                 }
             }
+            (false, None, None) if ops.grad.is_some() => {
+                coords.splice(0..0, moves);
+                d::OP_IMAGE_SAMPLE_D
+            }
             _ => {
                 return Err(CompileError::new(format!(
                     "image operands {:#x} on a sample are not supported",
@@ -316,18 +402,7 @@ impl LowerCtx<'_> {
                 )));
             }
         };
-        let texel = self.func.emit(
-            blk,
-            ValInfo::vgpr(4),
-            Op::ImageSample {
-                op,
-                rsrc: img.rsrc,
-                samp,
-                coords,
-                dim: img.dim,
-                dmask: 0xf,
-            },
-        );
+        let texel = self.sample(blk, op, (&img, img.dim), coords, 0xf, 4)?;
         self.texel(blk, res, texel);
         Ok(())
     }
@@ -336,9 +411,6 @@ impl LowerCtx<'_> {
         let what = "OpImageGather";
         let res = need_result(inst, what)?;
         let img = self.image(blk, need_op(&inst.operands, 0, what)?)?;
-        let samp = img
-            .sampler
-            .ok_or_else(|| CompileError::new("a gather of an image with no sampler"))?;
         if !matches!(img.dim, 1 | CUBE | 5) {
             return Err(CompileError::new(format!(
                 "a gather of an image of dimension {}",
@@ -354,20 +426,10 @@ impl LowerCtx<'_> {
         Self::image_operands(inst, 3, 0, "a gather")?;
         let mut coords = self.coords(blk, coord_id, address_count(img.dim, img.arrayed))?;
         if img.dim == CUBE {
-            coords = self.cube_address(blk, &coords, img.arrayed);
+            coords = self.cube_address(blk, &coords, img.arrayed, &[]).0;
         }
-        let texel = self.func.emit(
-            blk,
-            ValInfo::vgpr(4),
-            Op::ImageSample {
-                op: d::OP_IMAGE_GATHER4_LZ,
-                rsrc: img.rsrc,
-                samp,
-                coords,
-                dim: img.dim,
-                dmask: 1u8 << comp,
-            },
-        );
+        let of = (&img, img.dim);
+        let texel = self.sample(blk, d::OP_IMAGE_GATHER4_LZ, of, coords, 1u8 << comp, 4)?;
         self.texel(blk, res, texel);
         Ok(())
     }
@@ -445,9 +507,6 @@ impl LowerCtx<'_> {
         let what = "OpImageQueryLod";
         let res = need_result(inst, what)?;
         let img = self.image(blk, need_op(&inst.operands, 0, what)?)?;
-        let samp = img
-            .sampler
-            .ok_or_else(|| CompileError::new("a level query of an image with no sampler"))?;
         if !self.whole_quads {
             return Err(CompileError::new(
                 "a level query outside a pixel shader running in whole quads",
@@ -457,7 +516,7 @@ impl LowerCtx<'_> {
         let (dim, coords) = match img.dim {
             CUBE => {
                 let all = self.coords(blk, coord_id, 3)?;
-                let mut on_face = self.cube_coords(blk, [all[0], all[1], all[2]]);
+                let (mut on_face, _) = self.cube_coords(blk, [all[0], all[1], all[2]], &[]);
                 on_face.truncate(2);
                 (1, on_face)
             }
@@ -467,15 +526,7 @@ impl LowerCtx<'_> {
             ),
             dim => (dim, self.coords(blk, coord_id, address_count(dim, false))?),
         };
-        let op = Op::ImageSample {
-            op: d::OP_IMAGE_GET_LOD,
-            rsrc: img.rsrc,
-            samp,
-            coords,
-            dim,
-            dmask: 0b11,
-        };
-        let got = self.func.emit(blk, ValInfo::vgpr(2), op);
+        let got = self.sample(blk, d::OP_IMAGE_GET_LOD, (&img, dim), coords, 0b11, 2)?;
         let each = (0..2).map(|c| self.func.emit(blk, ValInfo::V1, Op::Extract(got, c)));
         let each: Vec<Val> = each.collect();
         self.set_val(res, LoweredVal::Vec(each));

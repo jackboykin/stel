@@ -1196,6 +1196,51 @@ OpFunctionEnd
         assert!(dis.contains("image_sample"), "{dis}");
     }
 
+    /// The card's sample names four address registers and reads the rest on
+    /// from the fourth: of the six a 2D sample by gradients takes, the last
+    /// three lie in a row.
+    #[test]
+    fn a_sample_by_gradients_runs_its_addresses_on_from_the_fourth() {
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: vec![BindingDesc {
+                    binding: 0,
+                    kind: BindingKind::CombinedImageSampler,
+                    count: 1,
+                }],
+            }],
+            push_bytes: 0,
+        };
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450\n\
+             layout(set = 0, binding = 0) uniform sampler2D tex;\n\
+             layout(location = 0) in vec2 uv;\n\
+             layout(location = 1) in vec4 by;\n\
+             layout(location = 0) out vec4 color;\n\
+             void main() { color = textureGrad(tex, uv, by.xy, by.zw); }\n",
+        );
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        let sample = (dis.lines().map(str::trim))
+            .find(|l| l.starts_with("image_sample_d "))
+            .unwrap_or_else(|| panic!("{dis}"));
+        let addresses = sample
+            .split_once(", [")
+            .unwrap()
+            .1
+            .split_once("], ")
+            .unwrap()
+            .0;
+        let addresses: Vec<&str> = addresses.split(", ").collect();
+        let run = addresses[3]
+            .strip_prefix("v[")
+            .and_then(|r| r.strip_suffix(']'));
+        let run = run.and_then(|r| r.split_once(':'));
+        let run = run.map(|(a, b)| b.parse::<u8>().unwrap() - a.parse::<u8>().unwrap());
+        assert_eq!((addresses.len(), run), (4, Some(2)), "{sample}");
+    }
+
     #[test]
     fn image_gather_emits_gather4_lz_for_the_requested_component() {
         let layout = PipelineLayoutDesc {
