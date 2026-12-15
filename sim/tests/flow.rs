@@ -1601,3 +1601,8 @@ fn a_word_packed_from_its_own_bytes_is_the_word() {
         "the true pack is a copy: {sizes:?}"
     );
 }
+
+#[test]
+fn undefined_handles_and_unsized_arrays_hold_nothing() {
+    run(&["undefs.spv".into()], [0, 0], |x| x.wrapping_add(9));
+}

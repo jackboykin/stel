@@ -1,0 +1,47 @@
+; Undefined values of the types that hold no dwords of their own, none of
+; them used.
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %id
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %id BuiltIn GlobalInvocationId
+               OpDecorate %arr ArrayStride 4
+               OpDecorate %buf BufferBlock
+               OpMemberDecorate %buf 0 Offset 0
+               OpDecorate %in DescriptorSet 0
+               OpDecorate %in Binding 0
+               OpDecorate %out DescriptorSet 0
+               OpDecorate %out Binding 1
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %float = OpTypeFloat 32
+     %v3uint = OpTypeVector %uint 3
+        %arr = OpTypeRuntimeArray %uint
+        %buf = OpTypeStruct %arr
+    %ptr_buf = OpTypePointer Uniform %buf
+   %ptr_uint = OpTypePointer Uniform %uint
+     %ptr_id = OpTypePointer Input %v3uint
+      %image = OpTypeImage %float 2D 0 0 0 1 Unknown
+    %sampler = OpTypeSampler
+    %sampled = OpTypeSampledImage %image
+         %in = OpVariable %ptr_buf Uniform
+        %out = OpVariable %ptr_buf Uniform
+         %id = OpVariable %ptr_id Input
+     %uint_0 = OpConstant %uint 0
+     %uint_9 = OpConstant %uint 9
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %u0 = OpUndef %image
+         %u1 = OpUndef %sampler
+         %u2 = OpUndef %sampled
+         %u3 = OpUndef %arr
+        %gid = OpLoad %v3uint %id
+          %i = OpCompositeExtract %uint %gid 0
+       %from = OpAccessChain %ptr_uint %in %uint_0 %i
+          %x = OpLoad %uint %from
+          %y = OpIAdd %uint %x %uint_9
+         %to = OpAccessChain %ptr_uint %out %uint_0 %i
+               OpStore %to %y
+               OpReturn
+               OpFunctionEnd

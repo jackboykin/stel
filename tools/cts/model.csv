@@ -4,10 +4,6 @@ dEQP-VK.compute.pipeline.device_group.device_index,Fail
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.128,Timeout
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.64,Timeout
 dEQP-VK.spirv_assembly.instruction.compute.opphi.wide,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opundef.image,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opundef.runtimearray,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opundef.sampledimage,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opundef.sampler,Fail
 dEQP-VK.spirv_assembly.instruction.compute.opunreachable.unreachable-switch-merge-in-loop,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_int_findumsb,Fail
 dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_uint_findsmsb,Fail

@@ -851,7 +851,16 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn undef(&mut self, blk: BlockId, ty: u32) -> Result<LoweredVal, CompileError> {
-        let n = self.spv.components(ty)?;
+        let none = matches!(
+            self.spv.ty(ty),
+            Some(
+                SpvType::Image { .. }
+                    | SpvType::SampledImage { .. }
+                    | SpvType::Sampler
+                    | SpvType::RuntimeArray { .. }
+            )
+        );
+        let n = if none { 0 } else { self.spv.components(ty)? };
         let vs = (0..n).map(|_| self.func.emit(blk, ValInfo::S1, Op::Undef));
         Ok(LoweredVal::from_components(vs.collect()))
     }
