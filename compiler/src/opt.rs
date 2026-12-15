@@ -489,6 +489,34 @@ impl Fold {
     }
 }
 
+fn most(op: &Op, of: impl Fn(Val) -> u32, k: impl Fn(Val) -> Option<u32>) -> u32 {
+    let below = |bits: u32| 1u32.checked_shl(bits).map_or(u32::MAX, |b| b - 1);
+    match *op {
+        Op::Const(c) => c,
+        Op::LaneId => 63,
+        Op::Un(UnOp::BitCount, _) => 64,
+        Op::Copy(x) => of(x),
+        Op::BfeU32 { width, .. } => below(width.into()),
+        Op::Bin(BinOp::And | BinOp::MinU, x, y) => of(x).min(of(y)),
+        Op::Bin(BinOp::Or | BinOp::Xor, x, y) => below(32 - (of(x) | of(y)).leading_zeros()),
+        Op::Bin(BinOp::MaxU, x, y) => of(x).max(of(y)),
+        Op::Bin(BinOp::Lshr, x, by) => k(by).map_or(of(x), |by| of(x) >> (by & 31)),
+        Op::Select {
+            if_true, if_false, ..
+        } => of(if_true).max(of(if_false)),
+        Op::SLoad { part, .. }
+        | Op::BufferLoad { part, .. }
+        | Op::GlobalLoad { part, .. }
+        | Op::ScratchLoad { part, .. }
+        | Op::DsLoad { part, .. } => match part {
+            Part::Byte => 0xff,
+            Part::Half => 0xffff,
+            Part::Dwords => u32::MAX,
+        },
+        _ => u32::MAX,
+    }
+}
+
 fn fold_bin_const(bank: Bank, bin: BinOp, x: u32, y: u32) -> Option<u32> {
     Some(match bin {
         BinOp::Add => x.wrapping_add(y),
@@ -1691,28 +1719,6 @@ fn share_values(func: &mut Function) {
     }
 }
 
-fn is_u24_op(op: &Op, u24: &[bool], konst: &[Option<u32>]) -> bool {
-    let small = |v: Val| u24[v.0 as usize];
-    match *op {
-        Op::Const(c) => c <= 0xff_ffff,
-        Op::LaneId | Op::Un(UnOp::BitCount, _) => true,
-        Op::Copy(x) => small(x),
-        Op::BfeU32 { width, .. } => width <= 24,
-        Op::Bin(BinOp::And | BinOp::MinU, x, y) => small(x) || small(y),
-        Op::Bin(BinOp::Or | BinOp::Xor | BinOp::MaxU, x, y) => small(x) && small(y),
-        Op::Bin(BinOp::Lshr, _, k) => konst[k.0 as usize].is_some_and(|s| s >= 8),
-        Op::Select {
-            if_true, if_false, ..
-        } => small(if_true) && small(if_false),
-        Op::SLoad { part, .. }
-        | Op::BufferLoad { part, .. }
-        | Op::GlobalLoad { part, .. }
-        | Op::ScratchLoad { part, .. }
-        | Op::DsLoad { part, .. } => matches!(part, Part::Byte | Part::Half),
-        _ => false,
-    }
-}
-
 /// True when the three operands fit in one GFX12 VOP3 instruction without
 /// needing a scratch move (at most 1 non-inline literal and at most 2
 /// distinct constant-bus entries).
@@ -1752,7 +1758,7 @@ struct BinDef {
 struct ValuInfo {
     uses: Vec<u32>,
     konst: Vec<Option<u32>>,
-    u24: Vec<bool>,
+    most: Vec<u32>,
     bin: Vec<Option<BinDef>>,
 }
 
@@ -1762,7 +1768,7 @@ impl ValuInfo {
         let mut info = Self {
             uses: vec![0; n],
             konst: vec![None; n],
-            u24: vec![false; n],
+            most: vec![u32::MAX; n],
             bin: vec![None; n],
         };
         for blk in &func.blocks {
@@ -1777,9 +1783,9 @@ impl ValuInfo {
                 if let Op::Const(c) = inst.op {
                     info.konst[d.0 as usize] = Some(c);
                 }
-                if is_u24_op(&inst.op, &info.u24, &info.konst) {
-                    info.u24[d.0 as usize] = true;
-                }
+                let of = |v: Val| info.most[v.0 as usize];
+                let top = most(&inst.op, of, |v| info.konst[v.0 as usize]);
+                info.most[d.0 as usize] = top;
                 if let Op::Bin(op, lhs, rhs) = inst.op {
                     info.bin[d.0 as usize] = Some(BinDef { op, lhs, rhs });
                 }
@@ -1787,6 +1793,10 @@ impl ValuInfo {
             blk.term.visit_uses(|u| info.uses[u.0 as usize] += 1);
         }
         info
+    }
+
+    fn u24(&self, v: Val) -> bool {
+        self.most[v.0 as usize] <= 0xff_ffff
     }
 
     fn single_bin(&self, v: Val) -> Option<BinDef> {
@@ -1814,8 +1824,8 @@ impl ValuInfo {
                     }
                 }
                 BinOp::Mul | BinOp::MulU24
-                    if self.u24[a.0 as usize]
-                        && self.u24[b.0 as usize]
+                    if self.u24(a)
+                        && self.u24(b)
                         && fits_vop3([a, b, other], values, &self.konst) =>
                 {
                     return Some(Op::VTern(TernOp::MadU24, a, b, other));
@@ -1872,9 +1882,7 @@ fn fuse_valu_ops(func: &mut Function) {
                             .then_some(Op::VTern(TernOp::AddLshl, a, b, y))
                     },
                 ),
-                BinOp::Mul if info.u24[x.0 as usize] && info.u24[y.0 as usize] => {
-                    Some(Op::Bin(BinOp::MulU24, x, y))
-                }
+                BinOp::Mul if info.u24(x) && info.u24(y) => Some(Op::Bin(BinOp::MulU24, x, y)),
                 _ => None,
             };
             if let Some(new_op) = fused {
