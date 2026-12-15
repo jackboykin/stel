@@ -384,7 +384,7 @@ impl LowerCtx<'_> {
                 Ok(LoweredVal::Scalar(self.func.emit(blk, info, bfe)))
             }
             _ => {
-                let binary = |s: OpShape| s.prefix_len == 2 && s.prefix_ids == 0b11;
+                let binary = |s: OpShape| s.needs == 4 && s.prefix_len == 2 && s.prefix_ids == 0b11;
                 if !op_shape(op).is_some_and(binary) {
                     return Err(unsupported(op));
                 }

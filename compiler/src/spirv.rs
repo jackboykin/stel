@@ -465,6 +465,13 @@ impl SpvModule {
 
             let shape = spv_ops::op_shape(op)
                 .ok_or_else(|| CompileError::new(format!("unknown spir-v opcode {op}")))?;
+            let halved = op == spv::OPPHI && !ops.len().is_multiple_of(2);
+            if ops.len() < usize::from(shape.needs) || halved {
+                return Err(CompileError::new(format!(
+                    "{} is short of operands",
+                    shape.name
+                )));
+            }
 
             if let Some(ref mut func) = cur_fn {
                 match op {
@@ -507,6 +514,11 @@ impl SpvModule {
                         if ext && set != m.glsl_std_450 {
                             return Err(CompileError::new(
                                 "unsupported OpExtInst set (only GLSL.std.450)",
+                            ));
+                        }
+                        if ext && !takes_its_operands(&inst.operands) {
+                            return Err(CompileError::new(
+                                "a GLSL.std.450 instruction unknown or short of operands",
                             ));
                         }
                         blk.insts.push(inst);
@@ -1564,6 +1576,13 @@ fn need(ops: &[u32], idx: usize) -> Result<u32, CompileError> {
         .ok_or_else(|| CompileError::new(format!("spir-v operand {idx} missing")))
 }
 
+fn takes_its_operands(operands: &[u32]) -> bool {
+    let takes = operands
+        .get(1)
+        .and_then(|&inst| spv_ops::glsl_std_450_operands(inst));
+    takes.is_some_and(|n| operands.len() >= 2 + usize::from(n))
+}
+
 fn decode_string_len(words: &[u32]) -> (String, usize) {
     let mut bytes = Vec::new();
     let mut consumed = 0;
@@ -1705,6 +1724,26 @@ mod tests {
             words.extend_from_slice(b);
         }
         words
+    }
+
+    fn refusal(bound: u32, globals: &[Vec<u32>]) -> String {
+        let words = module_with_fn(bound, globals, &[]);
+        let parsed = SpvModule::parse(&words, &Spec::default());
+        parsed.map(drop).map_err(|e| e.msg).unwrap_err()
+    }
+
+    #[test]
+    fn an_instruction_short_of_its_operands_is_refused() {
+        let no_count = refusal(8, &[inst(spv::OPTYPEVECTOR, &[1, 2])]);
+        assert_eq!(no_count, "OpTypeVector is short of operands");
+        let no_value = refusal(8, &[inst(spv::OPCONSTANT, &[1, 2])]);
+        assert_eq!(no_value, "OpConstant is short of operands");
+        let half_a_pair = [
+            inst(spv::OPFUNCTION, &[1, 2, 0, 3]),
+            inst(spv::OPLABEL, &[4]),
+            inst(spv::OPPHI, &[5, 6, 7]),
+        ];
+        assert_eq!(refusal(8, &half_a_pair), "OpPhi is short of operands");
     }
 
     #[test]

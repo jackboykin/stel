@@ -6,8 +6,10 @@ into plain Rust:
   names, from `spirv.core.grammar.json`; the GLSL.std.450 instructions it
   names from `extinst.glsl.std.450.grammar.json`;
 - every core instruction's operand shape: whether it has a result type and a
-  result, which of its leading operands are ids, and how its tail is laid out,
-  with the parameter tables of the enums whose enumerants take parameters.
+  result, how many words every instance carries, which of its leading operands
+  are ids, and how its tail is laid out, with the parameter tables of the enums
+  whose enumerants take parameters; and how many operands each GLSL.std.450
+  instruction takes.
 """
 
 import argparse
@@ -49,7 +51,7 @@ def spirv(grammar, glsl_grammar, spec, out):
         out.append(f"pub const GLSL_STD_450_{name.upper()}: u32 = {by_glsl[name]};")
 
 
-def spirv_operands(grammar, out):
+def spirv_operands(grammar, glsl_grammar, out):
     """Per-opcode SPIR-V operand shapes and bitmask/enum parameter tables."""
     kinds = {k["kind"]: k for k in grammar["operand_kinds"]}
 
@@ -144,6 +146,10 @@ def spirv_operands(grammar, out):
         rem = ops[idx:]
         if any(o["kind"] in ("IdResultType", "IdResult") for o in rem):
             raise SystemExit(f"{name} has IdResultType/IdResult after leading positions")
+        # Every operand takes a word or more, and none follows an optional one.
+        needs = next((k for k, o in enumerate(ops) if "quantifier" in o), len(ops))
+        if any("quantifier" not in o for o in ops[needs:]):
+            raise SystemExit(f"{name} has a required operand after an optional one")
 
         prefix_ids = 0
         prefix_len = 0
@@ -234,7 +240,7 @@ def spirv_operands(grammar, out):
         prefix_len = j
         if prefix_len > 16:
             raise SystemExit(f"{name} prefix_len {prefix_len} exceeds u16 bitmask")
-        shapes.append((op, has_type, has_result, prefix_len, prefix_ids, tail, name))
+        shapes.append((op, has_type, has_result, needs, prefix_len, prefix_ids, tail, name))
 
     shapes.sort(key=lambda x: x[0])
 
@@ -260,6 +266,7 @@ def spirv_operands(grammar, out):
         "    pub name: &'static str,",
         "    pub has_type: bool,",
         "    pub has_result: bool,",
+        "    pub needs: u8,",
         "    pub prefix_len: u8,",
         "    pub prefix_ids: u16,",
         "    pub tail: Tail,",
@@ -299,12 +306,13 @@ def spirv_operands(grammar, out):
         out += ["];", ""]
 
     out.append(f"pub const OP_SHAPES: &[(u16, OpShape)] = &[")
-    for op, has_type, has_result, prefix_len, prefix_ids, tail, name in shapes:
+    for op, has_type, has_result, needs, prefix_len, prefix_ids, tail, name in shapes:
         ht = "true" if has_type else "false"
         hr = "true" if has_result else "false"
         out.append(
             f'    ({op}, OpShape {{ name: "{name}", has_type: {ht}, has_result: {hr}, '
-            f"prefix_len: {prefix_len}, prefix_ids: 0x{prefix_ids:04x}, tail: {tail} }}),"
+            f"needs: {needs}, prefix_len: {prefix_len}, prefix_ids: 0x{prefix_ids:04x}, "
+            f"tail: {tail} }}),"
         )
     out += [
         "];",
@@ -314,6 +322,25 @@ def spirv_operands(grammar, out):
         "        .binary_search_by_key(&opcode, |&(op, _)| op)",
         "        .ok()",
         "        .map(|i| OP_SHAPES[i].1)",
+        "}",
+        "",
+        "pub const GLSL_STD_450_OPERANDS: &[(u32, u8)] = &[",
+    ]
+    takes = []
+    for inst in glsl_grammar["instructions"]:
+        operands = inst.get("operands", [])
+        if any(o["kind"] != "IdRef" or "quantifier" in o for o in operands):
+            raise SystemExit(f"GLSL.std.450 {inst['opname']} takes more than plain ids")
+        takes.append((inst["opcode"], len(operands)))
+    out += [f"    ({op}, {n})," for op, n in sorted(takes)]
+    out += [
+        "];",
+        "",
+        "pub fn glsl_std_450_operands(inst: u32) -> Option<u8> {",
+        "    GLSL_STD_450_OPERANDS",
+        "        .binary_search_by_key(&inst, |&(op, _)| op)",
+        "        .ok()",
+        "        .map(|i| GLSL_STD_450_OPERANDS[i].1)",
         "}",
     ]
 
@@ -352,10 +379,10 @@ def main():
     spirv(grammar, glsl, manifest, defs)
     operands = preamble(
         pin,
-        "SPIR-V instruction operand shapes (result/type presence, id positions, and mask/enum parameter layouts).",
-        "`spirv.core.grammar.json`",
+        "SPIR-V instruction operand shapes (result/type presence, words needed, id positions, and mask/enum parameter layouts), and GLSL.std.450 operand counts.",
+        "`spirv.core.grammar.json` and `extinst.glsl.std.450.grammar.json`",
     )
-    spirv_operands(grammar, operands)
+    spirv_operands(grammar, glsl, operands)
     made = {
         manifest["defs"]: "\n".join(defs) + "\n",
         manifest["operands"]: re.sub(
