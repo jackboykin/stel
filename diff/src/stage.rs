@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use stel_compiler::ir::Function;
 use stel_compiler::regalloc::RegAlloc;
-use stel_compiler::{CompileError, gfx12, lower, placed, regcheck, spirv};
+use stel_compiler::{CompileError, WaveSize, gfx12, lower, placed, regcheck, spirv};
 
 use crate::case::{self, Case};
 
@@ -29,7 +29,7 @@ fn compile(case: &Case, dir: Option<&str>) -> Result<String, CompileError> {
             told("pixel", s.exec_size, s.num_sgprs, s.num_vgprs)
         }
         MODEL_COMPUTE => {
-            let s = stel_compiler::compile_compute(words, entry, spec, l)?;
+            let s = stel_compiler::compile_compute(words, entry, spec, l, WaveSize::W32)?;
             crate::dump_record(dir, &case.name, &s, &s.code[..s.exec_size / 4]);
             told("compute", s.exec_size, s.num_sgprs, s.num_vgprs)
         }
@@ -123,7 +123,7 @@ fn check_one(case: &Case) -> Result<(), Unsound> {
         .map(drop),
         MODEL_COMPUTE => checked(
             case,
-            |m, rows| lower::lower_compute(m, entry, l, rows),
+            |m, rows| lower::lower_compute(m, entry, l, rows, WaveSize::W32),
             |l| &mut l.func,
             gfx12::emit::emit_compute,
             |s| &s.code[..s.exec_size / 4],

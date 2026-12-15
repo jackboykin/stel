@@ -4,7 +4,8 @@
 //! `vkCmdCopyImage`, `vkCmdBlitImage`; textures chapter for filtering).
 
 use stel_compiler::{
-    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, compile_compute,
+    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, WaveSize,
+    compile_compute,
 };
 use stel_core::gc::v12_0_rsrc::{ImageView, Sampler, Swizzle, border_swizzle};
 use stel_core::gc::v12_0_surface::Tiling;
@@ -185,7 +186,7 @@ fn shader(name: &str) -> ComputeShader {
         sets: vec![SetLayoutDesc { bindings }],
         push_bytes,
     };
-    compile_compute(&words, "main", &Default::default(), &layout)
+    compile_compute(&words, "main", &Default::default(), &layout, WaveSize::W32)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
@@ -857,7 +858,7 @@ fn cube_array_samples_sizes_and_stores() {
         }],
         push_bytes: 0,
     };
-    let sh = compile_compute(&spv, "main", &Default::default(), &layout).unwrap();
+    let sh = compile_compute(&spv, "main", &Default::default(), &layout, WaveSize::W32).unwrap();
 
     let w = 4u32;
     let h = 4u32;

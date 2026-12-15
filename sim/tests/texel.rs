@@ -1,8 +1,6 @@
-//! Atomics on the texels of storage images, run in the simulator as the
-//! mock host runs them: what each returns and what it leaves is checked
-//! against the Vulkan spec's `OpAtomic*` on an `OpImageTexelPointer`.
-
-use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute};
+use stel_compiler::{
+    BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, WaveSize, compile_compute,
+};
 use stel_core::gc::v12_0_rsrc::{ImageView, border_swizzle};
 use stel_core::gc::v12_0_surface::Tiling;
 use stel_core::gc::{v12_0_regs as r, v12_0_rsrc_defs as d};
@@ -65,8 +63,14 @@ fn run(file: &str, uints: &[u32], ints: &[u32]) -> Output {
     };
     let path = format!("{}/tests/texel/{file}.spv", env!("CARGO_MANIFEST_DIR"));
     let spv = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let sh = compile_compute(&words(&spv), "main", &Default::default(), &layout)
-        .unwrap_or_else(|e| panic!("{file}: {e}"));
+    let sh = compile_compute(
+        &words(&spv),
+        "main",
+        &Default::default(),
+        &layout,
+        WaveSize::W32,
+    )
+    .unwrap_or_else(|e| panic!("{file}: {e}"));
     let d = Dispatch {
         groups: [1, 1, 1],
         buffers: vec![Buffer {

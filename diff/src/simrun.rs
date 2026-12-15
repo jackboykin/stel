@@ -2,6 +2,7 @@ use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
+use stel_compiler::WaveSize;
 use stel_sim::{Buffer, Dispatch};
 
 use crate::stage::Unsound;
@@ -23,7 +24,7 @@ fn run_case(case: &case::Case) -> Outcome {
     let compile = || {
         crate::stage::checked(
             case,
-            |m, rows| stel_compiler::lower::lower_compute(m, entry, desc, rows),
+            |m, rows| stel_compiler::lower::lower_compute(m, entry, desc, rows, WaveSize::W32),
             |l| &mut l.func,
             stel_compiler::gfx12::emit::emit_compute,
             |s| &s.code[..s.exec_size / 4],

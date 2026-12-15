@@ -4,7 +4,7 @@ use std::sync::Arc;
 use stel_compiler::gfx12::raw;
 use stel_compiler::{
     CompileError, ComputeShader, PipelineLayoutDesc, PixelShader, Spec, SpecEntry, VertexShader,
-    compile_compute, compile_pixel, compile_vertex,
+    WaveSize, compile_compute, compile_pixel, compile_vertex,
 };
 use stel_core::error::{Error, ErrorKind};
 
@@ -75,7 +75,8 @@ pub(crate) fn compile(
             .then(|| raw::compute(spirv))
             .flatten()
     };
-    let compiled = || raw().unwrap_or_else(|| compile_compute(spirv, entry, spec, &desc));
+    let compiled =
+        || raw().unwrap_or_else(|| compile_compute(spirv, entry, spec, &desc, WaveSize::W32));
     refusing(compiled).map_err(|e| {
         eprintln!("[stel-vk] compiler: {e}");
         ErrorKind::Unsupported.at("compiling compute shader", 0u8, 0u8)

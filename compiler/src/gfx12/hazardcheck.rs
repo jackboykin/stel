@@ -689,7 +689,8 @@ mod tests {
     fn plant_stripped_wait_alu_on_compiled_shader() {
         let spv = words(include_bytes!("../../../vk/check/shaders/stress_fma.spv"));
         let layout = ssbo_layout(1, 16);
-        let sh = compile_compute(&spv, "main", &Default::default(), &layout).unwrap();
+        let sh =
+            compile_compute(&spv, "main", &Default::default(), &layout, WaveSize::W32).unwrap();
         let exec = &sh.code[..sh.exec_size / 4];
         check(exec).unwrap();
 

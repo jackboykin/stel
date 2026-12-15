@@ -6,7 +6,7 @@
 use stel_compiler::gfx12::decode::{Op, insts};
 use stel_compiler::lower::lower_compute;
 use stel_compiler::spirv::SpvModule;
-use stel_compiler::{ComputeShader, PipelineLayoutDesc, compile_compute, ir};
+use stel_compiler::{ComputeShader, PipelineLayoutDesc, WaveSize, compile_compute, ir};
 use stel_sim::{Buffer, Dispatch, run_compute};
 
 const LANES: usize = 64;
@@ -29,8 +29,14 @@ fn module(name: &str) -> Vec<u32> {
 }
 
 fn compiled(name: &str) -> ComputeShader {
-    compile_compute(&module(name), "main", &Default::default(), &layout())
-        .unwrap_or_else(|e| panic!("{name}: {e}"))
+    compile_compute(
+        &module(name),
+        "main",
+        &Default::default(),
+        &layout(),
+        WaveSize::W32,
+    )
+    .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 fn ops(sh: &ComputeShader) -> Vec<Op> {
@@ -215,7 +221,7 @@ fn a_bound_every_lane_reads_at_one_address_is_one_bound() {
         assert_eq!(out[64 + i], want, "lane {i}");
     }
     let spv = SpvModule::parse(&module("bound"), &Default::default()).unwrap();
-    let lowered = lower_compute(&spv, "main", &layout(), false).unwrap();
+    let lowered = lower_compute(&spv, "main", &layout(), false, WaveSize::W32).unwrap();
     let mut terms = lowered.func.blocks.iter().map(|b| &b.term);
     assert!(terms.all(|t| !matches!(t, ir::Term::CondBranchExecZ { .. })));
 }
@@ -243,7 +249,7 @@ fn hoisted_loads_fit_in_a_lane() {
 fn a_coherent_block_by_address_is_reached_coherently() {
     for name in ["coherent", "coherent_vulkan"] {
         let spv = SpvModule::parse(&module(name), &Default::default()).unwrap();
-        let lowered = lower_compute(&spv, "main", &layout(), false).unwrap();
+        let lowered = lower_compute(&spv, "main", &layout(), false, WaveSize::W32).unwrap();
         let insts = lowered.func.blocks.iter().flat_map(|b| &b.insts);
         let mut reached: Vec<(&str, bool)> = insts
             .filter_map(|inst| match inst.op {

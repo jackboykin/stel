@@ -14,7 +14,7 @@ use std::rc::Rc;
 use stel_compiler::gfx12::decode::{Op, insts};
 use stel_compiler::{
     BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, Spec, SpecEntry,
-    compile_compute,
+    WaveSize, compile_compute,
 };
 use stel_sim::{Buffer, Dispatch, run_compute};
 
@@ -69,7 +69,8 @@ fn compile(spv: &str, spec: &Spec) -> ComputeShader {
     let words: Vec<u32> = (bytes.as_chunks::<4>().0.iter())
         .map(|c| u32::from_le_bytes(*c))
         .collect();
-    compile_compute(&words, "main", spec, &layout()).unwrap_or_else(|e| panic!("{spv}: {e}"))
+    compile_compute(&words, "main", spec, &layout(), WaveSize::W32)
+        .unwrap_or_else(|e| panic!("{spv}: {e}"))
 }
 
 fn check_at(spv: &str, v: u32, push: [u32; 2], want: impl Fn(usize) -> u32) -> ComputeShader {

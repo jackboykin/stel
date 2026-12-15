@@ -8,7 +8,9 @@ use crate::case::Pipeline;
 use crate::spirv::{SpvInst, decode_fn_inst};
 use crate::spirv_operands::op_shape;
 use crate::tests::{scratch, words};
-use crate::{CompileError, compile_compute, compile_pixel, compile_vertex, spirv_defs as spv};
+use crate::{
+    CompileError, WaveSize, compile_compute, compile_pixel, compile_vertex, spirv_defs as spv,
+};
 
 struct Case {
     name: String,
@@ -41,7 +43,7 @@ fn compile(case: &Case, spirv: &[u32]) -> Result<(), CompileError> {
     let (entry, spec) = (p.entry.as_str(), &p.spec());
     let layout = &p.layout;
     match p.stage.as_str() {
-        "compute" => compile_compute(spirv, entry, spec, layout).map(drop),
+        "compute" => compile_compute(spirv, entry, spec, layout, WaveSize::W32).map(drop),
         "vertex" => compile_vertex(spirv, entry, spec, layout).map(drop),
         "pixel" => compile_pixel(spirv, entry, spec, layout).map(drop),
         s => panic!("{}: a stage named {s}", case.name),

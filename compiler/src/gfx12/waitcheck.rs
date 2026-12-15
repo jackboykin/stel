@@ -673,7 +673,14 @@ mod tests {
     #[test]
     fn plant_dropped_kmcnt_and_loadcnt_on_compiled_shader() {
         let spv = crate::tests::words(include_bytes!("../../../vk/check/shaders/wide_copy.spv"));
-        let sh = compile_compute(&spv, "main", &Default::default(), &ssbo_layout(2, 0)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Default::default(),
+            &ssbo_layout(2, 0),
+            WaveSize::W32,
+        )
+        .unwrap();
         let exec = &sh.code[..sh.exec_size / 4];
         check(exec).unwrap();
 
@@ -695,7 +702,14 @@ mod tests {
     #[test]
     fn plant_dropped_dscnt_for_lds_load_and_barrier() {
         let spv = crate::tests::words(include_bytes!("../../../vk/check/shaders/lds_reverse.spv"));
-        let sh = compile_compute(&spv, "main", &Default::default(), &ssbo_layout(2, 0)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Default::default(),
+            &ssbo_layout(2, 0),
+            WaveSize::W32,
+        )
+        .unwrap();
         let exec = &sh.code[..sh.exec_size / 4];
         check(exec).unwrap();
 

@@ -2,7 +2,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use stel_compiler::{
-    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, Spec,
+    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, Spec, WaveSize,
     compile_compute,
 };
 use stel_sim::{Buffer, Dispatch, run_compute};
@@ -48,7 +48,7 @@ fn compile_glsl(glsl: &str, buffers: u32, push_bytes: u32) -> ComputeShader {
         }],
         push_bytes,
     };
-    compile_compute(&words, "main", &Spec::default(), &layout)
+    compile_compute(&words, "main", &Spec::default(), &layout, WaveSize::W32)
         .unwrap_or_else(|e| panic!("compile failed: {e}"))
 }
 

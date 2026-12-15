@@ -1,7 +1,7 @@
 //! Rebuild `push/vec3.spv` with `glslangValidator -V --target-env vulkan1.0`.
 
 use stel_compiler::{
-    BindingDesc, BindingKind, PipelineLayoutDesc, PushLoc, SetLayoutDesc, compile_compute,
+    BindingDesc, BindingKind, PipelineLayoutDesc, PushLoc, SetLayoutDesc, WaveSize, compile_compute,
 };
 use stel_sim::{Buffer, Dispatch, run_compute};
 
@@ -27,7 +27,7 @@ fn a_three_word_vector_read_from_push_constants_in_memory() {
         .iter()
         .map(|c| u32::from_le_bytes(*c))
         .collect();
-    let sh = compile_compute(&words, "main", &Default::default(), &layout)
+    let sh = compile_compute(&words, "main", &Default::default(), &layout, WaveSize::W32)
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(matches!(sh.user_data.push, PushLoc::Indirect { .. }));
 

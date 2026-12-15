@@ -85,6 +85,7 @@ pub fn emit_compute(lc: &LoweredCompute, ra: &RegAlloc) -> Result<ComputeShader,
         num_vgprs,
     } = emit_raw(func, ra)?;
     let rsrc = compute_pgm_rsrc(&ComputeRsrcConfig {
+        wave: func.wave,
         num_vgprs,
         user_sgprs: lc.user_data.count as u32,
         uses_tgid: func.uses_tgid,
@@ -93,9 +94,10 @@ pub fn emit_compute(lc: &LoweredCompute, ra: &RegAlloc) -> Result<ComputeShader,
         scratch: scratch_bytes_per_wave > 0,
         exec_size_bytes: exec_size,
     });
-    let resource_limits = compute_resource_limits(func.workgroup);
+    let resource_limits = compute_resource_limits(func.workgroup, func.wave);
 
     Ok(ComputeShader {
+        wave: func.wave,
         code,
         exec_size,
         rsrc,

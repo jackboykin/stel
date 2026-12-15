@@ -1,6 +1,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::WaveSize;
+
 pub const MAX_SETS: usize = 4;
 
 /// Hardware limit on `COMPUTE_USER_DATA_0..15` on GFX12.
@@ -120,6 +122,7 @@ pub struct ComputeUserData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComputeShader {
+    pub wave: WaveSize,
     /// GFX12 machine code dwords, already padded with `s_code_end` for icache
     /// prefetch safety; upload to 256-byte-aligned executable VRAM.
     pub code: Vec<u32>,

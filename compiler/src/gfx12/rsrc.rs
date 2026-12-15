@@ -1,4 +1,5 @@
 use super::rsrc_defs as d;
+use crate::WaveSize;
 
 #[inline]
 const fn field_set(val: u32, field: (u32, u32), v: u32) -> u32 {
@@ -9,9 +10,13 @@ const fn field_set(val: u32, field: (u32, u32), v: u32) -> u32 {
 /// to zero, f64 denormals kept.
 const FLOAT_MODE: u32 = 0xc0;
 
-/// The `VGPRS` field: wave32 counts vgprs in blocks of 8 (`radv_shader.c:2369`).
-fn vgpr_blocks(num_vgprs: u32) -> u32 {
-    (num_vgprs.max(1) - 1) / 8
+/// VGPRS counts blocks of 8 at wave32 and 4 at wave64 (`radv_shader.c:2369`).
+fn vgpr_blocks(num_vgprs: u32, wave: WaveSize) -> u32 {
+    let block = match wave {
+        WaveSize::W32 => 8,
+        WaveSize::W64 => 4,
+    };
+    (num_vgprs.max(1) - 1) / block
 }
 
 /// The `INST_PREF_SIZE` field, `ac_get_instr_prefetch_size(GFX12, 3, exec_size)`
@@ -21,11 +26,12 @@ fn inst_pref_size(exec_size_bytes: usize) -> u32 {
     (aligned.div_ceil(128) as u32).min(128)
 }
 
-/// What `COMPUTE_PGM_RSRC1..3` of a wave32 compute shader are computed from,
+/// Inputs to `COMPUTE_PGM_RSRC1..3`,
 /// following mesa's `radv_postprocess_binary_config` (`radv_shader.c:2335-2525`).
 /// `user_sgprs` here and in the other stages is within the stage's registers:
 /// lowering refuses a shader that wants more before any count exists.
 pub(super) struct ComputeRsrcConfig {
+    pub wave: WaveSize,
     pub num_vgprs: u32,
     pub user_sgprs: u32,
     pub uses_tgid: [bool; 3],
@@ -40,7 +46,7 @@ pub(super) fn compute_pgm_rsrc(cfg: &ComputeRsrcConfig) -> [u32; 3] {
     rsrc1 = field_set(
         rsrc1,
         d::COMPUTE_PGM_RSRC1_VGPRS,
-        vgpr_blocks(cfg.num_vgprs),
+        vgpr_blocks(cfg.num_vgprs, cfg.wave),
     );
     rsrc1 = field_set(rsrc1, d::COMPUTE_PGM_RSRC1_FLOAT_MODE, FLOAT_MODE);
     // GFX12: FWD_PROGRESS = 1 (`ac_shader_util.c` / RDNA forward progress);
@@ -84,14 +90,12 @@ pub(super) fn compute_pgm_rsrc(cfg: &ComputeRsrcConfig) -> [u32; 3] {
     [rsrc1, rsrc2, rsrc3]
 }
 
-/// Compute `COMPUTE_RESOURCE_LIMITS` for wave32, following `radv_get_compute_resource_limits`
-/// (`radv_pipeline_compute.c:30-45`) and `ac_get_compute_resource_limits` (`ac_gpu_info.c:2499`).
-pub(super) fn compute_resource_limits(workgroup: [u32; 3]) -> u32 {
+pub(super) fn compute_resource_limits(workgroup: [u32; 3], wave: WaveSize) -> u32 {
     let threads = workgroup[0]
         .saturating_mul(workgroup[1])
         .saturating_mul(workgroup[2])
         .max(1);
-    let waves_per_tg = threads.div_ceil(32);
+    let waves_per_tg = threads.div_ceil(wave.lanes());
     let tg_per_cu = if waves_per_tg == 1 { 2 } else { 1 };
     let mut v = 0u32;
     v = field_set(
@@ -118,7 +122,7 @@ pub(super) fn gs_pgm_rsrc(
     rsrc1 = field_set(
         rsrc1,
         d::SPI_SHADER_PGM_RSRC1_GS_VGPRS,
-        vgpr_blocks(num_vgprs),
+        vgpr_blocks(num_vgprs, WaveSize::W32),
     );
     rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_GS_FLOAT_MODE, FLOAT_MODE);
     rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_GS_FWD_PROGRESS, 1);
@@ -168,7 +172,7 @@ pub(super) fn ps_pgm_rsrc(
     rsrc1 = field_set(
         rsrc1,
         d::SPI_SHADER_PGM_RSRC1_PS_VGPRS,
-        vgpr_blocks(num_vgprs),
+        vgpr_blocks(num_vgprs, WaveSize::W32),
     );
     rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_PS_FLOAT_MODE, FLOAT_MODE);
     rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_PS_FWD_PROGRESS, 1);

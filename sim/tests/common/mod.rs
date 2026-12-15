@@ -1,5 +1,6 @@
 use stel_compiler::{
-    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, compile_compute,
+    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, WaveSize,
+    compile_compute,
 };
 use stel_sim::{Buffer, Dispatch, run_compute};
 
@@ -18,7 +19,7 @@ pub(crate) fn compiled(path: &str) -> ComputeShader {
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let words = bytes.as_chunks::<4>().0.iter();
     let words: Vec<u32> = words.map(|c| u32::from_le_bytes(*c)).collect();
-    compile_compute(&words, "main", &Default::default(), &layout)
+    compile_compute(&words, "main", &Default::default(), &layout, WaveSize::W32)
         .unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 

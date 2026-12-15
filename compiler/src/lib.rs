@@ -37,12 +37,6 @@ pub use record::{
 };
 pub use spec::{Spec, SpecEntry};
 
-/// The lanes of a wave, which is the subgroup.
-pub const WAVE_SIZE: u32 = 32;
-
-/// How many lanes a wave has, which the dispatch that launches it chooses.
-/// A lane mask (EXEC, VCC, a compare's result) is one SGPR at 32 lanes and
-/// an even-aligned pair at 64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WaveSize {
     W32,
@@ -123,11 +117,12 @@ pub fn compile_compute(
     entry: &str,
     spec: &Spec,
     layout: &PipelineLayoutDesc,
+    wave: WaveSize,
 ) -> Result<ComputeShader, CompileError> {
     compile_stage(
         spirv_words,
         spec,
-        |m, rows| lower::lower_compute(m, entry, layout, rows),
+        |m, rows| lower::lower_compute(m, entry, layout, rows, wave),
         |l| &mut l.func,
         gfx12::emit::emit_compute,
         |sh| &sh.code[..sh.exec_size / 4],
@@ -346,7 +341,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(2, 0),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert!(
             dis.contains("buffer_load_b128"),
@@ -376,7 +378,14 @@ mod tests {
                 "#
             );
             let spv = compile_glsl(&glsl);
-            let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+            let sh = compile_compute(
+                &spv,
+                "main",
+                &Spec::default(),
+                &ssbo_layout(2, 0),
+                WaveSize::W32,
+            )
+            .unwrap();
             disassemble_gfx12(&sh.code[..sh.exec_size / 4])
         };
         let dis = woven("s += src[64u + i * 64u + k];");
@@ -403,7 +412,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(2, 0),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert_eq!(dis.matches("buffer_load_b").count(), 1, "{dis}");
         assert_eq!(dis.matches("buffer_store_b").count(), 1, "{dis}");
@@ -427,7 +443,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 0)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(1, 0),
+            WaveSize::W32,
+        )
+        .unwrap();
         assert_eq!(sh.lds_bytes, 256);
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert!(dis.contains("ds_store_b32"));
@@ -451,7 +474,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 0)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(1, 0),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         let store = dis.find("buffer_store_b32").unwrap();
         let load = store + dis[store..].find("buffer_load_b32").unwrap();
@@ -474,7 +504,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 128)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(1, 128),
+            WaveSize::W32,
+        )
+        .unwrap();
         assert_eq!(sh.user_data.push, PushLoc::Indirect { sgpr: 2 });
         assert!(sh.user_data.count <= MAX_COMPUTE_USER_SGPRS);
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
@@ -495,7 +532,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(0, 16)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(0, 16),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert!(dis.contains("global_load_b96"), "{dis}");
         assert!(dis.contains("global_store_b96"), "{dis}");
@@ -559,6 +603,7 @@ mod tests {
                 "main",
                 &Spec::default(),
                 &ssbo_layout(case.bindings, case.push_bytes),
+                WaveSize::W32,
             )
             .unwrap_or_else(|e| panic!("{} failed to compile: {e}", case.name));
             assert!(sh.user_data.count <= MAX_COMPUTE_USER_SGPRS);
@@ -597,14 +642,24 @@ mod tests {
     #[test]
     fn malformed_spirv_returns_compile_error_without_panicking() {
         let layout = ssbo_layout(1, 0);
-        assert!(compile_compute(&[], "main", &Spec::default(), &layout).is_err());
-        assert!(compile_compute(&[0, 0, 0, 1, 0], "main", &Spec::default(), &layout).is_err());
+        assert!(compile_compute(&[], "main", &Spec::default(), &layout, WaveSize::W32).is_err());
+        assert!(
+            compile_compute(
+                &[0, 0, 0, 1, 0],
+                "main",
+                &Spec::default(),
+                &layout,
+                WaveSize::W32
+            )
+            .is_err()
+        );
         assert!(
             compile_compute(
                 &[spirv_defs::SPIRV_MAGIC, 0x10000, 0, 10, 0, 0x0009_000f],
                 "main",
                 &Spec::default(),
-                &layout
+                &layout,
+                WaveSize::W32
             )
             .is_err()
         );
@@ -613,7 +668,8 @@ mod tests {
                 &[spirv_defs::SPIRV_MAGIC, 0x10000, 0, 10, 0],
                 "main",
                 &Spec::default(),
-                &layout
+                &layout,
+                WaveSize::W32
             )
             .is_err()
         );
@@ -623,7 +679,8 @@ mod tests {
     fn hostile_spirv_bound_does_not_size_allocations() {
         let orig = words(include_bytes!("../../vk/check/shaders/const_store.spv"));
         let layout = ssbo_layout(2, 0);
-        let expected = compile_compute(&orig, "main", &Spec::default(), &layout).unwrap();
+        let expected =
+            compile_compute(&orig, "main", &Spec::default(), &layout, WaveSize::W32).unwrap();
 
         let mut huge_bound = orig.clone();
         huge_bound[3] = 0x7fff_ffff;
@@ -635,7 +692,14 @@ mod tests {
             parsed.bound
         );
         assert_eq!(parsed.types.len(), parsed.id_count);
-        let got = compile_compute(&huge_bound, "main", &Spec::default(), &layout).unwrap();
+        let got = compile_compute(
+            &huge_bound,
+            "main",
+            &Spec::default(),
+            &layout,
+            WaveSize::W32,
+        )
+        .unwrap();
         assert_eq!(got.code, expected.code);
 
         // A tiny module whose defined id sits near 0x7fff_ffff compacts to a small table.
@@ -681,8 +745,14 @@ mod tests {
             }
             "#,
         );
-        let sh_sib =
-            compile_compute(&spv_sib, "main", &Spec::default(), &ssbo_layout(1, 4)).unwrap();
+        let sh_sib = compile_compute(
+            &spv_sib,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(1, 4),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh_sib.code[..sh_sib.exec_size / 4]);
         assert!(
             dis.matches("v_lshlrev_b32").count() >= 2,
@@ -702,8 +772,14 @@ mod tests {
             }
             "#,
         );
-        let sh_div =
-            compile_compute(&spv_div, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+        let sh_div = compile_compute(
+            &spv_div,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(2, 0),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh_div.code[..sh_div.exec_size / 4]);
         assert!(
             dis.matches("v_mul_hi_u32").count() >= 2,
@@ -826,8 +902,14 @@ mod tests {
             }
             "#,
         );
-        let img_copy =
-            compile_compute(&img_copy_spv, "main", &Spec::default(), &ssbo_layout(2, 24)).unwrap();
+        let img_copy = compile_compute(
+            &img_copy_spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(2, 24),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&img_copy.code[..img_copy.exec_size / 4]);
         assert!(dis.contains("s_load_b256"));
         assert!(dis.contains("image_load"));
@@ -1213,7 +1295,14 @@ mod tests {
              uint low(uint x) { return x & 0xffffu; }\n\
              void main() { b.v[gl_GlobalInvocationID.x] = low(0xa0000000u); }\n",
         );
-        compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 0)).unwrap();
+        compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(1, 0),
+            WaveSize::W32,
+        )
+        .unwrap();
     }
 
     /// An input interpolated again at its centroid takes the centroid
@@ -1399,7 +1488,7 @@ mod tests {
         );
         let layout = ssbo_layout(2, 8);
         let module = spirv::SpvModule::parse(&spv, &Spec::default()).unwrap();
-        let mut lc = lower::lower_compute(&module, "main", &layout, false).unwrap();
+        let mut lc = lower::lower_compute(&module, "main", &layout, false, WaveSize::W32).unwrap();
         opt::optimize(&mut lc.func);
         let ra = regalloc::allocate(&lc.func).unwrap();
         for blk in &lc.func.blocks {
@@ -1431,7 +1520,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 4)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(1, 4),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         let lines: Vec<&str> = dis
             .lines()
@@ -1468,7 +1564,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 128)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(1, 128),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         for line in dis.lines() {
             let trimmed = line.split("//").next().unwrap_or("").trim();
@@ -1505,7 +1608,7 @@ mod tests {
             }],
             push_bytes: 52,
         };
-        let sh = compile_compute(&spv, "main", &Spec::default(), &layout).unwrap();
+        let sh = compile_compute(&spv, "main", &Spec::default(), &layout, WaveSize::W32).unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         let lines: Vec<&str> = dis
             .lines()
@@ -1540,7 +1643,14 @@ mod tests {
     #[test]
     fn loop_back_edge_resolves_valu_read_sgpr_hazard() {
         let spv = words(include_bytes!("../../sim/tests/flow/scalarout_o.spv"));
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 8)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(2, 8),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         let lines: Vec<&str> = dis
             .lines()
@@ -1634,7 +1744,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(3, 12)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(3, 12),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert!(
             dis.contains("s_buffer_load_b32"),
@@ -1670,7 +1787,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 8)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(1, 8),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert!(
             !dis.contains("s_buffer_load"),
@@ -1703,7 +1827,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 4)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(2, 4),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         let store = dis.find("buffer_store_b32").unwrap();
         let branch = store + dis[store..].find("s_cbranch").unwrap();
@@ -1737,7 +1868,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(0, 8)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(0, 8),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert!(
             dis.contains("v_lshl_add_u32"),
@@ -1771,7 +1909,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(2, 0),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert!(
             dis.contains("v_fma_mix_f32"),
@@ -1816,7 +1961,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 8)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(2, 8),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         assert!(
             dis.contains("global_load_b32") && !dis.contains("global_load_u8"),
@@ -1861,7 +2013,14 @@ mod tests {
             }
             "#,
         );
-        let sh = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(2, 0)).unwrap();
+        let sh = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(2, 0),
+            WaveSize::W32,
+        )
+        .unwrap();
         let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
         for mnem in [
             "buffer_load_b96",
@@ -1919,7 +2078,14 @@ mod tests {
         let opt_spv = words(&std::fs::read(&opt_out).unwrap());
         std::fs::remove_file(&opt_in).unwrap();
         std::fs::remove_file(&opt_out).unwrap();
-        let _ = compile_compute(&opt_spv, "main", &Spec::default(), &ssbo_layout(1, 8)).unwrap();
+        let _ = compile_compute(
+            &opt_spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(1, 8),
+            WaveSize::W32,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1942,6 +2108,13 @@ mod tests {
             }
             "#,
         );
-        let _ = compile_compute(&spv, "main", &Spec::default(), &ssbo_layout(1, 8)).unwrap();
+        let _ = compile_compute(
+            &spv,
+            "main",
+            &Spec::default(),
+            &ssbo_layout(1, 8),
+            WaveSize::W32,
+        )
+        .unwrap();
     }
 }

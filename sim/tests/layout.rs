@@ -5,7 +5,9 @@
 //! in Rust. Every value is a small whole number, so the floats are exact.
 //! Rebuild with `glslangValidator -V --target-env vulkan1.0`.
 
-use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, compile_compute};
+use stel_compiler::{
+    BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, WaveSize, compile_compute,
+};
 use stel_sim::{Buffer, Dispatch, run_compute};
 
 const LANES: usize = 64;
@@ -34,7 +36,7 @@ fn vectors_sit_at_any_multiple_of_four_bytes() {
         .iter()
         .map(|c| u32::from_le_bytes(*c))
         .collect();
-    let sh = compile_compute(&words, "main", &Default::default(), &layout)
+    let sh = compile_compute(&words, "main", &Default::default(), &layout, WaveSize::W32)
         .unwrap_or_else(|e| panic!("{e}"));
 
     // The block's 18 floats: word k holds k + 1.

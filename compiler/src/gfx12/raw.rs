@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use super::decode;
 use super::encode::{Asm, MAX_SGPRS, MAX_VGPRS};
 use super::rsrc::{ComputeRsrcConfig, compute_pgm_rsrc, compute_resource_limits};
+use crate::WaveSize;
 use crate::record::{
     CompileError, ComputeShader, ComputeUserData, MAX_COMPUTE_USER_SGPRS, PushLoc,
 };
@@ -70,9 +71,11 @@ fn record(shape: Shape, exec_words: usize, code: &[u32]) -> Result<ComputeShader
     }
     let exec_size = exec_words * 4;
     Ok(ComputeShader {
+        wave: WaveSize::W32,
         code: code.to_vec(),
         exec_size,
         rsrc: compute_pgm_rsrc(&ComputeRsrcConfig {
+            wave: WaveSize::W32,
             num_vgprs: shape.num_vgprs,
             user_sgprs,
             uses_tgid: [true, false, false],
@@ -81,7 +84,7 @@ fn record(shape: Shape, exec_words: usize, code: &[u32]) -> Result<ComputeShader
             scratch: false,
             exec_size_bytes: exec_size,
         }),
-        resource_limits: compute_resource_limits(shape.workgroup),
+        resource_limits: compute_resource_limits(shape.workgroup, WaveSize::W32),
         workgroup: shape.workgroup,
         user_data: ComputeUserData {
             sets: [Some(0), None, None, None],

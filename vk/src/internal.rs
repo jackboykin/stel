@@ -1,5 +1,5 @@
 use stel_compiler::{
-    BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, Spec, compile_compute,
+    BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, Spec, WaveSize, compile_compute,
     compile_pixel, compile_vertex,
 };
 use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS};
@@ -184,6 +184,7 @@ fn copy_pipeline(dev: &Device, k: Copy) -> Result<*const ComputePipeline, VkResu
         "main",
         &Spec::default(),
         &k.layout(),
+        WaveSize::W32,
     )
     .map_err(|e| {
         eprintln!("[stel-vk] internal copy shader compile: {e}");
@@ -1352,6 +1353,7 @@ mod tests {
                 "main",
                 &Spec::default(),
                 &k.layout(),
+                WaveSize::W32,
             )
             .unwrap();
             assert_eq!(cs.workgroup, wg);

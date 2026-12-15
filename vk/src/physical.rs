@@ -1,7 +1,7 @@
 use core::ffi::{c_char, c_void};
 use std::sync::Arc;
 
-use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES, MAX_WORKGROUPS, WAVE_SIZE, XFB_BUFFERS};
+use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES, MAX_WORKGROUPS, WaveSize, XFB_BUFFERS};
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_rsrc::SWIZZLE_1;
 use stel_core::gc::v12_0_surface::{MAX_SIDE, Tiling};
@@ -142,6 +142,8 @@ use super::vk_defs::{
 use super::{Shared, advert, decode};
 
 const MAX_WORKGROUP_INVOCATIONS: u32 = 1024;
+/// The subgroup compute is compiled for: a wave of 32 lanes.
+const SUBGROUP: WaveSize = WaveSize::W32;
 /// Driver decision: push constants this driver passes in user data.
 pub(crate) const MAX_PUSH_CONSTANT_BYTES: u32 = 128;
 /// Descriptor sets bound at once, each one address: as many as the compiler
@@ -303,7 +305,7 @@ fn vulkan_1_1_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
     v.deviceUUID[6..8].copy_from_slice(&p.device_id.to_le_bytes());
     v.driverUUID[..4].copy_from_slice(b"stel");
     v.driverUUID[4..6].copy_from_slice(&[p.isa.gfx_major, p.isa.gfx_minor]);
-    v.subgroupSize = WAVE_SIZE;
+    v.subgroupSize = SUBGROUP.lanes();
     v.subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
     v.subgroupSupportedOperations = advert::subgroup_operations();
     v.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES;
@@ -338,9 +340,9 @@ fn vulkan_1_2_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
 
 fn vulkan_1_3_props() -> VkPhysicalDeviceVulkan13Properties {
     let mut v: VkPhysicalDeviceVulkan13Properties = super::vk_defs::zeroed();
-    v.minSubgroupSize = WAVE_SIZE;
-    v.maxSubgroupSize = WAVE_SIZE;
-    v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / WAVE_SIZE;
+    v.minSubgroupSize = SUBGROUP.lanes();
+    v.maxSubgroupSize = SUBGROUP.lanes();
+    v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / SUBGROUP.lanes();
     v.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
     v.maxInlineUniformBlockSize = 256;
     v.maxPerStageDescriptorInlineUniformBlocks = 4;
@@ -397,7 +399,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES => {
                 let mut v: VkPhysicalDeviceSubgroupProperties = super::vk_defs::zeroed();
-                v.subgroupSize = WAVE_SIZE;
+                v.subgroupSize = SUBGROUP.lanes();
                 v.supportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
                 v.supportedOperations = advert::subgroup_operations();
                 put(s, v);
@@ -546,9 +548,9 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES => {
                 let mut v: VkPhysicalDeviceSubgroupSizeControlProperties = super::vk_defs::zeroed();
-                v.minSubgroupSize = WAVE_SIZE;
-                v.maxSubgroupSize = WAVE_SIZE;
-                v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / WAVE_SIZE;
+                v.minSubgroupSize = SUBGROUP.lanes();
+                v.maxSubgroupSize = SUBGROUP.lanes();
+                v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / SUBGROUP.lanes();
                 v.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
                 put(s, v);
             }

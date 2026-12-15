@@ -474,7 +474,7 @@ pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError>
     let sets = map_sets(&mut l, &descriptors(d, &vas, &views));
     let code = l.map(sh.code.iter().flat_map(|w| w.to_le_bytes()).collect());
     let launched = Launch {
-        wave: WaveSize::W32,
+        wave: sh.wave,
         code: Code::At(code),
         rsrc: sh.rsrc,
         workgroup: sh.workgroup,
@@ -529,8 +529,14 @@ mod tests {
             }],
             push_bytes: 0,
         };
-        let sh =
-            stel_compiler::compile_compute(&words, "main", &Default::default(), &layout).unwrap();
+        let sh = stel_compiler::compile_compute(
+            &words,
+            "main",
+            &Default::default(),
+            &layout,
+            WaveSize::W32,
+        )
+        .unwrap();
         let src: Vec<u8> = (0..256u32)
             .flat_map(|i| (i * 7 + 1).to_le_bytes())
             .collect();
@@ -563,6 +569,7 @@ mod tests {
     fn an_endless_loop_stops_at_the_step_bound() {
         let s_branch_self = 0xbfa0_ffff;
         let sh = ComputeShader {
+            wave: WaveSize::W32,
             code: vec![s_branch_self],
             exec_size: 4,
             rsrc: [0xc0 << 12, 0, 0],
@@ -582,5 +589,40 @@ mod tests {
             max_steps: 1000,
         };
         assert_eq!(run_compute(&sh, &d).unwrap_err(), SimError::StepLimit(1000));
+    }
+
+    #[test]
+    fn a_wave_of_64_is_given_its_vgprs_four_to_the_block() {
+        let (v_mov_v4_0, s_endpgm) = (0x7e08_0280, 0xbfb0_0000);
+        let run = |wave, blocks: u32| {
+            let sh = ComputeShader {
+                wave,
+                code: vec![v_mov_v4_0, s_endpgm],
+                exec_size: 8,
+                rsrc: [0xc0 << 12 | (blocks - 1), 0, 0],
+                resource_limits: 0,
+                workgroup: [1, 1, 1],
+                user_data: Default::default(),
+                lds_bytes: 0,
+                scratch_bytes_per_wave: 0,
+                num_sgprs: 0,
+                num_vgprs: 5,
+            };
+            let d = Dispatch {
+                groups: [1, 1, 1],
+                buffers: vec![],
+                images: vec![],
+                push: vec![],
+                max_steps: 8,
+            };
+            run_compute(&sh, &d).map(drop)
+        };
+        run(WaveSize::W32, 1).unwrap();
+        run(WaveSize::W64, 2).unwrap();
+        let past = run(WaveSize::W64, 1).unwrap_err();
+        let SimError::Unsupported(why) = past else {
+            panic!("{past:?}");
+        };
+        assert!(why.contains("v4 beyond the 4 allocated vgprs"), "{why}");
     }
 }

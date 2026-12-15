@@ -227,8 +227,14 @@ mod tests {
             }],
             push_bytes: 0,
         };
-        let sh = stel_compiler::compile_compute(&words(spv), "main", &Default::default(), &layout)
-            .unwrap();
+        let sh = stel_compiler::compile_compute(
+            &words(spv),
+            "main",
+            &Default::default(),
+            &layout,
+            WaveSize::W32,
+        )
+        .unwrap();
         let src: Vec<u32> = (0..256u32).map(|i| i * 7 + 1).collect();
         let buf = |binding, data| Buffer {
             set: 0,

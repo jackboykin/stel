@@ -281,13 +281,14 @@ pub(crate) fn emit_dispatch(
 
 #[cfg(test)]
 mod tests {
-    use stel_compiler::ComputeUserData;
+    use stel_compiler::{ComputeUserData, WaveSize};
 
     use super::*;
     use crate::testing::{navi48, packets};
 
     fn base_shader(user_data: ComputeUserData) -> ComputeShader {
         ComputeShader {
+            wave: WaveSize::W32,
             code: Vec::new(),
             exec_size: 0,
             rsrc: [0x11, 0x22, 0x33],
