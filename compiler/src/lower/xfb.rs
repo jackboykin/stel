@@ -1005,7 +1005,8 @@ gl_PointSize = 1.0;
         let stores: Vec<usize> = stores.collect();
         assert_eq!(stores.len(), 6);
         assert!(stores.iter().all(|&s| s > barriers[1]));
-        assert_eq!(count("ds_store_b32"), 8 + 2);
+        assert_eq!(count("ds_store_b128"), 2);
+        assert_eq!(count("ds_store_b32"), 2);
         // A vertex's place in lds, where it is stored and for each vertex
         // of a primitive: nine dwords apart.
         let places = lines.iter().filter(|(_, l)| {
