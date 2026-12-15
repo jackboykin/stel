@@ -149,7 +149,10 @@ impl Cp {
         let [rsrc1, rsrc2] = self.regs(self.at.rsrc1);
         let [rsrc3] = self.regs(self.at.rsrc3);
         let launched = Launch {
-            wave: WaveSize::W32,
+            wave: match gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.get(initiator) {
+                0 => WaveSize::W64,
+                _ => WaveSize::W32,
+            },
             code: Code::At(u64::from(hi) << 40 | u64::from(lo) << 8),
             rsrc: [rsrc1, rsrc2, rsrc3],
             workgroup: self.regs(self.at.threads),
@@ -173,6 +176,9 @@ fn words(bytes: &[u8]) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::String;
+
+    use stel_compiler::gfx12::rsrc_defs;
     use stel_compiler::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc};
     use stel_core::discovery::parse_discovery_binary;
     use stel_core::pm4::Pm4Builder;
@@ -180,6 +186,7 @@ mod tests {
 
     use super::*;
     use crate::exec::Memory;
+    use crate::exec::tests::assemble_at;
     use crate::{BASE_VA, Buffer, Dispatch, Layout, descriptors, map_sets, user_data, vec};
 
     fn navi48() -> DeviceProps {
@@ -248,7 +255,8 @@ mod tests {
             packet(p::PACKET3_SET_SH_REG, &[&[at as u32], values].concat())
         };
         let initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
-            | gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask();
+            | gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask()
+            | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask();
         let ib = [
             set(cp.at.pgm, &[(code_va >> 8) as u32, (code_va >> 40) as u32]),
             set(cp.at.rsrc1, &sh.rsrc[..2]),
@@ -262,6 +270,45 @@ mod tests {
 
         let want: Vec<u32> = (0..256u32).map(|i| (i ^ 63) * 7 + 1).collect();
         assert_eq!(l.mem.regions[1].1, bytes(&want));
+    }
+
+    #[test]
+    fn the_initiator_picks_the_wave_size() {
+        let lines = [
+            "v_mbcnt_lo_u32_b32 v1, -1, 0",
+            "v_mbcnt_hi_u32_b32 v1, -1, v1",
+            "v_lshlrev_b32 v2, 2, v0",
+            "global_store_b32 v2, v1, s[0:1]",
+            "s_endpgm",
+        ];
+        let code = assemble_at(WaveSize::W32, &lines.map(String::from));
+        let threads = 96u32;
+        let user_sgprs = 2 << rsrc_defs::COMPUTE_PGM_RSRC2_USER_SGPR.0;
+        let w32 = gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask();
+        for (size, lanes) in [(w32, 32), (0, 64)] {
+            let mut l = Layout::new();
+            let out = l.map(vec![0xee; 4 * threads as usize]);
+            let code_va = l.map(bytes(&code));
+            let mut cp = Cp::new(&navi48().ips).unwrap();
+            let set = |at: usize, values: &[u32]| {
+                packet(p::PACKET3_SET_SH_REG, &[&[at as u32], values].concat())
+            };
+            let initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
+                | gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask()
+                | size;
+            let ib = [
+                set(cp.at.pgm, &[(code_va >> 8) as u32, (code_va >> 40) as u32]),
+                set(cp.at.rsrc1, &[0, user_sgprs]),
+                set(cp.at.rsrc3, &[0]),
+                set(cp.at.threads, &[threads, 1, 1]),
+                set(cp.at.user, &[out as u32, (out >> 32) as u32]),
+                packet(p::PACKET3_DISPATCH_DIRECT, &[1, 1, 1, initiator]),
+            ]
+            .concat();
+            run(&mut cp, &ib, &mut l.mem).unwrap();
+            let want: Vec<u32> = (0..threads).map(|t| t % lanes).collect();
+            assert_eq!(l.mem.regions[0].1, bytes(&want), "{lanes} lanes");
+        }
     }
 
     #[test]
