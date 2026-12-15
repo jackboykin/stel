@@ -9,7 +9,6 @@
 //! register an ALU instruction wrote, how many VALU or transcendental
 //! instructions ago and how many cycles until it is there.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::decode::{self, DecodeError, Dst, Inst, Op, Src, Unit, VCC_HI, VCC_LO};
@@ -19,8 +18,6 @@ use super::encode::{SALU_CYCLE_1, TRANS32_DEP_1, VALU_DEP_1};
 /// and a transcendental one up to 3.
 const VALU_GONE: u8 = 5;
 const TRANS_GONE: u8 = 4;
-
-const BRANCH: i8 = 3;
 
 const SCC: u16 = 128;
 const VGPR0: u16 = 256;
@@ -101,39 +98,81 @@ enum Kind {
     Salu,
 }
 
-/// What an instruction is to the ALUs: its kind and cycles to its result if
-/// it is one of theirs, and the cycles it holds the issue stage
-/// (`aco_statistics.cpp:get_perf_info`, gfx10 and later).
-fn cost(i: &Inst) -> (Option<(Kind, i8)>, i8) {
+#[derive(Clone, Copy)]
+struct Alu {
+    kind: Kind,
+    latency: i8,
+    issue: i8,
+}
+
+const fn alu(kind: Kind, latency: i8, issue: i8) -> Alu {
+    Alu {
+        kind,
+        latency,
+        issue,
+    }
+}
+
+/// `aco_statistics.cpp:get_perf_info`, gfx10 and later.
+const SALU: Alu = alu(Kind::Salu, 2, 1);
+const VALU: Alu = alu(Kind::Valu, 5, 1);
+const VALU_QUARTER: Alu = alu(Kind::Valu, 8, 4);
+const VALU_WIDE: Alu = alu(Kind::Valu, 22, 16);
+const WMMA_HALF: Alu = alu(Kind::Valu, 20, 16);
+const WMMA_BYTE: Alu = alu(Kind::Valu, 12, 8);
+const TRANS: Alu = alu(Kind::Trans, 10, 4);
+
+const BRANCH: i8 = 9;
+const SENDMSG: i8 = 3;
+
+// Every ALU latency fits inside a branch, so one layout-order walk suffices.
+const _: () = {
+    let all = [
+        SALU,
+        VALU,
+        VALU_QUARTER,
+        VALU_WIDE,
+        WMMA_HALF,
+        WMMA_BYTE,
+        TRANS,
+    ];
+    let mut k = 0;
+    while k < all.len() {
+        assert!(all[k].latency - all[k].issue < BRANCH);
+        k += 1;
+    }
+};
+
+fn cost(i: &Inst) -> Result<Alu, i8> {
     match i.unit {
-        Unit::Salu => (Some((Kind::Salu, 2)), 1),
+        Unit::Salu => Ok(SALU),
         Unit::Valu => match i.op {
-            Op::VNop => (None, 0),
+            Op::VNop => Err(0),
             Op::VExpF32
             | Op::VLogF32
             | Op::VRcpF32
             | Op::VRsqF32
             | Op::VSqrtF32
             | Op::VSinF32
-            | Op::VCosF32 => (Some((Kind::Trans, 10)), 4),
-            Op::VMulLoU32 | Op::VMulHiU32 | Op::VMulHiI32 => (Some((Kind::Valu, 8)), 4),
-            Op::VWmmaF32F16 => (Some((Kind::Valu, 20)), 16),
-            Op::VWmmaI32Iu8 => (Some((Kind::Valu, 12)), 8),
-            op if op.valu_dwords() != (1, [1; 3]) => (Some((Kind::Valu, 22)), 16),
-            _ => (Some((Kind::Valu, 5)), 1),
+            | Op::VCosF32 => Ok(TRANS),
+            Op::VMulLoU32 | Op::VMulHiU32 | Op::VMulHiI32 => Ok(VALU_QUARTER),
+            Op::VWmmaF32F16 => Ok(WMMA_HALF),
+            Op::VWmmaI32Iu8 => Ok(WMMA_BYTE),
+            op if op.valu_dwords() != (1, [1; 3]) => Ok(VALU_WIDE),
+            _ => Ok(VALU),
         },
-        Unit::Sopp => match i.op {
+        Unit::Sopp => Err(match i.op {
             Op::SBranch
             | Op::SCbranchScc0
             | Op::SCbranchScc1
             | Op::SCbranchVccz
             | Op::SCbranchVccnz
             | Op::SCbranchExecz
-            | Op::SCbranchExecnz
-            | Op::SSendmsg => (None, BRANCH),
-            _ => (None, 0),
-        },
-        _ => (None, 1),
+            | Op::SCbranchExecnz => BRANCH,
+            Op::SSendmsg => SENDMSG,
+            _ => 0,
+        }),
+        _ => Err(1),
     }
 }
 
@@ -169,12 +208,6 @@ impl Pending {
         });
     }
 
-    fn join(&mut self, other: &Pending) {
-        for &(reg, w) in &other.0 {
-            self.wrote(reg, w);
-        }
-    }
-
     fn needed_by(&self, i: &Inst) -> Wait {
         let (_, source) = dwords(i);
         let mut need = Wait::NONE;
@@ -205,16 +238,17 @@ impl Pending {
         });
     }
 
-    fn written_by(&mut self, i: &Inst, kind: Kind, latency: i8) {
+    fn written_by(&mut self, i: &Inst, alu: Alu) {
         let (result, _) = dwords(i);
+        let kind = alu.kind;
         let mut w = Wait {
             forwarded: false,
             ..Wait::NONE
         };
         match kind {
-            Kind::Trans => (w.trans_ago, w.trans_cycles) = (0, latency),
-            Kind::Valu => (w.valu_ago, w.valu_cycles) = (0, latency),
-            Kind::Salu => w.salu_cycles = latency,
+            Kind::Trans => (w.trans_ago, w.trans_cycles) = (0, alu.latency),
+            Kind::Valu => (w.valu_ago, w.valu_cycles) = (0, alu.latency),
+            Kind::Salu => w.salu_cycles = alu.latency,
         }
         if let Dst::Vgpr(r) = i.dst {
             for k in 0..u16::from(result) {
@@ -280,58 +314,33 @@ fn src_reg(s: Src) -> Option<u16> {
 }
 
 /// Each place in `code` an `s_delay_alu` belongs before, in order, with
-/// its fields. `jumps` names each branch and where it goes: what is on its
-/// way at a branch is on its way where the branch lands.
-pub(super) fn plan(
-    code: &[u32],
-    jumps: &BTreeMap<usize, usize>,
-) -> Result<Vec<(usize, u16)>, DecodeError> {
-    let (_, loops) = scan(code, jumps, &BTreeMap::new())?;
-    Ok(scan(code, jumps, &loops)?.0)
-}
-
-type Landings = BTreeMap<usize, Pending>;
-
-/// One walk in layout order, joining at each instruction what falls into
-/// it with what jumps to it. What a backward jump carries is known only
-/// after a walk, so `loops` is what the walk before this one returned.
-fn scan(
-    code: &[u32],
-    jumps: &BTreeMap<usize, usize>,
-    loops: &Landings,
-) -> Result<(Vec<(usize, u16)>, Landings), DecodeError> {
+/// its fields.
+pub(super) fn plan(code: &[u32]) -> Result<Vec<(usize, u16)>, DecodeError> {
     let mut out = Vec::new();
-    let (mut ahead, mut behind) = (Landings::new(), Landings::new());
     let mut pending = Pending::default();
     for inst in decode::insts(code) {
         let (pc, i) = inst?;
-        for from in ahead.remove(&pc).iter().chain(loops.get(&pc)) {
-            pending.join(from);
-        }
         if i.op == Op::SWaitAlu {
             pending.front_end_wait(i.imm);
         }
-        let (alu, issue) = cost(&i);
-        if let Some((kind, latency)) = alu {
-            let need = pending.needed_by(&i);
-            if !need.none() {
-                out.push((pc, need.imm()));
-                pending.waited_for(need);
+        match cost(&i) {
+            Ok(alu) => {
+                let need = pending.needed_by(&i);
+                if !need.none() {
+                    out.push((pc, need.imm()));
+                    pending.waited_for(need);
+                }
+                pending.written_by(&i, alu);
+                let trans = alu.kind == Kind::Trans;
+                pending.pass(alu.kind != Kind::Salu, trans, alu.issue);
             }
-            pending.written_by(&i, kind, latency);
+            Err(issue) => pending.pass(false, false, issue),
         }
-        let valu = matches!(alu, Some((Kind::Valu | Kind::Trans, _)));
-        let trans = matches!(alu, Some((Kind::Trans, _)));
-        pending.pass(valu, trans, issue);
-        if let Some(&target) = jumps.get(&pc) {
-            let lands = if target > pc { &mut ahead } else { &mut behind };
-            lands.entry(target).or_default().join(&pending);
-        }
-        if matches!(i.op, Op::SBranch | Op::SEndpgm) {
+        if matches!(i.op, Op::SEndpgm | Op::SSetpcB64) {
             pending.0.clear();
         }
     }
-    Ok((out, behind))
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -379,16 +388,27 @@ mod tests {
     }
 
     #[test]
-    fn what_a_jump_leaves_behind_is_waited_on_where_it_lands() {
+    fn a_branch_outlasts_what_was_on_its_way() {
+        for branch in [d::OP_S_CBRANCH_SCC0, d::OP_S_CBRANCH_SCC1] {
+            let got = hints(|a| {
+                let over = a.new_label();
+                a.vop1(d::OP_V_SQRT_F32, 1, S::Vgpr(0));
+                a.sopp_branch(branch, over);
+                a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(1), 1);
+                a.bind(over);
+                a.vop2(d::OP_V_OR_B32, 3, S::Vgpr(1), 1);
+            });
+            assert_eq!(got, []);
+        }
+    }
+
+    #[test]
+    fn nothing_is_on_its_way_where_no_instruction_falls() {
         let got = hints(|a| {
-            let (over, end) = (a.new_label(), a.new_label());
             a.vop2(d::OP_V_ADD_NC_U32, 1, S::Vgpr(0), 0);
-            a.sopp_branch(d::OP_S_CBRANCH_SCC1, over);
-            a.sopp_branch(d::OP_S_BRANCH, end);
-            a.bind(over);
+            a.sopp(d::OP_S_ENDPGM, 0);
             a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(1), 1);
-            a.bind(end);
         });
-        assert_eq!(got, [(3, VALU_DEP_1)]);
+        assert_eq!(got, []);
     }
 }

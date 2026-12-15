@@ -877,15 +877,7 @@ impl Asm {
     /// another's result (`delay::plan`), so the SIMD runs other waves
     /// meanwhile. A label keeps naming what it named, hint first.
     pub fn delay_alu(&mut self) -> Result<(), AsmError> {
-        let mut jumps = alloc::collections::BTreeMap::new();
-        for &(pos, label) in &self.fixups {
-            let target = self.labels[label.0];
-            jumps.insert(
-                pos,
-                target.ok_or_else(|| AsmError(format!("unbound label {}", label.0)))?,
-            );
-        }
-        let plan = super::delay::plan(&self.code, &jumps).map_err(|e| AsmError(e.0))?;
+        let plan = super::delay::plan(&self.code).map_err(|e| AsmError(e.0))?;
         if plan.is_empty() {
             return Ok(());
         }
