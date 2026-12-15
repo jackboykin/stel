@@ -1,4 +1,5 @@
-"""Count the driver's lines in the suite's logs on stdin.
+"""Count the driver's lines in the suite's logs on stdin, then the suite's
+word on each case that did not pass.
 
 Numbers that differ from case to case are made alike, and the number of a
 SPIR-V opcode or a GLSL.std.450 instruction is replaced by its name from
@@ -36,6 +37,18 @@ def alike(line):
     return line
 
 
-said = re.findall(r"\[stel-(?:vk|mock|drm)\].*", sys.stdin.read())
+logs = sys.stdin.read()
+said = re.findall(r"\[stel-(?:vk|mock|drm)\].*", logs)
 for what, n in collections.Counter(map(alike, said)).most_common():
     print(f"{n:7} {what}")
+
+# A case's name, then the suite's word on it: `Fail (the reason)`.
+verdict = re.compile(r"^Test case '(.*)'\.\.\n(?:.*\n)*?  (\w+) \((.*)\)$", re.M)
+count, first = collections.Counter(), {}
+for case, status, reason in verdict.findall(logs):
+    if status not in ("Pass", "NotSupported"):
+        why = f"{status}: {alike(reason)}"
+        count[why] += 1
+        first.setdefault(why, case)
+for why, n in count.most_common():
+    print(f"{n:7} {why}\n        first in {first[why]}")

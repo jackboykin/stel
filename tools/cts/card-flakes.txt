@@ -1,0 +1,5 @@
+# Each makes a second device, and with eight processes on the card some are
+# refused their queue (`queue full`).
+dEQP-VK\.synchronization2?\.cross_instance\..*
+# A copy of these two packed float formats comes out wrong in some runs.
+dEQP-VK\.drm_format_modifiers\.export_import.*\.(b10g11r11|e5b9g9r9)_ufloat_pack32

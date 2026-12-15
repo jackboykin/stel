@@ -1,10 +1,7 @@
-# The model runs these near the suite's 30 s timeout, so their outcome is the
-# machine's load, not the driver's.
-dEQP-VK\.compute\.pipeline\.zero_initialize_workgroup_memory\.max_workgroups\..*
-# These it runs past the timeout on any machine: each of their 64 and 128
-# workgroups is 1014 invocations walking the 16384 words of the card's
-# workgroup memory, over a second of the simulator. They pass run alone with
-# no timeout.
+# The model runs these past the minute a case is given, on any machine:
+# each of their 64 and 128 workgroups is 1014 invocations walking the 16384
+# words of the card's workgroup memory, over a second of the simulator. They
+# pass run alone with no timeout.
 dEQP-VK\.compute\.pipeline\.zero_initialize_workgroup_memory\.max_workgroup_memory\.(64|128)
 # A draw among the compute cases, and the model draws nothing.
 dEQP-VK\.spirv_assembly\.instruction\.compute\.opunreachable\.unreachable-switch-merge-in-loop

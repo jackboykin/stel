@@ -4,16 +4,13 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 target=${1:-model}
-case "$target" in
-model) last=$here/../../target/cts/model/failures.csv ;;
-card) last=$here/../../target/cts/card.d/cts/failures.csv ;;
-*)
+[ -f "$here/$target.csv" ] || {
   echo "usage: tools/cts/strike [model|card]" >&2
   exit 2
-  ;;
-esac
+}
+last=$here/../../target/cts/$target/failures.csv
 csv=$here/$target.csv
-sed -n 's/,UnexpectedImprovement.*/,Fail/p' "$last" > "$last.struck"
-grep -vxFf "$last.struck" "$csv" > "$last.kept" || [ $? = 1 ]
+sed -n 's/,UnexpectedImprovement.*//p' "$last" | sort -u > "$last.struck"
+awk -F, 'NR == FNR { struck[$1]; next } !($1 in struck)' "$last.struck" "$csv" > "$last.kept"
 cp "$last.kept" "$csv"
 echo "struck $(wc -l < "$last.struck"), $(wc -l < "$csv") left in $target.csv"

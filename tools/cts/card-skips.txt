@@ -1,0 +1,3 @@
+# Their job stands past the two seconds the kernel's host gives a queue, and
+# the reset that follows ends every process on the card.
+dEQP-VK\.api\.command_buffers\.record_many_draws_primary_.*
