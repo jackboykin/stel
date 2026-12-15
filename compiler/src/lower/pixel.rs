@@ -44,9 +44,7 @@ pub fn lower_pixel(
 
     for gvar in spv.globals.iter().flatten() {
         let gid = gvar.id;
-        // An output that no function names still leaves with its initializer.
-        let initialized = gvar.storage == spv::STORAGE_OUTPUT && gvar.init.is_some();
-        if !referenced_ids[gid as usize] && !initialized {
+        if !referenced_ids[gid as usize] {
             continue;
         }
         let dec = spv.decoration(gid);
@@ -708,18 +706,6 @@ impl LowerCtx<'_> {
             outputs: tail_outputs,
         };
         self.finish_layout();
-        Ok(())
-    }
-
-    /// An output starts as its initializer, where its module gives it one.
-    fn initialize(&mut self, entry: BlockId, gid: u32, slot: usize) -> Result<(), CompileError> {
-        let Some(init) = self.spv.global(gid).and_then(|g| g.init) else {
-            return Ok(());
-        };
-        let vals = self.get_val(entry, init)?.as_components()?;
-        for (comp, val) in vals.into_iter().enumerate() {
-            self.write_var(entry, slot, comp, val);
-        }
         Ok(())
     }
 

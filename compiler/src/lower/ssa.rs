@@ -209,6 +209,23 @@ impl LowerCtx<'_> {
         Ok(())
     }
 
+    /// An output starts as its initializer, where its module gives it one.
+    pub(super) fn initialize(
+        &mut self,
+        entry: BlockId,
+        gid: u32,
+        slot: usize,
+    ) -> Result<(), CompileError> {
+        let Some(init) = self.spv.global(gid).and_then(|g| g.init) else {
+            return Ok(());
+        };
+        let vals = self.get_val(entry, init)?.as_components()?;
+        for (comp, val) in vals.into_iter().enumerate() {
+            self.write_var(entry, slot, comp, val);
+        }
+        Ok(())
+    }
+
     pub(super) fn declare_vars(&mut self, init_blk: BlockId) -> Result<(), CompileError> {
         for g in self.spv.globals.iter().flatten() {
             if g.storage == spv::STORAGE_PRIVATE && self.analysis.referenced[g.id as usize] {

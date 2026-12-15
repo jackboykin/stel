@@ -1520,6 +1520,33 @@ OpFunctionEnd
         }
     }
 
+    /// The same of a vertex stage: the output goes on to the pixels as it
+    /// was initialized.
+    #[test]
+    fn a_vertex_output_no_function_names_leaves_with_its_initializer() {
+        let spv = assemble_spirv(
+            "OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main \"main\" %color
+OpDecorate %color Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%fifth = OpConstant %float 0.2
+%out_float = OpTypePointer Output %float
+%color = OpVariable %out_float Output %fifth
+%main = OpFunction %void None %fn
+%entry = OpLabel
+OpReturn
+OpFunctionEnd
+",
+        );
+        let vs = compile_vertex(&spv, "main", &Spec::default(), &ssbo_layout(0, 0)).unwrap();
+        let dis = disassemble_gfx12(&vs.code[..vs.exec_size / 4]);
+        let fifth = format!("{:#x}", 0.2f32.to_bits());
+        assert!(dis.contains(&fifth), "no {fifth}:\n{dis}");
+    }
+
     #[test]
     fn a_lane_that_demotes_runs_on_for_its_quad_and_leaves_before_the_export() {
         let spv = compile_glsl_stage(

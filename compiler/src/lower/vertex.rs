@@ -420,6 +420,7 @@ impl LowerCtx<'_> {
                     pointee_ty: pointee,
                 }),
             );
+            self.initialize(es_setup_blk, gid, slot)?;
             out_slots.push((slot, comps));
         }
 
@@ -432,6 +433,11 @@ impl LowerCtx<'_> {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => continue,
             };
+            if gvar.init.is_some() {
+                return Err(CompileError::new(
+                    "an initializer on a built-in vertex output is not lowered",
+                ));
+            }
             let builtin = self.spv.decoration(gid).and_then(|d| d.builtin);
             if let Some(slot) = builtin.and_then(|b| self.vs_builtin_slot(b)) {
                 self.set_val(

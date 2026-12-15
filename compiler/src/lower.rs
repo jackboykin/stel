@@ -397,6 +397,9 @@ fn insts<'a>(funcs: &[&'a SpvFunc]) -> impl Iterator<Item = &'a SpvInst> {
         .flat_map(|b| &b.insts)
 }
 
+/// The ids a stage must lower: those its functions name, and each output
+/// with an initializer, which leaves the stage with it whether or not any
+/// function names it.
 fn collect_referenced_ids(spv: &SpvModule, funcs: &[&SpvFunc]) -> Vec<bool> {
     let mut set = vec![false; spv.id_count];
     for inst in insts(funcs) {
@@ -405,6 +408,11 @@ fn collect_referenced_ids(spv: &SpvModule, funcs: &[&SpvFunc]) -> Vec<bool> {
                 *slot = true;
             }
         });
+    }
+    for g in spv.globals.iter().flatten() {
+        if g.storage == spv::STORAGE_OUTPUT && g.init.is_some() {
+            set[g.id as usize] = true;
+        }
     }
     set
 }
