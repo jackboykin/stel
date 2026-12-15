@@ -1,6 +1,6 @@
 #!/bin/sh
 # The whole differential pass: build, generate corpora, compile under stel
-# without the card, run radv twice (its own determinism is the harness's
+# without the card, simulate at both wave sizes, run radv twice (its own determinism is the harness's
 # check), run stel on the card once through vfio-run.sh, compare. Each run
 # starts after a rest (scripts/cool.sh; vfio-run.sh takes its own).
 #   diff/run.sh <run name, e.g. d3>     (from the repository root)
@@ -22,6 +22,7 @@ sh diff/llama/gen.sh
 sets="$C/synth/spv $C/reduce/spv $C/llama/run"
 mkdir -p $O
 for s in $sets; do ./target/release/stel-diff compile "$s"; done > $O/compile.txt
+sh diff/waves.sh ./target/release/stel-diff $sets | tail -1
 for r in radv radv2; do
   scripts/cool.sh
   rm -rf $O/$r

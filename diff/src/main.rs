@@ -8,6 +8,7 @@
 //! stel-diff compare <ref DIR> <test DIR> <spv or dir>...
 //! stel-diff sim --out DIR [--ref DIR]... <spv or dir>...   the cases in the simulator, compared
 //! ```
+//! `compile`, `check` and `sim` accept `--wave 32|64` (default 32).
 //!
 //! `run` writes `DIR/<name>.bin` (every writable buffer after the dispatch,
 //! in binding order) and appends a line per shader to `DIR/status`.
@@ -26,6 +27,8 @@ mod spv;
 mod stage;
 
 use std::process::ExitCode;
+
+use stel_compiler::WaveSize;
 
 pub fn dump_arg(args: &[String]) -> (Option<&str>, &[String]) {
     match args {
@@ -143,18 +146,35 @@ fn iface(paths: &[String]) -> Result<u32, String> {
     Ok(0)
 }
 
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let r = match args.first().map(String::as_str) {
-        Some("compile") => stage::compile_all(&args[1..]),
+fn wave_arg(args: &mut Vec<String>) -> Result<WaveSize, String> {
+    let Some(at) = args.iter().position(|a| a == "--wave") else {
+        return Ok(WaveSize::W32);
+    };
+    let wave = match args.get(at + 1).map(String::as_str) {
+        Some("32") => WaveSize::W32,
+        Some("64") => WaveSize::W64,
+        _ => return Err("--wave is 32 or 64".into()),
+    };
+    args.drain(at..at + 2);
+    Ok(wave)
+}
+
+fn dispatch(mut args: Vec<String>) -> Result<u32, String> {
+    let wave = wave_arg(&mut args)?;
+    match args.first().map(String::as_str) {
+        Some("compile") => stage::compile_all(&args[1..], wave),
         Some("run") => runner::run(&args[1..]),
         Some("compare") => compare::compare(&args[1..]),
         Some("iface") => iface(&args[1..]),
-        Some("check") => stage::check(&args[1..]),
+        Some("check") => stage::check(&args[1..], wave),
         Some("tails") => tails(&args[1..]),
-        Some("sim") => simrun::corpus(&args[1..]),
+        Some("sim") => simrun::corpus(&args[1..], wave),
         _ => Err("usage: stel-diff compile|check|tails|run|compare|sim ...".into()),
-    };
+    }
+}
+
+fn main() -> ExitCode {
+    let r = dispatch(std::env::args().skip(1).collect());
     match r {
         Ok(0) => ExitCode::SUCCESS,
         Ok(n) => ExitCode::from(n.min(255) as u8),

@@ -16,7 +16,7 @@ enum Outcome {
     Failed(String),
 }
 
-fn run_case(case: &case::Case) -> Outcome {
+fn run_case(case: &case::Case, wave: WaveSize) -> Outcome {
     if case.iface.uses_images {
         return Outcome::Failed("images and samplers are not seeded".into());
     }
@@ -24,7 +24,7 @@ fn run_case(case: &case::Case) -> Outcome {
     let compile = || {
         crate::stage::checked(
             case,
-            |m, rows| stel_compiler::lower::lower_compute(m, entry, desc, rows, WaveSize::W32),
+            |m, rows| stel_compiler::lower::lower_compute(m, entry, desc, rows, wave),
             |l| &mut l.func,
             stel_compiler::gfx12::emit::emit_compute,
             |s| &s.code[..s.exec_size / 4],
@@ -100,7 +100,7 @@ fn opts(args: &[String]) -> Result<Opts, String> {
     Ok(o)
 }
 
-pub(crate) fn corpus(args: &[String]) -> Result<u32, String> {
+pub(crate) fn corpus(args: &[String], wave: WaveSize) -> Result<u32, String> {
     let o = opts(args)?;
     std::fs::create_dir_all(&o.out).map_err(|e| e.to_string())?;
     let open = |n: &str| std::fs::File::create(o.out.join(n)).map_err(|e| e.to_string());
@@ -109,7 +109,7 @@ pub(crate) fn corpus(args: &[String]) -> Result<u32, String> {
     for p in case::spv_files(&o.paths) {
         let case = case::Case::load(&p)?;
         let n = &case.name;
-        let line = match run_case(&case) {
+        let line = match run_case(&case, wave) {
             Outcome::Ran(bytes, out) => {
                 std::fs::write(o.out.join(format!("{n}.bin")), bytes).map_err(|e| e.to_string())?;
                 if !out.approximate.is_empty() {

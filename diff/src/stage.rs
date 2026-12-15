@@ -10,7 +10,7 @@ const MODEL_VERTEX: u32 = 0;
 const MODEL_FRAGMENT: u32 = 4;
 const MODEL_COMPUTE: u32 = 5;
 
-fn compile(case: &Case, dir: Option<&str>) -> Result<String, CompileError> {
+fn compile(case: &Case, dir: Option<&str>, wave: WaveSize) -> Result<String, CompileError> {
     let p = &case.pipeline;
     let (words, entry) = (&case.words[..], p.entry.as_str());
     let (spec, l) = (&p.spec(), &p.layout);
@@ -29,7 +29,7 @@ fn compile(case: &Case, dir: Option<&str>) -> Result<String, CompileError> {
             told("pixel", s.exec_size, s.num_sgprs, s.num_vgprs)
         }
         MODEL_COMPUTE => {
-            let s = stel_compiler::compile_compute(words, entry, spec, l, WaveSize::W32)?;
+            let s = stel_compiler::compile_compute(words, entry, spec, l, wave)?;
             crate::dump_record(dir, &case.name, &s, &s.code[..s.exec_size / 4]);
             told("compute", s.exec_size, s.num_sgprs, s.num_vgprs)
         }
@@ -37,7 +37,7 @@ fn compile(case: &Case, dir: Option<&str>) -> Result<String, CompileError> {
     })
 }
 
-pub(crate) fn compile_all(args: &[String]) -> Result<u32, String> {
+pub(crate) fn compile_all(args: &[String], wave: WaveSize) -> Result<u32, String> {
     let (dump, paths) = crate::dump_arg(args);
     std::panic::set_hook(Box::new(|_| {}));
     let (mut ok, mut total) = (0, 0);
@@ -51,7 +51,7 @@ pub(crate) fn compile_all(args: &[String]) -> Result<u32, String> {
                 continue;
             }
         };
-        let why = match std::panic::catch_unwind(|| compile(&case, dump)) {
+        let why = match std::panic::catch_unwind(|| compile(&case, dump, wave)) {
             Ok(Ok(s)) => {
                 ok += 1;
                 println!("ok {} {s}", case.name);
@@ -102,7 +102,7 @@ pub(crate) fn checked<L, S>(
     Ok(sh)
 }
 
-fn check_one(case: &Case) -> Result<(), Unsound> {
+fn check_one(case: &Case, wave: WaveSize) -> Result<(), Unsound> {
     let (entry, l) = (case.pipeline.entry.as_str(), &case.pipeline.layout);
     match case.iface.model {
         MODEL_VERTEX => checked(
@@ -123,7 +123,7 @@ fn check_one(case: &Case) -> Result<(), Unsound> {
         .map(drop),
         MODEL_COMPUTE => checked(
             case,
-            |m, rows| lower::lower_compute(m, entry, l, rows, WaveSize::W32),
+            |m, rows| lower::lower_compute(m, entry, l, rows, wave),
             |l| &mut l.func,
             gfx12::emit::emit_compute,
             |s| &s.code[..s.exec_size / 4],
@@ -133,7 +133,7 @@ fn check_one(case: &Case) -> Result<(), Unsound> {
     }
 }
 
-pub(crate) fn check(paths: &[String]) -> Result<u32, String> {
+pub(crate) fn check(paths: &[String], wave: WaveSize) -> Result<u32, String> {
     std::panic::set_hook(Box::new(|_| {}));
     let mut ok = 0u32;
     let mut failed = 0u32;
@@ -142,7 +142,7 @@ pub(crate) fn check(paths: &[String]) -> Result<u32, String> {
         total += 1;
         let case = Case::load(&p)?;
         let name = &case.name;
-        match std::panic::catch_unwind(|| check_one(&case)) {
+        match std::panic::catch_unwind(|| check_one(&case, wave)) {
             Ok(Ok(())) => ok += 1,
             Ok(Err(Unsound::Refused(_))) => {}
             Ok(Err(Unsound::Failed(why))) => {
