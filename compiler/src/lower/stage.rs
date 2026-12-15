@@ -679,6 +679,7 @@ impl LowerCtx<'_> {
                     .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::NeU32, ff, zero));
                 Ok(LoweredVal::Scalar(mask))
             }
+            spv::BUILTIN_HELPERINVOCATION => Ok(LoweredVal::Scalar(self.is_helper(blk))),
             spv::BUILTIN_SAMPLEID => {
                 let ancillary = self
                     .ps_ancillary

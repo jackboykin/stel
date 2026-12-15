@@ -1420,6 +1420,31 @@ OpFunctionEnd
     }
 
     #[test]
+    fn a_lane_that_demotes_runs_on_for_its_quad_and_leaves_before_the_export() {
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450\n\
+             #extension GL_EXT_demote_to_helper_invocation : require\n\
+             layout(location = 0) in vec2 uv;\n\
+             layout(location = 0) out vec4 color;\n\
+             void main() {\n\
+                 if (uv.x < 0.5) demote;\n\
+                 color = vec4(dFdx(uv.y), helperInvocationEXT() ? 1.0 : 0.0, 0.0, 1.0);\n\
+             }\n",
+        );
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &ssbo_layout(0, 0)).unwrap();
+        assert!(ps.can_discard);
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        let lines: Vec<&str> = dis.lines().map(str::trim).collect();
+        let leaves: Vec<usize> = (0..lines.len())
+            .filter(|&k| lines[k].starts_with("s_and_not1_b32 exec_lo, exec_lo"))
+            .collect();
+        let slope = lines.iter().rposition(|l| l.contains("_dpp "));
+        assert_eq!(leaves.len(), 1, "{dis}");
+        assert!(slope.is_some_and(|slope| slope < leaves[0]), "{dis}");
+    }
+
+    #[test]
     fn a_whole_quad_pixel_shader_masks_helper_lanes_around_writes_and_atomics() {
         let layout = ssbo_layout(2, 4);
         let spv = compile_glsl_stage(

@@ -3,8 +3,8 @@ use alloc::vec::Vec;
 
 use super::stage::{UserSgprs, entry_point};
 use super::{
-    Interpolant, LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze, insts, need_op, reach,
-    spv_scalar_count,
+    Interpolant, LocalVarInfo, LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze, insts, need_op,
+    reach, spv_scalar_count,
 };
 use crate::gfx12::rsrc_defs as d;
 use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val, ValInfo};
@@ -38,6 +38,7 @@ pub fn lower_pixel(
     let mut ps_inputs: Vec<PixelInputSpec> = Vec::new();
     let mut ps_outputs: Vec<PixelOutputSpec> = Vec::new();
     let mut uses_sample_mask = false;
+    let mut asks_helper = false;
     // What `MRTZ` takes from the shader: its depth, then its sample mask.
     let mut z_gids: [Option<u32>; 2] = [None; 2];
 
@@ -69,6 +70,7 @@ pub fn lower_pixel(
                         spv::BUILTIN_SAMPLEID => uses_sample_id = true,
                         spv::BUILTIN_SAMPLEPOSITION => uses_sample_position = true,
                         spv::BUILTIN_SAMPLEMASK => uses_sample_mask = true,
+                        spv::BUILTIN_HELPERINVOCATION => asks_helper = true,
                         spv::BUILTIN_VIEWINDEX => uses_view_index = true,
                         _ => {}
                     }
@@ -136,6 +138,7 @@ pub fn lower_pixel(
     ps_outputs.sort_by_key(|o| (o.location, o.index));
 
     let mut can_discard = false;
+    let mut demotes = false;
     let mut writes_memory = false;
     let mut interp_at_centroid = false;
     let mut interp_at_sample = false;
@@ -172,6 +175,8 @@ pub fn lower_pixel(
         ) {
             can_discard = true;
         }
+        demotes |= inst.opcode == spv::OPDEMOTETOHELPERINVOCATION;
+        asks_helper |= inst.opcode == spv::OPISHELPERINVOCATIONEXT;
         if matches!(
             inst.opcode,
             spv::OPIMAGEWRITE
@@ -339,7 +344,16 @@ pub fn lower_pixel(
     );
     ctx.rows = rows.then_some(0);
     ctx.whole_quads = whole_quads;
-    ctx.mask_helpers = whole_quads && writes_memory;
+    let tracks_helpers = whole_quads && (demotes || asks_helper);
+    ctx.mask_helpers = whole_quads && writes_memory || tracks_helpers;
+    ctx.helper = tracks_helpers.then(|| {
+        ctx.local_vars.push(LocalVarInfo {
+            info: ValInfo::V1,
+            rows: None,
+            scratch: None,
+        });
+        ctx.local_vars.len() - 1
+    });
     ctx.lower_pixel_entry(
         &ud,
         &ps_inputs,
@@ -537,6 +551,17 @@ impl LowerCtx<'_> {
             }
             self.func.emit_void(entry, Op::ExecWqm);
         }
+        if let (Some(slot), Some(live)) = (self.helper, self.live_lanes) {
+            let zero = self.emit_const_s(entry, 0);
+            let one = self.emit_const_s(entry, 1);
+            let helper = Op::Select {
+                cond: live,
+                if_true: zero,
+                if_false: one,
+            };
+            let helper = self.func.emit(entry, ValInfo::V1, helper);
+            self.write_var(entry, slot, 0, helper);
+        }
         if let Some(pm) = prim_mask {
             self.func.emit_void(entry, Op::SetM0(pm));
             for (
@@ -651,6 +676,7 @@ impl LowerCtx<'_> {
         self.lower_body_after(entry)?;
 
         let exit = self.exit_blk;
+        self.leave_demoted(exit);
         let mut tail_outputs: Vec<(u8, Val)> = Vec::new();
         let zero_s = self.emit_const_s(exit, 0);
         let zero_v = self.ensure_vgpr(exit, zero_s);

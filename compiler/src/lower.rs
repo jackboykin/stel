@@ -576,8 +576,14 @@ struct LowerCtx<'a> {
     /// The covered lanes at pixel entry before `ExecWqm`, when the shader
     /// writes memory; helper lanes are masked out around each write.
     live_lanes: Option<Val>,
-    /// Helper lanes run and the shader writes memory: `live_lanes` is kept.
+    /// Helper lanes run, and the shader writes memory or asks which they
+    /// are: `live_lanes` is kept.
     mask_helpers: bool,
+    /// Per lane, whether it is a helper by now: one the primitive does not
+    /// cover, or one that has demoted itself. Kept by a shader in whole
+    /// quads that demotes or asks; in any other a demoted lane has nothing
+    /// left to run for, and is killed.
+    helper: Option<usize>,
     /// The rows held so far, where arrays every lane agrees on live in rows
     /// and not in registers.
     rows: Option<u8>,
@@ -656,6 +662,7 @@ impl<'a> LowerCtx<'a> {
             whole_quads: false,
             live_lanes: None,
             mask_helpers: false,
+            helper: None,
             rows: None,
             local_vars: Vec::new(),
             var_defs: BTreeMap::new(),
@@ -964,9 +971,30 @@ impl<'a> LowerCtx<'a> {
             return f(self);
         };
         let saved = self.func.emit(blk, self.func.mask(), Op::ExecSaveAnd(live));
+        self.leave_demoted(blk);
         let out = f(self);
         self.func.emit_void(blk, Op::ExecSet(saved));
         out
+    }
+
+    /// Take the lanes that have demoted themselves out of exec.
+    pub(super) fn leave_demoted(&mut self, blk: BlockId) {
+        if let Some(slot) = self.helper {
+            let helper = self.read_var(blk, slot, 0);
+            let helper = self.ensure_vcc(blk, helper);
+            self.func.emit_void(blk, Op::ExecMaskOff(helper));
+        }
+    }
+
+    /// Whether each lane is a helper by now.
+    pub(super) fn is_helper(&mut self, blk: BlockId) -> Val {
+        match self.helper {
+            Some(slot) => {
+                let helper = self.read_var(blk, slot, 0);
+                self.ensure_vcc(blk, helper)
+            }
+            None => self.emit_const_s(blk, 0),
+        }
     }
 
     fn narrow_scalar(&self, ty: u32) -> Option<SpvType> {
@@ -1290,13 +1318,24 @@ impl<'a> LowerCtx<'a> {
             | spv::OPDPDYCOARSE
             | spv::OPFWIDTHCOARSE => self.lower_derivative(blk, inst)?,
             spv::OPARRAYLENGTH => self.lower_array_length(blk, inst)?,
-            // A lane that demotes leaves exec here and joins nothing after;
-            // the block goes on without it. Demote is a kill so far: its
-            // lanes compute no derivatives for their quad, and it is not
-            // offered.
-            spv::OPDEMOTETOHELPERINVOCATION => {
-                let cur = self.func.emit(blk, self.func.mask(), Op::ExecRead);
-                self.func.emit_void(blk, Op::ExecMaskOff(cur));
+            // A lane that demotes runs on as a helper where its quad may
+            // need it. Elsewhere it leaves exec here and joins nothing
+            // after; the block goes on without it.
+            spv::OPDEMOTETOHELPERINVOCATION => match self.helper {
+                Some(slot) => {
+                    let one = self.emit_const_s(blk, 1);
+                    let one = self.ensure_vgpr(blk, one);
+                    self.write_var(blk, slot, 0, one);
+                }
+                None => {
+                    let cur = self.func.emit(blk, self.func.mask(), Op::ExecRead);
+                    self.func.emit_void(blk, Op::ExecMaskOff(cur));
+                }
+            },
+            spv::OPISHELPERINVOCATIONEXT => {
+                let res = need_result(inst, "OpIsHelperInvocationEXT")?;
+                let helper = self.is_helper(blk);
+                self.set_val(res, LoweredVal::Scalar(helper));
             }
             spv::OPIADDCARRY | spv::OPISUBBORROW | spv::OPUMULEXTENDED | spv::OPSMULEXTENDED
                 if !self.long(inst) =>

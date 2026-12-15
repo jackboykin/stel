@@ -495,6 +495,7 @@ impl Walk<'_> {
                     | spv::OPGROUPNONUNIFORMSHUFFLEUP
                     | spv::OPGROUPNONUNIFORMSHUFFLEDOWN
                     | spv::OPGROUPNONUNIFORMINVERSEBALLOT
+                    | spv::OPISHELPERINVOCATIONEXT
                     | spv::OPIMAGEREAD
                     | spv::OPATOMICEXCHANGE
                     | spv::OPATOMICCOMPAREEXCHANGE
