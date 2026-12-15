@@ -7,7 +7,7 @@
 //! Rebuild them with `glslangValidator -V --target-env vulkan1.0 [-Os]`.
 //! A `.spv` beside a `.spvasm` is assembled from it by `spirv-as`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -63,14 +63,18 @@ fn run(builds: &[String], push: [u32; 2], want: impl Fn(u32) -> u32) {
     }
 }
 
-fn compile(spv: &str, spec: &Spec) -> ComputeShader {
+thread_local! {
+    static WAVE: Cell<WaveSize> = const { Cell::new(WaveSize::W32) };
+}
+
+fn compile(spv: &str, spec: &Spec, wave: WaveSize) -> ComputeShader {
     let path = format!("{}/tests/flow/{spv}", env!("CARGO_MANIFEST_DIR"));
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let words: Vec<u32> = (bytes.as_chunks::<4>().0.iter())
         .map(|c| u32::from_le_bytes(*c))
         .collect();
-    compile_compute(&words, "main", spec, &layout(), WaveSize::W32)
-        .unwrap_or_else(|e| panic!("{spv}: {e}"))
+    compile_compute(&words, "main", spec, &layout(), wave)
+        .unwrap_or_else(|e| panic!("{spv} at {wave:?}: {e}"))
 }
 
 fn check_at(spv: &str, v: u32, push: [u32; 2], want: impl Fn(usize) -> u32) -> ComputeShader {
@@ -83,7 +87,7 @@ fn check_at(spv: &str, v: u32, push: [u32; 2], want: impl Fn(usize) -> u32) -> C
         entries: &entries,
         data: &v.to_le_bytes(),
     };
-    let sh = compile(spv, &spec);
+    let sh = compile(spv, &spec, WAVE.get());
     for (i, got) in lanes(&sh, spv, push).into_iter().enumerate().take(LANES) {
         assert_eq!(got, want(i), "{spv} at {v} push {push:?} lane {i}");
     }
@@ -100,10 +104,16 @@ fn chooses(sh: &ComputeShader) -> bool {
     ops(sh).iter().any(|op| matches!(op, Op::VCmpEqU32))
 }
 
+fn compiled_at(spv: &str, wave: WaveSize) -> Rc<ComputeShader> {
+    type Made = HashMap<(String, u32), Rc<ComputeShader>>;
+    thread_local!(static MADE: RefCell<Made> = RefCell::default());
+    let compile = || Rc::new(compile(spv, &Spec::default(), wave));
+    let key = (spv.into(), wave.lanes());
+    MADE.with_borrow_mut(|made| made.entry(key).or_insert_with(compile).clone())
+}
+
 fn compiled(spv: &str) -> Rc<ComputeShader> {
-    thread_local!(static MADE: RefCell<HashMap<String, Rc<ComputeShader>>> = RefCell::default());
-    let compile = || Rc::new(compile(spv, &Spec::default()));
-    MADE.with_borrow_mut(|made| made.entry(spv.into()).or_insert_with(compile).clone())
+    compiled_at(spv, WAVE.get())
 }
 
 fn outputs(spv: &str, push: [u32; 2]) -> Vec<u32> {
@@ -1567,7 +1577,7 @@ fn a_test_a_constant_side_decides_is_decided() {
             let sh = check_at(spv, s, [0, 0], |i| decided(s, ia[i]));
             let masks = ops(&sh)
                 .into_iter()
-                .filter(|op| matches!(op, Op::SAndSaveexecB32));
+                .filter(|op| matches!(op, Op::SAndSaveexecB32 | Op::SAndSaveexecB64));
             assert_eq!(masks.count() == 0, s != 7, "{spv} S {s}: lanes masked off");
         }
     }
@@ -1586,7 +1596,7 @@ fn a_small_choice_is_a_select() {
     check("select", [0, 0], pick);
     let masks = ops(&compiled("select_o.spv"))
         .into_iter()
-        .filter(|op| matches!(op, Op::SAndSaveexecB32));
+        .filter(|op| matches!(op, Op::SAndSaveexecB32 | Op::SAndSaveexecB64));
     assert_eq!(masks.count(), 0, "a side is masked off");
 }
 
@@ -1677,4 +1687,91 @@ fn the_one_device_of_a_group_is_its_device_zero() {
 #[test]
 fn undefined_handles_and_unsized_arrays_hold_nothing() {
     run(&["undefs.spv".into()], [0, 0], |x| x.wrapping_add(9));
+}
+
+mod wave64 {
+    use super::{WAVE, WaveSize};
+
+    fn at_64(test: fn()) {
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                WAVE.set(WaveSize::W32);
+            }
+        }
+        let _back = Back;
+        WAVE.set(WaveSize::W64);
+        test();
+    }
+
+    macro_rules! again {
+        ($($test:ident)*) => {
+            $(
+                #[test]
+                fn $test() {
+                    at_64(super::$test);
+                }
+            )*
+        };
+    }
+
+    again! {
+        break_out_of_a_divergent_loop
+        a_uniform_truth_value_chosen_per_lane
+        truth_values_equal_and_unequal
+        continue_in_a_uniform_loop_with_divergent_skips
+        more_values_than_fit_twice_carried_past_a_divergent_continue
+        inner_break_and_continue_and_outer_continue
+        uniform_branch_inside_a_divergent_one
+        divergent_if_else_chain_with_values
+        return_inside_a_loop_inside_an_if
+        scalar_counter_read_after_a_divergent_break
+        uniform_switch_with_fallthrough
+        divergent_break_out_of_a_uniform_switch_that_every_lane_takes
+        divergent_switch_with_fallthrough
+        divergent_switch_of_more_cases_than_masks_can_be_held
+        divergent_switch_with_its_default_first_between_and_absent
+        uniform_switch_with_its_default_first_between_and_absent
+        do_while_with_a_divergent_back_edge
+        return_and_continue_in_one_loop
+        a_count_whose_step_is_skipped_once_every_lane_returned
+        constant_tables_read_at_running_and_uniform_indices
+        bit_fields_at_running_offsets
+        regions_live_only_where_defined
+        halves_unpacked_and_lowest_set_bits
+        two_floats_pack_into_a_word_of_halves
+        local_array_written_and_read_by_running_indices
+        local_grid_written_and_read_by_two_running_indices
+        pointers_made_in_a_loop_lanes_leave_apart_are_used_after_it
+        calls_lowered_where_they_stand
+        matrices
+        three_operands_each_a_literal_of_its_own
+        halves_load_widen_narrow_and_store
+        halves_computed_with
+        bytes_unpack_compute_pack_and_store
+        long_integers_computed_with
+        long_carries_products_and_mixed_shifts
+        constants_specialized_at_their_own_width
+        a_side_the_module_rules_out_is_left_out
+        a_switch_the_module_decides_holds_only_its_case
+        a_body_comparing_constants_decides_its_branch
+        a_constant_divisor_is_exact
+        narrow_integers_computed_with
+        narrow_carries_products_and_dot_products
+        operations_built_of_others
+        doubles_computed_with
+        doubles_divided_and_rooted
+        an_index_summed_of_constants_names_its_element
+        a_loop_over_its_own_array_is_laid_out_flat
+        a_long_loop_with_a_short_body_runs_eight_trips_a_turn
+        a_loop_continued_from_within_stays_a_loop
+        a_test_a_constant_side_decides_is_decided
+        a_small_choice_is_a_select
+        what_nothing_reaches_is_left_out
+        a_short_loop_asked_to_unroll_is_flat
+        a_word_packed_from_its_own_bytes_is_the_word
+        the_highest_bit_set_and_the_highest_unlike_the_sign
+        the_one_device_of_a_group_is_its_device_zero
+        undefined_handles_and_unsized_arrays_hold_nothing
+    }
 }

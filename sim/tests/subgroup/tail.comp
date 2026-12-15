@@ -1,0 +1,45 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_vote : require
+layout(local_size_x = 88) in;
+layout(set = 0, binding = 0) buffer Out { uint o[]; };
+uint b(bool p) { return p ? 1u : 0u; }
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    uint l = gl_SubgroupInvocationID;
+    uint x = i * 7u + 3u;
+    uint at = i * 20u;
+    o[at] = gl_SubgroupSize;
+    o[at + 1u] = gl_NumSubgroups;
+    o[at + 2u] = gl_SubgroupID;
+    o[at + 3u] = l;
+    o[at + 4u] = subgroupAdd(x);
+    uvec4 here = subgroupBallot(true);
+    o[at + 5u] = here.x;
+    o[at + 6u] = here.y;
+    uvec4 fifths = subgroupBallot(i % 5u != 0u);
+    o[at + 7u] = subgroupBallotBitCount(fifths);
+    o[at + 8u] = subgroupInclusiveAdd(x);
+    o[at + 9u] = subgroupBroadcastFirst(x);
+    o[at + 10u] = b(subgroupAll(l < 24u)) | b(subgroupAny(l >= 40u)) << 1u
+        | b(subgroupAllEqual(i / 64u)) << 2u;
+    o[at + 11u] = subgroupShuffleXor(x, 1u);
+    uint r = 0u;
+    for (uint k = 0u; k < i % 5u; k++) {
+        r = r * 33u + subgroupBallotBitCount(subgroupBallot(true));
+    }
+    o[at + 12u] = r;
+    o[at + 13u] = gl_SubgroupLeMask.y ^ gl_SubgroupGeMask.y;
+    o[at + 14u] = subgroupMax(x);
+    uint e = 0u;
+    if (l % 3u != 1u) {
+        e = subgroupExclusiveAdd(x);
+    }
+    o[at + 15u] = e;
+    o[at + 16u] = subgroupBallotFindMSB(here);
+    o[at + 17u] = subgroupBallotFindLSB(subgroupBallot(l >= 5u));
+    o[at + 18u] = subgroupBallotInclusiveBitCount(fifths);
+    o[at + 19u] = subgroupBallotExclusiveBitCount(fifths) ^ fifths.y;
+}

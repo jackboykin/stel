@@ -25,7 +25,8 @@ void main() {
     uvec4 x = uvec4(i * 7u + 3u, ~i, i << 8u, i * i);
     uvec4 all[96];
     B16(0u) B16(16u)
-    for (uint k = gl_SubgroupSize; k < 3u * gl_SubgroupSize; k++) {
+    uint mid = gl_NumSubgroups * gl_SubgroupSize / 2u;
+    for (uint k = mid; k < 3u * mid; k++) {
         all[k] = all[k - 32u].wzyx + uvec4(k, 1u, far(k), 0u);
         w[k % 34u] += all[k].x;
     }

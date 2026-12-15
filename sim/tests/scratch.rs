@@ -7,7 +7,7 @@ use stel_compiler::{
 };
 use stel_sim::{Buffer, Dispatch, run_compute};
 
-fn compile_glsl(glsl: &str, buffers: u32, push_bytes: u32) -> ComputeShader {
+fn compile_glsl(glsl: &str, wave: WaveSize) -> ComputeShader {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("stel_sim_scratch_{}_{id}", std::process::id()));
@@ -38,22 +38,29 @@ fn compile_glsl(glsl: &str, buffers: u32, push_bytes: u32) -> ComputeShader {
         .collect();
     let layout = PipelineLayoutDesc {
         sets: vec![SetLayoutDesc {
-            bindings: (0..buffers)
-                .map(|binding| BindingDesc {
-                    binding,
-                    kind: BindingKind::SingleSlot,
-                    count: 1,
-                })
-                .collect(),
+            bindings: vec![BindingDesc {
+                binding: 0,
+                kind: BindingKind::SingleSlot,
+                count: 1,
+            }],
         }],
-        push_bytes,
+        push_bytes: 0,
     };
-    compile_compute(&words, "main", &Spec::default(), &layout, WaveSize::W32)
-        .unwrap_or_else(|e| panic!("compile failed: {e}"))
+    compile_compute(&words, "main", &Spec::default(), &layout, wave)
+        .unwrap_or_else(|e| panic!("compile for {wave:?} failed: {e}"))
 }
 
 #[test]
 fn large_non_uniform_local_array_runs_in_scratch() {
+    large_array(WaveSize::W32);
+}
+
+#[test]
+fn large_non_uniform_local_array_runs_in_scratch_in_half_a_wave_of_64() {
+    large_array(WaveSize::W64);
+}
+
+fn large_array(wave: WaveSize) {
     let sh = compile_glsl(
         r#"
         #version 450
@@ -74,10 +81,13 @@ fn large_non_uniform_local_array_runs_in_scratch() {
             dst[i] = acc;
         }
         "#,
-        1,
-        0,
+        wave,
     );
-    assert!(sh.scratch_bytes_per_wave > 0, "expected scratch allocation");
+    let lanes = 64 * 4 * wave.lanes();
+    assert!(
+        sh.scratch_bytes_per_wave >= lanes,
+        "a wave's scratch holds the array for every lane"
+    );
     let d = Dispatch {
         groups: [2, 1, 1],
         buffers: vec![Buffer {
@@ -112,12 +122,21 @@ fn large_non_uniform_local_array_runs_in_scratch() {
         for k in 0..64u32 {
             acc ^= a[((k * 3 + i) & 63) as usize].wrapping_add(k);
         }
-        assert_eq!(g, acc, "lane {i}");
+        assert_eq!(g, acc, "lane {i} of {wave:?}");
     }
 }
 
 #[test]
 fn vgpr_spilling_preserves_values_across_loops_and_divergence() {
+    spilled_across_loops(WaveSize::W32);
+}
+
+#[test]
+fn vgpr_spilling_preserves_values_across_loops_and_divergence_in_half_a_wave_of_64() {
+    spilled_across_loops(WaveSize::W64);
+}
+
+fn spilled_across_loops(wave: WaveSize) {
     let mut decls = String::new();
     let mut even_updates = String::new();
     let mut then_updates = String::new();
@@ -163,7 +182,7 @@ fn vgpr_spilling_preserves_values_across_loops_and_divergence() {
         }}
         "#
     );
-    let sh = compile_glsl(&glsl, 1, 0);
+    let sh = compile_glsl(&glsl, wave);
     assert!(
         sh.scratch_bytes_per_wave > 0,
         "280 live VGPRs must spill to scratch"
@@ -214,12 +233,21 @@ fn vgpr_spilling_preserves_values_across_loops_and_divergence() {
         for &val in &v {
             acc = acc.wrapping_mul(3) ^ val;
         }
-        assert_eq!(g, acc, "lane {i}");
+        assert_eq!(g, acc, "lane {i} of {wave:?}");
     }
 }
 
 #[test]
 fn vgpr_spilling_survives_a_rotation_inside_a_nested_divergent_loop() {
+    spilled_through_a_rotation(WaveSize::W32);
+}
+
+#[test]
+fn vgpr_spilling_survives_a_rotation_inside_a_nested_divergent_loop_in_half_a_wave_of_64() {
+    spilled_through_a_rotation(WaveSize::W64);
+}
+
+fn spilled_through_a_rotation(wave: WaveSize) {
     const M: usize = 64;
     let mut decls = String::new();
     let mut rot = String::new();
@@ -261,7 +289,7 @@ fn vgpr_spilling_survives_a_rotation_inside_a_nested_divergent_loop() {
         }}
         "#
     );
-    let sh = compile_glsl(&glsl, 1, 0);
+    let sh = compile_glsl(&glsl, wave);
     assert!(sh.scratch_bytes_per_wave > 0, "256 live VGPRs must spill");
     let d = Dispatch {
         groups: [1, 1, 1],
@@ -301,6 +329,6 @@ fn vgpr_spilling_survives_a_rotation_inside_a_nested_divergent_loop() {
         let acc = v.iter().fold(0u32, |a, x| {
             a.wrapping_mul(3) ^ x[0] ^ (x[1] << 1) ^ (x[2] << 2) ^ (x[3] << 3)
         });
-        assert_eq!(g, acc, "lane {i}");
+        assert_eq!(g, acc, "lane {i} of {wave:?}");
     }
 }

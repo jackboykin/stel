@@ -1,10 +1,18 @@
 use stel_compiler::{
-    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, WaveSize,
-    compile_compute,
+    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, Spec, SpecEntry,
+    WaveSize, compile_compute,
 };
 use stel_sim::{Buffer, Dispatch, run_compute};
 
-pub(crate) fn compiled(path: &str) -> ComputeShader {
+pub(crate) fn compiled(path: &str, wave: WaveSize) -> ComputeShader {
+    let lanes = Spec {
+        entries: &[SpecEntry {
+            id: 0,
+            offset: 0,
+            size: 4,
+        }],
+        data: &wave.lanes().to_le_bytes(),
+    };
     let layout = PipelineLayoutDesc {
         sets: vec![SetLayoutDesc {
             bindings: vec![BindingDesc {
@@ -19,12 +27,12 @@ pub(crate) fn compiled(path: &str) -> ComputeShader {
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let words = bytes.as_chunks::<4>().0.iter();
     let words: Vec<u32> = words.map(|c| u32::from_le_bytes(*c)).collect();
-    compile_compute(&words, "main", &Default::default(), &layout, WaveSize::W32)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
+    compile_compute(&words, "main", &lanes, &layout, wave)
+        .unwrap_or_else(|e| panic!("{path} at {wave:?}: {e}"))
 }
 
-pub(crate) fn run(path: &str, groups: [u32; 3], slots: usize) -> Vec<u32> {
-    let sh = compiled(path);
+pub(crate) fn run(path: &str, groups: [u32; 3], slots: usize, wave: WaveSize) -> Vec<u32> {
+    let sh = compiled(path, wave);
     let d = Dispatch {
         groups,
         buffers: vec![Buffer {
@@ -37,7 +45,7 @@ pub(crate) fn run(path: &str, groups: [u32; 3], slots: usize) -> Vec<u32> {
         push: vec![],
         max_steps: 1 << 20,
     };
-    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("{path} at {wave:?}: {e:?}"));
     let words = out.buffers[0].as_chunks::<4>().0.iter();
     words.map(|c| u32::from_le_bytes(*c)).collect()
 }

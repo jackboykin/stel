@@ -2,7 +2,8 @@
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
-layout(local_size_x = 32) in;
+layout(constant_id = 0) const uint LANES = 32;
+layout(local_size_x_id = 0) in;
 layout(set = 0, binding = 0) buffer Out { int o[]; };
 void main() {
     uint8_t x = uint8_t(o[0] & 0xfa);

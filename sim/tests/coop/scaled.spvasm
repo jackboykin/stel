@@ -1,5 +1,7 @@
 ; As glslc -O builds this, the length a uint where it is compared:
 ;   layout(set = 0, binding = 0) buffer Out { float o[]; };
+;   layout(constant_id = 0) const uint LANES = 32;
+;   layout(local_size_x_id = 0) in;
 ;   void main() {
 ;       // A factor the shader finds as it runs.
 ;       float three = float(gl_NumWorkGroups.x * 3);
@@ -17,7 +19,7 @@
           %1 = OpExtInstImport "GLSL.std.450"
                OpMemoryModel Logical Vulkan
                OpEntryPoint GLCompute %main "main" %gl_NumWorkGroups %gl_LocalInvocationID %_
-               OpExecutionMode %main LocalSize 32 1 1
+               OpExecutionModeId %main LocalSizeId %lanes %uint_1 %uint_1
                OpSource GLSL 450
                OpSourceExtension "GL_EXT_control_flow_attributes"
                OpSourceExtension "GL_KHR_cooperative_matrix"
@@ -29,6 +31,7 @@
                OpName %Out "Out"
                OpMemberName %Out 0 "o"
                OpName %_ ""
+               OpDecorate %lanes SpecId 0
                OpDecorate %gl_NumWorkGroups BuiltIn NumWorkgroups
                OpDecorate %gl_LocalInvocationID BuiltIn LocalInvocationId
                OpDecorate %_runtimearr_float ArrayStride 4
@@ -41,6 +44,7 @@
       %float = OpTypeFloat 32
 %_ptr_Function_float = OpTypePointer Function %float
        %uint = OpTypeInt 32 0
+      %lanes = OpSpecConstant %uint 32
      %v3uint = OpTypeVector %uint 3
 %_ptr_Input_v3uint = OpTypePointer Input %v3uint
 %gl_NumWorkGroups = OpVariable %_ptr_Input_v3uint Input

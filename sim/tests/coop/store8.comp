@@ -3,12 +3,14 @@
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_8bit_storage : require
-layout(local_size_x = 32) in;
+layout(constant_id = 0) const uint LANES = 32;
+layout(local_size_x_id = 0) in;
+const uint PER = 256 / LANES;
 layout(set = 0, binding = 0) buffer Out { int8_t o[]; };
 shared int8_t s[16 * 16];
 void main() {
-    for (uint k = 0; k < 8; k++) {
-        uint e = gl_LocalInvocationID.x * 8 + k;
+    for (uint k = 0; k < PER; k++) {
+        uint e = gl_LocalInvocationID.x * PER + k;
         s[e] = int8_t(int(e) - 128);
     }
     barrier();

@@ -3,19 +3,31 @@
 
 mod common;
 
+use stel_compiler::WaveSize;
 use stel_compiler::gfx12::decode::{Op, insts};
 
 const LANES: u32 = 64;
 
+fn run_at(name: &str, lanes: u32, wave: WaveSize) -> Vec<u32> {
+    common::run(&format!("uniform/{name}"), [1, 1, 1], lanes as usize, wave)
+}
+
 fn run(name: &str, lanes: u32) -> Vec<u32> {
-    common::run(&format!("uniform/{name}"), [1, 1, 1], lanes as usize)
+    let [narrow, wide] = WaveSize::BOTH.map(|wave| run_at(name, lanes, wave));
+    assert_eq!(narrow, wide, "{name}: 32 lanes against 64");
+    narrow
 }
 
 fn masks(name: &str) -> bool {
-    let sh = common::compiled(&format!("uniform/{name}"));
-    let each = insts(&sh.code[..sh.exec_size / 4]);
-    let mut each = each.map(|i| i.unwrap_or_else(|e| panic!("{e}")).1.op);
-    each.any(|op| matches!(op, Op::SAndSaveexecB32 | Op::SCbranchExecz))
+    WaveSize::BOTH.into_iter().any(|wave| {
+        let sh = common::compiled(&format!("uniform/{name}"), wave);
+        let each = insts(&sh.code[..sh.exec_size / 4]);
+        let mut each = each.map(|i| i.unwrap_or_else(|e| panic!("{e}")).1.op);
+        each.any(|op| {
+            let saved = matches!(op, Op::SAndSaveexecB32 | Op::SAndSaveexecB64);
+            saved || op == Op::SCbranchExecz
+        })
+    })
 }
 
 fn chain(start: u32, count: u32, step: impl Fn(u32, u32) -> u32) -> u32 {
@@ -44,10 +56,12 @@ fn a_bound_loaded_at_one_address_is_one_bound() {
 
 #[test]
 fn a_subgroup_id_is_one_value_in_its_wave() {
-    for (i, got) in (0..128).zip(run("wave", 128)) {
-        let wave = i / 32;
-        let want = chain(i, wave + 1, |acc, _| acc.wrapping_mul(5).wrapping_add(wave));
-        assert_eq!(got, want, "lane {i}");
+    for size in WaveSize::BOTH {
+        for (i, got) in (0..128).zip(run_at("wave", 128, size)) {
+            let wave = i / size.lanes();
+            let want = chain(i, wave + 1, |acc, _| acc.wrapping_mul(5).wrapping_add(wave));
+            assert_eq!(got, want, "{size:?} lane {i}");
+        }
     }
     assert!(!masks("wave"));
 }
