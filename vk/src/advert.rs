@@ -6,10 +6,12 @@
 //! `Unproven` ones are built but have not run on the card, and are shown
 //! only when `STEL_UNPROVEN` is set, for testing, or by a driver built with
 //! the `unproven` feature. A card session flips them to `Proven` one at a
-//! time.
+//! time. `STEL_WAVE64` defaults compute stages to 64 lanes where shown.
 
 use core::ffi::{CStr, c_void};
 use std::sync::OnceLock;
+
+use stel_compiler::WaveSize;
 
 use super::icd::has_command;
 use super::vk_defs::{
@@ -120,6 +122,24 @@ pub(crate) const STENCIL_SAMPLED: Status = Proven;
 pub(crate) const MODIFIER_64K_2D: Status = Proven;
 
 pub(crate) const VIDEO: Status = Proven;
+
+const WAVE64: Status = Unproven;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Waves {
+    pub(crate) usual: WaveSize,
+    pub(crate) widest: WaveSize,
+}
+
+pub(crate) fn waves() -> Waves {
+    waves_of(shown(WAVE64), super::cmd::asked("STEL_WAVE64"))
+}
+
+pub(crate) fn waves_of(shown: bool, asked: bool) -> Waves {
+    let widest = if shown { WaveSize::W64 } else { WaveSize::W32 };
+    let usual = if asked { widest } else { WaveSize::W32 };
+    Waves { usual, widest }
+}
 
 /// Subgroup operations past the basic ones.
 const SUBGROUP: [(VkSubgroupFeatureFlags, Status); 4] = [

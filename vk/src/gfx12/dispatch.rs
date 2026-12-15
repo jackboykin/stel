@@ -1,4 +1,4 @@
-use stel_compiler::{ComputeShader, MAX_COMPUTE_USER_SGPRS, PushLoc};
+use stel_compiler::{ComputeShader, MAX_COMPUTE_USER_SGPRS, PushLoc, WaveSize};
 use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_regs as gc;
@@ -227,9 +227,13 @@ pub(crate) fn emit_dispatch(
     user.set_sets(p, ips, &ud.sets, st)?;
     user.set_push(p, ips, ud.push, st, ds.push_va)?;
 
+    let wave32 = match s.wave {
+        WaveSize::W32 => gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask(),
+        WaveSize::W64 => 0,
+    };
     let initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
         | gc::COMPUTE_DISPATCH_INITIATOR_ORDER_MODE.mask()
-        | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask();
+        | wave32;
     let from_zero = gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask();
     match groups {
         Groups::Given(Grid { base, count }) => {
@@ -281,7 +285,7 @@ pub(crate) fn emit_dispatch(
 
 #[cfg(test)]
 mod tests {
-    use stel_compiler::{ComputeUserData, WaveSize};
+    use stel_compiler::ComputeUserData;
 
     use super::*;
     use crate::testing::{navi48, packets};
@@ -385,6 +389,36 @@ mod tests {
             0,
             "wave32"
         );
+    }
+
+    #[test]
+    fn the_initiator_launches_the_waves_the_shader_was_compiled_for() {
+        let props = navi48();
+        let wave32 = |wave, groups: Groups| {
+            let mut shader = base_shader(ComputeUserData {
+                sets: [None; 4],
+                push: PushLoc::None,
+                grid_size: None,
+                count: 8,
+            });
+            shader.wave = wave;
+            let mut buf = [0u32; 160];
+            let mut pm4 = Pm4Builder::new(&mut buf);
+            let ds = DispatchShader {
+                code_va: 1 << 32,
+                shader: &shader,
+                push_va: None,
+                scratch: None,
+            };
+            emit_dispatch(&mut pm4, &props.ips, &ds, &State::default(), groups).unwrap();
+            let pk = packets(pm4.dwords());
+            let initiator = *pk.last().unwrap().body.last().unwrap();
+            initiator & gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask() != 0
+        };
+        let given = || Groups::from([3, 2, 1]);
+        let read = || Groups::At(0x2_0000_0040);
+        assert!(wave32(WaveSize::W32, given()) && wave32(WaveSize::W32, read()));
+        assert!(!wave32(WaveSize::W64, given()) && !wave32(WaveSize::W64, read()));
     }
 
     /// A dispatch whose counts are in memory at 0x2_0000_0040, as

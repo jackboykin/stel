@@ -142,8 +142,21 @@ use super::vk_defs::{
 use super::{Shared, advert, decode};
 
 const MAX_WORKGROUP_INVOCATIONS: u32 = 1024;
-/// The subgroup compute is compiled for: a wave of 32 lanes.
-const SUBGROUP: WaveSize = WaveSize::W32;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct SubgroupSizes {
+    min: u32,
+    max: u32,
+    per_workgroup: u32,
+}
+
+fn subgroup_sizes(widest: WaveSize) -> SubgroupSizes {
+    let min = WaveSize::W32.lanes();
+    SubgroupSizes {
+        min,
+        max: widest.lanes(),
+        per_workgroup: MAX_WORKGROUP_INVOCATIONS / min,
+    }
+}
 /// Driver decision: push constants this driver passes in user data.
 pub(crate) const MAX_PUSH_CONSTANT_BYTES: u32 = 128;
 /// Descriptor sets bound at once, each one address: as many as the compiler
@@ -305,7 +318,7 @@ fn vulkan_1_1_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
     v.deviceUUID[6..8].copy_from_slice(&p.device_id.to_le_bytes());
     v.driverUUID[..4].copy_from_slice(b"stel");
     v.driverUUID[4..6].copy_from_slice(&[p.isa.gfx_major, p.isa.gfx_minor]);
-    v.subgroupSize = SUBGROUP.lanes();
+    v.subgroupSize = advert::waves().usual.lanes();
     v.subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
     v.subgroupSupportedOperations = advert::subgroup_operations();
     v.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES;
@@ -340,9 +353,10 @@ fn vulkan_1_2_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
 
 fn vulkan_1_3_props() -> VkPhysicalDeviceVulkan13Properties {
     let mut v: VkPhysicalDeviceVulkan13Properties = super::vk_defs::zeroed();
-    v.minSubgroupSize = SUBGROUP.lanes();
-    v.maxSubgroupSize = SUBGROUP.lanes();
-    v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / SUBGROUP.lanes();
+    let sizes = subgroup_sizes(advert::waves().widest);
+    v.minSubgroupSize = sizes.min;
+    v.maxSubgroupSize = sizes.max;
+    v.maxComputeWorkgroupSubgroups = sizes.per_workgroup;
     v.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
     v.maxInlineUniformBlockSize = 256;
     v.maxPerStageDescriptorInlineUniformBlocks = 4;
@@ -399,7 +413,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES => {
                 let mut v: VkPhysicalDeviceSubgroupProperties = super::vk_defs::zeroed();
-                v.subgroupSize = SUBGROUP.lanes();
+                v.subgroupSize = advert::waves().usual.lanes();
                 v.supportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
                 v.supportedOperations = advert::subgroup_operations();
                 put(s, v);
@@ -548,9 +562,10 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES => {
                 let mut v: VkPhysicalDeviceSubgroupSizeControlProperties = super::vk_defs::zeroed();
-                v.minSubgroupSize = SUBGROUP.lanes();
-                v.maxSubgroupSize = SUBGROUP.lanes();
-                v.maxComputeWorkgroupSubgroups = MAX_WORKGROUP_INVOCATIONS / SUBGROUP.lanes();
+                let sizes = subgroup_sizes(advert::waves().widest);
+                v.minSubgroupSize = sizes.min;
+                v.maxSubgroupSize = sizes.max;
+                v.maxComputeWorkgroupSubgroups = sizes.per_workgroup;
                 v.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
                 put(s, v);
             }
@@ -1564,6 +1579,24 @@ mod tests {
         VK_FORMAT_D16_UNORM, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT, VK_FORMAT_R8_UNORM,
         VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_S8_UINT,
     };
+
+    #[test]
+    fn a_subgroup_of_64_is_offered_where_waves_of_64_are_shown() {
+        let narrow = SubgroupSizes {
+            min: 32,
+            max: 32,
+            per_workgroup: 32,
+        };
+        let wide = SubgroupSizes { max: 64, ..narrow };
+        let offered = |shown, asked| {
+            let waves = advert::waves_of(shown, asked);
+            (waves.usual.lanes(), subgroup_sizes(waves.widest))
+        };
+        assert_eq!(offered(false, false), (32, narrow));
+        assert_eq!(offered(false, true), (32, narrow));
+        assert_eq!(offered(true, false), (32, wide));
+        assert_eq!(offered(true, true), (64, wide));
+    }
 
     /// radv lets bgra8 be sampled, filtered, stored, rendered to, blended,
     /// blitted, copied and min-maxed in both tilings; of that, sampling,

@@ -13,7 +13,6 @@ use super::depth::{DepthBias, DepthStencil, StencilFace};
 use super::descriptor::SetLayout;
 use super::device::Device;
 use super::draw::{DrawState, Multisample, Raster};
-use super::dynamic;
 use super::handle::{dispatchable, drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
 use super::memory::{Chunk, PAGE, write_words};
@@ -28,14 +27,17 @@ use super::vk_defs::{
     VK_SHADER_STAGE_VERTEX_BIT,
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
     VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_SUCCESS, VkAllocationCallbacks,
     VkComputePipelineCreateInfo, VkDevice, VkGraphicsPipelineCreateInfo, VkPipeline,
     VkPipelineCache, VkPipelineLayout, VkPipelineLayoutCreateInfo,
     VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationLineStateCreateInfo,
-    VkPipelineShaderStageCreateInfo, VkPipelineVertexInputDivisorStateCreateInfo, VkResult,
-    VkShaderModule, VkShaderModuleCreateInfo, VkStencilOpState,
+    VkPipelineShaderStageCreateInfo, VkPipelineShaderStageRequiredSubgroupSizeCreateInfo,
+    VkPipelineVertexInputDivisorStateCreateInfo, VkResult, VkShaderModule,
+    VkShaderModuleCreateInfo, VkStencilOpState,
 };
+use super::{advert, dynamic};
 
 pub(crate) struct ShaderModule {
     pub spirv: Vec<u32>,
@@ -60,6 +62,7 @@ pub(crate) fn compile(
     entry: &str,
     spec: &Spec,
     layout: &PipelineLayout,
+    wave: WaveSize,
 ) -> Result<ComputeShader, Error> {
     if layout.push_bytes > MAX_PUSH_CONSTANT_BYTES || layout.sets.len() > MAX_BOUND_SETS as usize {
         return Err(ErrorKind::InvalidArgument.at(
@@ -75,8 +78,7 @@ pub(crate) fn compile(
             .then(|| raw::compute(spirv))
             .flatten()
     };
-    let compiled =
-        || raw().unwrap_or_else(|| compile_compute(spirv, entry, spec, &desc, WaveSize::W32));
+    let compiled = || raw().unwrap_or_else(|| compile_compute(spirv, entry, spec, &desc, wave));
     refusing(compiled).map_err(|e| {
         eprintln!("[stel-vk] compiler: {e}");
         ErrorKind::Unsupported.at("compiling compute shader", 0u8, 0u8)
@@ -196,6 +198,29 @@ unsafe fn stage_spirv(s: &VkPipelineShaderStageCreateInfo) -> &[u32] {
     }
 }
 
+fn wave_of(required: Option<u32>, waves: advert::Waves) -> Result<WaveSize, Error> {
+    let Some(lanes) = required else {
+        return Ok(waves.usual);
+    };
+    let widest = waves.widest.lanes();
+    WaveSize::BOTH
+        .into_iter()
+        .find(|w| w.lanes() == lanes && lanes <= widest)
+        .ok_or_else(|| ErrorKind::InvalidArgument.at("required subgroup size", lanes, widest))
+}
+
+unsafe fn required_subgroup_size(s: &VkPipelineShaderStageCreateInfo) -> Option<u32> {
+    // SAFETY: per the contract above, the chain is of valid structures.
+    unsafe {
+        let chained = super::instance::find_in_chain(
+            s.pNext as *mut _,
+            VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+        )?;
+        let info = &*chained.cast::<VkPipelineShaderStageRequiredSubgroupSizeCreateInfo>();
+        Some(info.requiredSubgroupSize)
+    }
+}
+
 pub(crate) unsafe extern "system" fn destroy_shader_module(
     _h: VkDevice,
     m: VkShaderModule,
@@ -276,7 +301,15 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
             };
             let spirv = stage_spirv(&info.stage);
             let layout_desc = layout.to_compiler_desc();
-            let key = ShaderKey::new(spirv, entry, &spec, &layout_desc);
+            let required = required_subgroup_size(&info.stage);
+            let wave = match wave_of(required, advert::waves()) {
+                Ok(w) => w,
+                Err(e) => {
+                    super::report("creating a compute pipeline", &e);
+                    return VK_ERROR_UNKNOWN;
+                }
+            };
+            let key = ShaderKey::new(spirv, entry, &spec, &layout_desc, wave);
             let cached = explicit.and_then(|c| c.get_compute(&key)).or_else(|| {
                 (!fail_on_compile)
                     .then(|| dev.shader_cache.get_compute(&key))
@@ -291,7 +324,7 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
                     }
                     continue;
                 }
-                None => match compile(spirv, entry, &spec, layout) {
+                None => match compile(spirv, entry, &spec, layout, wave) {
                     Ok(s) => {
                         if let Some(c) = explicit {
                             c.insert_compute(key.clone(), s.clone());
@@ -417,7 +450,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 data: vs_data,
             };
             let vs_spirv = stage_spirv(vs_stage);
-            let vs_key = ShaderKey::new(vs_spirv, vs_entry, &vs_spec, &layout_desc);
+            let vs_key = ShaderKey::new(vs_spirv, vs_entry, &vs_spec, &layout_desc, WaveSize::W32);
             struct StageInput<'a> {
                 spirv: &'a [u32],
                 entry: &'a str,
@@ -451,7 +484,13 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 entries: &ps_in.entries,
                 data: ps_in.data,
             };
-            let ps_key = ShaderKey::new(ps_in.spirv, ps_in.entry, &ps_spec, &ps_in.layout);
+            let ps_key = ShaderKey::new(
+                ps_in.spirv,
+                ps_in.entry,
+                &ps_spec,
+                &ps_in.layout,
+                WaveSize::W32,
+            );
             let lookup_vs = explicit.and_then(|c| c.get_vertex(&vs_key)).or_else(|| {
                 (!fail_on_compile)
                     .then(|| dev.shader_cache.get_vertex(&vs_key))
@@ -718,6 +757,48 @@ pub(crate) unsafe extern "system" fn destroy_pipeline(
                     dev.free(g.ps_code);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vk_defs::zeroed;
+
+    #[test]
+    fn a_stage_runs_in_the_wave_it_requires_or_the_usual_one() {
+        let of = |required, waves| wave_of(required, waves).ok();
+        let (narrow, wide) = (WaveSize::W32, WaveSize::W64);
+        for (shown, asked) in [(false, false), (false, true), (true, false), (true, true)] {
+            let waves = advert::waves_of(shown, asked);
+            assert_eq!(of(None, waves), Some(waves.usual));
+            assert_eq!(of(Some(32), waves), Some(narrow));
+            assert_eq!(of(Some(64), waves), shown.then_some(wide));
+            assert_eq!(of(Some(16), waves), None);
+            assert_eq!(of(Some(0), waves), None);
+        }
+        assert_eq!(advert::waves_of(true, false).usual, narrow);
+        assert_eq!(advert::waves_of(true, true).usual, wide);
+    }
+
+    #[test]
+    fn the_required_subgroup_size_is_read_from_the_stages_chain() {
+        let mut size: VkPipelineShaderStageRequiredSubgroupSizeCreateInfo = zeroed();
+        size.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO;
+        size.requiredSubgroupSize = 64;
+        let mut alone: VkShaderModuleCreateInfo = zeroed();
+        alone.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        let mut before = alone;
+        before.pNext = (&raw const size).cast();
+        let mut stage: VkPipelineShaderStageCreateInfo = zeroed();
+        // SAFETY: the chains are of the valid structures above.
+        unsafe {
+            assert_eq!(required_subgroup_size(&stage), None);
+            stage.pNext = (&raw const alone).cast();
+            assert_eq!(required_subgroup_size(&stage), None);
+            stage.pNext = (&raw const before).cast();
+            assert_eq!(required_subgroup_size(&stage), Some(64));
         }
     }
 }

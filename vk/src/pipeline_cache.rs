@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use stel_compiler::{
-    ComputeShader, PipelineLayoutDesc, PixelShader, Spec, SpecEntry, VertexShader,
+    ComputeShader, PipelineLayoutDesc, PixelShader, Spec, SpecEntry, VertexShader, WaveSize,
 };
 
 use super::device::Device;
@@ -22,6 +22,7 @@ pub(crate) struct ShaderKey {
     spec_entries: Vec<SpecEntry>,
     spec_data: Vec<u8>,
     layout: PipelineLayoutDesc,
+    wave: WaveSize,
 }
 
 impl ShaderKey {
@@ -30,6 +31,7 @@ impl ShaderKey {
         entry: &str,
         spec: &Spec,
         layout: &PipelineLayoutDesc,
+        wave: WaveSize,
     ) -> Self {
         Self {
             spirv: spirv.to_vec(),
@@ -37,6 +39,7 @@ impl ShaderKey {
             spec_entries: spec.entries.to_vec(),
             spec_data: spec.data.to_vec(),
             layout: layout.clone(),
+            wave,
         }
     }
 }
@@ -184,4 +187,29 @@ pub(crate) unsafe extern "system" fn merge_pipeline_caches(
         }
     }
     VK_SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use stel_compiler::gfx12::raw;
+
+    use super::*;
+
+    #[test]
+    fn a_cached_shader_answers_only_for_its_wave() {
+        let key = |wave| {
+            let layout = PipelineLayoutDesc::default();
+            ShaderKey::new(&[1, 2, 3], "main", &Spec::default(), &layout, wave)
+        };
+        assert!(key(WaveSize::W32) == key(WaveSize::W32));
+        assert!(key(WaveSize::W32) != key(WaveSize::W64));
+        let cache = PipelineCache::empty();
+        let empty = [raw::MAGIC, 1, 1, 1, 1, 0, 0];
+        let Some(Ok(shader)) = raw::compute(&empty) else {
+            panic!("a shader of no code is refused");
+        };
+        cache.insert_compute(key(shader.wave), shader);
+        assert!(cache.get_compute(&key(WaveSize::W32)).is_some());
+        assert!(cache.get_compute(&key(WaveSize::W64)).is_none());
+    }
 }
