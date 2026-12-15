@@ -276,7 +276,7 @@ impl LowerCtx<'_> {
             // Implicit derivatives read the quad's other lanes.
             (true, None, None) => d::OP_IMAGE_SAMPLE,
             (true, Some(bias), None) => {
-                let b = self.get_val(blk, bias)?.as_components()?[0];
+                let b = self.get_val(blk, bias)?.first()?;
                 coords.insert(0, self.ensure_vgpr(blk, b));
                 d::OP_IMAGE_SAMPLE_B
             }
@@ -285,7 +285,7 @@ impl LowerCtx<'_> {
                     // A level of 0.0 is the sample with no lod.
                     Some(0) => d::OP_IMAGE_SAMPLE_LZ,
                     _ => {
-                        let l = self.get_val(blk, lod)?.as_components()?[0];
+                        let l = self.get_val(blk, lod)?.first()?;
                         coords.push(self.ensure_vgpr(blk, l));
                         d::OP_IMAGE_SAMPLE_L
                     }
@@ -497,12 +497,12 @@ impl LowerCtx<'_> {
             (None, None, None) => d::OP_IMAGE_LOAD,
             (None, Some(lod), None) if self.known(lod) == Some(0) => d::OP_IMAGE_LOAD,
             (None, Some(lod), None) => {
-                let l = self.get_val(blk, lod)?.as_components()?[0];
+                let l = self.get_val(blk, lod)?.first()?;
                 coords.push(self.ensure_vgpr(blk, l));
                 d::OP_IMAGE_LOAD_MIP
             }
             (None, None, Some(sample)) => {
-                let s = self.get_val(blk, sample)?.as_components()?[0];
+                let s = self.get_val(blk, sample)?.first()?;
                 coords.push(self.ensure_vgpr(blk, s));
                 d::OP_IMAGE_LOAD
             }
@@ -670,7 +670,7 @@ impl LowerCtx<'_> {
                 & (spv::IMAGE_OPERANDS_MAKETEXELVISIBLE | spv::IMAGE_OPERANDS_NONPRIVATETEXEL)
                 != 0);
         if let Some(sample) = ops.sample {
-            let s = self.get_val(blk, sample)?.as_components()?[0];
+            let s = self.get_val(blk, sample)?.first()?;
             coords.push(self.ensure_vgpr(blk, s));
         }
         let width = self.spv.components(res_ty)?;
@@ -735,7 +735,7 @@ impl LowerCtx<'_> {
             let sample = ops.sample.ok_or_else(|| {
                 CompileError::new("a multisampled input attachment read with no sample")
             })?;
-            let s = self.get_val(blk, sample)?.as_components()?[0];
+            let s = self.get_val(blk, sample)?.first()?;
             coords.push(self.ensure_vgpr(blk, s));
         }
         let width = self.spv.components(res_ty)?;
@@ -792,7 +792,7 @@ impl LowerCtx<'_> {
                 & (spv::IMAGE_OPERANDS_MAKETEXELAVAILABLE | spv::IMAGE_OPERANDS_NONPRIVATETEXEL)
                 != 0);
         if let Some(sample) = ops.sample {
-            let s = self.get_val(blk, sample)?.as_components()?[0];
+            let s = self.get_val(blk, sample)?.first()?;
             coords.push(self.ensure_vgpr(blk, s));
         }
         let comps: Vec<Val> = self
@@ -801,10 +801,13 @@ impl LowerCtx<'_> {
             .into_iter()
             .map(|c| self.ensure_vgpr(blk, c))
             .collect();
-        let width = comps.len().clamp(1, 4);
+        let Some(&first) = comps.first() else {
+            return Err(CompileError::new("a texel of no dwords"));
+        };
+        let width = comps.len().min(4);
         let dmask = (1u8 << width) - 1;
         let data = if width == 1 {
-            comps[0]
+            first
         } else {
             self.func.emit(
                 blk,

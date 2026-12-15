@@ -173,6 +173,8 @@ enum Dest {
     Chain,
 }
 
+pub(crate) const NESTING: usize = 256;
+
 struct Builder<'a> {
     f: &'a SpvFunc,
     idx: Vec<Option<usize>>,
@@ -285,6 +287,11 @@ impl<'a> Builder<'a> {
     }
 
     fn merge_of(&self, m: u32, s: &Scope) -> Result<(Merge, Scope), CompileError> {
+        if self.merges.len() >= NESTING {
+            return Err(CompileError::new(format!(
+                "control flow nests deeper than {NESTING} constructs"
+            )));
+        }
         let mut inner = s.to_owned();
         let merge = match self.classify(m, s)? {
             Dest::Chain => {

@@ -471,6 +471,19 @@ impl LowerCtx<'_> {
         bi: u32,
         comp: Option<usize>,
     ) -> Result<LoweredVal, CompileError> {
+        let grid = matches!(
+            bi,
+            spv::BUILTIN_WORKGROUPID
+                | spv::BUILTIN_LOCALINVOCATIONID
+                | spv::BUILTIN_GLOBALINVOCATIONID
+                | spv::BUILTIN_WORKGROUPSIZE
+                | spv::BUILTIN_NUMWORKGROUPS
+        );
+        if let Some(axis) = comp.filter(|&c| grid && c >= 3) {
+            return Err(CompileError::new(format!(
+                "component {axis} of a builtin of three axes"
+            )));
+        }
         match bi {
             spv::BUILTIN_WORKGROUPID => {
                 if let Some(c) = comp {
@@ -486,11 +499,6 @@ impl LowerCtx<'_> {
             spv::BUILTIN_LOCALINVOCATIONID => {
                 let packed = self.get_local_id_packed();
                 let mut extract_axis = |axis: usize| -> Result<Val, CompileError> {
-                    if axis >= 3 {
-                        return Err(CompileError::new(format!(
-                            "LocalInvocationId component {axis} out of range (0..3)"
-                        )));
-                    }
                     self.func.uses_tidig[axis] = true;
                     Ok(match axis {
                         0 => {

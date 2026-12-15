@@ -8,6 +8,10 @@ use crate::spirv::{SpvInst, SpvType};
 use crate::spirv_defs as spv;
 use crate::spirv_operands::{OpShape, op_shape};
 
+fn at(of: &[Val], i: usize) -> Result<Val, CompileError> {
+    (of.get(i).or(of.last()).copied()).ok_or_else(|| CompileError::new("an operand of no dwords"))
+}
+
 impl LowerCtx<'_> {
     pub(super) fn un(&mut self, blk: BlockId, info: ValInfo, op: UnOp, a: Val) -> Val {
         if self.is_double(a) {
@@ -395,8 +399,8 @@ impl LowerCtx<'_> {
                 let n = a.len().max(b.len());
                 let mut out = Vec::with_capacity(n);
                 for i in 0..n {
-                    let av = a[i.min(a.len() - 1)];
-                    let bv = b[i.min(b.len() - 1)];
+                    let av = at(&a, i)?;
+                    let bv = at(&b, i)?;
                     out.push(self.lower_bin_elem(blk, op, av, bv)?);
                 }
                 Ok(LoweredVal::from_components(out))
@@ -471,8 +475,8 @@ impl LowerCtx<'_> {
             }
         } else if let Some((bop, float)) = min_max {
             let b = self.get_val(blk, args[1])?.as_components()?;
-            for i in 0..n {
-                let (x, y) = (a[i], b[i.min(b.len() - 1)]);
+            for (i, &x) in a.iter().enumerate() {
+                let y = at(&b, i)?;
                 let per_lane = float || self.is_divergent_bin(x, y);
                 let info = if per_lane { V } else { ValInfo::S1 };
                 out.push(self.bin(blk, info, bop, x, y));
@@ -480,35 +484,33 @@ impl LowerCtx<'_> {
         } else if let Some((max, min)) = clamp {
             let lo = self.get_val(blk, args[1])?.as_components()?;
             let hi = self.get_val(blk, args[2])?.as_components()?;
-            for i in 0..n {
-                let x = a[i];
-                let l = lo[i.min(lo.len() - 1)];
-                let h = hi[i.min(hi.len() - 1)];
+            for (i, &x) in a.iter().enumerate() {
+                let l = at(&lo, i)?;
+                let h = at(&hi, i)?;
                 let t = self.bin(blk, V, max, x, l);
                 out.push(self.bin(blk, V, min, t, h));
             }
         } else if ext_op == spv::GLSL_STD_450_FMA {
             let b = self.get_val(blk, args[1])?.as_components()?;
             let c = self.get_val(blk, args[2])?.as_components()?;
-            for i in 0..n {
-                out.push(self.fma(blk, a[i], b[i.min(b.len() - 1)], c[i.min(c.len() - 1)]));
+            for (i, &x) in a.iter().enumerate() {
+                out.push(self.fma(blk, x, at(&b, i)?, at(&c, i)?));
             }
         } else if ext_op == spv::GLSL_STD_450_FMIX {
             let y = self.get_val(blk, args[1])?.as_components()?;
             let t = self.get_val(blk, args[2])?.as_components()?;
-            for i in 0..n {
-                let x = a[i];
-                let y = y[i.min(y.len() - 1)];
-                let t = t[i.min(t.len() - 1)];
+            for (i, &x) in a.iter().enumerate() {
+                let y = at(&y, i)?;
+                let t = at(&t, i)?;
                 let d = self.bin(blk, V, BinOp::SubF, y, x);
                 out.push(self.fma(blk, d, t, x));
             }
         } else if ext_op == spv::GLSL_STD_450_POW {
             // exp2(y * log2(x)): GLSL leaves x < 0, and x = 0 with y <= 0, undefined.
             let y = self.get_val(blk, args[1])?.as_components()?;
-            for i in 0..n {
-                let l = self.un(blk, V, UnOp::Log2, a[i]);
-                let p = self.bin(blk, V, BinOp::MulF, y[i.min(y.len() - 1)], l);
+            for (i, &x) in a.iter().enumerate() {
+                let l = self.un(blk, V, UnOp::Log2, x);
+                let p = self.bin(blk, V, BinOp::MulF, at(&y, i)?, l);
                 out.push(self.un(blk, V, UnOp::Exp2, p));
             }
         } else if ext_op == spv::GLSL_STD_450_FRACT {

@@ -233,6 +233,11 @@ impl LoweredVal {
         }
     }
 
+    fn first(&self) -> Result<Val, CompileError> {
+        let first = self.as_components()?.first().copied();
+        first.ok_or_else(|| CompileError::new("a value of no dwords where one is read"))
+    }
+
     fn from_components(c: Vec<Val>) -> Self {
         match c[..] {
             [v] => Self::Scalar(v),
@@ -280,27 +285,43 @@ fn spv_scalar_count(spv: &SpvModule, ty_id: u32) -> Result<usize, CompileError> 
     }
 }
 
+const UNFOLDED: usize = 1 << 20;
+
 fn reach<'a>(spv: &'a SpvModule, entry: &'a SpvFunc) -> Result<Vec<&'a SpvFunc>, CompileError> {
+    #[derive(Clone, Copy, PartialEq)]
+    struct Laid {
+        insts: usize,
+        deep: usize,
+    }
     #[derive(Clone, Copy, PartialEq)]
     enum Seen {
         No,
         Within,
-        Done,
+        Done(Laid),
     }
-    fn walk<'a>(
+    struct Walk<'a, 'w> {
         spv: &'a SpvModule,
-        f: &'a SpvFunc,
-        seen: &mut [Seen],
-        out: &mut Vec<&'a SpvFunc>,
-    ) -> Result<(), CompileError> {
-        seen[f.id as usize] = Seen::Within;
-        out.push(f);
+        seen: &'w mut [Seen],
+        out: &'w mut Vec<&'a SpvFunc>,
+    }
+    fn walk<'a>(w: &mut Walk<'a, '_>, f: &'a SpvFunc, under: usize) -> Result<Laid, CompileError> {
+        let most = crate::structure::NESTING;
+        let too_deep = || CompileError::new(format!("calls nest deeper than {most}"));
+        if under > most {
+            return Err(too_deep());
+        }
+        w.seen[f.id as usize] = Seen::Within;
+        w.out.push(f);
+        let mut laid = Laid {
+            insts: f.blocks.iter().map(|b| b.insts.len()).sum(),
+            deep: 0,
+        };
         let calls = (f.blocks.iter())
             .flat_map(|b| &b.insts)
             .filter(|i| i.opcode == spv::OPFUNCTIONCALL);
         for call in calls {
             let callee = (call.operands.first())
-                .and_then(|&c| spv.function(c))
+                .and_then(|&c| w.spv.function(c))
                 .ok_or_else(|| CompileError::new("a call of what is no function"))?;
             if callee.params.len() + 1 != call.operands.len() {
                 return Err(CompileError::new(format!(
@@ -309,17 +330,32 @@ fn reach<'a>(spv: &'a SpvModule, entry: &'a SpvFunc) -> Result<Vec<&'a SpvFunc>,
                     callee.params.len()
                 )));
             }
-            match seen[callee.id as usize] {
-                Seen::No => walk(spv, callee, seen, out)?,
+            let within = match w.seen[callee.id as usize] {
+                Seen::No => walk(w, callee, under + 1)?,
                 Seen::Within => return Err(CompileError::new("a function reaches itself")),
-                Seen::Done => {}
-            }
+                Seen::Done(laid) => laid,
+            };
+            laid = Laid {
+                insts: laid.insts.saturating_add(within.insts),
+                deep: laid.deep.max(within.deep + 1),
+            };
         }
-        seen[f.id as usize] = Seen::Done;
-        Ok(())
+        if laid.deep > most {
+            return Err(too_deep());
+        }
+        if laid.insts > UNFOLDED {
+            return Err(CompileError::new("calls unfold into too many instructions"));
+        }
+        w.seen[f.id as usize] = Seen::Done(laid);
+        Ok(laid)
     }
     let mut out = Vec::new();
-    walk(spv, entry, &mut vec![Seen::No; spv.id_count], &mut out)?;
+    let mut all = Walk {
+        spv,
+        seen: &mut vec![Seen::No; spv.id_count],
+        out: &mut out,
+    };
+    walk(&mut all, entry, 0)?;
     Ok(out)
 }
 
@@ -1341,7 +1377,11 @@ impl<'a> LowerCtx<'a> {
                 let mut from = self.get_val(blk, a_id)?.as_components()?;
                 from.extend(self.get_val(blk, b_id)?.as_components()?);
                 let picked = &inst.operands[2..];
-                let words = self.spv.components(need_ty(inst, "OpVectorShuffle")?)? / picked.len();
+                let words = self
+                    .spv
+                    .components(need_ty(inst, "OpVectorShuffle")?)?
+                    .checked_div(picked.len())
+                    .ok_or_else(|| CompileError::new("OpVectorShuffle picks no component"))?;
                 let mut out = Vec::with_capacity(picked.len() * words);
                 for &idx in picked {
                     for word in idx as usize * words..(idx as usize + 1) * words {
@@ -1377,6 +1417,9 @@ impl<'a> LowerCtx<'a> {
                 let idx_id = need_op(&inst.operands, 2, "OpVectorInsertDynamic")?;
                 let comps = self.get_val(blk, v_id)?.as_components()?;
                 let new = self.get_val(blk, new_id)?.as_components()?;
+                if new.is_empty() {
+                    return Err(CompileError::new("OpVectorInsertDynamic of no dwords"));
+                }
                 let idx = self.index(blk, idx_id)?;
                 let mut out = Vec::with_capacity(comps.len());
                 for (k, c) in comps.into_iter().enumerate() {
@@ -1557,7 +1600,19 @@ impl<'a> LowerCtx<'a> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::format;
+    use alloc::string::String;
+
     use crate::tests::refusal;
+
+    const TYPES: &str = "%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%pair = OpTypeVector %float 2
+%nothing = OpTypeStruct
+%none = OpUndef %nothing
+%two = OpUndef %pair
+%zero = OpConstant %uint 0
+%local = OpTypePointer Function %uint";
 
     #[test]
     fn a_value_too_large_to_hold_is_refused() {
@@ -1574,5 +1629,119 @@ mod tests {
             let refused = refusal(globals, "%var = OpVariable %local Function");
             assert!(refused.ends_with("holds too much"), "{refused}");
         }
+    }
+
+    #[test]
+    fn arithmetic_on_no_dwords_is_refused() {
+        let empty = "an operand of no dwords";
+        let add = "%var = OpVariable %local Function
+%some = OpLoad %uint %var
+%made = OpCompositeConstruct %nothing
+%sum = OpIAdd %uint %some %made";
+        assert_eq!(refusal(TYPES, add), empty);
+        let insert = "%put = OpVectorInsertDynamic %pair %two %none %zero";
+        assert_eq!(refusal(TYPES, insert), "OpVectorInsertDynamic of no dwords");
+        let shuffle = "%picked = OpVectorShuffle %pair %two %two";
+        assert_eq!(
+            refusal(TYPES, shuffle),
+            "OpVectorShuffle picks no component"
+        );
+    }
+
+    #[test]
+    fn a_grid_builtin_has_three_axes() {
+        let globals = "OpDecorate %id BuiltIn WorkgroupId
+%uint = OpTypeInt 32 0
+%grid = OpTypeVector %uint 3
+%in = OpTypePointer Input %grid
+%axis = OpTypePointer Input %uint
+%id = OpVariable %in Input
+%fourth = OpConstant %uint 3";
+        let body = "%at = OpAccessChain %axis %id %fourth
+%group = OpLoad %uint %at";
+        assert_eq!(
+            refusal(globals, body),
+            "component 3 of a builtin of three axes"
+        );
+    }
+
+    #[test]
+    fn a_texel_of_no_dwords_is_refused() {
+        let globals = "OpDecorate %var DescriptorSet 0
+OpDecorate %var Binding 0
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%at = OpTypeVector %int 2
+%image = OpTypeImage %float 2D 0 0 0 2 Rgba32f
+%held = OpTypePointer UniformConstant %image
+%var = OpVariable %held UniformConstant
+%nothing = OpTypeStruct
+%origin = OpConstantNull %at";
+        let body = "%made = OpCompositeConstruct %nothing
+%loaded = OpLoad %image %var
+OpImageWrite %loaded %origin %made";
+        assert_eq!(refusal(globals, body), "a texel of no dwords");
+    }
+
+    #[test]
+    fn control_flow_nests_no_deeper_than_its_limit() {
+        let globals = "OpDecorate %id BuiltIn LocalInvocationIndex
+%uint = OpTypeInt 32 0
+%bool = OpTypeBool
+%zero = OpConstant %uint 0
+%in = OpTypePointer Input %uint
+%id = OpVariable %in Input";
+        let nested = |deep: u32| {
+            let open = |k| {
+                format!(
+                    "OpSelectionMerge %m{k} None
+OpBranchConditional %some %t{k} %m{k}
+%t{k} = OpLabel
+"
+                )
+            };
+            let close = |k| format!("OpBranch %m{k}\n%m{k} = OpLabel\n");
+            let (open, close): (String, String) = (
+                (0..deep).map(open).collect(),
+                (0..deep).rev().map(close).collect(),
+            );
+            let body = format!(
+                "%read = OpLoad %uint %id
+%some = OpINotEqual %bool %read %zero
+{open}OpMemoryBarrier %zero %zero
+{close}"
+            );
+            refusal(globals, &body)
+        };
+        let most = crate::structure::NESTING as u32;
+        let too_deep = format!("control flow nests deeper than {most} constructs");
+        assert_eq!(nested(most + 1), too_deep);
+    }
+
+    fn calls(count: u32, twice: bool) -> String {
+        let call = |k: u32| format!("%once{k} = OpFunctionCall %void %f{k}\n");
+        let again = |k: u32| format!("%twice{k} = OpFunctionCall %void %f{k}\n");
+        let function = |k: u32| {
+            let within = match (k + 1 < count, twice) {
+                (false, _) => String::new(),
+                (true, false) => call(k + 1),
+                (true, true) => call(k + 1) + &again(k + 1),
+            };
+            format!(
+                "OpReturn\nOpFunctionEnd\n%f{k} = OpFunction %void None %fn\n%l{k} = OpLabel\n{within}"
+            )
+        };
+        let rest: String = (0..count).map(function).collect();
+        refusal("", &(call(0) + &rest))
+    }
+
+    #[test]
+    fn calls_laid_in_line_are_bounded() {
+        let most = crate::structure::NESTING as u32;
+        assert_eq!(
+            calls(most + 1, false),
+            format!("calls nest deeper than {most}")
+        );
+        assert_eq!(calls(40, true), "calls unfold into too many instructions");
     }
 }

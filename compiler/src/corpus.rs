@@ -7,10 +7,13 @@ use std::process::Command;
 use crate::case::Pipeline;
 use crate::spirv::{SpvInst, decode_fn_inst};
 use crate::spirv_operands::op_shape;
-use crate::tests::{scratch, words};
+use crate::tests::{compile_glsl_stage, scratch, words};
 use crate::{
     CompileError, WaveSize, compile_compute, compile_pixel, compile_vertex, spirv_defs as spv,
 };
+
+const FAULTS: u64 = 64;
+const SMALL: usize = 700;
 
 struct Case {
     name: String,
@@ -39,11 +42,15 @@ fn corpus() -> Vec<Case> {
 }
 
 fn compile(case: &Case, spirv: &[u32]) -> Result<(), CompileError> {
+    compile_at(case, spirv, WaveSize::W32)
+}
+
+fn compile_at(case: &Case, spirv: &[u32], wave: WaveSize) -> Result<(), CompileError> {
     let p = &case.pipeline;
     let (entry, spec) = (p.entry.as_str(), &p.spec());
     let layout = &p.layout;
     match p.stage.as_str() {
-        "compute" => compile_compute(spirv, entry, spec, layout, WaveSize::W32).map(drop),
+        "compute" => compile_compute(spirv, entry, spec, layout, wave).map(drop),
         "vertex" => compile_vertex(spirv, entry, spec, layout).map(drop),
         "pixel" => compile_pixel(spirv, entry, spec, layout).map(drop),
         s => panic!("{}: a stage named {s}", case.name),
@@ -227,4 +234,70 @@ fn every_spelling_of_a_kept_shader_compiles() {
         runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
     });
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+fn mangled(m: &[u32], seed: u64) -> Vec<u32> {
+    let mut state = seed;
+    let mut pick = |n: usize| {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (state ^ state >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ z >> 31) % n as u64) as usize
+    };
+    let mut out = m.to_vec();
+    let (a, b) = (5 + pick(m.len() - 5), 5 + pick(m.len() - 5));
+    match pick(5) {
+        0 => out[a] ^= 1 << pick(4),
+        1 => out[a] ^= 1 << pick(32),
+        2 => out.swap(a, b),
+        3 => out[a] = m[b],
+        _ => out.truncate(a),
+    }
+    out
+}
+
+const GRID: &str = "#version 450
+layout(local_size_x = 8, local_size_y = 4) in;
+layout(set = 0, binding = 0) buffer Data { uint n; vec4 v[]; } data;
+void main() {
+    uvec3 id = gl_GlobalInvocationID;
+    uint at = id.x + 8 * id.y;
+    vec4 sum = vec4(0);
+    for (uint k = 0; k < data.n; k++) {
+        sum += data.v[k].yxwz * float(k);
+    }
+    if (at < data.n) {
+        data.v[at] = mix(sum, data.v[at], 0.5);
+    }
+}
+";
+
+#[test]
+fn a_mangled_shader_never_panics() {
+    let grid = Case {
+        name: String::from("grid"),
+        pipeline: Pipeline::parse("stage compute\nentry main\nset\nbinding 0 SingleSlot 1")
+            .unwrap(),
+        spirv: compile_glsl_stage("comp", GRID),
+    };
+    assert_eq!(compile_at(&grid, &grid.spirv, WaveSize::W64), Ok(()));
+    let cases = corpus();
+    let small = cases.iter().filter(|c| c.spirv.len() < SMALL).step_by(4);
+    let mangle = |case: &Case| {
+        let waves: &[WaveSize] = match case.pipeline.stage.as_str() {
+            "compute" => &[WaveSize::W32, WaveSize::W64],
+            _ => &[WaveSize::W32],
+        };
+        for seed in 0..FAULTS {
+            let m = mangled(&case.spirv, seed);
+            waves
+                .iter()
+                .for_each(|&wave| drop(compile_at(case, &m, wave)));
+        }
+    };
+    std::thread::scope(|s| {
+        for case in small.chain([&grid]) {
+            s.spawn(|| mangle(case));
+        }
+    });
 }

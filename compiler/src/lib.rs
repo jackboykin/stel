@@ -222,9 +222,6 @@ mod tests {
         words(&bytes)
     }
 
-    /// What compiling a compute shader of one block refuses, at either wave
-    /// size, spelled as spir-v assembly: `globals` ahead of its function
-    /// and `body` within it.
     pub(crate) fn refusal(globals: &str, body: &str) -> String {
         let (text, spv) = (scratch("spvasm"), scratch("spv"));
         let module = format!(
@@ -250,17 +247,14 @@ OpFunctionEnd
         let words = words(&std::fs::read(&spv).unwrap());
         std::fs::remove_file(&text).unwrap();
         std::fs::remove_file(&spv).unwrap();
+        let bound = case::Pipeline::parse("set\nbinding 0 SingleSlot 1")
+            .unwrap()
+            .layout;
         let at = |wave| {
-            compile_compute(
-                &words,
-                "main",
-                &Spec::default(),
-                &PipelineLayoutDesc::default(),
-                wave,
-            )
-            .map(drop)
-            .map_err(|e| e.msg)
-            .unwrap_err()
+            compile_compute(&words, "main", &Spec::default(), &bound, wave)
+                .map(drop)
+                .map_err(|e| e.msg)
+                .unwrap_err()
         };
         let refused = at(WaveSize::W32);
         assert_eq!(refused, at(WaveSize::W64));

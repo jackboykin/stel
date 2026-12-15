@@ -760,7 +760,7 @@ impl LowerCtx<'_> {
         let [lo, hi] = self
             .ps_sample_locs
             .ok_or_else(|| CompileError::new("internal: no sample locations"))?;
-        let n = self.get_val(blk, n)?.as_components()?[0];
+        let n = self.get_val(blk, n)?.first()?;
         let n = self.ensure_vgpr(blk, n);
         let four = self.emit_const_s(blk, 4);
         let first = self
