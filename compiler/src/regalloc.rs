@@ -325,25 +325,26 @@ pub(crate) fn order_parallel_copies(
     used_scratch_s: &mut bool,
     used_scratch_v: &mut bool,
 ) -> Result<Vec<EdgeCopy>, CompileError> {
-    let ordered = order_parallel_moves(pending, |src, width| {
-        if width > 1 {
-            return Err(CompileError::new(format!(
-                "regalloc: width-{width} phi copy cycle requires multi-register scratch"
-            )));
+    let dwords = |m: ParallelMove<PhysLoc, u8>| {
+        (0..m.payload).map(move |k| ParallelMove {
+            dst: m.dst.above(k),
+            src: m.src.above(k),
+            payload: 1,
+        })
+    };
+    let pending = pending.into_iter().flat_map(dwords).collect();
+    let ordered = order_parallel_moves(pending, |src, _| match src {
+        PhysLoc::Sgpr(_) => {
+            *used_scratch_s = true;
+            Ok(PhysLoc::Sgpr(scratch_sgpr))
         }
-        match src {
-            PhysLoc::Sgpr(_) => {
-                *used_scratch_s = true;
-                Ok(PhysLoc::Sgpr(scratch_sgpr))
-            }
-            PhysLoc::Vgpr(_) => {
-                *used_scratch_v = true;
-                Ok(PhysLoc::Vgpr(scratch_vgpr))
-            }
-            PhysLoc::Scc => Err(CompileError::new(
-                "regalloc: Scc cannot participate in a phi copy cycle",
-            )),
+        PhysLoc::Vgpr(_) => {
+            *used_scratch_v = true;
+            Ok(PhysLoc::Vgpr(scratch_vgpr))
         }
+        PhysLoc::Scc => Err(CompileError::new(
+            "regalloc: Scc cannot participate in a phi copy cycle",
+        )),
     })?;
     let copy = |m: ParallelMove<PhysLoc, u8>| EdgeCopy {
         dst: m.dst,
@@ -841,6 +842,43 @@ mod tests {
             Some(PhysLoc::Sgpr(r) | PhysLoc::Vgpr(r)) => r,
             at => panic!("{v:?} is at {at:?}"),
         }
+    }
+
+    fn moved(moves: &[[u8; 3]]) -> (Vec<u8>, bool) {
+        let pair = |&[dst, src, width]: &[u8; 3]| ParallelMove {
+            dst: PhysLoc::Sgpr(dst),
+            src: PhysLoc::Sgpr(src),
+            payload: width,
+        };
+        let pending = moves.iter().map(pair).collect();
+        let (mut scratch_s, mut scratch_v) = (false, false);
+        let copies = order_parallel_copies(pending, 9, 9, &mut scratch_s, &mut scratch_v).unwrap();
+        let mut regs: Vec<u8> = (0..10).collect();
+        for c in copies {
+            let (PhysLoc::Sgpr(d), PhysLoc::Sgpr(s)) = (c.dst, c.src) else {
+                panic!("{c:?} left the scalar registers");
+            };
+            assert_eq!(c.width, 1);
+            regs[usize::from(d)] = regs[usize::from(s)];
+        }
+        assert!(!scratch_v);
+        (regs, scratch_s)
+    }
+
+    #[test]
+    fn a_cycle_of_pairs_goes_round_one_scratch_register() {
+        let (regs, scratch) = moved(&[[4, 6, 2], [6, 4, 2]]);
+        assert_eq!(regs[4..8], [6, 7, 4, 5]);
+        assert!(scratch);
+    }
+
+    #[test]
+    fn a_pair_moves_over_its_own_upper_half() {
+        let (regs, scratch) = moved(&[[4, 3, 2]]);
+        assert_eq!(regs[3..6], [3, 3, 4]);
+        assert!(!scratch);
+        let (regs, _) = moved(&[[3, 4, 2], [5, 2, 1]]);
+        assert_eq!(regs[2..6], [2, 4, 5, 2]);
     }
 
     #[test]

@@ -11,6 +11,16 @@ pub enum PhysLoc {
     Scc,
 }
 
+impl PhysLoc {
+    pub fn above(self, k: u8) -> Self {
+        match self {
+            Self::Sgpr(r) => Self::Sgpr(r + k),
+            Self::Vgpr(r) => Self::Vgpr(r + k),
+            Self::Scc => Self::Scc,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgeCopy {
     pub dst: PhysLoc,
