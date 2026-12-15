@@ -24,6 +24,7 @@ pub const OPTYPEARRAY: u16 = 28;
 pub const OPTYPERUNTIMEARRAY: u16 = 29;
 pub const OPTYPESTRUCT: u16 = 30;
 pub const OPTYPEPOINTER: u16 = 32;
+pub const OPTYPEFORWARDPOINTER: u16 = 39;
 pub const OPTYPEFUNCTION: u16 = 33;
 pub const OPCONSTANTTRUE: u16 = 41;
 pub const OPCONSTANTFALSE: u16 = 42;

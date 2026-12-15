@@ -946,7 +946,25 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn held(&self, ty: u32, out: &mut Vec<Held>) {
-        let many = |n: u32, of: u32, out: &mut Vec<Held>| (0..n).for_each(|_| self.held(of, out));
+        if self.spv.components(ty).is_ok() {
+            self.held_each(ty, out);
+        }
+    }
+
+    fn held_each(&self, ty: u32, out: &mut Vec<Held>) {
+        let many = |n: u32, of: u32, out: &mut Vec<Held>| {
+            let from = out.len();
+            if n > 0 {
+                self.held_each(of, out);
+            }
+            let one = from..out.len();
+            let more = if one.is_empty() {
+                0
+            } else {
+                n.saturating_sub(1)
+            };
+            (0..more).for_each(|_| out.extend_from_within(one.clone()));
+        };
         match self.spv.ty(ty) {
             Some(&SpvType::Int { bits, .. }) if bits < 32 => out.push(Held::Narrow(bits)),
             Some(SpvType::Float { bits: 16 }) => out.push(Held::Half),
@@ -956,7 +974,7 @@ impl<'a> LowerCtx<'a> {
             Some(&SpvType::Array { elem, len_const }) => {
                 many(self.spv.const_u32(len_const).unwrap_or(0), elem, out)
             }
-            Some(SpvType::Struct { fields }) => fields.iter().for_each(|&f| self.held(f, out)),
+            Some(SpvType::Struct { fields }) => fields.iter().for_each(|&f| self.held_each(f, out)),
             Some(&SpvType::CoopMatrix { elem, .. }) => many(Coop::PER_LANE as u32, elem, out),
             _ => out.extend((0..self.spv.components(ty).unwrap_or(0)).map(|_| Held::Whole)),
         }
@@ -1534,5 +1552,27 @@ impl<'a> LowerCtx<'a> {
             }
         }
         Ok(blk)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tests::refusal;
+
+    #[test]
+    fn a_value_too_large_to_hold_is_refused() {
+        let array = "%uint = OpTypeInt 32 0
+%many = OpConstant %uint 0x200001
+%huge = OpTypeArray %uint %many
+%local = OpTypePointer Function %huge";
+        let halves = "%uint = OpTypeInt 32 0
+%many = OpConstant %uint 0x200000
+%half = OpTypeArray %uint %many
+%huge = OpTypeStruct %half %half
+%local = OpTypePointer Function %huge";
+        for globals in [array, halves] {
+            let refused = refusal(globals, "%var = OpVariable %local Function");
+            assert!(refused.ends_with("holds too much"), "{refused}");
+        }
     }
 }

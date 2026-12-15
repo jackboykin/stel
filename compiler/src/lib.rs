@@ -222,6 +222,51 @@ mod tests {
         words(&bytes)
     }
 
+    /// What compiling a compute shader of one block refuses, at either wave
+    /// size, spelled as spir-v assembly: `globals` ahead of its function
+    /// and `body` within it.
+    pub(crate) fn refusal(globals: &str, body: &str) -> String {
+        let (text, spv) = (scratch("spvasm"), scratch("spv"));
+        let module = format!(
+            "OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main \"main\"
+OpExecutionMode %main LocalSize 1 1 1
+{globals}
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%main = OpFunction %void None %fn
+%entry = OpLabel
+{body}
+OpReturn
+OpFunctionEnd
+"
+        );
+        std::fs::write(&text, module).unwrap();
+        run(Command::new("spirv-as")
+            .args(["--target-env", "spv1.5", "-o"])
+            .arg(&spv)
+            .arg(&text));
+        let words = words(&std::fs::read(&spv).unwrap());
+        std::fs::remove_file(&text).unwrap();
+        std::fs::remove_file(&spv).unwrap();
+        let at = |wave| {
+            compile_compute(
+                &words,
+                "main",
+                &Spec::default(),
+                &PipelineLayoutDesc::default(),
+                wave,
+            )
+            .map(drop)
+            .map_err(|e| e.msg)
+            .unwrap_err()
+        };
+        let refused = at(WaveSize::W32);
+        assert_eq!(refused, at(WaveSize::W64));
+        refused
+    }
+
     fn compile_glsl(src: &str) -> Vec<u32> {
         compile_glsl_stage("comp", src)
     }

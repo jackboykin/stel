@@ -449,6 +449,7 @@ impl SpvModule {
 
         let mut cur_fn: Option<SpvFunc> = None;
         let mut cur_blk: Option<SpvBlock> = None;
+        let mut nests = Nests::default();
 
         let mut pc = 5usize;
         while pc < words.len() {
@@ -527,6 +528,7 @@ impl SpvModule {
                 continue;
             }
 
+            nests.declared(op, ops)?;
             match op {
                 spv::OPEXTINSTIMPORT => {
                     if ops.len() >= 2 {
@@ -592,7 +594,7 @@ impl SpvModule {
                     m.types.insert(
                         need(ops, 0)?,
                         SpvType::Int {
-                            bits: need(ops, 1)?,
+                            bits: width(need(ops, 1)?, &[8, 16, 32, 64])?,
                             signed: need(ops, 2)? != 0,
                         },
                     );
@@ -601,7 +603,7 @@ impl SpvModule {
                     m.types.insert(
                         need(ops, 0)?,
                         SpvType::Float {
-                            bits: need(ops, 1)?,
+                            bits: width(need(ops, 1)?, &[16, 32, 64])?,
                         },
                     );
                 }
@@ -610,7 +612,7 @@ impl SpvModule {
                         need(ops, 0)?,
                         SpvType::Vector {
                             elem: need(ops, 1)?,
-                            count: need(ops, 2)?,
+                            count: few(need(ops, 2)?)?,
                         },
                     );
                 }
@@ -619,7 +621,7 @@ impl SpvModule {
                         need(ops, 0)?,
                         SpvType::Matrix {
                             column: need(ops, 1)?,
-                            count: need(ops, 2)?,
+                            count: few(need(ops, 2)?)?,
                         },
                     );
                 }
@@ -1033,11 +1035,11 @@ impl SpvModule {
     }
 
     pub fn components(&self, ty: u32) -> Result<usize, CompileError> {
-        let many = |n: u32, of: usize| {
-            (n as usize)
-                .checked_mul(of)
+        let fits = |n: Option<usize>| {
+            n.filter(|&n| n <= MOST)
                 .ok_or_else(|| CompileError::new(format!("type {ty} holds too much")))
         };
+        let many = |n: u32, of: usize| fits((n as usize).checked_mul(of));
         match self.ty(ty) {
             Some(SpvType::Void) => Ok(0),
             // An 8- or 16-bit value lives in the low bits of a dword.
@@ -1064,7 +1066,9 @@ impl SpvModule {
                     .ok_or_else(|| CompileError::new("array length is not a constant"))?;
                 many(len, self.components(elem)?)
             }
-            Some(SpvType::Struct { fields }) => fields.iter().map(|&f| self.components(f)).sum(),
+            Some(SpvType::Struct { fields }) => fields.iter().try_fold(0usize, |held, &f| {
+                fits(held.checked_add(self.components(f)?))
+            }),
             Some(SpvType::CoopMatrix { .. }) => Ok(self.coop(ty)?.map_or(0, |_| Coop::PER_LANE)),
             other => Err(CompileError::new(format!(
                 "no value of type {ty} is taken: {other:?}"
@@ -1570,6 +1574,98 @@ fn remap_type(t: SpvType, remap: impl Fn(u32) -> u32) -> SpvType {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Nest {
+    deep: u8,
+    parts: u32,
+}
+
+#[derive(Default)]
+struct Nests {
+    nest: BTreeMap<u32, Nest>,
+    forward: Vec<u32>,
+}
+
+impl Nests {
+    fn declared(&mut self, op: u16, ops: &[u32]) -> Result<(), CompileError> {
+        let of = |at: core::ops::Range<usize>| ops.get(at).unwrap_or(&[]);
+        let rest = |from: usize| ops.get(from..).unwrap_or(&[]);
+        let (id, built_of) = match op {
+            spv::OPTYPEFORWARDPOINTER => {
+                self.forward.extend(ops.first());
+                return Ok(());
+            }
+            spv::OPTYPEVOID
+            | spv::OPTYPEBOOL
+            | spv::OPTYPEINT
+            | spv::OPTYPEFLOAT
+            | spv::OPTYPESAMPLER => (0, [of(0..0), of(0..0)]),
+            spv::OPTYPEVECTOR
+            | spv::OPTYPEMATRIX
+            | spv::OPTYPERUNTIMEARRAY
+            | spv::OPTYPEIMAGE
+            | spv::OPTYPESAMPLEDIMAGE => (0, [of(1..2), of(0..0)]),
+            spv::OPTYPEARRAY => (0, [of(1..3), of(0..0)]),
+            spv::OPTYPEPOINTER => (0, [of(2..3), of(0..0)]),
+            spv::OPTYPECOOPERATIVEMATRIXKHR => (0, [of(1..6), of(0..0)]),
+            spv::OPTYPESTRUCT | spv::OPTYPEFUNCTION => (0, [rest(1), of(0..0)]),
+            spv::OPCONSTANTTRUE
+            | spv::OPCONSTANTFALSE
+            | spv::OPSPECCONSTANTTRUE
+            | spv::OPSPECCONSTANTFALSE
+            | spv::OPCONSTANT
+            | spv::OPSPECCONSTANT
+            | spv::OPSPECCONSTANTOP
+            | spv::OPCONSTANTNULL
+            | spv::OPUNDEF => (1, [of(0..1), of(0..0)]),
+            spv::OPCONSTANTCOMPOSITE | spv::OPSPECCONSTANTCOMPOSITE => (1, [of(0..1), rest(2)]),
+            _ => return Ok(()),
+        };
+        let id = need(ops, id)?;
+        let pointer = op == spv::OPTYPEPOINTER;
+        if self.nest.contains_key(&id) || (self.forward.contains(&id) && !pointer) {
+            return Err(CompileError::new(format!("id {id} is declared twice")));
+        }
+        let mut within = Nest { deep: 0, parts: 1 };
+        for &part in built_of.into_iter().flatten() {
+            within = match self.nest.get(&part) {
+                Some(of) => Nest {
+                    deep: within.deep.max(of.deep),
+                    parts: within.parts.saturating_add(of.parts),
+                },
+                None if self.forward.contains(&part) => within,
+                None => {
+                    return Err(CompileError::new(format!(
+                        "id {id} is built of {part}, which nothing before it declares"
+                    )));
+                }
+            };
+        }
+        let nest = match pointer {
+            true => Some(Nest { deep: 0, parts: 1 }),
+            false => within
+                .deep
+                .checked_add(1)
+                .map(|deep| Nest { deep, ..within }),
+        };
+        let nest = nest.ok_or_else(|| CompileError::new(format!("id {id} nests too deep")))?;
+        if nest.parts as usize > 4 * MOST {
+            return Err(CompileError::new(format!("id {id} is built of too much")));
+        }
+        self.nest.insert(id, nest);
+        Ok(())
+    }
+}
+
+const MOST: usize = 1 << 21;
+
+fn few(n: u32) -> Result<u32, CompileError> {
+    match n {
+        2..=4 => Ok(n),
+        _ => Err(CompileError::new(format!("no vector or matrix is of {n}"))),
+    }
+}
+
 fn need(ops: &[u32], idx: usize) -> Result<u32, CompileError> {
     ops.get(idx)
         .copied()
@@ -1581,6 +1677,14 @@ fn takes_its_operands(operands: &[u32]) -> bool {
         .get(1)
         .and_then(|&inst| spv_ops::glsl_std_450_operands(inst));
     takes.is_some_and(|n| operands.len() >= 2 + usize::from(n))
+}
+
+fn width(bits: u32, known: &[u32]) -> Result<u32, CompileError> {
+    if known.contains(&bits) {
+        Ok(bits)
+    } else {
+        Err(CompileError::new(format!("no scalar is {bits} bits wide")))
+    }
 }
 
 fn decode_string_len(words: &[u32]) -> (String, usize) {
@@ -1744,6 +1848,83 @@ mod tests {
             inst(spv::OPPHI, &[5, 6, 7]),
         ];
         assert_eq!(refusal(8, &half_a_pair), "OpPhi is short of operands");
+    }
+
+    #[test]
+    fn a_scalar_of_an_unknown_width_is_refused() {
+        let wide = refusal(8, &[inst(spv::OPTYPEINT, &[1, 33, 0])]);
+        assert_eq!(wide, "no scalar is 33 bits wide");
+        let none = refusal(8, &[inst(spv::OPTYPEFLOAT, &[1, 0])]);
+        assert_eq!(none, "no scalar is 0 bits wide");
+    }
+
+    #[test]
+    fn a_type_is_built_of_what_is_declared_before_it() {
+        let int = inst(spv::OPTYPEINT, &[1, 32, 0]);
+        let itself = [int.clone(), inst(spv::OPTYPESTRUCT, &[2, 1, 2])];
+        assert_eq!(
+            refusal(8, &itself),
+            "id 2 is built of 2, which nothing before it declares"
+        );
+        let again = [
+            int.clone(),
+            inst(spv::OPTYPERUNTIMEARRAY, &[2, 1]),
+            inst(spv::OPTYPESTRUCT, &[1, 2]),
+        ];
+        assert_eq!(refusal(8, &again), "id 1 is declared twice");
+        let of_itself = [int.clone(), inst(spv::OPCONSTANTCOMPOSITE, &[1, 2, 2])];
+        assert_eq!(
+            refusal(8, &of_itself),
+            "id 2 is built of 2, which nothing before it declares"
+        );
+        let mut nested = Vec::from([int.clone()]);
+        nested.extend((2..=256).map(|id| inst(spv::OPTYPERUNTIMEARRAY, &[id, id - 1])));
+        assert_eq!(refusal(300, &nested), "id 256 nests too deep");
+    }
+
+    #[test]
+    fn a_type_is_built_of_parts_that_can_be_walked() {
+        let mut doubled = Vec::from([inst(spv::OPTYPESTRUCT, &[1])]);
+        doubled.extend((2..=24).map(|id| inst(spv::OPTYPESTRUCT, &[id, id - 1, id - 1])));
+        assert_eq!(refusal(32, &doubled), "id 24 is built of too much");
+    }
+
+    #[test]
+    fn a_structure_holds_a_pointer_declared_ahead_of_it() {
+        let list = [
+            inst(
+                spv::OPTYPEFORWARDPOINTER,
+                &[1, spv::STORAGE_PHYSICALSTORAGEBUFFER],
+            ),
+            inst(spv::OPTYPESTRUCT, &[2, 1]),
+            inst(
+                spv::OPTYPEPOINTER,
+                &[1, spv::STORAGE_PHYSICALSTORAGEBUFFER, 2],
+            ),
+        ];
+        let m = SpvModule::parse(&module_with_fn(8, &list, &[]), &Spec::default()).unwrap();
+        assert_eq!(m.types.iter().flatten().count(), 2);
+        let no_pointer = [
+            inst(
+                spv::OPTYPEFORWARDPOINTER,
+                &[1, spv::STORAGE_PHYSICALSTORAGEBUFFER],
+            ),
+            inst(spv::OPTYPESTRUCT, &[1, 1]),
+        ];
+        assert_eq!(refusal(8, &no_pointer), "id 1 is declared twice");
+    }
+
+    #[test]
+    fn a_vector_or_a_matrix_is_of_two_to_four() {
+        let float = inst(spv::OPTYPEFLOAT, &[1, 32]);
+        let none = [float.clone(), inst(spv::OPTYPEVECTOR, &[2, 1, 0])];
+        assert_eq!(refusal(8, &none), "no vector or matrix is of 0");
+        let many = [
+            float,
+            inst(spv::OPTYPEVECTOR, &[2, 1, 4]),
+            inst(spv::OPTYPEMATRIX, &[3, 2, 5]),
+        ];
+        assert_eq!(refusal(8, &many), "no vector or matrix is of 5");
     }
 
     #[test]
