@@ -851,6 +851,28 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_mask_is_written_as_wide_as_the_wave() {
+        let read_after = |wait: &str| {
+            let text = format!(
+                "v_add_nc_u32 v0, s5, v1\n\
+                 v_cmp_eq_u32_e64 s[4:5], v0, v1\n\
+                 {wait}\n\
+                 v_add_nc_u32 v2, s5, v1\n\
+                 s_endpgm"
+            );
+            crate::tests::assemble_at(WaveSize::W64, &text)
+        };
+        let bare = read_after("");
+        super::check(&bare, WaveSize::W32).unwrap();
+        let err = super::check(&bare, WaveSize::W64).unwrap_err();
+        assert!(
+            err.msg.contains("depctr_va_sdst(0)") && err.msg.contains("s5"),
+            "got: {err}"
+        );
+        super::check(&read_after("s_wait_alu depctr_va_sdst(0)"), WaveSize::W64).unwrap();
+    }
+
+    #[test]
     fn plant_ldsdir_vmem_valu_and_sendmsg_dealloc_hazards() {
         let lds_vmem_bad = assemble(
             r#"

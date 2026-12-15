@@ -198,3 +198,64 @@ pub(super) fn ps_pgm_rsrc(
 
     [rsrc1, rsrc2, rsrc4]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field_of(val: u32, field: (u32, u32)) -> u32 {
+        (val & field.1) >> field.0
+    }
+
+    #[test]
+    fn a_wave_of_64_counts_its_vgprs_in_blocks_of_four() {
+        let blocks = |num_vgprs, wave| {
+            let cfg = ComputeRsrcConfig {
+                wave,
+                num_vgprs,
+                user_sgprs: 0,
+                uses_tgid: [false; 3],
+                uses_tidig: [false; 3],
+                lds_bytes: 0,
+                scratch: false,
+                exec_size_bytes: 4,
+            };
+            field_of(compute_pgm_rsrc(&cfg)[0], d::COMPUTE_PGM_RSRC1_VGPRS)
+        };
+        let cases = [
+            (1, [0, 0]),
+            (4, [0, 0]),
+            (5, [0, 1]),
+            (8, [0, 1]),
+            (9, [1, 2]),
+            (256, [31, 63]),
+        ];
+        for (num_vgprs, by_wave) in cases {
+            let got = WaveSize::BOTH.map(|wave| blocks(num_vgprs, wave));
+            assert_eq!(got, by_wave, "{num_vgprs} vgprs");
+        }
+    }
+
+    #[test]
+    fn a_thread_group_counts_its_waves_by_the_wave() {
+        let limits = |threads, wave| {
+            let v = compute_resource_limits([threads, 1, 1], wave);
+            let shared = field_of(v, d::COMPUTE_RESOURCE_LIMITS_CU_GROUP_COUNT) == 1;
+            let fours = field_of(v, d::COMPUTE_RESOURCE_LIMITS_SIMD_DEST_CNTL) == 1;
+            [shared, fours]
+        };
+        let cases = [
+            (32, [[true, false], [true, false]]),
+            (33, [[false, false], [true, false]]),
+            (64, [[false, false], [true, false]]),
+            (65, [[false, false], [false, false]]),
+            (128, [[false, true], [false, false]]),
+            (193, [[false, false], [false, true]]),
+            (256, [[false, true], [false, true]]),
+        ];
+        for (threads, by_wave) in cases {
+            let got = WaveSize::BOTH.map(|wave| limits(threads, wave));
+            assert_eq!(got, by_wave, "{threads} threads");
+        }
+    }
+}

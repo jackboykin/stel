@@ -662,6 +662,32 @@ OpFunctionEnd
         }
     }
 
+    fn subgroup_listing(wave: WaveSize) -> String {
+        let shaders: [&[u8]; 6] = [
+            include_bytes!("../../sim/tests/subgroup/arith.spv"),
+            include_bytes!("../../sim/tests/subgroup/ballot.spv"),
+            include_bytes!("../../sim/tests/subgroup/rows.spv"),
+            include_bytes!("../../sim/tests/subgroup/shuffle.spv"),
+            include_bytes!("../../sim/tests/subgroup/tail.spv"),
+            include_bytes!("../../sim/tests/subgroup/wide.spv"),
+        ];
+        let (spec, layout) = (Spec::default(), ssbo_layout(1, 0));
+        let mut text = String::new();
+        for spv in shaders {
+            let sh = compile_compute(&words(spv), "main", &spec, &layout, wave)
+                .unwrap_or_else(|e| panic!("{wave:?}: {e}"));
+            text += &disassemble_at(wave, &sh.code[..sh.exec_size / 4]);
+        }
+        text
+    }
+
+    fn mnemonics(listing: &str) -> alloc::collections::BTreeSet<&str> {
+        let insts = listing.lines().filter_map(|l| l.split_once('\t'));
+        insts
+            .filter_map(|(_, i)| i.split_whitespace().next())
+            .collect()
+    }
+
     #[test]
     fn a_matrix_product_is_spelt_as_its_wave_holds_a_matrix() {
         struct Product {
@@ -700,6 +726,44 @@ OpFunctionEnd
             let part = whole / of.packed;
             assert_eq!(spans, [whole, part, part, whole], "{name} at {wave:?}");
         }
+    }
+
+    #[test]
+    fn a_wave_of_64_works_its_lane_masks_as_pairs() {
+        let pairs = [
+            "s_and_saveexec_b64",
+            "s_and_not1_b64",
+            "s_and_b64",
+            "s_or_b64",
+            "s_not_b64",
+            "s_mov_b64",
+            "s_cselect_b64",
+            "s_lshl_b64",
+            "s_ctz_i32_b64",
+            "s_cmp_eq_u64",
+            "s_cmp_lg_u64",
+            "v_mbcnt_hi_u32_b32",
+        ];
+        let (narrow, wide) = (
+            subgroup_listing(WaveSize::W32),
+            subgroup_listing(WaveSize::W64),
+        );
+        let (ops32, ops64) = (mnemonics(&narrow), mnemonics(&wide));
+        for op in pairs {
+            assert!(ops64.contains(op), "no {op} at 64 lanes");
+            assert!(!ops32.contains(op), "{op} at 32 lanes");
+        }
+        for op in ["s_and_saveexec_b32", "s_and_not1_b32", "v_mbcnt_lo_u32_b32"] {
+            assert!(ops32.contains(op), "no {op} at 32 lanes");
+        }
+        for op in ["s_and_saveexec_b32", "s_and_not1_b32"] {
+            assert!(!ops64.contains(op), "{op} at 64 lanes");
+        }
+        assert!(ops64.contains("v_mbcnt_lo_u32_b32"));
+        for half in ["exec_lo", "exec_hi", "vcc_lo", "vcc_hi"] {
+            assert!(!wide.contains(half), "{half} worked alone at 64 lanes");
+        }
+        assert!(narrow.contains("exec_lo") && narrow.contains("vcc_lo"));
     }
 
     #[test]

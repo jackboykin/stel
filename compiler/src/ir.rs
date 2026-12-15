@@ -1141,3 +1141,23 @@ impl Function {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waves_scratch_is_the_frame_of_every_lane() {
+        let per_wave = |wave, frame| {
+            let mut f = Function::new(0, 0, 1);
+            f.wave = wave;
+            f.alloc_scratch(frame).unwrap();
+            f.scratch_bytes_per_wave().unwrap()
+        };
+        assert_eq!(Function::new(0, 0, 1).scratch_bytes_per_wave().unwrap(), 0);
+        for (frame, by_wave) in [(4, [256, 256]), (100, [3328, 6400]), (256, [8192, 16384])] {
+            let got = WaveSize::BOTH.map(|wave| per_wave(wave, frame));
+            assert_eq!(got, by_wave, "a frame of {frame}");
+        }
+    }
+}
