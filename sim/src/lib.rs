@@ -18,8 +18,9 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 pub use exec::{Code, Space};
-use exec::{Env, Flow, LANES, Memory, Program, Wave};
-use stel_compiler::gfx12::{decode, rsrc_defs as d};
+use exec::{Env, Flow, Memory, Program, Wave};
+pub use stel_compiler::WaveSize;
+use stel_compiler::gfx12::rsrc_defs as d;
 use stel_compiler::{ComputeShader, PushLoc};
 use stel_core::gc::v12_0_rsrc::{self as rsrc, ImageView, Sampler, raw_buffer};
 
@@ -285,8 +286,13 @@ fn config(l: &Launch) -> Result<Config, SimError> {
     // LDS_SIZE counts 512-byte units; gfx10.3+ allocates in 1 KiB
     // (`ac_shader_get_lds_alloc_granularity`).
     let lds = field(r2, d::COMPUTE_PGM_RSRC2_LDS_SIZE) as usize * 512;
+    // VGPRS counts blocks of 8 at wave32 and 4 at wave64 (`radv_shader.c:2369`).
+    let block = match l.wave {
+        WaveSize::W32 => 8,
+        WaveSize::W64 => 4,
+    };
     Ok(Config {
-        vgprs: (field(r1, d::COMPUTE_PGM_RSRC1_VGPRS) as usize + 1) * 8,
+        vgprs: (field(r1, d::COMPUTE_PGM_RSRC1_VGPRS) as usize + 1) * block,
         user_sgprs: field(r2, d::COMPUTE_PGM_RSRC2_USER_SGPR) as usize,
         tgid: [
             field(r2, d::COMPUTE_PGM_RSRC2_TGID_X_EN) != 0,
@@ -306,18 +312,19 @@ fn waves(l: &Launch, c: &Config, group: [u32; 3]) -> Vec<Wave> {
     let [wx, wy, wz] = l.workgroup;
     let threads = (wx * wy * wz) as usize;
     let keep = [true, c.tidig >= 1, c.tidig >= 2];
-    (0..threads.div_ceil(LANES))
+    let lanes = l.wave.lanes() as usize;
+    (0..threads.div_ceil(lanes))
         .map(|w| {
-            let mut wave = Wave::new(c.vgprs, c.scratch);
+            let mut wave = Wave::new(l.wave, c.vgprs, c.scratch);
             for (i, &u) in l.user.iter().enumerate().take(c.user_sgprs) {
                 wave.set_sgpr(i as u8, u);
             }
             let id = |k: usize| if c.tgid[k] { group[k] } else { 0 };
             wave.set_sgpr(TTMP9, id(0));
             wave.set_sgpr(TTMP7, id(1) | (id(2) << 16));
-            let mut exec = 0u32;
-            for lane in 0..LANES {
-                let t = (w * LANES + lane) as u32;
+            let mut exec = 0u64;
+            for lane in 0..lanes {
+                let t = (w * lanes + lane) as u32;
                 if t as usize >= threads {
                     continue;
                 }
@@ -328,7 +335,7 @@ fn waves(l: &Launch, c: &Config, group: [u32; 3]) -> Vec<Wave> {
                     .fold(0, |p, k| p | (xyz[k] << (10 * k)));
                 wave.set_vgpr(0, lane, packed);
             }
-            wave.set_sgpr(decode::EXEC_LO, exec);
+            wave.set_exec(l.wave.mask_dwords(), exec);
             wave
         })
         .collect()
@@ -409,6 +416,7 @@ fn run_group(
 }
 
 pub struct Launch<'a> {
+    pub wave: WaveSize,
     pub code: Code<'a>,
     pub rsrc: [u32; 3],
     pub workgroup: [u32; 3],
@@ -466,6 +474,7 @@ pub fn run_compute(sh: &ComputeShader, d: &Dispatch) -> Result<Output, SimError>
     let sets = map_sets(&mut l, &descriptors(d, &vas, &views));
     let code = l.map(sh.code.iter().flat_map(|w| w.to_le_bytes()).collect());
     let launched = Launch {
+        wave: WaveSize::W32,
         code: Code::At(code),
         rsrc: sh.rsrc,
         workgroup: sh.workgroup,

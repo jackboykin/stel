@@ -408,6 +408,7 @@ fn float_op(op: Op, s: [u32; 3], fp: Fp) -> Option<u32> {
 
 fn int_op(op: Op, s: [u32; 3], lane: u32) -> Option<u32> {
     let [a, b, c] = s;
+    let below = (1u64 << lane) - 1;
     Some(match op {
         Op::VMovB32 => a,
         Op::VNotB32 => !a,
@@ -415,7 +416,7 @@ fn int_op(op: Op, s: [u32; 3], lane: u32) -> Option<u32> {
         Op::VClzI32U32 => a.leading_zeros(),
         Op::VCtzI32B32 if a == 0 => u32::MAX,
         Op::VCtzI32B32 => a.trailing_zeros(),
-        Op::VCndmaskB32 => [a, b][((c >> lane) & 1) as usize],
+        Op::VCndmaskB32 => [a, b][(c & 1) as usize],
         Op::VMinI32 => (a as i32).min(b as i32) as u32,
         Op::VMaxI32 => (a as i32).max(b as i32) as u32,
         Op::VMinU32 => a.min(b),
@@ -452,7 +453,8 @@ fn int_op(op: Op, s: [u32; 3], lane: u32) -> Option<u32> {
         Op::VAddLshlU32 => a.wrapping_add(b) << (c & 31),
         Op::VMadU32U24 => (a & 0xff_ffff).wrapping_mul(b & 0xff_ffff).wrapping_add(c),
         Op::VBcntU32B32 => a.count_ones().wrapping_add(b),
-        Op::VMbcntLoU32B32 => (a & ((1u64 << lane) - 1) as u32).count_ones() + b,
+        Op::VMbcntLoU32B32 => (a & below as u32).count_ones().wrapping_add(b),
+        Op::VMbcntHiU32B32 => (a & (below >> 32) as u32).count_ones().wrapping_add(b),
         _ => return None,
     })
 }
@@ -555,7 +557,7 @@ fn eval_single(op: Op, s: [u32; 3], lane: u32, fp: Fp) -> Result<(u32, bool), Si
         Op::VSubCoU32 => return Ok((a.wrapping_sub(b), b > a)),
         Op::VAddCoCiU32 => {
             let (sum, over) = a.overflowing_add(b);
-            let (sum, more) = sum.overflowing_add(c >> lane & 1);
+            let (sum, more) = sum.overflowing_add(c & 1);
             return Ok((sum, over | more));
         }
         _ => {}

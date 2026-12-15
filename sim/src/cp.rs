@@ -16,7 +16,7 @@ use stel_core::pm4_fields::{PFP_SET_BASE_BASE_INDEX, PFP_SET_BASE_BASE_INDEX_PAT
 use stel_core::props::IpTable;
 use stel_core::reg::Reg;
 
-use crate::{Code, Launch, SimError, Space, launch};
+use crate::{Code, Launch, SimError, Space, WaveSize, launch};
 
 const SH_REGS: usize = (p::PACKET3_SET_CONTEXT_REG_START - p::PACKET3_SET_SH_REG_START) as usize;
 const MAX_STEPS: u64 = 1 << 24;
@@ -149,6 +149,7 @@ impl Cp {
         let [rsrc1, rsrc2] = self.regs(self.at.rsrc1);
         let [rsrc3] = self.regs(self.at.rsrc3);
         let launched = Launch {
+            wave: WaveSize::W32,
             code: Code::At(u64::from(hi) << 40 | u64::from(lo) << 8),
             rsrc: [rsrc1, rsrc2, rsrc3],
             workgroup: self.regs(self.at.threads),
