@@ -244,7 +244,13 @@ impl LowerCtx<'_> {
         let coord_id = need_op(&inst.operands, 1, what)?;
         let n = address_count(img.dim, img.arrayed);
         let ops = Self::image_operands(inst, 2)?;
-        let mut coords = if inst.opcode == spv::OPIMAGESAMPLEPROJIMPLICITLOD {
+        let (implicit, projected) = match inst.opcode {
+            spv::OPIMAGESAMPLEIMPLICITLOD => (true, false),
+            spv::OPIMAGESAMPLEPROJIMPLICITLOD => (true, true),
+            spv::OPIMAGESAMPLEPROJEXPLICITLOD => (false, true),
+            _ => (false, false),
+        };
+        let mut coords = if projected {
             let all = self.coords(blk, coord_id, n + 1)?;
             let rcp = self.func.emit(blk, ValInfo::V1, Op::Un(UnOp::Rcp, all[n]));
             all[..n]
@@ -260,7 +266,6 @@ impl LowerCtx<'_> {
         if img.dim == CUBE {
             coords = self.cube_address(blk, &coords, img.arrayed);
         }
-        let implicit = inst.opcode != spv::OPIMAGESAMPLEEXPLICITLOD;
         let op = match (implicit, ops.bias, ops.lod) {
             _ if ops.offset.is_some() || ops.sample.is_some() => {
                 return Err(CompileError::new(format!(

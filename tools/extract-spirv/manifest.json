@@ -31,7 +31,7 @@
     "OpTerminateInvocation", "OpDemoteToHelperInvocation", "OpIsHelperInvocationEXT", "OpVectorTimesScalar",
     "OpMatrixTimesVector", "OpTypeSampler", "OpTypeSampledImage", "OpSampledImage",
     "OpImage", "OpImageSampleImplicitLod", "OpImageSampleExplicitLod",
-    "OpImageSampleProjImplicitLod", "OpImageFetch", "OpImageGather",
+    "OpImageSampleProjImplicitLod", "OpImageSampleProjExplicitLod", "OpImageFetch", "OpImageGather",
     "OpImageQuerySizeLod", "OpImageQuerySize", "OpImageQueryLod", "OpImageQueryLevels", "OpCopyMemory",
     "OpGroupNonUniformElect", "OpGroupNonUniformIAdd", "OpGroupNonUniformFAdd",
     "OpGroupNonUniformIMul", "OpGroupNonUniformFMul", "OpGroupNonUniformSMin",
