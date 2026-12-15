@@ -1,7 +1,0 @@
-dEQP-VK.spirv_assembly.instruction.compute.opphi.wide,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opundef.image,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opundef.runtimearray,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opundef.sampledimage,Fail
-dEQP-VK.spirv_assembly.instruction.compute.opundef.sampler,Fail
-dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_int_findumsb,Fail
-dEQP-VK.spirv_assembly.instruction.compute.signed_op.glsl_uint_findsmsb,Fail

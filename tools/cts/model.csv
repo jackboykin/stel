@@ -1,3 +1,0 @@
-dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.128,Timeout
-dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.64,Timeout
-dEQP-VK.spirv_assembly.instruction.compute.opunreachable.unreachable-switch-merge-in-loop,Fail
