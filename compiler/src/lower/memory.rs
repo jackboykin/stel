@@ -643,7 +643,7 @@ impl LowerCtx<'_> {
                     },
                     offset: AddrExpr::Const(0),
                     pointee_ty: pointee,
-                    lay: Lay::default(),
+                    lay: self.ptr_lays.get(&id).copied().unwrap_or_default(),
                 })
             }
             _ => Err(CompileError::new("operand is not a pointer")),
@@ -768,7 +768,8 @@ impl LowerCtx<'_> {
             addr = self.add_u64_pair(blk, addr, delta);
         }
         let mut offset = AddrExpr::Const(0);
-        let mut at = (pointee, Lay::default());
+        let lay = self.ptr_lays.get(&base_id).copied().unwrap_or_default();
+        let mut at = (pointee, lay);
         let mut flags = (
             self.coherent_ptrs.contains(&base_id),
             self.readonly_ptrs.contains(&base_id)
@@ -782,6 +783,9 @@ impl LowerCtx<'_> {
         }
         if flags.1 {
             self.readonly_ptrs.insert(res);
+        }
+        if at.1 != Lay::default() {
+            self.ptr_lays.insert(res, at.1);
         }
         let addr = self.apply_addr_expr_u64(blk, addr, offset);
         Ok(LoweredVal::Vec(Vec::from(addr)))

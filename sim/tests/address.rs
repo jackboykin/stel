@@ -197,6 +197,20 @@ fn four_words_in_a_row_are_one_load() {
     assert_eq!(loads, [&Op::GlobalLoadB128; 2], "{loads:?}");
 }
 
+/// A matrix in rows, each row a stride of 16 bytes, as its member says.
+#[test]
+fn a_matrix_by_address_is_laid_as_its_member_says() {
+    let mem: Vec<u32> = (0..320u32)
+        .map(|i| i.wrapping_mul(0x9e37_79b1) >> 9)
+        .collect();
+    let out = run_at("laid", &mem, |at| [at, 0]);
+    for i in 0..LANES {
+        let (column, row) = (i & 1, (i >> 1) % 3);
+        let want = mem[row * 4 + column].wrapping_add(mem[12]);
+        assert_eq!(out[256 + i], want, "lane {i}");
+    }
+}
+
 #[test]
 fn a_word_written_is_read_after() {
     let mem: Vec<u32> = (0..320u32).map(|i| i.wrapping_mul(0x9e37_79b1)).collect();

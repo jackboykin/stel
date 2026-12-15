@@ -614,6 +614,10 @@ struct LowerCtx<'a> {
     /// address has nowhere to say so.
     coherent_ptrs: BTreeSet<u32>,
     readonly_ptrs: BTreeSet<u32>,
+    /// How what an address in memory points to is laid out, where its
+    /// access chain passed a member that says: an address is two dwords
+    /// and carries nothing.
+    ptr_lays: BTreeMap<u32, Lay>,
     phis_resolved: Vec<bool>,
 }
 
@@ -684,6 +688,7 @@ impl<'a> LowerCtx<'a> {
             tables: BTreeMap::new(),
             coherent_ptrs: BTreeSet::new(),
             readonly_ptrs: BTreeSet::new(),
+            ptr_lays: BTreeMap::new(),
             phis_resolved: vec![false; id_count],
         }
     }

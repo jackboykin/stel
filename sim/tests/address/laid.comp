@@ -1,0 +1,15 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 64) in;
+layout(buffer_reference, std140, row_major) buffer Block { mat2x3 m; uint after; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer U32 { uint v[]; };
+layout(push_constant) uniform P { uint lo; uint hi; uint d; uint pad; } p;
+void main() {
+  uint i = gl_LocalInvocationID.x;
+  uint64_t base = (uint64_t(p.hi) << 32) | p.lo;
+  Block b = Block(base);
+  mat2x3 m = b.m;
+  U32 o = U32(base + uint64_t(1024u + i * 4u));
+  o.v[0] = floatBitsToUint(m[i & 1u][(i >> 1) % 3u]) + b.after;
+}
