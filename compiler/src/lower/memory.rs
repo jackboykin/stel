@@ -1080,22 +1080,19 @@ impl LowerCtx<'_> {
                 let mut vs = Vec::with_capacity(width);
                 for c in base..base + width {
                     let first = self.read_var(blk, slot, c);
-                    let mut chosen = self.ensure_vgpr(blk, first);
-                    for k in 1..count {
-                        let here = self.is_element(blk, idx, k);
-                        let other = self.read_var(blk, slot, c + k * stride);
-                        let other = self.ensure_vgpr(blk, other);
-                        chosen = self.func.emit(
-                            blk,
-                            ValInfo::V1,
-                            Op::Select {
-                                cond: here,
-                                if_true: other,
-                                if_false: chosen,
-                            },
-                        );
+                    vs.push(self.ensure_vgpr(blk, first));
+                }
+                for k in 1..count {
+                    let here = self.is_element(blk, idx, k);
+                    for (c, chosen) in vs.iter_mut().enumerate() {
+                        let other = self.read_var(blk, slot, base + c + k * stride);
+                        let pick = Op::Select {
+                            cond: here,
+                            if_true: self.ensure_vgpr(blk, other),
+                            if_false: *chosen,
+                        };
+                        *chosen = self.func.emit(blk, ValInfo::V1, pick);
                     }
-                    vs.push(chosen);
                 }
                 Ok(LoweredVal::from_components(vs))
             }
@@ -1448,22 +1445,21 @@ impl LowerCtx<'_> {
                 idx,
                 ..
             } => {
-                for (c, v) in comps.into_iter().enumerate() {
-                    let v = self.ensure_vgpr(blk, v);
-                    for k in 0..count {
+                let mut vs = Vec::with_capacity(comps.len());
+                for v in comps {
+                    vs.push(self.ensure_vgpr(blk, v));
+                }
+                for k in 0..count {
+                    let here = self.is_element(blk, idx, k);
+                    for (c, &v) in vs.iter().enumerate() {
                         let at = base + c + k * stride;
-                        let here = self.is_element(blk, idx, k);
                         let kept = self.read_var(blk, slot, at);
-                        let kept = self.ensure_vgpr(blk, kept);
-                        let now = self.func.emit(
-                            blk,
-                            ValInfo::V1,
-                            Op::Select {
-                                cond: here,
-                                if_true: v,
-                                if_false: kept,
-                            },
-                        );
+                        let pick = Op::Select {
+                            cond: here,
+                            if_true: v,
+                            if_false: self.ensure_vgpr(blk, kept),
+                        };
+                        let now = self.func.emit(blk, ValInfo::V1, pick);
                         self.write_var(blk, slot, at, now);
                     }
                 }
