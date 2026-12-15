@@ -508,6 +508,7 @@ fn check_and_step_ldsdir_hazards(
     wait: DepctrWait,
     state: &mut HazardState,
     verify: bool,
+    wave: WaveSize,
 ) -> Result<(), CompileError> {
     // LdsDirectVALUHazard: check before applying ldsdir's own wait_va_vdst.
     if inst.unit == Unit::LdsDir
@@ -582,7 +583,7 @@ fn check_and_step_ldsdir_hazards(
                 *age = if trans { 0 } else { *age + 1 };
             }
         }
-        let (result, source) = inst.op.valu_dwords();
+        let (result, source) = inst.op.valu_dwords_in(wave);
         let mut touch = |r: u8, dwords: u8| {
             let ages = state.valu_age.iter_mut().skip(usize::from(r));
             ages.take(usize::from(dwords)).for_each(|age| *age = 0);
@@ -605,6 +606,7 @@ fn check_and_step_wmma(
     inst: &Inst,
     state: &mut HazardState,
     verify: bool,
+    wave: WaveSize,
 ) -> Result<(), CompileError> {
     if inst.unit != Unit::Valu {
         return Ok(());
@@ -613,7 +615,7 @@ fn check_and_step_wmma(
     if !matches!(inst.op, Op::VWmmaF32F16 | Op::VWmmaI32Iu8) {
         return Ok(());
     }
-    let (result, source) = inst.op.valu_dwords();
+    let (result, source) = inst.op.valu_dwords_in(wave);
     for (&s, &dwords) in inst.src.iter().zip(&source).take(2) {
         if let Src::Vgpr(r) = s
             && let Some(k) = (0..dwords).find(|&k| wrote.contains(r.saturating_add(k)))
@@ -656,8 +658,8 @@ fn step_block(
         }
         let wait = parse_depctr_wait(inst);
         check_and_step_valu_read_sgpr(di.pc, inst, wait, state, verify, wave)?;
-        check_and_step_ldsdir_hazards(di.pc, inst, wait, state, verify)?;
-        check_and_step_wmma(di.pc, inst, state, verify)?;
+        check_and_step_ldsdir_hazards(di.pc, inst, wait, state, verify, wave)?;
+        check_and_step_wmma(di.pc, inst, state, verify, wave)?;
         state.prev_is_snop = inst.op == Op::SNop;
     }
     Ok(())
@@ -677,7 +679,7 @@ pub fn check(code: &[u32], wave: WaveSize) -> Result<(), CompileError> {
 mod tests {
     use super::*;
     use crate::compile_compute;
-    use crate::tests::{assemble, replace_first_op, ssbo_layout, words};
+    use crate::tests::{assemble, assemble_at, replace_first_op, ssbo_layout, words};
 
     fn check(code: &[u32]) -> Result<(), CompileError> {
         super::check(code, WaveSize::W32)
@@ -945,5 +947,32 @@ mod tests {
         let err = check(&bytes("v[6:7]")).unwrap_err();
         assert!(err.msg.contains("v6"), "got: {err}");
         check(&bytes("v[14:15]")).unwrap();
+    }
+
+    #[test]
+    fn a_wmma_wrote_the_registers_its_wave_holds_a_matrix_in() {
+        let wide = |b: &str| {
+            let text = format!(
+                r#"
+                v_wmma_i32_16x16x16_iu8 v[0:3], v8, v10, v[0:3]
+                v_wmma_i32_16x16x16_iu8 v[20:23], v12, {b}, v[20:23]
+                s_endpgm
+                "#
+            );
+            super::check(&assemble_at(WaveSize::W64, &text), WaveSize::W64)
+        };
+        let err = wide("v3").unwrap_err();
+        assert!(err.msg.contains("WMMAHazard") && err.msg.contains("v3"));
+        wide("v4").unwrap();
+        let halves = assemble_at(
+            WaveSize::W64,
+            r#"
+            v_wmma_f32_16x16x16_f16 v[0:3], v[8:9], v[10:11], v[0:3]
+            v_wmma_f32_16x16x16_f16 v[20:23], v[4:5], v[6:7], v[20:23]
+            s_endpgm
+            "#,
+        );
+        super::check(&halves, WaveSize::W64).unwrap();
+        check(&halves).unwrap_err();
     }
 }

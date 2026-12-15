@@ -299,10 +299,11 @@ pub enum Factors {
 }
 
 impl Factors {
-    pub fn dwords(self) -> u8 {
+    pub fn dwords(self, wave: WaveSize) -> u8 {
+        let elems = wave.matrix_elems() as u8;
         match self {
-            Factors::Halves => 4,
-            Factors::Bytes { .. } => 2,
+            Factors::Halves => elems / 2,
+            Factors::Bytes { .. } => elems / 4,
         }
     }
 }

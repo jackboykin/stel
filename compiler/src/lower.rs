@@ -8,7 +8,7 @@ use crate::record::{
     CompileError, ComputeUserData, MAX_SETS, PipelineLayoutDesc, PixelUserData, PsInput, PushLoc,
     VertexUserData,
 };
-use crate::spirv::{Constant, Coop, Lay, SpvBlock, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
+use crate::spirv::{Constant, Lay, SpvBlock, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 use crate::structure::{self, Body};
 
@@ -1011,7 +1011,9 @@ impl<'a> LowerCtx<'a> {
                 many(self.spv.const_u32(len_const).unwrap_or(0), elem, out)
             }
             Some(SpvType::Struct { fields }) => fields.iter().for_each(|&f| self.held_each(f, out)),
-            Some(&SpvType::CoopMatrix { elem, .. }) => many(Coop::PER_LANE as u32, elem, out),
+            Some(&SpvType::CoopMatrix { elem, .. }) => {
+                many(self.spv.wave.matrix_elems() as u32, elem, out)
+            }
             _ => out.extend((0..self.spv.components(ty).unwrap_or(0)).map(|_| Held::Whole)),
         }
     }

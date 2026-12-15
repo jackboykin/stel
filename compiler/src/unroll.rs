@@ -743,6 +743,7 @@ mod tests {
             blocks,
         });
         SpvModule {
+            wave: crate::WaveSize::W32,
             version: 0x0001_0000,
             bound: id_count as u32,
             id_count,

@@ -6,8 +6,8 @@ use core::cell::Cell;
 
 use crate::record::CompileError;
 use crate::spec::Spec;
-use crate::spirv_defs as spv;
 use crate::spirv_operands::{self as spv_ops, OpShape, Tail};
+use crate::{WaveSize, spirv_defs as spv};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryPoint {
@@ -105,14 +105,6 @@ pub struct Coop {
     pub elem: u32,
     pub bits: u32,
     pub usage: u32,
-}
-
-impl Coop {
-    pub const PER_LANE: usize = 8;
-
-    pub fn filled(self, w: u32) -> Vec<u32> {
-        alloc::vec![w; Self::PER_LANE]
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -376,6 +368,7 @@ pub struct Param {
 
 #[derive(Debug, Clone)]
 pub struct SpvModule {
+    pub wave: WaveSize,
     pub version: u32,
     pub bound: u32,
     /// Number of compact id slots (`0` is unused; valid ids are `1..id_count`).
@@ -393,6 +386,7 @@ pub struct SpvModule {
 }
 
 struct RawModule {
+    wave: WaveSize,
     version: u32,
     bound: u32,
     glsl_std_450: Option<u32>,
@@ -411,7 +405,7 @@ struct RawModule {
 }
 
 impl SpvModule {
-    pub fn parse(words: &[u32], spec: &Spec) -> Result<Self, CompileError> {
+    pub fn parse(words: &[u32], spec: &Spec, wave: WaveSize) -> Result<Self, CompileError> {
         if words.len() < 5 {
             return Err(CompileError::new(
                 "spir-v binary shorter than 5-word header",
@@ -430,6 +424,7 @@ impl SpvModule {
         }
 
         let mut m = RawModule {
+            wave,
             version,
             bound,
             glsl_std_450: None,
@@ -953,7 +948,7 @@ impl SpvModule {
             }
             spv::OPCOOPERATIVEMATRIXLENGTHKHR => {
                 let held = self.coop(*inst.operands.first()?).ok()?;
-                held.map(|_| SpvConst::Scalar(Coop::PER_LANE as u32))
+                held.map(|_| SpvConst::Scalar(self.wave.matrix_elems() as u32))
             }
             _ => None,
         }
@@ -1069,7 +1064,9 @@ impl SpvModule {
             Some(SpvType::Struct { fields }) => fields.iter().try_fold(0usize, |held, &f| {
                 fits(held.checked_add(self.components(f)?))
             }),
-            Some(SpvType::CoopMatrix { .. }) => Ok(self.coop(ty)?.map_or(0, |_| Coop::PER_LANE)),
+            Some(SpvType::CoopMatrix { .. }) => {
+                Ok(self.coop(ty)?.map_or(0, |_| self.wave.matrix_elems()))
+            }
             other => Err(CompileError::new(format!(
                 "no value of type {ty} is taken: {other:?}"
             ))),
@@ -1492,6 +1489,7 @@ fn compact(raw: RawModule) -> Result<Compacted, CompileError> {
         .map(|(ep, sizes)| (remap(ep), sizes.map(remap)))
         .collect();
     let module = SpvModule {
+        wave: raw.wave,
         version: raw.version,
         bound: raw.bound,
         id_count,
@@ -1832,7 +1830,7 @@ mod tests {
 
     fn refusal(bound: u32, globals: &[Vec<u32>]) -> String {
         let words = module_with_fn(bound, globals, &[]);
-        let parsed = SpvModule::parse(&words, &Spec::default());
+        let parsed = SpvModule::parse(&words, &Spec::default(), WaveSize::W32);
         parsed.map(drop).map_err(|e| e.msg).unwrap_err()
     }
 
@@ -1902,7 +1900,12 @@ mod tests {
                 &[1, spv::STORAGE_PHYSICALSTORAGEBUFFER, 2],
             ),
         ];
-        let m = SpvModule::parse(&module_with_fn(8, &list, &[]), &Spec::default()).unwrap();
+        let m = SpvModule::parse(
+            &module_with_fn(8, &list, &[]),
+            &Spec::default(),
+            WaveSize::W32,
+        )
+        .unwrap();
         assert_eq!(m.types.iter().flatten().count(), 2);
         let no_pointer = [
             inst(
@@ -2030,7 +2033,7 @@ mod tests {
             ],
         );
 
-        let m = SpvModule::parse(&words, &Spec::default()).unwrap();
+        let m = SpvModule::parse(&words, &Spec::default(), WaveSize::W32).unwrap();
         // Compact ids preserve ascending raw-id order starting at 1.
         let raw_ids = [
             VOID_TY,
@@ -2149,7 +2152,7 @@ mod tests {
     fn unknown_opcode_and_unsupported_extinst_set_are_refused() {
         const UNKNOWN_OP: u16 = 0xfffe;
         let mod_unknown = module_with_fn(10, &[inst(UNKNOWN_OP, &[1, 2])], &[]);
-        let err = SpvModule::parse(&mod_unknown, &Spec::default()).unwrap_err();
+        let err = SpvModule::parse(&mod_unknown, &Spec::default(), WaveSize::W32).unwrap_err();
         assert!(
             err.msg.contains("65534"),
             "expected opcode in error, got: {}",
@@ -2170,7 +2173,7 @@ mod tests {
                 inst(spv::OPFUNCTIONEND, &[]),
             ],
         );
-        let err = SpvModule::parse(&fn_unknown, &Spec::default()).unwrap_err();
+        let err = SpvModule::parse(&fn_unknown, &Spec::default(), WaveSize::W32).unwrap_err();
         assert!(
             err.msg.contains("65534"),
             "expected opcode in error, got: {}",
@@ -2201,7 +2204,7 @@ mod tests {
                 inst(spv::OPFUNCTIONEND, &[]),
             ],
         );
-        let err = SpvModule::parse(&bad_ext, &Spec::default()).unwrap_err();
+        let err = SpvModule::parse(&bad_ext, &Spec::default(), WaveSize::W32).unwrap_err();
         assert!(
             err.msg.contains("OpExtInst"),
             "expected OpExtInst rejection, got: {}",

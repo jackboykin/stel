@@ -763,7 +763,7 @@ void main() { a = inp * 2.0; b = inp.yz; gl_Position = inp; }
     }
 
     fn parse(spv: &[u32]) -> (SpvModule, Capture) {
-        let module = SpvModule::parse(spv, &Spec::default()).unwrap();
+        let module = SpvModule::parse(spv, &Spec::default(), crate::WaveSize::W32).unwrap();
         let referenced = vec![true; module.id_count];
         let cap = Capture::parse(&module, module.entry_points[0].func_id, &referenced).unwrap();
         (module, cap)

@@ -7,14 +7,13 @@ use crate::record::{
     CompileError, ComputeUserData, MAX_COMPUTE_USER_SGPRS, MAX_SETS, PipelineLayoutDesc, PushLoc,
 };
 use crate::spirv::{Decorations, EntryPoint, Lay, SpvFunc, SpvModule, SpvType};
-use crate::{WaveSize, spirv_defs as spv};
+use crate::spirv_defs as spv;
 
 pub fn lower_compute(
     spv: &SpvModule,
     entry_name: &str,
     layout: &PipelineLayoutDesc,
     rows: bool,
-    wave: WaveSize,
 ) -> Result<LoweredCompute, CompileError> {
     let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_GLCOMPUTE, "compute", entry_name)?;
 
@@ -77,7 +76,7 @@ pub fn lower_compute(
     };
 
     let mut func = Function::new(0, user_data.count as u32, 1);
-    func.wave = wave;
+    func.wave = spv.wave;
     func.workgroup = workgroup;
     func.lds_bytes = lds_bytes;
 

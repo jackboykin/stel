@@ -1,7 +1,5 @@
-//! Cooperative matrices. A wave of 32 holds a 16x16 matrix eight elements
-//! to a lane: lane `l` has elements `8 * (l / 16)` and the seven after of
-//! line `l % 16`, a line being a row of a product's first matrix and a
-//! column of any other. A lane's elements are its components, each at rest
+//! Cooperative matrices: a wave holds a 16x16 matrix (8 elements/lane at W32,
+//! 4 at W64), lane `l` owning line `l % 16` from `coop_base`. Each element sits
 //! in a dword as any scalar of its type is, so arithmetic, steps, copies and
 //! constants take a matrix as they take a vector. They are packed, the
 //! lower first, only where `v_wmma` reads them and where memory lays them
@@ -14,17 +12,12 @@ use super::{LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result, need_ty};
 use crate::ir::{BinOp, BlockId, Factors, Op, Part, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::{Coop, SpvInst, SpvType};
-use crate::{WaveSize, spirv_defs as spv};
+use crate::spirv_defs as spv;
 
 type Runs = Vec<MemRun>;
 
 impl LowerCtx<'_> {
     pub(super) fn lower_coop(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
-        if self.func.wave != WaveSize::W32 {
-            return Err(CompileError::new(
-                "a cooperative matrix lies in a wave of 32 lanes",
-            ));
-        }
         let ops = &inst.operands;
         let coherent = |ptr: &mut Ptr, mask: Option<&u32>, bits: u32| {
             if mask.is_some_and(|m| m & (bits | spv::MEM_ACCESS_NONPRIVATEPOINTER) != 0) {
@@ -63,8 +56,10 @@ impl LowerCtx<'_> {
                     ));
                 };
                 let [a, b, acc] = words;
-                let sum = (self.func).emit(blk, ValInfo::vgpr(8), Op::Wmma { a, b, acc, of });
-                let comps = (0..8).map(|k| self.func.emit(blk, ValInfo::V1, Op::Extract(sum, k)));
+                let whole = self.spv.wave.matrix_elems() as u8;
+                let sum = (self.func).emit(blk, ValInfo::vgpr(whole), Op::Wmma { a, b, acc, of });
+                let comps =
+                    (0..whole).map(|k| self.func.emit(blk, ValInfo::V1, Op::Extract(sum, k)));
                 let comps = LoweredVal::Vec(comps.collect());
                 self.set_val(res, comps);
             }
@@ -75,7 +70,7 @@ impl LowerCtx<'_> {
                     self.resolve_ptr(blk, need_op(ops, 0, "OpCooperativeMatrixLoadKHR")?)?;
                 coherent(&mut ptr, ops.get(3), spv::MEM_ACCESS_MAKEPOINTERVISIBLE);
                 let (mem, runs) = self.coop_runs(blk, coop, ptr, &ops[1..])?;
-                let mut comps = Vec::with_capacity(Coop::PER_LANE);
+                let mut comps = Vec::with_capacity(self.spv.wave.matrix_elems());
                 for MemRun {
                     addr: at,
                     count,
@@ -122,6 +117,26 @@ impl LowerCtx<'_> {
             .ok_or_else(|| CompileError::new("a cooperative matrix of another type"))
     }
 
+    /// Base element along a lane's line: 0, 8 (W32) or 0, 8, 4, 12 (W64) (`radv_get_base_row`).
+    fn coop_base(&mut self, blk: BlockId, lane: Val, unit: u32) -> Val {
+        let bits = self.spv.wave.lanes().ilog2() - 4;
+        let term = |ctx: &mut Self, k: u32| {
+            let by = ctx.emit_const_s(blk, 4 + k);
+            let mut bit = ctx.bin(blk, ValInfo::V1, BinOp::Lshr, lane, by);
+            if k + 1 < bits {
+                let one = ctx.emit_const_s(blk, 1);
+                bit = ctx.bin(blk, ValInfo::V1, BinOp::And, bit, one);
+            }
+            ctx.scale_by_const(blk, bit, unit.wrapping_mul(8 >> k))
+        };
+        let mut base = term(self, 0);
+        for k in 1..bits {
+            let more = term(self, k);
+            base = self.bin(blk, ValInfo::V1, BinOp::Add, base, more);
+        }
+        base
+    }
+
     /// Where memory keeps what a lane holds of a matrix, by the layout and
     /// stride in `how`. A lane's elements along a line are read four dwords
     /// at once: VUID-RuntimeSpirv-OpCooperativeMatrixLoadKHR-08986 aligns the
@@ -161,55 +176,29 @@ impl LowerCtx<'_> {
         };
         let (size, step) = (coop.bits / 8, self.spv.type_size_bytes(pointee_ty)?);
         let lane = self.func.emit(blk, ValInfo::V1, Op::LaneId);
-        let (low, four) = (self.emit_const_s(blk, 15), self.emit_const_s(blk, 4));
+        let low = self.emit_const_s(blk, 15);
         let line = self.bin(blk, ValInfo::V1, BinOp::And, lane, low);
-        let upper = self.bin(blk, ValInfo::V1, BinOp::Lshr, lane, four);
-        let per = Coop::PER_LANE as u32;
-        struct CoopAxis {
-            stepped: Val,
-            steps: u32,
-            along: Val,
-            run: u32,
-        }
-        let CoopAxis {
-            stepped,
-            steps,
-            along,
-            run,
-        } = if on_end {
-            CoopAxis {
-                stepped: line,
-                steps: 1,
-                along: upper,
-                run: per,
-            }
-        } else {
-            CoopAxis {
-                stepped: upper,
-                steps: per,
-                along: line,
-                run: 1,
-            }
+        let per = self.spv.wave.matrix_elems() as u32;
+        let placed = |ctx: &mut Self, across: bool, unit: u32| match across == on_end {
+            true => ctx.scale_by_const(blk, line, unit),
+            false => ctx.coop_base(blk, lane, unit),
         };
         let known = self.known(stride).map(|k| k.wrapping_mul(step));
         let (pitch, stepped) = match known {
-            Some(pitch) => {
-                let by = pitch.wrapping_mul(steps);
-                (None, self.scale_by_const(blk, stepped, by))
-            }
+            Some(pitch) => (None, placed(self, true, pitch)),
             None => {
                 let stride = self.index(blk, stride)?;
                 let pitch = self.scale_by_const(blk, stride, step);
-                let stepped = self.scale_by_const(blk, stepped, steps);
+                let stepped = placed(self, true, 1);
                 let stepped = self.bin(blk, ValInfo::V1, BinOp::Mul, stepped, pitch);
                 (Some(pitch), stepped)
             }
         };
-        let along = self.scale_by_const(blk, along, run * size);
+        let along = placed(self, false, size);
         let at = self.add_dyn_addr(blk, offset, stepped, 1);
         let at = self.add_dyn_addr(blk, at, along, 1);
         if on_end {
-            let words = Coop::PER_LANE as u32 * coop.bits / 32;
+            let words = per * coop.bits / 32;
             let runs = (0..words).step_by(4).map(|k| {
                 let n = (words - k).min(4) as usize;
                 MemRun {
@@ -225,8 +214,8 @@ impl LowerCtx<'_> {
             2 => Part::Half,
             _ => Part::Dwords,
         };
-        let mut runs = Vec::with_capacity(Coop::PER_LANE);
-        for k in 0..Coop::PER_LANE as u32 {
+        let mut runs = Vec::with_capacity(per as usize);
+        for k in 0..per {
             let at = match (known, pitch) {
                 (Some(pitch), _) => self.add_const_addr(at.clone(), k.wrapping_mul(pitch)),
                 (None, Some(pitch)) => {
@@ -246,7 +235,7 @@ impl LowerCtx<'_> {
 
     pub(super) fn coop_filled(&self, comps: &[Val]) -> Result<Vec<Val>, CompileError> {
         match *comps {
-            [x] => Ok(alloc::vec![x; Coop::PER_LANE]),
+            [x] => Ok(alloc::vec![x; self.spv.wave.matrix_elems()]),
             _ => Err(CompileError::new(
                 "a cooperative matrix made of more than one scalar",
             )),

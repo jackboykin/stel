@@ -260,21 +260,21 @@ impl Op {
         matches!(self, Op::VCndmaskB32 | Op::VAddCoCiU32)
     }
 
-    /// `valu_dwords` in a wave of `wave`, whose lanes the mask it takes
-    /// has a bit each for.
     pub fn valu_dwords_in(self, wave: WaveSize) -> (u8, [u8; 3]) {
-        let (result, mut source) = self.valu_dwords();
-        if self.takes_mask() {
-            source[2] = wave.mask_dwords();
+        let whole = wave.matrix_elems() as u8;
+        match self {
+            Op::VWmmaF32F16 => (whole, [whole / 2, whole / 2, whole]),
+            Op::VWmmaI32Iu8 => (whole, [whole / 4, whole / 4, whole]),
+            _ if self.takes_mask() => (1, [1, 1, wave.mask_dwords()]),
+            _ => self.valu_dwords(),
         }
-        (result, source)
     }
 
+    /// The dwords of a lane's result and sources where each lane works by
+    /// itself: two for a double.
     pub fn valu_dwords(self) -> (u8, [u8; 3]) {
         let (result, source) = match self {
             Op::VLdexpF64 => return (2, [2, 1, 1]),
-            Op::VWmmaF32F16 => return (8, [4, 4, 8]),
-            Op::VWmmaI32Iu8 => return (8, [2, 2, 8]),
             Op::VCvtF64I32 | Op::VCvtF64U32 | Op::VCvtF64F32 => (2, 1),
             Op::VFrexpExpI32F64
             | Op::VCvtI32F64
@@ -1935,7 +1935,7 @@ mod tests {
 
     fn valu_sample(op: Op) -> Vec<String> {
         let n = op.name();
-        let (result, source) = op.valu_dwords();
+        let (result, source) = op.valu_dwords_in(WaveSize::W32);
         let v = |r: u8, dwords: u8| match dwords {
             1 => format!("v{r}"),
             _ => format!("v[{r}:{}]", r + dwords - 1),
@@ -2405,6 +2405,50 @@ mod tests {
             (insts[7].sdst, insts[7].src[2]),
             (Dst::Sgpr(12), Src::Sgpr(10))
         );
+    }
+
+    #[test]
+    fn a_matrix_product_is_the_same_words_at_either_wave_size() {
+        const PRODUCTS: &[(Op, [&str; 2])] = &[
+            (
+                Op::VWmmaF32F16,
+                [
+                    "v_wmma_f32_16x16x16_f16 v[16:23], v[4:7], v[8:11], v[16:23]",
+                    "v_wmma_f32_16x16x16_f16 v[16:19], v[4:5], v[8:9], v[16:19]",
+                ],
+            ),
+            (
+                Op::VWmmaI32Iu8,
+                [
+                    "v_wmma_i32_16x16x16_iu8 v[16:23], v[4:5], v[8:9], v[16:23] neg_lo:[0,1,0]",
+                    "v_wmma_i32_16x16x16_iu8 v[16:19], v4, v8, v[16:19] neg_lo:[0,1,0]",
+                ],
+            ),
+        ];
+        let text = |k: usize| {
+            PRODUCTS
+                .iter()
+                .map(|p| p.1[k])
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let words = assemble_at(WaveSize::W32, &text(0));
+        assert_eq!(words, assemble_at(WaveSize::W64, &text(1)));
+        for (k, wave) in WaveSize::BOTH.into_iter().enumerate() {
+            let named = disassemble_at(wave, &words);
+            for (i, &(op, spelt)) in decode_all(&words).iter().zip(PRODUCTS) {
+                assert!(named.contains(spelt[k]), "{wave:?}: {named}");
+                let span = |r: u8, n: u8| match n {
+                    1 => format!("v{r}"),
+                    _ => format!("v[{r}:{}]", r + n - 1),
+                };
+                let (result, [a, b, acc]) = op.valu_dwords_in(wave);
+                let spans = [span(16, result), span(4, a), span(8, b), span(16, acc)];
+                let read = format!("{} {}", op.name(), spans.join(", "));
+                assert!(spelt[k].starts_with(&read), "{wave:?}: {read}");
+                assert_eq!(i.op, op);
+            }
+        }
     }
 
     #[test]

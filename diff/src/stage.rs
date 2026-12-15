@@ -81,6 +81,7 @@ pub(crate) enum Unsound {
 
 pub(crate) fn checked<L, S>(
     case: &Case,
+    wave: WaveSize,
     lower: impl Fn(&spirv::SpvModule, bool) -> Result<L, CompileError>,
     func: impl Fn(&mut L) -> &mut Function,
     emit: impl FnOnce(&L, &RegAlloc) -> Result<S, CompileError>,
@@ -90,11 +91,10 @@ pub(crate) fn checked<L, S>(
     fn failed(e: impl std::fmt::Display) -> Unsound {
         Unsound::Failed(e.to_string())
     }
-    let module = spirv::SpvModule::parse(&case.words, &case.pipeline.spec()).map_err(refused)?;
+    let module =
+        spirv::SpvModule::parse(&case.words, &case.pipeline.spec(), wave).map_err(refused)?;
     let (mut l, ra) = placed(|rows| lower(&module, rows), &func).map_err(refused)?;
-    let f = func(&mut l);
-    let wave = f.wave;
-    regcheck::check(f, &ra).map_err(failed)?;
+    regcheck::check(func(&mut l), &ra).map_err(failed)?;
     let sh = emit(&l, &ra).map_err(refused)?;
     let words = exec(&sh);
     gfx12::waitcheck::check(words, wave).map_err(failed)?;
@@ -107,6 +107,7 @@ fn check_one(case: &Case, wave: WaveSize) -> Result<(), Unsound> {
     match case.iface.model {
         MODEL_VERTEX => checked(
             case,
+            WaveSize::W32,
             |m, rows| lower::lower_vertex(m, entry, l, rows),
             |l| &mut l.func,
             gfx12::emit::emit_vertex,
@@ -115,6 +116,7 @@ fn check_one(case: &Case, wave: WaveSize) -> Result<(), Unsound> {
         .map(drop),
         MODEL_FRAGMENT => checked(
             case,
+            WaveSize::W32,
             |m, rows| lower::lower_pixel(m, entry, l, rows),
             |l| &mut l.func,
             gfx12::emit::emit_pixel,
@@ -123,7 +125,8 @@ fn check_one(case: &Case, wave: WaveSize) -> Result<(), Unsound> {
         .map(drop),
         MODEL_COMPUTE => checked(
             case,
-            |m, rows| lower::lower_compute(m, entry, l, rows, wave),
+            wave,
+            |m, rows| lower::lower_compute(m, entry, l, rows),
             |l| &mut l.func,
             gfx12::emit::emit_compute,
             |s| &s.code[..s.exec_size / 4],

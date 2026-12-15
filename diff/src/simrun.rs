@@ -24,7 +24,8 @@ fn run_case(case: &case::Case, wave: WaveSize) -> Outcome {
     let compile = || {
         crate::stage::checked(
             case,
-            |m, rows| stel_compiler::lower::lower_compute(m, entry, desc, rows, wave),
+            wave,
+            |m, rows| stel_compiler::lower::lower_compute(m, entry, desc, rows),
             |l| &mut l.func,
             stel_compiler::gfx12::emit::emit_compute,
             |s| &s.code[..s.exec_size / 4],

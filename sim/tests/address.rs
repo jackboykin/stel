@@ -220,8 +220,8 @@ fn a_bound_every_lane_reads_at_one_address_is_one_bound() {
         let want = (1..6).fold(i as u32, |acc, k| acc.wrapping_mul(31).wrapping_add(mem[k]));
         assert_eq!(out[64 + i], want, "lane {i}");
     }
-    let spv = SpvModule::parse(&module("bound"), &Default::default()).unwrap();
-    let lowered = lower_compute(&spv, "main", &layout(), false, WaveSize::W32).unwrap();
+    let spv = SpvModule::parse(&module("bound"), &Default::default(), WaveSize::W32).unwrap();
+    let lowered = lower_compute(&spv, "main", &layout(), false).unwrap();
     let mut terms = lowered.func.blocks.iter().map(|b| &b.term);
     assert!(terms.all(|t| !matches!(t, ir::Term::CondBranchExecZ { .. })));
 }
@@ -248,8 +248,8 @@ fn hoisted_loads_fit_in_a_lane() {
 #[test]
 fn a_coherent_block_by_address_is_reached_coherently() {
     for name in ["coherent", "coherent_vulkan"] {
-        let spv = SpvModule::parse(&module(name), &Default::default()).unwrap();
-        let lowered = lower_compute(&spv, "main", &layout(), false, WaveSize::W32).unwrap();
+        let spv = SpvModule::parse(&module(name), &Default::default(), WaveSize::W32).unwrap();
+        let lowered = lower_compute(&spv, "main", &layout(), false).unwrap();
         let insts = lowered.func.blocks.iter().flat_map(|b| &b.insts);
         let mut reached: Vec<(&str, bool)> = insts
             .filter_map(|inst| match inst.op {

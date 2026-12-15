@@ -1304,7 +1304,7 @@ impl<'a> Emitter<'a> {
                 let vb = self.vgpr_num(b)?;
                 let vc = self.vgpr_num(acc)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "Wmma")?)?;
-                self.settle_wmma([va, vb], of.dwords());
+                self.settle_wmma([va, vb], of.dwords(self.func.wave));
                 let src = [va, vb, vc].map(Src::Vgpr);
                 let (op, neg_lo) = match of {
                     Factors::Halves => (d::OP_V_WMMA_F32_16X16X16_F16, [false; 3]),
@@ -2071,9 +2071,10 @@ impl<'a> Emitter<'a> {
         let valu = |(_, i): (usize, decode::Inst)| i.unit == Unit::Valu;
         let settled = decode::insts(since).map_while(Result::ok).any(valu);
         let (from, to) = (|r: u8| u16::from(r), |r: u8, n: u16| u16::from(r) + n);
+        let whole = self.func.wave.matrix_elems() as u16;
         let read = |d: u8| {
             read.iter()
-                .any(|&r| from(r) < to(d, 8) && from(d) < to(r, width.into()))
+                .any(|&r| from(r) < to(d, whole) && from(d) < to(r, width.into()))
         };
         if !settled && self.wmma_wrote.is_none_or(read) {
             self.asm.vop1(d::OP_V_NOP, 0, Src::Sgpr(0));

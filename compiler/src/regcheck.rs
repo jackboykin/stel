@@ -684,8 +684,8 @@ fn widths_agree(func: &Function, inst: &Inst) -> bool {
         Op::VFmaMix { src, .. } => src.iter().all(|&v| w(v) == 1) && dst == 1,
         Op::Dot4 { a, b, acc, .. } => [a, b, acc].iter().all(|&v| w(v) == 1) && dst == 1,
         Op::Wmma { a, b, acc, of } => {
-            let n = of.dwords();
-            [w(a), w(b), w(acc), dst] == [n, n, 8, 8]
+            let (n, whole) = (of.dwords(func.wave), func.wave.matrix_elems() as u8);
+            [w(a), w(b), w(acc), dst] == [n, n, whole, whole]
         }
         Op::Cmp(_, a, b) => w(a) == w(b),
         _ => true,
@@ -1007,9 +1007,10 @@ fn check_inst_constraints(
             let b = at(*b)?;
             let acc = at(*acc)?;
             let d = inst.dst.map_or(Ok(acc), at)?;
-            let apart = |r: u16, n: u16| r + n <= d || d + 8 <= r;
-            let n = u16::from(of.dwords());
-            if !(apart(a, n) && apart(b, n) && (acc == d || apart(acc, 8))) {
+            let whole = func.wave.matrix_elems() as u16;
+            let apart = |r: u16, n: u16| r + n <= d || d + whole <= r;
+            let n = u16::from(of.dwords(func.wave));
+            if !(apart(a, n) && apart(b, n) && (acc == d || apart(acc, whole))) {
                 return Err(CheckError::InvalidOperand {
                     block,
                     site,

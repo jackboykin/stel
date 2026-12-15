@@ -59,6 +59,12 @@ impl WaveSize {
             WaveSize::W64 => 2,
         }
     }
+
+    /// How many elements of a 16x16 cooperative matrix a lane holds: the
+    /// wave holds the matrix whole, each lane as much as any other.
+    pub const fn matrix_elems(self) -> usize {
+        256 / self.lanes() as usize
+    }
 }
 
 /// The workgroups a dispatch counts along each axis at most: a workgroup's id
@@ -86,12 +92,13 @@ pub fn placed<L>(
 fn compile_stage<L, S>(
     spirv_words: &[u32],
     spec: &Spec,
+    wave: WaveSize,
     lower: impl Fn(&spirv::SpvModule, bool) -> Result<L, CompileError>,
     func: impl Fn(&mut L) -> &mut ir::Function,
     emit: impl FnOnce(&L, &regalloc::RegAlloc) -> Result<S, CompileError>,
     exec_words: impl FnOnce(&S) -> &[u32],
 ) -> Result<S, CompileError> {
-    let module = spirv::SpvModule::parse(spirv_words, spec)?;
+    let module = spirv::SpvModule::parse(spirv_words, spec, wave)?;
     let (lowered, ra) = placed(|rows| lower(&module, rows), &func)?;
     #[cfg(debug_assertions)]
     {
@@ -122,7 +129,8 @@ pub fn compile_compute(
     compile_stage(
         spirv_words,
         spec,
-        |m, rows| lower::lower_compute(m, entry, layout, rows, wave),
+        wave,
+        |m, rows| lower::lower_compute(m, entry, layout, rows),
         |l| &mut l.func,
         gfx12::emit::emit_compute,
         |sh| &sh.code[..sh.exec_size / 4],
@@ -138,6 +146,7 @@ pub fn compile_vertex(
     compile_stage(
         spirv_words,
         spec,
+        WaveSize::W32,
         |m, rows| lower::lower_vertex(m, entry, layout, rows),
         |l| &mut l.func,
         gfx12::emit::emit_vertex,
@@ -154,6 +163,7 @@ pub fn compile_pixel(
     compile_stage(
         spirv_words,
         spec,
+        WaveSize::W32,
         |m, rows| lower::lower_pixel(m, entry, layout, rows),
         |l| &mut l.func,
         gfx12::emit::emit_pixel,
@@ -652,6 +662,46 @@ OpFunctionEnd
     }
 
     #[test]
+    fn a_matrix_product_is_spelt_as_its_wave_holds_a_matrix() {
+        struct Product {
+            spv: &'static [u8],
+            name: &'static str,
+            packed: u8,
+        }
+        let products = [
+            Product {
+                spv: include_bytes!("../../sim/tests/coop/rows.spv"),
+                name: "v_wmma_f32_16x16x16_f16",
+                packed: 2,
+            },
+            Product {
+                spv: include_bytes!("../../sim/tests/coop/bytes.spv"),
+                name: "v_wmma_i32_16x16x16_iu8",
+                packed: 4,
+            },
+        ];
+        let span = |operand: &str| {
+            let named = operand.trim_start().split([' ', '/']).next().unwrap();
+            let ends = named.trim_matches(['v', '[', ']']).split(':');
+            let ends: Vec<u8> = ends.map(|r| r.parse().unwrap()).collect();
+            ends[ends.len() - 1] - ends[0] + 1
+        };
+        let (spec, layout) = (Spec::default(), ssbo_layout(1, 0));
+        for (of, wave) in products.iter().flat_map(|p| WaveSize::BOTH.map(|w| (p, w))) {
+            let name = of.name;
+            let sh = compile_compute(&words(of.spv), "main", &spec, &layout, wave)
+                .unwrap_or_else(|e| panic!("{name} at {wave:?}: {e}"));
+            let dis = disassemble_at(wave, &sh.code[..sh.exec_size / 4]);
+            let (_, operands) = (dis.lines().find_map(|l| l.split_once(name)))
+                .unwrap_or_else(|| panic!("no {name} at {wave:?}:\n{dis}"));
+            let spans: Vec<u8> = operands.split(", ").take(4).map(span).collect();
+            let whole = wave.matrix_elems() as u8;
+            let part = whole / of.packed;
+            assert_eq!(spans, [whole, part, part, whole], "{name} at {wave:?}");
+        }
+    }
+
+    #[test]
     fn register_exhaustion_returns_compile_error_without_panicking() {
         let mut func = ir::Function::new(0, 0, 1);
         let b0 = func.new_block();
@@ -723,7 +773,7 @@ OpFunctionEnd
 
         let mut huge_bound = orig.clone();
         huge_bound[3] = 0x7fff_ffff;
-        let parsed = spirv::SpvModule::parse(&huge_bound, &Spec::default()).unwrap();
+        let parsed = spirv::SpvModule::parse(&huge_bound, &Spec::default(), WaveSize::W32).unwrap();
         assert!(
             parsed.id_count <= huge_bound.len(),
             "id_count {} grew with header bound {}",
@@ -752,7 +802,8 @@ OpFunctionEnd
             (2u32 << 16) | u32::from(spirv_defs::OPTYPEVOID),
             sparse_id,
         ];
-        let parsed_sparse = spirv::SpvModule::parse(&sparse, &Spec::default()).unwrap();
+        let parsed_sparse =
+            spirv::SpvModule::parse(&sparse, &Spec::default(), WaveSize::W32).unwrap();
         assert_eq!(parsed_sparse.id_count, 2);
         assert_eq!(parsed_sparse.ty(1), Some(&spirv::SpvType::Void));
 
@@ -766,7 +817,7 @@ OpFunctionEnd
             (2u32 << 16) | u32::from(spirv_defs::OPTYPEVOID),
             5,
         ];
-        assert!(spirv::SpvModule::parse(&oob, &Spec::default()).is_err());
+        assert!(spirv::SpvModule::parse(&oob, &Spec::default(), WaveSize::W32).is_err());
     }
 
     #[test]
@@ -1526,8 +1577,8 @@ OpFunctionEnd
             "#,
         );
         let layout = ssbo_layout(2, 8);
-        let module = spirv::SpvModule::parse(&spv, &Spec::default()).unwrap();
-        let mut lc = lower::lower_compute(&module, "main", &layout, false, WaveSize::W32).unwrap();
+        let module = spirv::SpvModule::parse(&spv, &Spec::default(), WaveSize::W32).unwrap();
+        let mut lc = lower::lower_compute(&module, "main", &layout, false).unwrap();
         opt::optimize(&mut lc.func);
         let ra = regalloc::allocate(&lc.func).unwrap();
         for blk in &lc.func.blocks {
