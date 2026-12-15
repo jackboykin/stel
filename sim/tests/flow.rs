@@ -409,6 +409,29 @@ fn constant_tables_read_at_running_and_uniform_indices() {
 }
 
 #[test]
+fn bit_fields_of_running_counts_taken_and_put() {
+    let ones = |n: u32| 1u32.checked_shl(n).map_or(!0, |bit| bit - 1);
+    let sext = |v: u32, n: u32| match n {
+        0 => 0,
+        n => ((v << (32 - n)) as i32 >> (32 - n)) as u32,
+    };
+    let put = |x: u32, with: u32, o: u32, n: u32| x ^ ((x ^ (with << o)) & (ones(n) << o));
+    let (with, at) = (0xdead_beef_u32, 9);
+    let lane = Cell::new(0);
+    check("fields", [with, at], |x| {
+        let n = lane.replace((lane.get() + 1) % LANES as u32) % 33;
+        let o = (x >> 8) % (33 - n);
+        let field = x.checked_shr(o).unwrap_or(0) & ones(n);
+        field
+            .wrapping_add(sext(field, n).wrapping_mul(7))
+            .wrapping_add(put(x, with, o % 32, n).wrapping_mul(13))
+            .wrapping_add(((x >> at) & ones(n % 8)).wrapping_mul(17))
+            .wrapping_add(((!x >> at) & ones(n % 8)).wrapping_mul(19))
+            .wrapping_add(put(x, with, 5, 9).wrapping_mul(23))
+    });
+}
+
+#[test]
 fn bit_fields_at_running_offsets() {
     let sext = |v: u32, bits: u32| ((v << (32 - bits)) as i32 >> (32 - bits)) as u32;
     let (w, at) = (0xdead_beef_u32, 9);

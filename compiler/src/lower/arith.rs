@@ -352,42 +352,84 @@ impl LowerCtx<'_> {
                 }
                 Ok(LoweredVal::from_components(out))
             }
-            spv::OPBITFIELDUEXTRACT | spv::OPBITFIELDSEXTRACT => {
-                let base_id = need_op(operands, 0, "OpBitFieldExtract")?;
-                let off_id = need_op(operands, 1, "OpBitFieldExtract")?;
-                let cnt_id = need_op(operands, 2, "OpBitFieldExtract")?;
-                let width = self
-                    .known(cnt_id)
-                    .ok_or_else(|| CompileError::new("dynamic bitfield count unsupported"))?;
-                let base = self.get_val(blk, base_id)?.as_scalar()?;
-                // The extract's offset field takes only a constant: a running
-                // offset shifts the field down to bit 0 first.
-                let (src, offset) = match self.known(off_id) {
-                    Some(o) => (base, o as u8),
-                    None => {
-                        let off = self.get_val(blk, off_id)?.as_scalar()?;
-                        let down = self.lower_bin_elem(blk, spv::OPSHIFTRIGHTLOGICAL, base, off)?;
-                        (down, 0)
-                    }
-                };
-                // The width field holds 0..=31. A field of all 32 bits
-                // starts at 0 and is the value itself.
-                if width >= 32 {
-                    return Ok(LoweredVal::Scalar(src));
-                }
-                let width = width as u8;
+            spv::OPBITFIELDUEXTRACT | spv::OPBITFIELDSEXTRACT | spv::OPBITFIELDINSERT => {
+                let insert = op == spv::OPBITFIELDINSERT;
                 let unsigned = op == spv::OPBITFIELDUEXTRACT;
-                let info = if unsigned && self.func.info(src).bank == Bank::Sgpr {
-                    ValInfo::S1
+                let k = usize::from(insert);
+                let base = self.get_val(blk, need_op(operands, 0, "a bit field")?)?;
+                let off_id = need_op(operands, k + 1, "a bit field")?;
+                let cnt_id = need_op(operands, k + 2, "a bit field")?;
+                let (offset, width) = (self.known(off_id), self.known(cnt_id));
+                // The card extracts a field of 0..=31 bits at a constant
+                // offset. A field of all 32 starts at 0 and is the value.
+                if !insert && let (Ok(src), Some(width)) = (base.as_scalar(), width) {
+                    let off = self.low_dword(blk, off_id)?;
+                    let (src, offset) = match offset {
+                        Some(o) => (src, o as u8),
+                        None => (
+                            self.lower_bin_elem(blk, spv::OPSHIFTRIGHTLOGICAL, src, off)?,
+                            0,
+                        ),
+                    };
+                    if width >= 32 {
+                        return Ok(LoweredVal::Scalar(src));
+                    }
+                    let width = width as u8;
+                    let info = if unsigned && self.func.info(src).bank == Bank::Sgpr {
+                        ValInfo::S1
+                    } else {
+                        V
+                    };
+                    let bfe = if unsigned {
+                        Op::BfeU32 { src, offset, width }
+                    } else {
+                        Op::BfeI32 { src, offset, width }
+                    };
+                    return Ok(LoweredVal::Scalar(self.func.emit(blk, info, bfe)));
+                }
+                // Any other field goes by its mask: `count` ones, which a
+                // shift by `count` alone cannot make of 32, since a shift
+                // takes its amount modulo 32.
+                let off = self.low_dword(blk, off_id)?;
+                let count = self.low_dword(blk, cnt_id)?;
+                let bin = |ctx: &mut Self, op, a, b| ctx.lower_bin_elem(blk, op, a, b);
+                let one = self.emit_const_s(blk, 1);
+                let five = self.emit_const_s(blk, 5);
+                let all = self.emit_const_s(blk, 32);
+                let whole = bin(self, spv::OPSHIFTRIGHTLOGICAL, count, five)?;
+                let whole = bin(self, spv::OPIADD, whole, one)?;
+                let ones = bin(self, spv::OPSHIFTLEFTLOGICAL, one, count)?;
+                let ones = bin(self, spv::OPISUB, ones, whole)?;
+                let field = if insert {
+                    self.get_val(blk, need_op(operands, 1, "a bit field")?)?
                 } else {
-                    V
+                    base.clone()
                 };
-                let bfe = if unsigned {
-                    Op::BfeU32 { src, offset, width }
-                } else {
-                    Op::BfeI32 { src, offset, width }
-                };
-                Ok(LoweredVal::Scalar(self.func.emit(blk, info, bfe)))
+                let mut out = Vec::new();
+                for (x, field) in base
+                    .as_components()?
+                    .into_iter()
+                    .zip(field.as_components()?)
+                {
+                    out.push(if insert {
+                        let at = bin(self, spv::OPSHIFTLEFTLOGICAL, ones, off)?;
+                        let put = bin(self, spv::OPSHIFTLEFTLOGICAL, field, off)?;
+                        let differ = bin(self, spv::OPBITWISEXOR, x, put)?;
+                        let differ = bin(self, spv::OPBITWISEAND, differ, at)?;
+                        bin(self, spv::OPBITWISEXOR, x, differ)?
+                    } else {
+                        let down = bin(self, spv::OPSHIFTRIGHTLOGICAL, x, off)?;
+                        let got = bin(self, spv::OPBITWISEAND, down, ones)?;
+                        if unsigned {
+                            got
+                        } else {
+                            let up = bin(self, spv::OPISUB, all, count)?;
+                            let top = bin(self, spv::OPSHIFTLEFTLOGICAL, got, up)?;
+                            bin(self, spv::OPSHIFTRIGHTARITHMETIC, top, up)?
+                        }
+                    });
+                }
+                Ok(LoweredVal::from_components(out))
             }
             _ => {
                 let binary = |s: OpShape| s.needs == 4 && s.prefix_len == 2 && s.prefix_ids == 0b11;
@@ -406,6 +448,13 @@ impl LowerCtx<'_> {
                 Ok(LoweredVal::from_components(out))
             }
         }
+    }
+
+    /// A bit field's offset or count, which may be an integer of any width
+    /// and means no more than its low dword holds.
+    fn low_dword(&mut self, blk: BlockId, id: u32) -> Result<Val, CompileError> {
+        let dwords = self.get_val(blk, id)?.as_components()?;
+        (dwords.first().copied()).ok_or_else(|| CompileError::new("a bit field of no extent"))
     }
 
     pub(super) fn lower_glsl450(

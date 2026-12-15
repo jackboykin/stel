@@ -1660,6 +1660,13 @@ impl<'a> LowerCtx<'a> {
                 };
                 self.set_val(res, out);
             }
+            spv::OPBITFIELDINSERT | spv::OPBITFIELDSEXTRACT | spv::OPBITFIELDUEXTRACT
+                if inst.ty.is_some_and(|t| self.int_bits(t) != Some(64)) =>
+            {
+                let res = need_result(inst, "a bit field")?;
+                let out = self.lower_alu(blk, op, &inst.operands)?;
+                self.set_val(res, out);
+            }
             _ if self.long(inst) => return self.lower_long(blk, inst),
             _ => {
                 let res = inst.result.ok_or_else(|| unsupported(op))?;

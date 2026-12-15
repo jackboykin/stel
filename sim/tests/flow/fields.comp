@@ -1,0 +1,18 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint x = ia[i];
+  // Every count from 0 to 32, at an offset that leaves it room.
+  int n = int(i % 33u);
+  int o = int((x >> 8) % uint(33 - n));
+  uint u = bitfieldExtract(x, o, n);
+  int s = bitfieldExtract(int(x), o, n);
+  uint put = bitfieldInsert(x, p.pu0, o, n);
+  uvec2 both = bitfieldExtract(uvec2(x, ~x), int(p.pu1), n % 8);
+  uint set = bitfieldInsert(x, p.pu0, 5, 9);
+  ou[i] = u + uint(s) * 7u + put * 13u + both.x * 17u + both.y * 19u + set * 23u;
+}
