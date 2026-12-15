@@ -14,7 +14,7 @@ pub fn optimize(func: &mut Function) {
     bytes_reassembled(func);
     share_values(func);
     fold_constants(func);
-    global_addresses(func);
+    split_addresses(func);
     share_addresses(func);
     fold_constants(func);
     widen_loads(func);
@@ -1047,265 +1047,285 @@ fn scc_held(blk: &Block, values: &[ValInfo]) -> Vec<bool> {
     held
 }
 
-struct Address {
+struct Chain {
     root: [Val; 2],
-    word: Option<Val>,
-    offset: i32,
+    steps: Vec<Step>,
 }
 
-fn global_addresses(func: &mut Function) {
+struct Step {
+    word: Val,
+    sum: Val,
+}
+
+#[derive(Clone, Copy)]
+enum Pair {
+    Whole(Val),
+    Halves([Val; 2]),
+}
+
+struct Split {
+    from: Pair,
+    more: Vec<Val>,
+    word: Option<Val>,
+    offset: i64,
+    uniform: bool,
+}
+
+struct Sums<'a> {
+    def: &'a [Option<Op>],
+    values: &'a [ValInfo],
+}
+
+impl Sums<'_> {
+    fn op(&self, v: Val) -> Option<&Op> {
+        self.def[v.0 as usize].as_ref()
+    }
+
+    fn uniform(&self, v: Val) -> bool {
+        self.values[v.0 as usize].bank == Bank::Sgpr
+    }
+
+    fn konst(&self, v: Val) -> Option<u32> {
+        match self.op(v) {
+            Some(&Op::Const(k)) => Some(k),
+            _ => None,
+        }
+    }
+
+    fn scalar(&self, v: Val) -> Val {
+        match self.op(v) {
+            Some(&Op::Copy(s)) if self.uniform(s) => s,
+            _ => v,
+        }
+    }
+
+    fn halves(&self, [lo, hi]: [Val; 2]) -> Option<Val> {
+        match (self.op(lo), self.op(hi)) {
+            (Some(&Op::Extract(s, 0)), Some(&Op::Extract(t, 1))) if s == t => Some(s),
+            _ => None,
+        }
+    }
+
+    fn widened(&self, sum: Val) -> Option<([Val; 2], Val)> {
+        let Some(&Op::AddU64(a, b)) = self.op(sum) else {
+            return None;
+        };
+        let sides = [(a, b), (b, a)].into_iter();
+        let mut widened = sides.filter(|&(_, [_, high])| self.konst(high) == Some(0));
+        widened.next().map(|(x, [y, _])| (x, y))
+    }
+
+    fn chain(&self, addr: Val) -> Option<Chain> {
+        let (mut root, mut sum) = match self.op(addr) {
+            Some(Op::Combine(parts)) => {
+                let &[lo, hi] = &parts[..] else { return None };
+                let root = [lo, hi].map(|v| self.scalar(v));
+                (Some(root), self.halves(root))
+            }
+            Some(Op::AddU64(..)) => (None, Some(addr)),
+            _ => return None,
+        };
+        let mut steps = Vec::new();
+        while let Some(at) = sum
+            && let Some((x, y)) = self.widened(at)
+        {
+            let word = self.scalar(y);
+            steps.push(Step { word, sum: at });
+            let x = x.map(|v| self.scalar(v));
+            root = Some(x);
+            sum = self.halves(x);
+        }
+        steps.reverse();
+        Some(Chain { root: root?, steps })
+    }
+
+    fn bytes(&self, step: &Step) -> Option<i64> {
+        let small = self.konst(step.word).filter(|&c| c < 1 << 23);
+        small.map(i64::from)
+    }
+
+    fn split(&self, chain: &Chain, offset: i64) -> Option<Split> {
+        let Chain { root, steps } = chain;
+        let word = |k: usize| self.bytes(&steps[k]).is_none();
+        let apart = |&k: &usize| word(k) && !self.uniform(steps[k].word);
+        let lanes: Vec<usize> = (0..steps.len()).filter(apart).collect();
+        let uniform = root.iter().all(|&v| self.uniform(v)) && lanes.len() <= 1;
+        let pick = match lanes.first() {
+            Some(&k) if uniform => Some(k),
+            _ if uniform => (0..steps.len()).rev().find(|&k| word(k)),
+            _ => None,
+        };
+        let constant = (steps.iter().rev()).take_while(|s| self.bytes(s).is_some());
+        let kept = match pick {
+            Some(k) => Some(k).filter(|&k| self.shared(steps, k)).unwrap_or(0),
+            None if uniform => 0,
+            None => steps.len() - constant.count(),
+        };
+        if !uniform && kept == steps.len() {
+            return None;
+        }
+        let from = match kept.checked_sub(1) {
+            Some(below) => Pair::Whole(steps[below].sum),
+            None => Pair::Halves(*root),
+        };
+        let rest = || (kept..steps.len()).filter(|&k| Some(k) != pick);
+        let more = rest().filter(|&k| word(k)).map(|k| steps[k].word);
+        let bytes: i64 = rest().filter_map(|k| self.bytes(&steps[k])).sum();
+        Some(Split {
+            from,
+            more: more.collect(),
+            word: pick.map(|k| steps[k].word),
+            offset: offset + bytes,
+            uniform,
+        })
+    }
+
+    fn shared(&self, steps: &[Step], k: usize) -> bool {
+        let below = k.checked_sub(1).map(|below| steps[below].sum);
+        below.is_some_and(|sum| self.values[sum.0 as usize] == ValInfo::sgpr(2))
+    }
+
+    fn plan(&self, op: &Op) -> Option<Split> {
+        match *op {
+            Op::GlobalLoad {
+                base: None,
+                addr,
+                offset,
+                ..
+            }
+            | Op::GlobalStore {
+                base: None,
+                addr,
+                offset,
+                ..
+            }
+            | Op::GlobalAtomic {
+                base: None,
+                addr,
+                offset,
+                ..
+            } => {
+                let split = self.split(&self.chain(addr)?, offset.into())?;
+                (-(1 << 23)..1 << 23)
+                    .contains(&split.offset)
+                    .then_some(split)
+            }
+            Op::SLoad {
+                base,
+                soffset: None,
+                offset,
+                ..
+            } if self.values[base.0 as usize].width == 2 => {
+                let chain = self.chain(base)?;
+                let split = self.split(&chain, offset.into())?;
+                let scalar = split.uniform && split.word.is_none_or(|w| self.uniform(w));
+                let fits = (0..1 << 23).contains(&split.offset);
+                (scalar && fits && !chain.steps.is_empty()).then_some(split)
+            }
+            _ => None,
+        }
+    }
+}
+
+struct Maker<'a> {
+    func: &'a mut Function,
+    out: Vec<Inst>,
+    made: BTreeMap<(ValInfo, Op), Val>,
+}
+
+impl Maker<'_> {
+    fn emit(&mut self, info: ValInfo, op: Op) -> Val {
+        let Self { func, out, made } = self;
+        *made.entry((info, op)).or_insert_with_key(|(_, op)| {
+            let v = func.new_val(info);
+            out.push(Inst {
+                dst: Some(v),
+                op: op.clone(),
+            });
+            v
+        })
+    }
+
+    fn pair(&mut self, from: Pair, bank: Bank) -> Val {
+        match from {
+            Pair::Whole(v) => v,
+            Pair::Halves(parts) => self.emit(ValInfo { bank, width: 2 }, Op::Combine(parts.into())),
+        }
+    }
+
+    fn base(&mut self, split: &Split) -> Val {
+        let mut base = self.pair(split.from, Bank::Sgpr);
+        for &word in &split.more {
+            let halves = [0, 1].map(|k| self.emit(ValInfo::S1, Op::Extract(base, k)));
+            let zero = self.emit(ValInfo::S1, Op::Const(0));
+            base = self.emit(ValInfo::sgpr(2), Op::AddU64(halves, [word, zero]));
+        }
+        base
+    }
+
+    fn readdress(&mut self, op: &mut Op, split: &Split) {
+        if let Op::SLoad {
+            base,
+            soffset,
+            offset,
+            ..
+        } = op
+        {
+            *base = self.base(split);
+            *soffset = split.word;
+            *offset = split.offset as i32;
+            return;
+        }
+        let (shared, word) = if split.uniform {
+            let lanes = |w: &Val| self.func.values[w.0 as usize].bank == Bank::Vgpr;
+            let word = match split.word {
+                Some(w) if lanes(&w) => w,
+                Some(w) => self.emit(ValInfo::V1, Op::Copy(w)),
+                None => self.emit(ValInfo::V1, Op::Const(0)),
+            };
+            (Some(self.base(split)), word)
+        } else {
+            (None, self.pair(split.from, Bank::Vgpr))
+        };
+        if let Some(GlobalAddrMut { base, addr, offset }) = op.global_address() {
+            *base = shared;
+            *addr = word;
+            *offset = split.offset as i32;
+        }
+    }
+}
+
+fn split_addresses(func: &mut Function) {
     let mut def: Vec<Option<Op>> = vec![None; func.values.len()];
     for inst in func.blocks.iter().flat_map(|b| &b.insts) {
         if let Some(d) = inst.dst {
             def[d.0 as usize] = Some(inst.op.clone());
         }
     }
-    let op = |v: Val| def[v.0 as usize].as_ref();
-    let uniform = |v: Val| func.values[v.0 as usize].bank == Bank::Sgpr;
-    let konst = |v: Val| match op(v) {
-        Some(&Op::Const(k)) => Some(k),
-        _ => None,
-    };
-    let scalar = |v: Val| match op(v) {
-        Some(&Op::Copy(s)) if uniform(s) => s,
-        _ => v,
-    };
-    let widened = |v: Val| match op(v) {
-        Some(&Op::AddU64(a, b)) => [(a, b), (b, a)]
-            .into_iter()
-            .find_map(|(x, [y, g])| (konst(g) == Some(0)).then_some((x, y))),
-        _ => None,
-    };
-    let halves = |lo: Val, hi: Val| match (op(lo), op(hi)) {
-        (Some(&Op::Extract(s, 0)), Some(&Op::Extract(t, 1))) if s == t => Some(s),
-        _ => None,
-    };
-    let found = |addr: Val, offset: i32| -> Option<Address> {
-        let (mut root, mut sum) = match op(addr) {
-            Some(Op::Combine(parts)) => {
-                let &[lo, hi] = &parts[..] else { return None };
-                let root = [scalar(lo), scalar(hi)];
-                (Some(root), halves(root[0], root[1]))
-            }
-            Some(Op::AddU64(..)) => (None, Some(addr)),
-            _ => return None,
+    for b in 0..func.blocks.len() {
+        let held = scc_held(&func.blocks[b], &func.values);
+        let old = core::mem::take(&mut func.blocks[b].insts);
+        let sums = Sums {
+            def: &def,
+            values: &func.values,
         };
-        let mut offset = offset;
-        while let Some((x, y)) = sum.and_then(widened) {
-            let x = x.map(scalar);
-            match konst(y).and_then(|c| offset.checked_add(i32::try_from(c).ok()?)) {
-                Some(o) if o < 1 << 23 => {
-                    root = Some(x);
-                    sum = halves(x[0], x[1]);
-                    offset = o;
-                }
-                _ if uniform(x[0]) && uniform(x[1]) => {
-                    return Some(Address {
-                        root: x,
-                        word: Some(y),
-                        offset,
-                    });
-                }
-                _ => break,
-            }
-        }
-        Some(Address {
-            root: root?,
-            word: None,
-            offset,
-        })
-    };
-    let mut plans = Vec::new();
-    let mut splans = Vec::new();
-    for (b, blk) in func.blocks.iter_mut().enumerate() {
-        for (i, inst) in blk.insts.iter_mut().enumerate() {
-            if let Some(GlobalAddrMut {
-                base: None,
-                addr: &mut addr,
-                offset: &mut offset,
-            }) = inst.op.global_address()
-                && let Some(at) = found(addr, offset)
-            {
-                plans.push(AddressPlan {
-                    block: b,
-                    inst: i,
-                    address: at,
-                });
-            } else if let Op::SLoad {
-                base,
-                soffset: None,
-                offset,
-                ..
-            } = inst.op
-                && func.values[base.0 as usize].width == 2
-                && let Some(at) = found(base, offset)
-                && (at.word.is_some() || at.offset != offset)
-                && at.root.iter().all(|&v| uniform(v))
-                && at.word.is_none_or(uniform)
-            {
-                splans.push(AddressPlan {
-                    block: b,
-                    inst: i,
-                    address: at,
-                });
-            }
-        }
-    }
-    readdressed(func, plans, splans);
-}
-
-struct AddressPlan {
-    block: usize,
-    inst: usize,
-    address: Address,
-}
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct MadeKey {
-    block: usize,
-    scalar: bool,
-    parts: Vec<Val>,
-}
-
-struct PendingInsert {
-    block: usize,
-    inst_idx: usize,
-    inst: Inst,
-}
-
-#[derive(Default)]
-struct Made {
-    vals: BTreeMap<MadeKey, Val>,
-    inserts: Vec<PendingInsert>,
-}
-
-impl Made {
-    fn of(
-        &mut self,
-        func: &mut Function,
-        (b, i): (usize, usize),
-        scalar: bool,
-        parts: Vec<Val>,
-    ) -> Val {
-        *self
-            .vals
-            .entry(MadeKey {
-                block: b,
-                scalar,
-                parts: parts.clone(),
-            })
-            .or_insert_with(|| {
-                let width = parts.len().max(1) as u8;
-                let v = func.new_val(if scalar {
-                    ValInfo::sgpr(width)
-                } else {
-                    ValInfo::vgpr(width)
-                });
-                let op = match parts[..] {
-                    [] => Op::Const(0),
-                    [one] => Op::Copy(one),
-                    _ => Op::Combine(parts),
-                };
-                self.inserts.push(PendingInsert {
-                    block: b,
-                    inst_idx: i,
-                    inst: Inst { dst: Some(v), op },
-                });
-                v
-            })
-    }
-}
-
-fn readdressed(func: &mut Function, plans: Vec<AddressPlan>, splans: Vec<AddressPlan>) {
-    struct GlobalEdit {
-        block: usize,
-        inst: usize,
-        base: Option<Val>,
-        addr: Val,
-        offset: i32,
-    }
-    struct SLoadEdit {
-        block: usize,
-        inst: usize,
-        base: Val,
-        soffset: Option<Val>,
-        offset: i32,
-    }
-    let mut made = Made::default();
-    let mut edits = Vec::new();
-    for AddressPlan {
-        block: b,
-        inst: i,
-        address: at,
-    } in plans
-    {
-        let bank = |func: &Function, v: Val| func.values[v.0 as usize].bank;
-        let root = at.root.to_vec();
-        let (base, addr) = match at.word {
-            Some(w) => {
-                let base = made.of(func, (b, i), true, root);
-                let w = if bank(func, w) == Bank::Vgpr {
-                    w
-                } else {
-                    made.of(func, (b, i), false, vec![w])
-                };
-                (Some(base), w)
-            }
-            None if at.root.iter().all(|&v| bank(func, v) == Bank::Sgpr) => (
-                Some(made.of(func, (b, i), true, root)),
-                made.of(func, (b, i), false, Vec::new()),
-            ),
-            None => (None, made.of(func, (b, i), false, root)),
+        let plans: Vec<Option<Split>> = old.iter().map(|i| sums.plan(&i.op)).collect();
+        let mut maker = Maker {
+            func,
+            out: Vec::with_capacity(old.len()),
+            made: BTreeMap::new(),
         };
-        edits.push(GlobalEdit {
-            block: b,
-            inst: i,
-            base,
-            addr,
-            offset: at.offset,
-        });
-    }
-    let mut sedits = Vec::new();
-    for AddressPlan {
-        block: b,
-        inst: i,
-        address: at,
-    } in splans
-    {
-        let base = made.of(func, (b, i), true, at.root.to_vec());
-        sedits.push(SLoadEdit {
-            block: b,
-            inst: i,
-            base,
-            soffset: at.word,
-            offset: at.offset,
-        });
-    }
-    for edit in edits {
-        if let Some(GlobalAddrMut { base, addr, offset }) =
-            func.blocks[edit.block].insts[edit.inst].op.global_address()
-        {
-            *base = edit.base;
-            *addr = edit.addr;
-            *offset = edit.offset;
+        for (i, (mut inst, plan)) in old.into_iter().zip(plans).enumerate() {
+            if let Some(split) = plan.filter(|s| s.more.is_empty() || !held[i]) {
+                maker.readdress(&mut inst.op, &split);
+            }
+            if inst.op.writes_exec() {
+                maker.made.clear();
+            }
+            maker.out.push(inst);
         }
-    }
-    for edit in sedits {
-        if let Op::SLoad {
-            base,
-            soffset,
-            offset,
-            ..
-        } = &mut func.blocks[edit.block].insts[edit.inst].op
-        {
-            *base = edit.base;
-            *soffset = edit.soffset;
-            *offset = edit.offset;
-        }
-    }
-    made.inserts.sort_by_key(|ins| (ins.block, ins.inst_idx));
-    for ins in made.inserts.into_iter().rev() {
-        func.blocks[ins.block].insts.insert(ins.inst_idx, ins.inst);
+        let out = maker.out;
+        func.blocks[b].insts = out;
     }
 }
 
@@ -1950,8 +1970,11 @@ impl ValuInfo {
                 if let Op::Const(c) = inst.op {
                     info.konst[d.0 as usize] = Some(c);
                 }
-                let of = |v: Val| info.most[v.0 as usize];
-                let top = most(&inst.op, of, |v| info.konst[v.0 as usize]);
+                let top = most(
+                    &inst.op,
+                    |v| info.most[v.0 as usize],
+                    |v| info.konst[v.0 as usize],
+                );
                 info.most[d.0 as usize] = top;
                 if let Op::Bin(op, lhs, rhs) = inst.op {
                     info.bin[d.0 as usize] = Some(BinDef { op, lhs, rhs });
@@ -2350,6 +2373,35 @@ mod tests {
         f.emit(b, ValInfo::sgpr(4), Op::UserSgpr { idx, width: 4 })
     }
 
+    fn widened(f: &mut Function, b: BlockId, pair: Val, word: Val) -> Val {
+        let bank = f.values[pair.0 as usize]
+            .bank
+            .max(f.values[word.0 as usize].bank);
+        let half = f.values[pair.0 as usize].bank;
+        let halves = [0, 1].map(|k| {
+            let info = ValInfo {
+                bank: half,
+                width: 1,
+            };
+            f.emit(b, info, Op::Extract(pair, k))
+        });
+        let zero = konst(f, b, 0);
+        let info = ValInfo { bank, width: 2 };
+        f.emit(b, info, Op::AddU64(halves, [word, zero]))
+    }
+
+    fn whole_load(f: &mut Function, b: BlockId, addr: Val) -> Val {
+        let op = Op::GlobalLoad {
+            base: None,
+            addr,
+            offset: 0,
+            width: 1,
+            part: Part::Dwords,
+            coherent: false,
+        };
+        f.emit(b, ValInfo::V1, op)
+    }
+
     fn accesses(f: &Function) -> Vec<Access> {
         let insts = f.blocks.iter().flat_map(|b| &b.insts);
         insts.filter_map(|i| access(&i.op)).collect()
@@ -2357,6 +2409,71 @@ mod tests {
 
     fn spans(f: &Function) -> Vec<(i64, u8)> {
         accesses(f).iter().map(|a| (a.offset, a.width)).collect()
+    }
+
+    #[test]
+    fn a_base_every_lane_shares_takes_in_no_dword_the_lanes_differ_in() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let root = f.emit(b, ValInfo::sgpr(2), Op::UserSgpr { idx: 0, width: 2 });
+        let own = f.emit(b, ValInfo::V1, Op::LaneId);
+        let shared = f.emit(b, ValInfo::S1, Op::UserSgpr { idx: 3, width: 1 });
+        let eight = konst(&mut f, b, 8);
+        let sum = widened(&mut f, b, root, own);
+        let sum = widened(&mut f, b, sum, eight);
+        let sum = widened(&mut f, b, sum, shared);
+        whole_load(&mut f, b, sum);
+        split_addresses(&mut f);
+        let Some(&Access {
+            place:
+                Place::Global {
+                    base: Some(base),
+                    addr,
+                    ..
+                },
+            offset: 8,
+            ..
+        }) = accesses(&f).first()
+        else {
+            panic!("the address was not split");
+        };
+        assert_eq!(
+            addr, own,
+            "the dword the lanes differ in is the one widened"
+        );
+        let mut reads = vec![base];
+        let mut at = 0;
+        while let Some(&v) = reads.get(at) {
+            at += 1;
+            assert_eq!(
+                f.values[v.0 as usize].bank,
+                Bank::Sgpr,
+                "the base reads {v:?}"
+            );
+            let made = f.blocks[0].insts.iter().find(|i| i.dst == Some(v));
+            made.inspect(|i| i.op.visit_uses(|u| reads.push(u)));
+        }
+        assert!(reads.contains(&shared), "the shared dword was left out");
+    }
+
+    #[test]
+    fn a_base_two_dwords_differ_in_stays_a_pair_in_each_lane() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let root = f.emit(b, ValInfo::sgpr(2), Op::UserSgpr { idx: 0, width: 2 });
+        let [x, y] = [0; 2].map(|_| f.emit(b, ValInfo::V1, Op::LaneId));
+        let eight = konst(&mut f, b, 8);
+        let sum = widened(&mut f, b, root, x);
+        let both = widened(&mut f, b, sum, y);
+        let sum = widened(&mut f, b, both, eight);
+        whole_load(&mut f, b, sum);
+        split_addresses(&mut f);
+        let reached = accesses(&f).first().map(|a| (a.place.word(), a.offset));
+        assert_eq!(reached, Some((None, 8)));
+        let Some(Place::Global { base, addr, .. }) = accesses(&f).first().map(|a| a.place) else {
+            panic!("the load is gone");
+        };
+        assert_eq!((base, addr), (None, both));
     }
 
     #[test]
