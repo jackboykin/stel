@@ -5,33 +5,33 @@ use super::{IncompletePhi, LocalVarInfo, LowerCtx, LoweredVal, Ptr, Rows, VarDef
 use crate::ir::{Bank, BlockId, Op, Phi, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::{SpvFunc, SpvType};
-use crate::{WAVE_SIZE, spirv_defs as spv};
+use crate::spirv_defs as spv;
 
 impl LowerCtx<'_> {
     pub(super) fn alloc_local_var(
         &mut self,
         blk: BlockId,
-        bank: Bank,
+        info: ValInfo,
         comps: usize,
         init_val: Option<u32>,
     ) -> usize {
         let slot = self.local_vars.len();
         self.local_vars.push(LocalVarInfo {
-            bank,
+            info,
             rows: None,
             scratch: None,
         });
         for c in 0..comps {
             let v = match init_val {
                 Some(bits) => {
-                    let s = self.emit_const_s(blk, bits);
-                    if bank == Bank::Vgpr {
-                        self.func.emit(blk, ValInfo::V1, Op::Copy(s))
+                    let s = self.emit_const_wide(blk, info.width, bits);
+                    if info.bank == Bank::Vgpr {
+                        self.func.emit(blk, info, Op::Copy(s))
                     } else {
                         s
                     }
                 }
-                None => self.func.emit(blk, ValInfo { bank, width: 1 }, Op::Undef),
+                None => self.func.emit(blk, info, Op::Undef),
             };
             self.var_defs.insert(
                 VarDefKey {
@@ -127,18 +127,21 @@ impl LowerCtx<'_> {
         } else {
             None
         };
-        let bank = if array && rows.is_none() {
-            Bank::Vgpr
-        } else {
-            self.bank_of(var)
+        let info = ValInfo {
+            bank: if array && rows.is_none() {
+                Bank::Vgpr
+            } else {
+                self.bank_of(var)
+            },
+            width: 1,
         };
         let slot = match (init, rows, scratch) {
-            (None, None, None) => self.alloc_local_var(init_blk, bank, comps, None),
+            (None, None, None) => self.alloc_local_var(init_blk, info, comps, None),
             _ => {
                 let made = init.map(|init| self.get_val(init_blk, init)?.as_components());
                 let slot = self.local_vars.len();
                 self.local_vars.push(LocalVarInfo {
-                    bank,
+                    info,
                     rows,
                     scratch,
                 });
@@ -172,8 +175,7 @@ impl LowerCtx<'_> {
         false
     }
 
-    /// Rows from `first` up for the array `ty`, one for each part of each
-    /// 32 of its elements. Returns `None` if the array does not fit in rows.
+    /// Rows from `first` up for `ty`, or `None` if it does not fit.
     fn hold_rows(&mut self, first: u8, ty: u32) -> Option<Rows> {
         let mut elem = ty;
         while let Some(&SpvType::Array { elem: of, .. }) = self.spv.ty(elem) {
@@ -181,7 +183,7 @@ impl LowerCtx<'_> {
         }
         let parts = self.spv.components(elem).ok()?;
         let elems = self.spv.components(ty).ok()? / parts;
-        let groups = elems.div_ceil(WAVE_SIZE as usize);
+        let groups = elems.div_ceil(self.func.wave.lanes() as usize);
         let held = u8::try_from(usize::from(first) + parts * groups).ok()?;
         self.rows = Some(held);
         self.func.rows = self.func.rows.max(held);
@@ -217,18 +219,18 @@ impl LowerCtx<'_> {
     }
 
     fn row_of(&mut self, blk: BlockId, rows: Rows, comp: usize) -> (u8, Val) {
-        let (elem, lanes) = (comp / rows.parts, WAVE_SIZE as usize);
+        let (elem, lanes) = (comp / rows.parts, self.func.wave.lanes() as usize);
         let lane = self.emit_const_s(blk, (elem % lanes) as u32);
         (rows.row(comp % rows.parts, elem / lanes), lane)
     }
 
     pub(super) fn write_var(&mut self, blk: BlockId, slot: usize, comp: usize, val: Val) {
         let LocalVarInfo {
-            bank,
+            info,
             rows,
             scratch,
         } = self.local_vars[slot];
-        let data = self.ensure_bank(blk, val, bank);
+        let data = self.ensure_bank(blk, val, info.bank);
         if let Some(base) = scratch {
             let offset = (base + 4 * comp as u32) as i32;
             self.func.emit_void(
@@ -285,14 +287,14 @@ impl LowerCtx<'_> {
     }
 
     fn read_var_recursive(&mut self, blk: BlockId, slot: usize, comp: usize) -> Val {
-        let bank = self.local_vars[slot].bank;
+        let info = self.local_vars[slot].info;
         let key = VarDefKey {
             block: blk,
             slot,
             comp,
         };
         let val = if !self.sealed.contains(&blk) {
-            let phi_dst = self.func.new_val(ValInfo { bank, width: 1 });
+            let phi_dst = self.func.new_val(info);
             self.incomplete_phis
                 .entry(blk)
                 .or_default()
@@ -303,13 +305,13 @@ impl LowerCtx<'_> {
                 });
             phi_dst
         } else {
-            let preds = self.var_preds(blk, bank);
+            let preds = self.var_preds(blk, info.bank);
             if preds.len() == 1 {
                 self.read_var(preds[0], slot, comp)
             } else if preds.is_empty() {
-                self.func.emit(blk, ValInfo { bank, width: 1 }, Op::Undef)
+                self.func.emit(blk, info, Op::Undef)
             } else {
-                let phi_dst = self.func.new_val(ValInfo { bank, width: 1 });
+                let phi_dst = self.func.new_val(info);
                 self.var_defs.insert(key, phi_dst);
                 let mut incoming = Vec::with_capacity(preds.len());
                 for p in preds {
@@ -345,7 +347,7 @@ impl LowerCtx<'_> {
                 comp,
             } in incomp
             {
-                let preds = self.var_preds(blk, self.local_vars[slot].bank);
+                let preds = self.var_preds(blk, self.local_vars[slot].info.bank);
                 let mut incoming = Vec::with_capacity(preds.len());
                 for &p in &preds {
                     let v = self.read_var(p, slot, comp);

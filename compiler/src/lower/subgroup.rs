@@ -1,5 +1,6 @@
 use alloc::format;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 
 use super::{LowerCtx, LoweredVal, name, need_op, need_result};
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Op, Phi, Term, UnOp, Val, ValInfo};
@@ -156,7 +157,7 @@ impl LowerCtx<'_> {
             self.add_ir_pred(to, from);
             self.lpred(to, from);
         }
-        let left = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
+        let left = self.func.emit(blk, self.func.mask(), Op::ExecRead);
         let unit = unit.iter().map(|&u| {
             let u = self.emit_const_s(blk, u);
             self.func.emit(blk, ValInfo::V1, Op::Copy(u))
@@ -164,8 +165,9 @@ impl LowerCtx<'_> {
         let unit = unit.collect::<Vec<Val>>();
         self.func.blocks[blk.0].term = Term::Branch(hdr);
 
-        let rest = self.func.new_val(ValInfo::S1);
-        let zero = self.emit_const_s(hdr, 0);
+        let lanes = self.func.mask();
+        let rest = self.func.new_val(lanes);
+        let zero = self.emit_const_lanes(hdr, 0);
         let more = self
             .func
             .emit(hdr, ValInfo::SCC, Op::Cmp(CmpOp::NeU32, rest, zero));
@@ -175,9 +177,11 @@ impl LowerCtx<'_> {
             if_false: done,
         };
         let lane = self.func.emit(body, ValInfo::S1, Op::Un(UnOp::Ctz, rest));
-        let one = self.emit_const_s(body, 1);
-        let bit = self.bin(body, ValInfo::S1, BinOp::Shl, one, lane);
-        let rest_next = self.bin(body, ValInfo::S1, BinOp::AndN2, rest, bit);
+        let one = self.emit_const_lanes(body, 1);
+        let bit = self.func.emit(body, lanes, Op::Bin(BinOp::Shl, one, lane));
+        let rest_next = self
+            .func
+            .emit(body, lanes, Op::Bin(BinOp::AndN2, rest, bit));
         let mut phis = Vec::from([Phi {
             dst: rest,
             incoming: Vec::from([(blk, left), (body, rest_next)]),
@@ -335,8 +339,11 @@ impl LowerCtx<'_> {
                     _ => self.lanes_where(blk, first),
                 };
                 let (cmp, than) = match op {
-                    spv::OPGROUPNONUNIFORMANY => (CmpOp::NeU32, self.emit_const_s(blk, 0)),
-                    _ => (CmpOp::EqU32, self.func.emit(blk, ValInfo::S1, Op::ExecRead)),
+                    spv::OPGROUPNONUNIFORMANY => (CmpOp::NeU32, self.emit_const_lanes(blk, 0)),
+                    _ => (
+                        CmpOp::EqU32,
+                        self.func.emit(blk, self.func.mask(), Op::ExecRead),
+                    ),
                 };
                 let scc = self.func.emit(blk, ValInfo::SCC, Op::Cmp(cmp, yes, than));
                 Vec::from([self.ensure_vcc(blk, scc)])
@@ -354,14 +361,17 @@ impl LowerCtx<'_> {
             }
             spv::OPGROUPNONUNIFORMBALLOT => {
                 let lanes = self.lanes_where(blk, first);
+                let mut words = self.lane_words(blk, lanes);
                 let zero = self.emit_const_s(blk, 0);
-                [lanes, zero, zero, zero]
+                words.resize(4, zero);
+                words
+                    .into_iter()
                     .map(|w| self.ensure_bank(blk, w, want))
-                    .to_vec()
+                    .collect()
             }
             spv::OPGROUPNONUNIFORMINVERSEBALLOT => {
                 let mine = self.lane_mask(blk, spv::BUILTIN_SUBGROUPEQMASK)?;
-                Vec::from([self.has_bit(blk, first, mine)])
+                Vec::from([self.has_bit(blk, &x, &mine)])
             }
             spv::OPGROUPNONUNIFORMBALLOTBITEXTRACT => {
                 let idx = need_op(&inst.operands, 2, what)?;
@@ -372,7 +382,7 @@ impl LowerCtx<'_> {
                 let w = self.pick(blk, &x, at)?;
                 let one = self.emit_const_s(blk, 1);
                 let bit = self.bin(blk, ValInfo::V1, BinOp::Shl, one, idx);
-                Vec::from([self.has_bit(blk, w, bit)])
+                Vec::from([self.has_bit(blk, &[w], &[bit])])
             }
             spv::OPGROUPNONUNIFORMBALLOTBITCOUNT => {
                 let group = need_op(&inst.operands, 1, what)?;
@@ -386,25 +396,51 @@ impl LowerCtx<'_> {
                         )));
                     }
                 };
-                let counted = match upto {
+                let counts = match upto {
                     Some(mask) => {
                         let mask = self.lane_mask(blk, mask)?;
-                        let w = self.bin(blk, ValInfo::V1, BinOp::And, first, mask);
-                        self.un(blk, ValInfo::V1, UnOp::BitCount, w)
+                        let count = |(&w, &mask)| {
+                            let w = self.bin(blk, ValInfo::V1, BinOp::And, w, mask);
+                            self.un(blk, ValInfo::V1, UnOp::BitCount, w)
+                        };
+                        x.iter().zip(&mask).map(count).collect::<Vec<Val>>()
                     }
-                    None => self.word_op(blk, UnOp::BitCount, first),
+                    None => {
+                        let words = self.ballot_words(&x);
+                        let count = |&w| self.word_op(blk, UnOp::BitCount, w);
+                        words.iter().map(count).collect()
+                    }
                 };
+                let add = |this: &mut Self, sum, n| {
+                    let info = this.func.info(sum);
+                    this.bin(blk, info, BinOp::Add, sum, n)
+                };
+                let counted = (counts[1..].iter()).fold(counts[0], |sum, &n| add(self, sum, n));
                 Vec::from([self.ensure_bank(blk, counted, want)])
             }
             spv::OPGROUPNONUNIFORMBALLOTFINDLSB => {
-                let lsb = self.word_op(blk, UnOp::Ctz, first);
+                let words = self.ballot_words(&x).to_vec();
+                let mut lsb = None;
+                for (k, &w) in words.iter().enumerate().rev() {
+                    let at = self.word_op(blk, UnOp::Ctz, w);
+                    let at = self.bit_of_word(blk, at, k);
+                    lsb = Some(self.or_else(blk, w, at, lsb)?);
+                }
+                let lsb = lsb.ok_or_else(|| CompileError::new("a ballot of nothing"))?;
                 Vec::from([self.ensure_bank(blk, lsb, want)])
             }
             spv::OPGROUPNONUNIFORMBALLOTFINDMSB => {
-                let clz = self.word_op(blk, UnOp::Clz, first);
-                let top = self.emit_const_s(blk, 31);
-                let info = self.func.info(clz);
-                let msb = self.bin(blk, info, BinOp::Sub, top, clz);
+                let words = self.ballot_words(&x).to_vec();
+                let mut msb = None;
+                for (k, &w) in words.iter().enumerate() {
+                    let clz = self.word_op(blk, UnOp::Clz, w);
+                    let top = self.emit_const_s(blk, 31);
+                    let info = self.func.info(clz);
+                    let at = self.bin(blk, info, BinOp::Sub, top, clz);
+                    let at = self.bit_of_word(blk, at, k);
+                    msb = Some(self.or_else(blk, w, at, msb)?);
+                }
+                let msb = msb.ok_or_else(|| CompileError::new("a ballot of nothing"))?;
                 Vec::from([self.ensure_bank(blk, msb, want)])
             }
             _ => return Err(CompileError::new("not a ballot")),
@@ -438,10 +474,11 @@ impl LowerCtx<'_> {
     }
 
     fn lanes_where(&mut self, blk: BlockId, p: Val) -> Val {
-        let lanes = self.ensure_vcc(blk, p);
-        let lanes = self.ensure_bank(blk, lanes, Bank::Sgpr);
-        let on = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
-        self.bin(blk, ValInfo::S1, BinOp::And, lanes, on)
+        let truth = self.ensure_vcc(blk, p);
+        let lanes = self.lanes_of(blk, truth);
+        let on = self.func.emit(blk, self.func.mask(), Op::ExecRead);
+        self.func
+            .emit(blk, self.func.mask(), Op::Bin(BinOp::And, lanes, on))
     }
 
     /// The lanes that are on whose `x` equals the first such lane's.
@@ -452,7 +489,7 @@ impl LowerCtx<'_> {
             Some(_) => CmpOp::EqF,
             None => CmpOp::EqU32,
         };
-        let mut all = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
+        let mut all = self.func.emit(blk, self.func.mask(), Op::ExecRead);
         for &c in x {
             let (c, first) = match self.is_double(c) {
                 true => {
@@ -466,7 +503,9 @@ impl LowerCtx<'_> {
             };
             let same = self.func.emit(blk, self.func.vcc(), Op::Cmp(cmp, c, first));
             let same = self.lanes_where(blk, same);
-            all = self.bin(blk, ValInfo::S1, BinOp::And, all, same);
+            all = self
+                .func
+                .emit(blk, self.func.mask(), Op::Bin(BinOp::And, all, same));
         }
         Ok(all)
     }
@@ -475,12 +514,50 @@ impl LowerCtx<'_> {
         self.func.emit(blk, ValInfo::S1, Op::ReadFirstLane(x))
     }
 
-    fn has_bit(&mut self, blk: BlockId, w: Val, bit: Val) -> Val {
-        let w = self.ensure_vgpr(blk, w);
-        let hit = self.bin(blk, ValInfo::V1, BinOp::And, w, bit);
+    fn ballot_words<'x>(&self, x: &'x [Val]) -> &'x [Val] {
+        &x[..x.len().min(usize::from(self.func.wave.mask_dwords()))]
+    }
+
+    fn has_bit(&mut self, blk: BlockId, ws: &[Val], bits: &[Val]) -> Val {
+        let mut hit = None;
+        for (&w, &bit) in ws.iter().zip(bits) {
+            let w = self.ensure_vgpr(blk, w);
+            let here = self.bin(blk, ValInfo::V1, BinOp::And, w, bit);
+            hit = Some(match hit {
+                Some(hit) => self.bin(blk, ValInfo::V1, BinOp::Or, hit, here),
+                None => here,
+            });
+        }
         let zero = self.emit_const_s(blk, 0);
+        let hit = hit.unwrap_or(zero);
         self.func
             .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::NeU32, hit, zero))
+    }
+
+    fn bit_of_word(&mut self, blk: BlockId, at: Val, k: usize) -> Val {
+        if k == 0 {
+            return at;
+        }
+        let below = self.emit_const_s(blk, 32 * k as u32);
+        let info = self.func.info(at);
+        self.bin(blk, info, BinOp::Add, at, below)
+    }
+
+    fn or_else(
+        &mut self,
+        blk: BlockId,
+        w: Val,
+        at: Val,
+        other: Option<Val>,
+    ) -> Result<Val, CompileError> {
+        let Some(other) = other else { return Ok(at) };
+        let zero = self.emit_const_s(blk, 0);
+        let any = match self.func.info(w).bank {
+            Bank::Vgpr => self.func.vcc(),
+            Bank::Sgpr | Bank::Vcc | Bank::Scc => ValInfo::SCC,
+        };
+        let any = self.func.emit(blk, any, Op::Cmp(CmpOp::NeU32, w, zero));
+        self.choose(blk, any, at, other)
     }
 
     fn word_op(&mut self, blk: BlockId, op: UnOp, w: Val) -> Val {
@@ -493,25 +570,39 @@ impl LowerCtx<'_> {
         }
     }
 
-    pub(super) fn lane_mask(&mut self, blk: BlockId, builtin: u32) -> Result<Val, CompileError> {
+    pub(super) fn lane_mask(
+        &mut self,
+        blk: BlockId,
+        builtin: u32,
+    ) -> Result<Vec<Val>, CompileError> {
         let me = self.func.emit(blk, ValInfo::V1, Op::LaneId);
         let all = self.emit_const_s(blk, u32::MAX);
         let one = self.emit_const_s(blk, 1);
-        let mask = match builtin {
-            spv::BUILTIN_SUBGROUPEQMASK => self.bin(blk, ValInfo::V1, BinOp::Shl, one, me),
-            spv::BUILTIN_SUBGROUPGEMASK => self.bin(blk, ValInfo::V1, BinOp::Shl, all, me),
+        let zero = self.emit_const_s(blk, 0);
+        let [own, under, over] = match builtin {
+            spv::BUILTIN_SUBGROUPEQMASK => {
+                let own = self.bin(blk, ValInfo::V1, BinOp::Shl, one, me);
+                [own, zero, zero]
+            }
+            spv::BUILTIN_SUBGROUPGEMASK => {
+                let own = self.bin(blk, ValInfo::V1, BinOp::Shl, all, me);
+                [own, zero, all]
+            }
             spv::BUILTIN_SUBGROUPGTMASK => {
                 let above = self.emit_const_s(blk, !1);
-                self.bin(blk, ValInfo::V1, BinOp::Shl, above, me)
+                let own = self.bin(blk, ValInfo::V1, BinOp::Shl, above, me);
+                [own, zero, all]
             }
             spv::BUILTIN_SUBGROUPLEMASK => {
                 let top = self.emit_const_s(blk, 31);
                 let by = self.bin(blk, ValInfo::V1, BinOp::Sub, top, me);
-                self.bin(blk, ValInfo::V1, BinOp::Lshr, all, by)
+                let own = self.bin(blk, ValInfo::V1, BinOp::Lshr, all, by);
+                [own, all, zero]
             }
             spv::BUILTIN_SUBGROUPLTMASK => {
                 let bit = self.bin(blk, ValInfo::V1, BinOp::Shl, one, me);
-                self.bin(blk, ValInfo::V1, BinOp::Sub, bit, one)
+                let own = self.bin(blk, ValInfo::V1, BinOp::Sub, bit, one);
+                [own, all, zero]
             }
             _ => {
                 return Err(CompileError::new(format!(
@@ -519,7 +610,18 @@ impl LowerCtx<'_> {
                 )));
             }
         };
-        Ok(mask)
+        let five = self.emit_const_s(blk, 5);
+        let mine = self.bin(blk, ValInfo::V1, BinOp::Lshr, me, five);
+        let words = 0..usize::from(self.func.wave.mask_dwords());
+        let word = |k: usize| {
+            let held = words.clone().map(|lane_in| match k.cmp(&lane_in) {
+                Ordering::Less => under,
+                Ordering::Equal => own,
+                Ordering::Greater => over,
+            });
+            self.pick(blk, &held.collect::<Vec<Val>>(), mine)
+        };
+        words.clone().map(word).collect()
     }
 
     fn is_bool(&self, ty: u32) -> bool {

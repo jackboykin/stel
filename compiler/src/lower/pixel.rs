@@ -7,7 +7,7 @@ use super::{
     spv_scalar_count,
 };
 use crate::gfx12::rsrc_defs as d;
-use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val, ValInfo};
+use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val, ValInfo};
 use crate::record::{
     CompileError, InterpMode, MAX_COLOR_TARGETS, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc,
     PixelUserData, PsInput,
@@ -531,7 +531,7 @@ impl LowerCtx<'_> {
         // quads come first, so that helper lanes interpolate too.
         if self.whole_quads {
             if self.mask_helpers {
-                self.live_lanes = Some(self.func.emit(entry, ValInfo::S1, Op::ExecRead));
+                self.live_lanes = Some(self.func.emit(entry, self.func.mask(), Op::ExecRead));
             }
             self.func.emit_void(entry, Op::ExecWqm);
         }
@@ -599,7 +599,7 @@ impl LowerCtx<'_> {
         } in ps_outputs
         {
             let slot_idx = if idx == 1 { 1u8 } else { loc };
-            let local = self.alloc_local_var(entry, Bank::Vgpr, comps, Some(0));
+            let local = self.alloc_local_var(entry, ValInfo::V1, comps, Some(0));
             let pointee = match self.spv.global(gid).and_then(|g| self.spv.ty(g.ptr_ty)) {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => 0,
@@ -621,7 +621,7 @@ impl LowerCtx<'_> {
         // A mask the shader never writes keeps every sample.
         let z_slots = [(z_gids[0], 0), (z_gids[1], u32::MAX)].map(|(gid, init)| {
             let gid = gid?;
-            let local = self.alloc_local_var(entry, Bank::Vgpr, 1, Some(init));
+            let local = self.alloc_local_var(entry, ValInfo::V1, 1, Some(init));
             let pointee = match self.spv.global(gid).and_then(|g| self.spv.ty(g.ptr_ty)) {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => 0,

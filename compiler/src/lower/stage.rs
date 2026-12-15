@@ -7,7 +7,7 @@ use crate::record::{
     CompileError, ComputeUserData, MAX_COMPUTE_USER_SGPRS, MAX_SETS, PipelineLayoutDesc, PushLoc,
 };
 use crate::spirv::{Decorations, EntryPoint, Lay, SpvFunc, SpvModule, SpvType};
-use crate::{WAVE_SIZE, spirv_defs as spv};
+use crate::spirv_defs as spv;
 
 pub fn lower_compute(
     spv: &SpvModule,
@@ -379,7 +379,7 @@ impl LowerCtx<'_> {
             .load_builtin(entry, spv::BUILTIN_LOCALINVOCATIONINDEX, None)?
             .as_scalar()?;
         let lid_v = self.ensure_vgpr(entry, lid);
-        let saved_exec = self.func.emit(entry, ValInfo::S1, Op::ExecRead);
+        let saved_exec = self.func.emit(entry, self.func.mask(), Op::ExecRead);
 
         let hdr = self.func.new_block();
         let body = self.func.new_block();
@@ -394,7 +394,7 @@ impl LowerCtx<'_> {
         let cond = self
             .func
             .emit(hdr, self.func.vcc(), Op::Cmp(CmpOp::LtU32, cur, lim));
-        let _ = self.func.emit(hdr, ValInfo::S1, Op::ExecSaveAnd(cond));
+        let _ = self.func.emit(hdr, self.func.mask(), Op::ExecSaveAnd(cond));
         self.func.blocks[hdr.0].term = Term::CondBranchExecZ {
             if_zero: done,
             if_nonzero: body,
@@ -727,7 +727,9 @@ impl LowerCtx<'_> {
                 }
             }
             spv::BUILTIN_DEVICEINDEX => Ok(LoweredVal::Scalar(self.emit_const_s(blk, 0))),
-            spv::BUILTIN_SUBGROUPSIZE => Ok(LoweredVal::Scalar(self.emit_const_s(blk, WAVE_SIZE))),
+            spv::BUILTIN_SUBGROUPSIZE => Ok(LoweredVal::Scalar(
+                self.emit_const_s(blk, self.func.wave.lanes()),
+            )),
             spv::BUILTIN_SUBGROUPLOCALINVOCATIONID => Ok(LoweredVal::Scalar(self.func.emit(
                 blk,
                 ValInfo::V1,
@@ -738,37 +740,32 @@ impl LowerCtx<'_> {
             | spv::BUILTIN_SUBGROUPGTMASK
             | spv::BUILTIN_SUBGROUPLEMASK
             | spv::BUILTIN_SUBGROUPLTMASK => {
-                // The lanes past the wave's 32 are in no mask.
-                let zero = self.emit_const_s(blk, 0);
+                let mut mask = self.lane_mask(blk, bi)?;
+                mask.resize(4, self.emit_const_s(blk, 0));
                 match comp {
-                    Some(0) => Ok(LoweredVal::Scalar(self.lane_mask(blk, bi)?)),
-                    Some(1..4) => Ok(LoweredVal::Scalar(zero)),
-                    Some(c) => Err(CompileError::new(format!(
-                        "lane mask component {c} out of range"
-                    ))),
-                    None => {
-                        let mask = self.lane_mask(blk, bi)?;
-                        Ok(LoweredVal::Vec(Vec::from([mask, zero, zero, zero])))
-                    }
+                    Some(c) => mask.get(c).map(|&w| LoweredVal::Scalar(w)).ok_or_else(|| {
+                        CompileError::new(format!("lane mask component {c} out of range"))
+                    }),
+                    None => Ok(LoweredVal::Vec(mask)),
                 }
             }
             spv::BUILTIN_NUMSUBGROUPS => {
                 let total = self.compute_workgroup_size("NumSubgroups")?;
                 Ok(LoweredVal::Scalar(
-                    self.emit_const_s(blk, total.div_ceil(WAVE_SIZE)),
+                    self.emit_const_s(blk, total.div_ceil(self.func.wave.lanes())),
                 ))
             }
             spv::BUILTIN_SUBGROUPID => {
                 let total = self.compute_workgroup_size("SubgroupId")?;
-                if total <= WAVE_SIZE {
+                let lanes = self.func.wave.lanes();
+                if total <= lanes {
                     return Ok(LoweredVal::Scalar(self.emit_const_s(blk, 0)));
                 }
                 let lid = self
                     .load_builtin(blk, spv::BUILTIN_LOCALINVOCATIONINDEX, None)?
                     .as_scalar()?;
-                // A wave holds 32 consecutive invocations.
                 let lid = self.func.emit(blk, ValInfo::S1, Op::ReadFirstLane(lid));
-                let shift = self.emit_const_s(blk, WAVE_SHIFT);
+                let shift = self.emit_const_s(blk, lanes.trailing_zeros());
                 Ok(LoweredVal::Scalar(self.func.emit(
                     blk,
                     ValInfo::S1,
@@ -793,5 +790,3 @@ impl LowerCtx<'_> {
             .ok_or_else(|| CompileError::new("workgroup size overflow"))
     }
 }
-
-const WAVE_SHIFT: u32 = WAVE_SIZE.trailing_zeros();

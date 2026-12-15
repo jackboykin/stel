@@ -251,13 +251,11 @@ impl LoweredVal {
 
 #[derive(Clone, Copy)]
 struct LocalVarInfo {
-    bank: Bank,
+    info: ValInfo,
     rows: Option<Rows>,
     scratch: Option<u32>,
 }
 
-/// Where an array every lane agrees on lives in the wave's rows: part `p` of
-/// element `e` is lane `e % 32` of row `first + p + parts * (e / 32)`.
 #[derive(Clone, Copy)]
 struct Rows {
     first: u8,
@@ -705,9 +703,31 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn emit_const_s(&mut self, blk: BlockId, v: u32) -> Val {
-        let s = self.func.emit(blk, ValInfo::S1, Op::Const(v));
+        self.emit_const_wide(blk, 1, v)
+    }
+
+    fn emit_const_lanes(&mut self, blk: BlockId, v: u32) -> Val {
+        self.emit_const_wide(blk, self.func.wave.mask_dwords(), v)
+    }
+
+    fn emit_const_wide(&mut self, blk: BlockId, dwords: u8, v: u32) -> Val {
+        let s = self.func.emit(blk, ValInfo::sgpr(dwords), Op::Const(v));
         self.consts.insert(s, v);
         s
+    }
+
+    /// The lanes a truth a lane holds for, as an integer.
+    fn lanes_of(&mut self, blk: BlockId, truth: Val) -> Val {
+        self.func.emit(blk, self.func.mask(), Op::Copy(truth))
+    }
+
+    fn lane_words(&mut self, blk: BlockId, lanes: Val) -> Vec<Val> {
+        match self.func.info(lanes).width {
+            1 => vec![lanes],
+            n => (0..n)
+                .map(|k| self.func.emit(blk, ValInfo::S1, Op::Extract(lanes, k)))
+                .collect(),
+        }
     }
 
     fn ensure_vgpr(&mut self, blk: BlockId, v: Val) -> Val {
@@ -769,7 +789,14 @@ impl<'a> LowerCtx<'a> {
                     )
                 }
                 Bank::Vgpr => self.func.emit(blk, ValInfo::S1, Op::ReadFirstLane(v)),
-                Bank::Vcc => self.func.emit(blk, ValInfo::S1, Op::Copy(v)),
+                Bank::Vcc => {
+                    let lanes = self.lanes_of(blk, v);
+                    let words = self.lane_words(blk, lanes);
+                    let or = |this: &mut Self, a, b| {
+                        this.func.emit(blk, ValInfo::S1, Op::Bin(BinOp::Or, a, b))
+                    };
+                    words[1..].iter().fold(words[0], |any, &w| or(self, any, w))
+                }
                 Bank::Sgpr => v,
             },
             Bank::Vcc => self.ensure_vcc(blk, v),
@@ -798,8 +825,8 @@ impl<'a> LowerCtx<'a> {
             }
             Bank::Scc => {
                 let cond = self.remat_scc(blk, v).unwrap_or(v);
-                let all = self.emit_const_s(blk, 0xffff_ffff);
-                let zero = self.emit_const_s(blk, 0);
+                let all = self.emit_const_lanes(blk, 0xffff_ffff);
+                let zero = self.emit_const_lanes(blk, 0);
                 self.func.emit(
                     blk,
                     self.func.vcc(),
@@ -875,7 +902,7 @@ impl<'a> LowerCtx<'a> {
         let Some(live) = self.live_lanes else {
             return f(self);
         };
-        let saved = self.func.emit(blk, ValInfo::S1, Op::ExecSaveAnd(live));
+        let saved = self.func.emit(blk, self.func.mask(), Op::ExecSaveAnd(live));
         let out = f(self);
         self.func.emit_void(blk, Op::ExecSet(saved));
         out
@@ -1180,7 +1207,7 @@ impl<'a> LowerCtx<'a> {
             // lanes compute no derivatives for their quad, and it is not
             // offered.
             spv::OPDEMOTETOHELPERINVOCATION => {
-                let cur = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
+                let cur = self.func.emit(blk, self.func.mask(), Op::ExecRead);
                 self.func.emit_void(blk, Op::ExecMaskOff(cur));
             }
             spv::OPIADDCARRY | spv::OPISUBBORROW | spv::OPUMULEXTENDED | spv::OPSMULEXTENDED

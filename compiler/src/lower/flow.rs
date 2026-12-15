@@ -117,7 +117,7 @@ impl LowerCtx<'_> {
 
     fn new_join(&mut self, label: Option<u32>, init_at: BlockId) -> usize {
         let blk = self.func.new_block();
-        let wait = self.alloc_local_var(init_at, Bank::Sgpr, 1, Some(0));
+        let wait = self.alloc_local_var(init_at, self.func.mask(), 1, Some(0));
         self.joins.push(Join {
             blk,
             lblk: blk,
@@ -197,7 +197,7 @@ impl LowerCtx<'_> {
             .copied()
             .unwrap_or((self.joins[0].blk, false));
         if !absolute {
-            let zero = self.emit_const_s(a, 0);
+            let zero = self.emit_const_lanes(a, 0);
             self.func.emit_void(a, Op::ExecSet(zero));
         }
         self.link(a, r);
@@ -207,11 +207,12 @@ impl LowerCtx<'_> {
     fn bank(&mut self, blk: BlockId, j: usize) {
         let slot = self.joins[j].wait;
         let w = self.read_var(blk, slot, 0);
-        let e = self.func.emit(blk, ValInfo::S1, Op::ExecRead);
+        let e = self.func.emit(blk, self.func.mask(), Op::ExecRead);
         let w2 = if self.consts.get(&w) == Some(&0) {
             e
         } else {
-            self.func.emit(blk, ValInfo::S1, Op::Bin(BinOp::Or, w, e))
+            self.func
+                .emit(blk, self.func.mask(), Op::Bin(BinOp::Or, w, e))
         };
         self.write_var(blk, slot, 0, w2);
         self.joins[j].banked = true;
@@ -333,7 +334,7 @@ impl LowerCtx<'_> {
                 self.arrive(cur, join, Some(from), adj)?;
             }
             End::Kill { .. } => {
-                let zero = self.emit_const_s(cur, 0);
+                let zero = self.emit_const_lanes(cur, 0);
                 self.func.emit_void(cur, Op::ExecSet(zero));
                 self.bank_log.push(0);
                 let after = self.after(flow);
@@ -424,7 +425,11 @@ impl LowerCtx<'_> {
         let join = self.new_join(None, cur);
         let res = need_result(inst, "OpFunctionCall")?;
         let comps = self.spv.components(need_ty(inst, "OpFunctionCall")?)?;
-        let slot = self.alloc_local_var(cur, self.bank_of(res), comps, None);
+        let info = ValInfo {
+            bank: self.bank_of(res),
+            width: 1,
+        };
+        let slot = self.alloc_local_var(cur, info, comps, None);
         let ret = Ret {
             join,
             slot: Some(slot),
@@ -694,10 +699,10 @@ impl LowerCtx<'_> {
         let then_blk = self.open(b0);
         if divergent {
             let c = self.ensure_vcc(b0, c);
-            let saved = self.func.emit(b0, ValInfo::S1, Op::ExecSaveAnd(c));
+            let saved = self.func.emit(b0, self.func.mask(), Op::ExecSaveAnd(c));
             let else_mask = self
                 .func
-                .emit(b0, ValInfo::S1, Op::Bin(BinOp::AndN2, saved, c));
+                .emit(b0, self.func.mask(), Op::Bin(BinOp::AndN2, saved, c));
             let else_entry = self.func.new_block();
             self.link_execz(b0, else_entry, then_blk);
             self.frames.push(Frame::Sel(true));
@@ -750,10 +755,10 @@ impl LowerCtx<'_> {
             } else {
                 self.func.emit(cur, self.func.vcc(), Op::Un(UnOp::Not, c))
             };
-            let saved = self.func.emit(cur, ValInfo::S1, Op::ExecSaveAnd(jc));
+            let saved = self.func.emit(cur, self.func.mask(), Op::ExecSaveAnd(jc));
             let stay_mask = self
                 .func
-                .emit(cur, ValInfo::S1, Op::Bin(BinOp::AndN2, saved, jc));
+                .emit(cur, self.func.mask(), Op::Bin(BinOp::AndN2, saved, jc));
             let aj = self.func.new_block();
             self.link_execz(cur, aj, xj);
             self.enter(xj);
@@ -1037,8 +1042,8 @@ impl LowerCtx<'_> {
         merge: usize,
     ) -> Unclaimed {
         let sel = self.ensure_vgpr(b0, sel);
-        let all = self.func.emit(b0, ValInfo::S1, Op::ExecRead);
-        let left = self.alloc_local_var(b0, Bank::Sgpr, 1, None);
+        let all = self.func.emit(b0, self.func.mask(), Op::ExecRead);
+        let left = self.alloc_local_var(b0, self.func.mask(), 1, None);
         self.write_var(b0, left, 0, all);
         match entries.first() {
             Some(&e) => self.link(b0, self.joins[e].blk),
@@ -1084,23 +1089,24 @@ impl LowerCtx<'_> {
             let lit = self.emit_const_s(b, lit);
             let eq = Op::Cmp(CmpOp::EqU32, unclaimed.sel, lit);
             let eq = self.func.emit(b, self.func.vcc(), eq);
-            let eq = self.func.emit(b, ValInfo::S1, Op::Copy(eq));
+            let eq = self.func.emit(b, self.func.mask(), Op::Copy(eq));
             picked = Some(picked.map_or(eq, |p| {
-                self.func.emit(b, ValInfo::S1, Op::Bin(BinOp::Or, p, eq))
+                self.func
+                    .emit(b, self.func.mask(), Op::Bin(BinOp::Or, p, eq))
             }));
         }
         let (mine, left) = match (picked, own.default) {
             (Some(picked), default) => {
                 let rest = Op::Bin(BinOp::AndN2, left, picked);
-                let rest = self.func.emit(b, ValInfo::S1, rest);
+                let rest = self.func.emit(b, self.func.mask(), rest);
                 if default {
                     (rest, picked)
                 } else {
                     (picked, rest)
                 }
             }
-            (None, true) => (left, self.emit_const_s(b, 0)),
-            (None, false) => (self.emit_const_s(b, 0), left),
+            (None, true) => (left, self.emit_const_lanes(b, 0)),
+            (None, false) => (self.emit_const_lanes(b, 0), left),
         };
         self.write_var(b, unclaimed.left, 0, left);
         mine
@@ -1118,7 +1124,7 @@ impl LowerCtx<'_> {
         let falls = self.joins[e].banked || !self.joins[e].edges.is_empty();
         let mut b = self.enter_join(e)?;
         self.lpred(b, b0);
-        let fallen = (k > 0 && falls).then(|| self.func.emit(b, ValInfo::S1, Op::ExecRead));
+        let fallen = (k > 0 && falls).then(|| self.func.emit(b, self.func.mask(), Op::ExecRead));
         let mine = self.case_lanes(b, case);
         let to_merge = of.merge_default || !of.merge_lits.is_empty();
         if k + 1 == of.cases.len() && to_merge {

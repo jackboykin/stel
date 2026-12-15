@@ -832,7 +832,8 @@ impl<'a> Emitter<'a> {
             | Op::Undef => {}
             Op::LaneId => {
                 let vd = self.vdst_of(Self::need_dst(dst, "LaneId")?)?;
-                let (all, zero, mods) = (Src::imm_u32(!0), Src::imm_u32(0), Vop3Mods::default());
+                let (all, zero) = (Src::imm_u32(!0), Src::imm_u32(0));
+                let mods = Vop3Mods::default();
                 self.emit_vop3(d::OP_V_MBCNT_LO_U32_B32, vd, all, zero, zero, mods);
                 if self.func.wave == WaveSize::W64 {
                     let low = Src::Vgpr(vd);

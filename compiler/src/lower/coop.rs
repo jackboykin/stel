@@ -14,12 +14,17 @@ use super::{LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result, need_ty};
 use crate::ir::{BinOp, BlockId, Factors, Op, Part, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::{Coop, SpvInst, SpvType};
-use crate::spirv_defs as spv;
+use crate::{WaveSize, spirv_defs as spv};
 
 type Runs = Vec<MemRun>;
 
 impl LowerCtx<'_> {
     pub(super) fn lower_coop(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
+        if self.func.wave != WaveSize::W32 {
+            return Err(CompileError::new(
+                "a cooperative matrix lies in a wave of 32 lanes",
+            ));
+        }
         let ops = &inst.operands;
         let coherent = |ptr: &mut Ptr, mask: Option<&u32>, bits: u32| {
             if mask.is_some_and(|m| m & (bits | spv::MEM_ACCESS_NONPRIVATEPOINTER) != 0) {

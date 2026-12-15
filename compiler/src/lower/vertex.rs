@@ -5,7 +5,7 @@ use super::stage::{UserSgprs, entry_point};
 use super::xfb::{Capture, Source, Wave};
 use super::{LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, reach, spv_scalar_count};
 use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
-use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, Term, Val, ValInfo};
+use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Term, Val, ValInfo};
 use crate::record::{
     CompileError, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc, VERTEX_ENTRY_DWORDS, VertexUserData,
 };
@@ -330,7 +330,9 @@ impl LowerCtx<'_> {
         let is_es = self
             .func
             .emit(entry, self.func.vcc(), Op::Cmp(CmpOp::LtU32, lane, num_es));
-        let wave_exec = self.func.emit(entry, ValInfo::S1, Op::ExecSaveAnd(is_es));
+        let wave_exec = self
+            .func
+            .emit(entry, self.func.mask(), Op::ExecSaveAnd(is_es));
         self.sealed.insert(entry);
 
         let vtx_idx = self.func.emit(
@@ -388,9 +390,9 @@ impl LowerCtx<'_> {
             );
         }
 
-        let pos_slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, 4, Some(0));
+        let pos_slot = self.alloc_local_var(es_setup_blk, ValInfo::V1, 4, Some(0));
         self.vs_pos_slot = Some(pos_slot);
-        let psize_slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, 1, Some(1.0f32.to_bits()));
+        let psize_slot = self.alloc_local_var(es_setup_blk, ValInfo::V1, 1, Some(1.0f32.to_bits()));
         self.vs_psize_slot = Some(psize_slot);
         let clip = cap.dwords.iter().filter_map(|d| match d.from {
             Source::Builtin {
@@ -400,12 +402,12 @@ impl LowerCtx<'_> {
             _ => None,
         });
         if let Some(n) = clip.max() {
-            self.vs_clip_slot = Some(self.alloc_local_var(es_setup_blk, Bank::Vgpr, n, Some(0)));
+            self.vs_clip_slot = Some(self.alloc_local_var(es_setup_blk, ValInfo::V1, n, Some(0)));
         }
 
         let mut out_slots: Vec<(usize, usize)> = Vec::with_capacity(output_locs.len());
         for &VertexLocSpec { gid, comps, .. } in output_locs {
-            let slot = self.alloc_local_var(es_setup_blk, Bank::Vgpr, comps, Some(0));
+            let slot = self.alloc_local_var(es_setup_blk, ValInfo::V1, comps, Some(0));
             let pointee = match self.spv.global(gid).and_then(|g| self.spv.ty(g.ptr_ty)) {
                 Some(SpvType::Pointer { pointee, .. }) => *pointee,
                 _ => 0,
@@ -575,7 +577,7 @@ impl LowerCtx<'_> {
             Op::Cmp(CmpOp::LtU32, lane, num_gs),
         );
         self.func
-            .emit(prim_check_blk, ValInfo::S1, Op::ExecSaveAnd(is_gs));
+            .emit(prim_check_blk, self.func.mask(), Op::ExecSaveAnd(is_gs));
         self.func.blocks[prim_check_blk.0].term = Term::CondBranchExecZ {
             if_zero: end_blk,
             if_nonzero: prim_blk,

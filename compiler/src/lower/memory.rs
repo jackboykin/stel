@@ -5,7 +5,7 @@ use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Ptr, Rows, Slot, need_op, need_
 use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Op, Part, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{Lay, SpvInst, SpvType};
-use crate::{WAVE_SIZE, spirv_defs as spv};
+use crate::spirv_defs as spv;
 
 pub(super) struct MemRun {
     pub addr: AddrExpr,
@@ -271,8 +271,9 @@ impl LowerCtx<'_> {
     fn row_elem(&mut self, blk: BlockId, rows: Rows, base: usize, idx: Val) -> (Val, Val) {
         let from = self.emit_const_s(blk, (base / rows.parts) as u32);
         let elem = self.bin(blk, ValInfo::S1, BinOp::Add, idx, from);
-        let mask = self.emit_const_s(blk, WAVE_SIZE - 1);
-        let shift = self.emit_const_s(blk, WAVE_SIZE.trailing_zeros());
+        let lanes = self.func.wave.lanes();
+        let mask = self.emit_const_s(blk, lanes - 1);
+        let shift = self.emit_const_s(blk, lanes.trailing_zeros());
         let lane = self.bin(blk, ValInfo::S1, BinOp::And, elem, mask);
         (lane, self.bin(blk, ValInfo::S1, BinOp::Lshr, elem, shift))
     }

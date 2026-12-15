@@ -408,7 +408,8 @@ impl LowerCtx<'_> {
         let claims = self
             .func
             .emit(meet, self.func.vcc(), Op::Cmp(CmpOp::LtU32, feed.tid, four));
-        self.func.emit(meet, ValInfo::S1, Op::ExecSaveAnd(claims));
+        self.func
+            .emit(meet, self.func.mask(), Op::ExecSaveAnd(claims));
         let to_claim = Term::CondBranchExecZ {
             if_zero: share,
             if_nonzero: setup,
@@ -451,7 +452,8 @@ impl LowerCtx<'_> {
         let four = self.emit_const_s(share, 4);
         let lanes = Op::Cmp(CmpOp::LtU32, feed.tid, four);
         let lanes = self.func.emit(share, self.func.vcc(), lanes);
-        self.func.emit(share, ValInfo::S1, Op::ExecSaveAnd(lanes));
+        self.func
+            .emit(share, self.func.mask(), Op::ExecSaveAnd(lanes));
         let to_settle = Term::CondBranchExecZ {
             if_zero: store,
             if_nonzero: settle,
@@ -469,7 +471,8 @@ impl LowerCtx<'_> {
         self.func.emit_void(store, Op::ExecSet(wave.all));
         let emits = Op::Cmp(CmpOp::LtU32, feed.tid, emit);
         let emits = self.func.emit(store, self.func.vcc(), emits);
-        self.func.emit(store, ValInfo::S1, Op::ExecSaveAnd(emits));
+        self.func
+            .emit(store, self.func.mask(), Op::ExecSaveAnd(emits));
         let to_store = Term::CondBranchExecZ {
             if_zero: done,
             if_nonzero: stores[0],
