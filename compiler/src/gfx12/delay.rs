@@ -154,17 +154,11 @@ fn cost(i: &Inst) -> Result<Alu, i8> {
         }),
         Unit::Valu => match i.op {
             Op::VNop => Err(0),
-            Op::VExpF32
-            | Op::VLogF32
-            | Op::VRcpF32
-            | Op::VRsqF32
-            | Op::VSqrtF32
-            | Op::VSinF32
-            | Op::VCosF32 => Ok(TRANS),
+            op if op.is(decode::TRANS) => Ok(TRANS),
             Op::VMulLoU32 | Op::VMulHiU32 | Op::VMulHiI32 => Ok(VALU_QUARTER),
             Op::VWmmaF3216x16x16F16 => Ok(WMMA_HALF),
             Op::VWmmaI3216x16x16Iu8 => Ok(WMMA_BYTE),
-            op if op.valu_dwords() != (1, [1; 3]) => Ok(VALU_WIDE),
+            op if op.dwords() != (1, [1; 3]) => Ok(VALU_WIDE),
             _ => Ok(VALU),
         },
         Unit::Sopp => Err(match i.op {
@@ -219,7 +213,7 @@ impl Pending {
     }
 
     fn needed_by(&self, i: &Inst, wave: WaveSize) -> Wait {
-        let (_, source) = dwords(i, wave);
+        let (_, source) = i.op.dwords_in(wave);
         let mut need = Wait::NONE;
         for (k, &s) in i.src.iter().enumerate() {
             let Some(first) = src_reg(s) else { continue };
@@ -255,7 +249,7 @@ impl Pending {
     }
 
     fn written_by(&mut self, i: &Inst, alu: Alu, wave: WaveSize) {
-        let (result, _) = dwords(i, wave);
+        let (result, _) = i.op.dwords_in(wave);
         let kind = alu.kind;
         let mut w = Wait {
             forwarded: false,
@@ -282,7 +276,7 @@ impl Pending {
             ..w
         };
         let lanes = wave.mask_dwords();
-        for (d, dwords) in [(i.dst, i.op.salu_dwords().0), (i.sdst, lanes)] {
+        for (d, dwords) in [(i.dst, i.op.dwords().0), (i.sdst, lanes)] {
             let Dst::Sgpr(r) = d else { continue };
             for k in 0..u16::from(dwords) {
                 self.wrote(u16::from(r) + k, mask);
@@ -315,16 +309,6 @@ impl Pending {
         });
         if waited != 0 {
             self.pass(false, false, waited);
-        }
-    }
-}
-
-fn dwords(i: &Inst, wave: WaveSize) -> (u8, [u8; 3]) {
-    match i.unit {
-        Unit::Valu => i.op.valu_dwords_in(wave),
-        _ => {
-            let (result, [a, b]) = i.op.salu_dwords();
-            (result, [a, b, 1])
         }
     }
 }

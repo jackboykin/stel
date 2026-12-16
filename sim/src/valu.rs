@@ -246,7 +246,7 @@ pub(crate) fn float_sources(op: Op) -> bool {
     matches!(compare(op), Some((Lane::F32, _)))
         || float_result(op)
         || matches!(op, Op::VCvtU32F32 | Op::VCvtI32F32 | Op::VCndmaskB32)
-        || op.valu_dwords().1[0] == 2
+        || op.dwords().1[0] == 2
         || op == Op::VCvtF64F32
 }
 
@@ -274,7 +274,7 @@ pub(crate) fn float_result(op: Op) -> bool {
             | Op::VCeilF32
             | Op::VRndneF32
             | Op::VFloorF32
-    ) || decode::is_trans(op)
+    ) || op.is(decode::TRANS)
 }
 
 /// Output modifiers of §7.2.3.1: omod scales (and flushes denormals,

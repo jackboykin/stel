@@ -283,18 +283,13 @@ pub(super) fn collect_reads_writes(
             _ => {}
         },
         Unit::Smem => {
-            let base_dwords = if decode::is_smem_buffer(inst.op) {
-                4
-            } else {
-                2
-            };
-            push_src(reads, Src::Sgpr(inst.mem.base), base_dwords);
+            push_src(reads, Src::Sgpr(inst.mem.base), inst.op.shape().ins[0]);
             push_src(reads, Src::Sgpr(inst.mem.soffset), 1);
-            push_dst(writes, inst.dst, decode::data_dwords(inst.op));
+            push_dst(writes, inst.dst, inst.op.shape().data);
         }
         Unit::Valu => {
             if inst.op != Op::VNop {
-                let (result, source) = inst.op.valu_dwords_in(wave);
+                let (result, source) = inst.op.dwords_in(wave);
                 for (&s, &dwords) in inst.src.iter().zip(&source) {
                     push_src(reads, s, dwords);
                 }
@@ -308,41 +303,41 @@ pub(super) fn collect_reads_writes(
         }
         Unit::Buffer => collect_buffer_rw(inst, reads, writes),
         Unit::Global => {
-            let n = decode::data_dwords(inst.op);
+            let n = inst.op.shape().data;
             if inst.mem.base != NULL {
                 push_src(reads, Src::Sgpr(inst.mem.base), 2);
                 push_src(reads, Src::Vgpr(inst.mem.vaddr), 1);
             } else {
                 push_src(reads, Src::Vgpr(inst.mem.vaddr), 2);
             }
-            if !decode::is_global_load(inst.op) {
+            if !inst.op.is(decode::LOAD) {
                 push_src(reads, Src::Vgpr(inst.mem.data), n);
             }
-            push_dst(writes, inst.dst, decode::returned_dwords(inst.op));
+            push_dst(writes, inst.dst, inst.op.shape().out);
         }
         Unit::Scratch => {
-            let n = decode::data_dwords(inst.op);
+            let n = inst.op.shape().data;
             if inst.mem.base != NULL {
                 push_src(reads, Src::Sgpr(inst.mem.base), 1);
             }
             if inst.mem.offen {
                 push_src(reads, Src::Vgpr(inst.mem.vaddr), 1);
             }
-            if decode::is_scratch_store(inst.op) {
+            if inst.op.is(decode::STORE) {
                 push_src(reads, Src::Vgpr(inst.mem.data), n);
             }
-            push_dst(writes, inst.dst, decode::returned_dwords(inst.op));
+            push_dst(writes, inst.dst, inst.op.shape().out);
         }
         Unit::Lds => {
             reads.push(vgpr(inst.mem.base));
-            let n = decode::data_dwords(inst.op);
+            let n = inst.op.shape().data;
             if decode::ds_reads_data(inst.op) {
                 push_src(reads, Src::Vgpr(inst.mem.data), n);
             }
             if inst.op == Op::DsCmpstoreRtnB32 {
                 reads.push(vgpr(inst.mem.data1));
             }
-            if !decode::is_ds_store(inst.op) {
+            if !inst.op.is(decode::STORE) {
                 push_dst(writes, inst.dst, n);
             }
         }
@@ -362,7 +357,7 @@ pub(super) fn collect_reads_writes(
 }
 
 fn collect_salu_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
-    let (result, source) = inst.op.salu_dwords();
+    let (result, source) = inst.op.dwords();
     if matches!(inst.op, Op::SAddkCoI32 | Op::SMulkI32)
         && let Dst::Sgpr(r) = inst.dst
     {
@@ -385,13 +380,13 @@ fn collect_buffer_rw(inst: &Inst, reads: &mut Vec<u16>, writes: &mut Vec<u16>) {
     if addr_n > 0 {
         push_src(reads, Src::Vgpr(inst.mem.vaddr), addr_n);
     }
-    let data_n = decode::data_dwords(inst.op);
-    if decode::is_buffer_atomic(inst.op) {
+    let data_n = inst.op.shape().data;
+    if inst.op.is(decode::ATOMIC) {
         push_src(reads, Src::Vgpr(inst.mem.data), data_n);
         if inst.dst != Dst::None {
             push_dst(writes, inst.dst, 1);
         }
-    } else if decode::is_buffer_store(inst.op) {
+    } else if inst.op.is(decode::STORE) {
         push_src(reads, Src::Vgpr(inst.mem.data), data_n);
     } else {
         push_dst(
@@ -526,7 +521,7 @@ fn check_inst_operands(
             }
         }
     }
-    let is_ds_load = inst.unit == Unit::Lds && !decode::is_ds_store(inst.op);
+    let is_ds_load = inst.unit == Unit::Lds && !inst.op.is(decode::STORE);
     for &w in writes {
         for (&(reg, counter), p) in &state.regs {
             if reg != w {
@@ -558,8 +553,8 @@ fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
             }
         }
         Unit::Buffer => {
-            let is_store = decode::is_buffer_store(inst.op)
-                || (decode::is_buffer_atomic(inst.op) && inst.dst == Dst::None);
+            let is_store =
+                inst.op.is(decode::STORE) || (inst.op.is(decode::ATOMIC) && inst.dst == Dst::None);
             if is_store {
                 state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
                 state.vmem_store = Some(0);
@@ -585,7 +580,7 @@ fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
         }
         Unit::Lds => {
             state.advance_counter(Counter::Ds, EVENT_LDS);
-            if decode::is_ds_store(inst.op) || decode::is_ds_atomic(inst.op) {
+            if inst.op.is(decode::STORE) || inst.op.is(decode::ATOMIC) {
                 state.lds_store = Some(0);
             }
             for &w in writes {

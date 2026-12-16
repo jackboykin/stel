@@ -122,7 +122,7 @@ fn parse_depctr_wait(inst: &Inst) -> DepctrWait {
                     w.va_vcc = 0;
                 }
             };
-            let (result, source) = inst.op.salu_dwords();
+            let (result, source) = inst.op.dwords();
             for (&s, dwords) in inst.src.iter().zip(source) {
                 if let Src::Sgpr(r) = s {
                     (0..dwords).for_each(|k| note_sgpr(r.saturating_add(k)));
@@ -278,7 +278,7 @@ fn collect_sgpr_reads(inst: &Inst, wave: WaveSize, out: &mut Vec<u8>) {
     };
     match inst.unit {
         Unit::Valu => {
-            for (&s, dwords) in inst.src.iter().zip(inst.op.valu_dwords_in(wave).1) {
+            for (&s, dwords) in inst.src.iter().zip(inst.op.dwords_in(wave).1) {
                 if let Src::Sgpr(r) = s {
                     (0..dwords).for_each(|k| push(r.saturating_add(k)));
                 }
@@ -290,7 +290,7 @@ fn collect_sgpr_reads(inst: &Inst, wave: WaveSize, out: &mut Vec<u8>) {
             {
                 push(r);
             }
-            for (&s, dwords) in inst.src.iter().zip(inst.op.salu_dwords().1) {
+            for (&s, dwords) in inst.src.iter().zip(inst.op.dwords().1) {
                 if let Src::Sgpr(r) = s {
                     (0..dwords).for_each(|k| push(r.saturating_add(k)));
                 }
@@ -358,7 +358,7 @@ fn check_and_step_valu_read_sgpr(
     } else if inst.unit == Unit::Salu
         && let Dst::Sgpr(r) = inst.dst
     {
-        for k in 0..inst.op.salu_dwords().0 {
+        for k in 0..inst.op.dwords().0 {
             let reg = r.saturating_add(k);
             if reg < NULL && (state.sgpr_read_by_valu >> (reg / 2)) & 1 != 0 {
                 state.valu_then_salu[usize::from(reg)] = 0;
@@ -414,8 +414,8 @@ fn check_sgpr_read(
 fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
     match inst.unit {
         Unit::Buffer => {
-            let is_store = decode::is_buffer_store(inst.op)
-                || (decode::is_buffer_atomic(inst.op) && inst.dst == Dst::None);
+            let is_store =
+                inst.op.is(decode::STORE) || (inst.op.is(decode::ATOMIC) && inst.dst == Dst::None);
             let target = if is_store {
                 &mut state.vgpr_vmem_store
             } else {
@@ -423,7 +423,7 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             };
             let addr_n = u8::from(inst.mem.idxen) + u8::from(inst.mem.offen);
             target.set_range(inst.mem.vaddr, addr_n);
-            let data_n = decode::data_dwords(inst.op) + u8::from(!is_store && inst.mem.tfe);
+            let data_n = inst.op.shape().data + u8::from(!is_store && inst.mem.tfe);
             target.set_range(inst.mem.data, data_n);
         }
         Unit::Global => {
@@ -432,14 +432,14 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             } else {
                 &mut state.vgpr_vmem_load
             };
-            let n = decode::data_dwords(inst.op);
+            let n = inst.op.shape().data;
             let addr_n = if inst.mem.base == NULL { 2 } else { 1 };
             target.set_range(inst.mem.vaddr, addr_n);
-            if !decode::is_global_load(inst.op) {
+            if !inst.op.is(decode::LOAD) {
                 target.set_range(inst.mem.data, n);
             }
             if let Dst::Vgpr(d) = inst.dst {
-                target.set_range(d, decode::returned_dwords(inst.op));
+                target.set_range(d, inst.op.shape().out);
             }
         }
         Unit::Scratch => {
@@ -448,11 +448,11 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
             } else {
                 &mut state.vgpr_vmem_load
             };
-            let n = decode::data_dwords(inst.op);
+            let n = inst.op.shape().data;
             if inst.mem.offen {
                 target.set_range(inst.mem.vaddr, 1);
             }
-            if decode::is_scratch_store(inst.op) {
+            if inst.op.is(decode::STORE) {
                 target.set_range(inst.mem.data, n);
             }
             if let Dst::Vgpr(d) = inst.dst {
@@ -487,14 +487,14 @@ fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
         }
         Unit::Lds => {
             state.vgpr_ds.set(inst.mem.base);
-            let n = decode::data_dwords(inst.op);
+            let n = inst.op.shape().data;
             if decode::ds_reads_data(inst.op) {
                 state.vgpr_ds.set_range(inst.mem.data, n);
             }
             if inst.op == Op::DsCmpstoreRtnB32 {
                 state.vgpr_ds.set(inst.mem.data1);
             }
-            if let (false, Dst::Vgpr(d)) = (decode::is_ds_store(inst.op), inst.dst) {
+            if let (false, Dst::Vgpr(d)) = (inst.op.is(decode::STORE), inst.dst) {
                 state.vgpr_ds.set_range(d, n);
             }
         }
@@ -577,13 +577,13 @@ fn check_and_step_ldsdir_hazards(
     if wait.va_vdst == 0 {
         state.valu_age.fill(VALU_AGE_SAFE);
     } else if inst.unit == Unit::Valu && inst.op != Op::VNop {
-        let trans = decode::is_trans(inst.op);
+        let trans = inst.op.is(decode::TRANS);
         for age in &mut state.valu_age {
             if *age < VALU_AGE_SAFE {
                 *age = if trans { 0 } else { *age + 1 };
             }
         }
-        let (result, source) = inst.op.valu_dwords_in(wave);
+        let (result, source) = inst.op.dwords_in(wave);
         let mut touch = |r: u8, dwords: u8| {
             let ages = state.valu_age.iter_mut().skip(usize::from(r));
             ages.take(usize::from(dwords)).for_each(|age| *age = 0);
@@ -615,7 +615,7 @@ fn check_and_step_wmma(
     if !matches!(inst.op, Op::VWmmaF3216x16x16F16 | Op::VWmmaI3216x16x16Iu8) {
         return Ok(());
     }
-    let (result, source) = inst.op.valu_dwords_in(wave);
+    let (result, source) = inst.op.dwords_in(wave);
     for (&s, &dwords) in inst.src.iter().zip(&source).take(2) {
         if let Src::Vgpr(r) = s
             && let Some(k) = (0..dwords).find(|&k| wrote.contains(r.saturating_add(k)))

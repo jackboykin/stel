@@ -296,28 +296,10 @@ pub(crate) struct Wave {
     pub undefined: Cell<Option<usize>>,
 }
 
+/// The bytes of memory a dword of the instruction's data moves.
 fn moved_bytes(op: Op) -> usize {
-    match op {
-        Op::SLoadU8
-        | Op::SBufferLoadU8
-        | Op::BufferLoadU8
-        | Op::BufferStoreB8
-        | Op::GlobalLoadU8
-        | Op::GlobalStoreB8
-        | Op::ScratchLoadU8
-        | Op::ScratchStoreB8
-        | Op::DsLoadU8
-        | Op::DsStoreB8 => 1,
-        Op::SLoadU16
-        | Op::SBufferLoadU16
-        | Op::BufferLoadU16
-        | Op::BufferStoreB16
-        | Op::GlobalLoadU16
-        | Op::GlobalStoreB16
-        | Op::ScratchLoadU16
-        | Op::ScratchStoreB16
-        | Op::DsLoadU16
-        | Op::DsStoreB16 => 2,
+    match op.shape().mem {
+        narrow @ (1 | 2) => usize::from(narrow),
         _ => 4,
     }
 }
@@ -564,7 +546,7 @@ impl Wave {
         if matches!(i.dst, Dst::Sgpr(n) if !writable(n)) && i.op.exec_dwords() == 0 {
             return Ok(Flow::Next);
         }
-        let (to, from) = i.op.salu_dwords();
+        let (to, from) = i.op.dwords();
         let (a, b) = (
             self.scalar(i.src[0], from[0])?,
             self.scalar(i.src[1], from[1])?,
@@ -588,7 +570,7 @@ impl Wave {
     }
 
     fn salu_sized(&mut self, op: Op, a: u64, b: u64) -> Option<(Option<u64>, bool)> {
-        let (to, from) = op.salu_dwords();
+        let (to, from) = op.dwords();
         let (to, from) = (32 * u32::from(to), 32 * u32::from(from[0]));
         let scc = self.scc;
         let nz = |r: u64| {
@@ -698,11 +680,11 @@ impl Wave {
         let soff = u64::from(self.read(Src::Sgpr(m.soffset), 0)?);
         let bytes = moved_bytes(i.op);
         let align = u64::from((bytes as u32) - 1);
-        let n = usize::from(decode::data_dwords(i.op));
+        let n = usize::from(i.op.shape().data);
         let Dst::Sgpr(d) = i.dst else {
             return Ok(());
         };
-        if decode::is_smem_buffer(i.op) {
+        if i.op.shape().ins[0] == 4 {
             let rsrc = Vsharp::parse(self.descriptor(m.base)?)?;
             let off = i64::from(m.offset as i32);
             if off < 0 {
@@ -764,7 +746,7 @@ impl Wave {
     }
 
     fn source(&self, i: &Inst, k: usize, exec: u64, v: &mut [u64]) -> Result<(), SimError> {
-        let double = i.op.valu_dwords().1[k] == 2;
+        let double = i.op.dwords().1[k] == 2;
         let sign = if double { 1 << 63 } else { u64::from(SIGN) };
         let abs = if i.abs >> k & 1 != 0 { sign } else { 0 };
         let neg = if i.neg >> k & 1 != 0 { sign } else { 0 };
@@ -1009,10 +991,10 @@ impl Wave {
             self.write_s(i.dst, x);
             return Ok(());
         }
-        if decode::is_trans(i.op) && exec != 0 && !env.approx.contains(&i.op.name()) {
+        if i.op.is(decode::TRANS) && exec != 0 && !env.approx.contains(&i.op.name()) {
             env.approx.push(i.op.name());
         }
-        let picks = match i.op.takes_mask() {
+        let picks = match i.op.is(decode::MASK) {
             true => Some(self.mask(i.src[2])?),
             false => None,
         };
@@ -1037,7 +1019,7 @@ impl Wave {
         if let Dst::Vgpr(d) = i.dst {
             let d = usize::from(d);
             self.put_row(d, exec, valu::kept(i.op), |lane| wide[lane] as u32)?;
-            if i.op.valu_dwords().0 == 2 {
+            if i.op.dwords().0 == 2 {
                 self.put_row(d + 1, exec, 0, |lane| (wide[lane] >> 32) as u32)?;
             }
         }
@@ -1078,7 +1060,7 @@ impl Wave {
                 | Op::BufferLoadU16
         );
         let bytes = moved_bytes(i.op);
-        let (dwords, atomic) = (decode::data_dwords(i.op), decode::is_buffer_atomic(i.op));
+        let (dwords, atomic) = (i.op.shape().data, i.op.is(decode::ATOMIC));
         if !(store || load || atomic) {
             return Err(SimError::Unsupported(format!(
                 "{} at byte {:#x}",
@@ -1157,10 +1139,9 @@ impl Wave {
     }
 
     fn global(&mut self, i: &Inst, mem: &mut dyn Space) -> Result<(), SimError> {
-        let is_load = decode::is_global_load(i.op);
-        let is_store = decode::is_global_store(i.op);
-        let is_atomic = decode::is_global_atomic(i.op);
-        if !(is_load || is_store || is_atomic) {
+        let is_store = i.op.is(decode::STORE);
+        let is_atomic = i.op.is(decode::ATOMIC);
+        if is_atomic && i.op.shape().mem != 4 {
             return Err(SimError::Unsupported(format!(
                 "{} at byte {:#x}",
                 i.op.name(),
@@ -1169,7 +1150,7 @@ impl Wave {
         }
         let m = i.mem;
         let exec = self.exec();
-        let n = usize::from(decode::data_dwords(i.op));
+        let n = usize::from(i.op.shape().data);
         let bytes = moved_bytes(i.op);
         for lane in on(exec) {
             let va = usize::from(m.vaddr);
@@ -1222,10 +1203,10 @@ impl Wave {
                 self.pc * 4
             )));
         }
-        let is_store = decode::is_scratch_store(i.op);
+        let is_store = i.op.is(decode::STORE);
         let m = i.mem;
         let exec = self.exec();
-        let n = usize::from(decode::data_dwords(i.op));
+        let n = usize::from(i.op.shape().data);
         let bytes = moved_bytes(i.op);
         let soff = if m.base != NULL {
             self.read(Src::Sgpr(m.base), 0)?
@@ -1275,13 +1256,13 @@ impl Wave {
         let samp = match i.op {
             Op::ImageSampleLz => Some(Ssharp::parse(self.descriptor(g.samp)?)?),
             Op::ImageLoad | Op::ImageLoadMip | Op::ImageStore | Op::ImageGetResinfo => None,
-            op if decode::is_image_atomic(op) => None,
+            op if op.is(decode::ATOMIC) => None,
             op => return Err(SimError::Unsupported(op.name().into())),
         };
         if decode::image_reads_data(i.op) {
             t.check_store()?;
         }
-        let atomic = decode::is_image_atomic(i.op);
+        let atomic = i.op.is(decode::ATOMIC);
         if atomic && t.texel_bytes() != 4 {
             let what = format!("{} on a texel that is no one dword", i.op.name());
             return Err(SimError::Unsupported(what));
@@ -1386,7 +1367,7 @@ impl Wave {
                 | Op::DsStoreB128
         );
         let n = moved_bytes(i.op);
-        let dwords = usize::from(decode::data_dwords(i.op));
+        let dwords = usize::from(i.op.shape().data);
         let exec = self.exec();
         let (Dst::Vgpr(vdst), true) = (i.dst, exec != 0) else {
             return Ok(());
@@ -1394,7 +1375,7 @@ impl Wave {
         let (vdst, data) = (usize::from(vdst), usize::from(m.data));
         let at = self.lanes_of(usize::from(m.base), exec)?;
         let at = at.map(|a| a.wrapping_add(m.offset) as usize);
-        if decode::is_ds_atomic(i.op) {
+        if i.op.is(decode::ATOMIC) {
             let val = self.lanes_of(data, exec)?;
             // gfx11 on: the value to store first, what to compare with second.
             let cmp = match i.op {

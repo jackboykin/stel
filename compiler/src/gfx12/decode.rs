@@ -13,10 +13,11 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::isa_defs as d;
-pub use super::isa_defs::Op;
+pub use super::isa_defs::{ATOMIC, LOAD, MASK, Op, STORE, Shape, TRANS};
 use super::isa_defs::{
-    SMEM, SOP1, SOP2, SOPC, SOPK, SOPP, VBUFFER, VDS, VDSDIR, VGLOBAL, VIMAGE, VINTERP, VOP1, VOP2,
-    VOP3, VOP3_SDST, VOP3P, VOPC, VSAMPLE, VSCRATCH,
+    BRANCH, CONDITIONAL, EXEC, MATRIX, SMEM, SOP1, SOP2, SOPC, SOPK, SOPP, TERMINATOR, VBUFFER,
+    VDS, VDSDIR, VGLOBAL, VIMAGE, VINTERP, VOP1, VOP2, VOP3, VOP3_SDST, VOP3P, VOPC, VSAMPLE,
+    VSCRATCH,
 };
 use crate::WaveSize;
 
@@ -32,87 +33,37 @@ impl core::fmt::Display for DecodeError {
 impl core::error::Error for DecodeError {}
 
 impl Op {
+    /// Whether AMD's description says `flag` of it.
     #[inline]
-    pub fn salu_dwords(self) -> (u8, [u8; 2]) {
-        match self {
-            Op::SGetpcB64 | Op::SBfmB64 => (2, [1, 1]),
-            Op::SSetpcB64 | Op::SCtzI32B64 | Op::SClzI32U64 | Op::SBcnt1I32B64 => (1, [2, 1]),
-            Op::SCmpEqU64 | Op::SCmpLgU64 => (1, [2, 2]),
-            Op::SMovB64 | Op::SNotB64 | Op::SWqmB64 | Op::SLshlB64 | Op::SLshrB64 => (2, [2, 1]),
-            Op::SCselectB64
-            | Op::SAndB64
-            | Op::SOrB64
-            | Op::SXorB64
-            | Op::SAndNot1B64
-            | Op::SOrNot1B64 => (2, [2, 2]),
-            op => match op.exec_dwords() {
-                0 => (1, [1, 1]),
-                n => (n, [n, 1]),
-            },
-        }
+    pub fn is(self, flag: u16) -> bool {
+        self.shape().flags & flag != 0
     }
 
+    /// The dwords of its result and of each source, one where it has none.
+    #[inline]
+    pub fn dwords(self) -> (u8, [u8; 3]) {
+        let Shape { out, ins, .. } = self.shape();
+        (out.max(1), [ins[0].max(1), ins[1].max(1), ins[2].max(1)])
+    }
+
+    /// The dwords of EXEC it writes beside its destination.
     #[inline]
     pub fn exec_dwords(self) -> u8 {
-        match self {
-            Op::SAndSaveexecB32
-            | Op::SOrSaveexecB32
-            | Op::SXorSaveexecB32
-            | Op::SAndNot1SaveexecB32
-            | Op::SAndNot1WrexecB32 => 1,
-            Op::SAndSaveexecB64
-            | Op::SOrSaveexecB64
-            | Op::SXorSaveexecB64
-            | Op::SAndNot1SaveexecB64
-            | Op::SAndNot1WrexecB64 => 2,
-            _ => 0,
+        if self.is(EXEC) { self.shape().out } else { 0 }
+    }
+
+    /// `dwords` in a wave of this size: a lane mask is as wide as the wave,
+    /// and a matrix, stated for 32 lanes, takes half the registers in 64.
+    pub fn dwords_in(self, wave: WaveSize) -> (u8, [u8; 3]) {
+        let (out, mut ins) = self.dwords();
+        if self.is(MATRIX) {
+            let held = |dwords: u8| dwords / wave.mask_dwords();
+            return (held(out), ins.map(held));
         }
-    }
-
-    #[inline]
-    pub fn takes_mask(self) -> bool {
-        matches!(self, Op::VCndmaskB32 | Op::VAddCoCiU32)
-    }
-
-    pub fn valu_dwords_in(self, wave: WaveSize) -> (u8, [u8; 3]) {
-        let whole = wave.matrix_elems() as u8;
-        match self {
-            Op::VWmmaF3216x16x16F16 => (whole, [whole / 2, whole / 2, whole]),
-            Op::VWmmaI3216x16x16Iu8 => (whole, [whole / 4, whole / 4, whole]),
-            _ if self.takes_mask() => (1, [1, 1, wave.mask_dwords()]),
-            _ => self.valu_dwords(),
+        if self.is(MASK) {
+            ins[usize::from(self.shape().srcs) - 1] = wave.mask_dwords();
         }
-    }
-
-    #[inline]
-    pub fn valu_dwords(self) -> (u8, [u8; 3]) {
-        let (result, source) = match self {
-            Op::VLdexpF64 => return (2, [2, 1, 1]),
-            Op::VCvtF64I32 | Op::VCvtF64U32 | Op::VCvtF64F32 => (2, 1),
-            Op::VFrexpExpI32F64
-            | Op::VCvtI32F64
-            | Op::VCvtU32F64
-            | Op::VCvtF32F64
-            | Op::VCmpEqF64
-            | Op::VCmpLgF64
-            | Op::VCmpLtF64
-            | Op::VCmpLeF64
-            | Op::VCmpGtF64
-            | Op::VCmpGeF64
-            | Op::VCmpNeqF64 => (1, 2),
-            Op::VTruncF64
-            | Op::VCeilF64
-            | Op::VRndneF64
-            | Op::VFloorF64
-            | Op::VFrexpMantF64
-            | Op::VAddF64
-            | Op::VMulF64
-            | Op::VMinNumF64
-            | Op::VMaxNumF64
-            | Op::VFmaF64 => (2, 2),
-            _ => (1, 1),
-        };
-        (result, [source; 3])
+        (out, ins)
     }
 }
 
@@ -517,24 +468,6 @@ fn vopc(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
 }
 
 fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
-    let arity = |op: Op| match op {
-        Op::VNop => 0,
-        Op::VFmaF32
-        | Op::VFmaF64
-        | Op::VBfeU32
-        | Op::VBfeI32
-        | Op::VBfiB32
-        | Op::VLshlAddU32
-        | Op::VAdd3U32
-        | Op::VLshlOrB32
-        | Op::VAndOrB32
-        | Op::VOr3B32
-        | Op::VAddLshlU32
-        | Op::VMadU32U24
-        | Op::VCndmaskB32
-        | Op::VAddCoCiU32 => 3,
-        _ => 2,
-    };
     let op = match code {
         d::VOP3_FROM_VOPC..d::VOP3_FROM_VOP2 => {
             find(VOPC, code - d::VOP3_FROM_VOPC, "VOP3 (VOPC)", pc)?
@@ -542,16 +475,13 @@ fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
         d::VOP3_FROM_VOP2..d::VOP3_FROM_VOP1 => {
             find(VOP2, code - d::VOP3_FROM_VOP2, "VOP3 (VOP2)", pc)?
         }
-        d::VOP3_FROM_VOP1..0x200 => {
-            let op = find(VOP1, code - d::VOP3_FROM_VOP1, "VOP3 (VOP1)", pc)?;
-            return Ok((op, usize::from(op != Op::VNop)));
-        }
+        d::VOP3_FROM_VOP1..0x200 => find(VOP1, code - d::VOP3_FROM_VOP1, "VOP3 (VOP1)", pc)?,
         _ => match VOP3_SDST.iter().find(|(c, _)| *c == code) {
             Some(&(_, op)) => op,
             None => find(VOP3, code, "VOP3", pc)?,
         },
     };
-    Ok((op, arity(op)))
+    Ok((op, usize::from(op.shape().srcs)))
 }
 
 fn vop3(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
@@ -661,93 +591,6 @@ fn exp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     Ok(i)
 }
 
-pub fn data_dwords(op: Op) -> u8 {
-    match op {
-        Op::SLoadB32
-        | Op::SLoadU8
-        | Op::SLoadU16
-        | Op::SBufferLoadB32
-        | Op::SBufferLoadU8
-        | Op::SBufferLoadU16
-        | Op::BufferLoadB32
-        | Op::BufferStoreB32
-        | Op::BufferLoadU8
-        | Op::BufferStoreB8
-        | Op::BufferLoadU16
-        | Op::BufferStoreB16
-        | Op::BufferLoadFormatX
-        | Op::GlobalLoadB32
-        | Op::GlobalStoreB32
-        | Op::GlobalLoadU8
-        | Op::GlobalStoreB8
-        | Op::GlobalLoadU16
-        | Op::GlobalStoreB16
-        | Op::ScratchLoadB32
-        | Op::ScratchStoreB32
-        | Op::ScratchLoadU8
-        | Op::ScratchStoreB8
-        | Op::ScratchLoadU16
-        | Op::ScratchStoreB16
-        | Op::DsLoadB32
-        | Op::DsStoreB32
-        | Op::DsLoadU8
-        | Op::DsLoadU16
-        | Op::DsStoreB8
-        | Op::DsStoreB16
-        | Op::DsBpermuteB32 => 1,
-        Op::SLoadB64
-        | Op::SBufferLoadB64
-        | Op::BufferLoadB64
-        | Op::BufferStoreB64
-        | Op::BufferLoadFormatXy
-        | Op::BufferAtomicCmpswapB32
-        | Op::GlobalAtomicCmpswapB32
-        | Op::GlobalLoadB64
-        | Op::GlobalStoreB64
-        | Op::GlobalAtomicOrderedAddB64
-        | Op::ScratchLoadB64
-        | Op::ScratchStoreB64
-        | Op::DsLoadB64
-        | Op::DsStoreB64 => 2,
-        Op::SLoadB96
-        | Op::SBufferLoadB96
-        | Op::BufferLoadB96
-        | Op::BufferStoreB96
-        | Op::BufferLoadFormatXyz
-        | Op::GlobalLoadB96
-        | Op::GlobalStoreB96
-        | Op::ScratchLoadB96
-        | Op::ScratchStoreB96
-        | Op::DsLoadB96
-        | Op::DsStoreB96 => 3,
-        Op::SLoadB128
-        | Op::SBufferLoadB128
-        | Op::BufferLoadB128
-        | Op::BufferStoreB128
-        | Op::BufferLoadFormatXyzw
-        | Op::BufferStoreFormatXyzw
-        | Op::GlobalLoadB128
-        | Op::GlobalStoreB128
-        | Op::ScratchLoadB128
-        | Op::ScratchStoreB128
-        | Op::DsLoadB128
-        | Op::DsStoreB128 => 4,
-        Op::SLoadB256 | Op::SBufferLoadB256 => 8,
-        Op::SLoadB512 | Op::SBufferLoadB512 => 16,
-        op if is_buffer_atomic(op) || is_global_atomic(op) || is_ds_atomic(op) => 1,
-        _ => 0,
-    }
-}
-
-/// The dwords an instruction writes to its destination: those of its data,
-/// but for a global compare and swap, which takes two and returns one.
-pub fn returned_dwords(op: Op) -> u8 {
-    match op {
-        Op::GlobalAtomicCmpswapB32 => 1,
-        op => data_dwords(op),
-    }
-}
-
 pub fn image_data_dwords(op: Op, img: Img, is_store: bool) -> u8 {
     let comps = if op == Op::ImageGather4Lz {
         4
@@ -758,151 +601,21 @@ pub fn image_data_dwords(op: Op, img: Img, is_store: bool) -> u8 {
     (dwords + usize::from(!is_store && img.tfe)) as u8
 }
 
-pub fn is_smem_buffer(op: Op) -> bool {
-    matches!(
-        op,
-        Op::SBufferLoadB32
-            | Op::SBufferLoadB64
-            | Op::SBufferLoadB96
-            | Op::SBufferLoadB128
-            | Op::SBufferLoadB256
-            | Op::SBufferLoadB512
-            | Op::SBufferLoadU8
-            | Op::SBufferLoadU16
-    )
-}
-
-pub fn is_buffer_store(op: Op) -> bool {
-    matches!(
-        op,
-        Op::BufferStoreB32
-            | Op::BufferStoreB64
-            | Op::BufferStoreB96
-            | Op::BufferStoreB128
-            | Op::BufferStoreB8
-            | Op::BufferStoreB16
-            | Op::BufferStoreFormatXyzw
-    )
-}
-
-pub fn is_image_atomic(op: Op) -> bool {
-    matches!(
-        op,
-        Op::ImageAtomicSwap
-            | Op::ImageAtomicCmpswap
-            | Op::ImageAtomicAddUint
-            | Op::ImageAtomicSubUint
-            | Op::ImageAtomicMinInt
-            | Op::ImageAtomicMaxInt
-            | Op::ImageAtomicMinUint
-            | Op::ImageAtomicMaxUint
-            | Op::ImageAtomicAnd
-            | Op::ImageAtomicOr
-            | Op::ImageAtomicXor
-    )
-}
-
 pub fn image_reads_data(op: Op) -> bool {
-    op == Op::ImageStore || is_image_atomic(op)
+    op.is(STORE | ATOMIC)
 }
 
 pub fn image_returns_nothing(inst: &Inst) -> bool {
-    inst.op == Op::ImageStore || (is_image_atomic(inst.op) && inst.dst == Dst::None)
+    inst.op.is(STORE) || (inst.op.is(ATOMIC) && inst.dst == Dst::None)
 }
 
+/// Whether an image instruction reads through a sampler.
 pub fn is_image_sample(op: Op) -> bool {
-    matches!(
-        op,
-        Op::ImageSample
-            | Op::ImageSampleL
-            | Op::ImageSampleLz
-            | Op::ImageSampleD
-            | Op::ImageSampleB
-            | Op::ImageGetLod
-            | Op::ImageGather4Lz
-    )
-}
-
-pub fn is_trans(op: Op) -> bool {
-    matches!(
-        op,
-        Op::VExpF32
-            | Op::VLogF32
-            | Op::VRcpF32
-            | Op::VRsqF32
-            | Op::VSqrtF32
-            | Op::VSinF32
-            | Op::VCosF32
-    )
-}
-
-pub fn is_buffer_atomic(op: Op) -> bool {
-    matches!(
-        op,
-        Op::BufferAtomicSwapB32
-            | Op::BufferAtomicCmpswapB32
-            | Op::BufferAtomicAddU32
-            | Op::BufferAtomicSubU32
-            | Op::BufferAtomicMinI32
-            | Op::BufferAtomicMaxI32
-            | Op::BufferAtomicMinU32
-            | Op::BufferAtomicMaxU32
-            | Op::BufferAtomicAndB32
-            | Op::BufferAtomicOrB32
-            | Op::BufferAtomicXorB32
-    )
-}
-
-/// The global atomics on one dword, which do to it what the buffer atomic
-/// of the same name does.
-pub fn is_global_atomic(op: Op) -> bool {
-    matches!(
-        op,
-        Op::GlobalAtomicSwapB32
-            | Op::GlobalAtomicCmpswapB32
-            | Op::GlobalAtomicAddU32
-            | Op::GlobalAtomicSubU32
-            | Op::GlobalAtomicMinI32
-            | Op::GlobalAtomicMaxI32
-            | Op::GlobalAtomicMinU32
-            | Op::GlobalAtomicMaxU32
-            | Op::GlobalAtomicAndB32
-            | Op::GlobalAtomicOrB32
-            | Op::GlobalAtomicXorB32
-    )
-}
-
-pub fn is_ds_store(op: Op) -> bool {
-    matches!(
-        op,
-        Op::DsStoreB8
-            | Op::DsStoreB16
-            | Op::DsStoreB32
-            | Op::DsStoreB64
-            | Op::DsStoreB96
-            | Op::DsStoreB128
-    )
+    VSAMPLE.iter().any(|t| t.1 == op)
 }
 
 pub fn ds_reads_data(op: Op) -> bool {
-    is_ds_store(op) || is_ds_atomic(op) || op == Op::DsBpermuteB32
-}
-
-pub fn is_ds_atomic(op: Op) -> bool {
-    matches!(
-        op,
-        Op::DsAddRtnU32
-            | Op::DsSubRtnU32
-            | Op::DsMinRtnI32
-            | Op::DsMaxRtnI32
-            | Op::DsMinRtnU32
-            | Op::DsMaxRtnU32
-            | Op::DsAndRtnB32
-            | Op::DsOrRtnB32
-            | Op::DsXorRtnB32
-            | Op::DsStorexchgRtnB32
-            | Op::DsCmpstoreRtnB32
-    )
+    op.is(STORE | ATOMIC) || op == Op::DsBpermuteB32
 }
 
 fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
@@ -920,34 +633,10 @@ fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         idxen: bits(w1, 31, 31) != 0,
         tfe: bits(w0, 22, 22) != 0,
     };
-    if is_buffer_atomic(op) && bits(w1, 20, 20) != 0 {
+    if op.is(ATOMIC) && bits(w1, 20, 20) != 0 {
         i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
     }
     Ok(i)
-}
-
-pub fn is_global_load(op: Op) -> bool {
-    matches!(
-        op,
-        Op::GlobalLoadB32
-            | Op::GlobalLoadB64
-            | Op::GlobalLoadB96
-            | Op::GlobalLoadB128
-            | Op::GlobalLoadU8
-            | Op::GlobalLoadU16
-    )
-}
-
-pub fn is_global_store(op: Op) -> bool {
-    matches!(
-        op,
-        Op::GlobalStoreB32
-            | Op::GlobalStoreB64
-            | Op::GlobalStoreB96
-            | Op::GlobalStoreB128
-            | Op::GlobalStoreB8
-            | Op::GlobalStoreB16
-    )
 }
 
 fn vglobal(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
@@ -963,34 +652,10 @@ fn vglobal(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         ..Mem::default()
     };
     // Loads always write vdst; atomics return when TH_ATOMIC_RETURN is set.
-    if is_global_load(op) || (!is_global_store(op) && bits(w1, 20, 20) != 0) {
+    if op.is(LOAD) || (op.is(ATOMIC) && bits(w1, 20, 20) != 0) {
         i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
     }
     Ok(i)
-}
-
-pub fn is_scratch_load(op: Op) -> bool {
-    matches!(
-        op,
-        Op::ScratchLoadB32
-            | Op::ScratchLoadB64
-            | Op::ScratchLoadB96
-            | Op::ScratchLoadB128
-            | Op::ScratchLoadU8
-            | Op::ScratchLoadU16
-    )
-}
-
-pub fn is_scratch_store(op: Op) -> bool {
-    matches!(
-        op,
-        Op::ScratchStoreB32
-            | Op::ScratchStoreB64
-            | Op::ScratchStoreB96
-            | Op::ScratchStoreB128
-            | Op::ScratchStoreB8
-            | Op::ScratchStoreB16
-    )
 }
 
 fn vscratch(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
@@ -1006,7 +671,7 @@ fn vscratch(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         offen: bits(w1, 17, 17) != 0,
         ..Mem::default()
     };
-    if is_scratch_load(op) {
+    if op.is(LOAD) {
         i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
     }
     Ok(i)
@@ -1051,7 +716,7 @@ fn vimage(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
         lwe: false,
         unrm: false,
     };
-    if is_image_atomic(op) && bits(w1, 20, 20) != 0 {
+    if op.is(ATOMIC) && bits(w1, 20, 20) != 0 {
         i.dst = Dst::Vgpr(w1 as u8);
     }
     Ok(i)
@@ -1112,24 +777,6 @@ fn branch_target_pc(pc: usize, imm: u16) -> Option<usize> {
     usize::try_from(target).ok()
 }
 
-fn is_cond_branch(op: Op) -> bool {
-    matches!(
-        op,
-        Op::SCbranchScc0
-            | Op::SCbranchScc1
-            | Op::SCbranchVccz
-            | Op::SCbranchVccnz
-            | Op::SCbranchExecz
-            | Op::SCbranchExecnz
-    )
-}
-
-fn is_terminator(op: Op) -> bool {
-    op == Op::SBranch
-        || is_cond_branch(op)
-        || matches!(op, Op::SEndpgm | Op::SSetpcB64 | Op::SCodeEnd)
-}
-
 /// Decode all executable GFX12 words and reconstruct the machine CFG and RPO
 /// traversal order of reachable blocks from word 0.
 pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
@@ -1148,7 +795,7 @@ pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
     is_leader[0] = true;
     for (idx, di) in insts.iter().enumerate() {
         let op = di.inst.op;
-        if op == Op::SBranch || is_cond_branch(op) {
+        if op == Op::SBranch || op.is(CONDITIONAL) {
             let target_pc = branch_target_pc(di.pc, di.inst.imm).ok_or_else(|| {
                 DecodeError(format!(
                     "branch at word {} (byte {:#x}) has out-of-range target",
@@ -1171,7 +818,7 @@ pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
                 })?;
             is_leader[target_idx] = true;
         }
-        if is_terminator(op) && idx + 1 < insts.len() {
+        if op.is(BRANCH | TERMINATOR) && idx + 1 < insts.len() {
             is_leader[idx + 1] = true;
         }
     }
@@ -1213,7 +860,7 @@ pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
             let target_pc = branch_target_pc(last.pc, last.inst.imm).unwrap_or(0);
             let target_idx = word_to_idx[target_pc].unwrap_or(0);
             blk.succs.push(idx_to_block[target_idx]);
-        } else if is_cond_branch(op) {
+        } else if op.is(CONDITIONAL) {
             let target_pc = branch_target_pc(last.pc, last.inst.imm).unwrap_or(0);
             let target_idx = word_to_idx[target_pc].unwrap_or(0);
             let tb = idx_to_block[target_idx];
@@ -1300,7 +947,7 @@ mod tests {
     use crate::tests::{assemble, assemble_at, disassemble_at};
 
     fn data(file: char, op: Op) -> String {
-        let n = data_dwords(op);
+        let n = op.shape().data;
         let at = n.max(4);
         match n {
             1 => format!("{file}5"),
@@ -1321,7 +968,7 @@ mod tests {
 
     fn valu_sample(op: Op) -> Vec<String> {
         let n = op.name();
-        let (result, source) = op.valu_dwords_in(WaveSize::W32);
+        let (result, source) = op.dwords_in(WaveSize::W32);
         let v = |r: u8, dwords: u8| match dwords {
             1 => format!("v{r}"),
             _ => format!("v[{r}:{}]", r + dwords - 1),
@@ -1397,7 +1044,8 @@ mod tests {
     fn sample(op: Op) -> Vec<String> {
         let n = op.name();
         let one = |s: String| vec![s];
-        let (result, source) = op.salu_dwords();
+        let (result, source) = op.dwords();
+        let of = |table: &[(u32, Op)], flag| table.iter().any(|t| t.1 == op) && op.is(flag);
         let s = |r: u8, dwords: u8| match dwords {
             1 => format!("s{r}"),
             _ => format!("s[{r}:{}]", r + dwords - 1),
@@ -1421,7 +1069,7 @@ mod tests {
             Op::ImageAtomicCmpswap => one(format!(
                 "{n} v[4:5], [v1, v2], s[8:15] dmask:0x3 dim:SQ_RSRC_IMG_2D th:TH_ATOMIC_RETURN"
             )),
-            _ if is_image_atomic(op) => vec![
+            _ if of(VIMAGE, ATOMIC) => vec![
                 format!("{n} v4, [v1, v2, v3], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D_ARRAY"),
                 format!(
                     "{n} v4, [v1, v2], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D th:TH_ATOMIC_RETURN"
@@ -1459,35 +1107,29 @@ mod tests {
             _ if SOPC.iter().any(|t| t.1 == op) => one(format!("{n} {s6}, 17")),
             _ if SOPP.iter().any(|t| t.1 == op) => one(sopp_sample(op)),
             _ if SMEM.iter().any(|t| t.1 == op) => {
-                let base = if is_smem_buffer(op) {
-                    "s[4:7]"
-                } else {
-                    "s[2:3]"
-                };
+                let base = s(if source[0] == 4 { 4 } else { 2 }, source[0]);
                 one(format!("{n} {}, {base}, 0x10", data('s', op)))
             }
-            _ if is_global_load(op) => one(format!("{n} {}, v[2:3], off offset:16", data('v', op))),
-            _ if is_global_store(op) => {
-                one(format!("{n} v[2:3], {}, off offset:16", data('v', op)))
-            }
-            _ if is_scratch_load(op) => vec![
+            _ if of(VGLOBAL, LOAD) => one(format!("{n} {}, v[2:3], off offset:16", data('v', op))),
+            _ if of(VGLOBAL, STORE) => one(format!("{n} v[2:3], {}, off offset:16", data('v', op))),
+            _ if of(VSCRATCH, LOAD) => vec![
                 format!("{n} {}, off, off offset:16", data('v', op)),
                 format!("{n} {}, v7, s9 offset:-16", data('v', op)),
             ],
-            _ if is_scratch_store(op) => vec![
+            _ if of(VSCRATCH, STORE) => vec![
                 format!("{n} off, {}, off offset:16", data('v', op)),
                 format!("{n} v7, {}, s9 offset:-16", data('v', op)),
             ],
             Op::GlobalAtomicCmpswapB32 => one(format!(
                 "{n} v9, v[2:3], v[4:5], off offset:16 th:TH_ATOMIC_RETURN"
             )),
-            _ if is_global_atomic(op) => vec![
-                format!("{n} v7, v5, s[8:9] offset:-4"),
-                format!("{n} v9, v[2:3], v5, off th:TH_ATOMIC_RETURN"),
-            ],
             Op::GlobalAtomicOrderedAddB64 => one(format!(
                 "{n} v[2:3], v7, v[4:5], s[8:9] th:TH_ATOMIC_RETURN"
             )),
+            _ if of(VGLOBAL, ATOMIC) => vec![
+                format!("{n} v7, v5, s[8:9] offset:-4"),
+                format!("{n} v9, v[2:3], v5, off th:TH_ATOMIC_RETURN"),
+            ],
             _ if VBUFFER.iter().any(|t| t.1 == op) => one(format!(
                 "{n} {}, v7, s[8:11], s3 offen offset:12",
                 data('v', op)
@@ -1495,7 +1137,9 @@ mod tests {
             _ if n.starts_with("ds_load") => one(format!("{n} {}, v7 offset:16", data('v', op))),
             _ if n.starts_with("ds_store_") => one(format!("{n} v7, {} offset:16", data('v', op))),
             Op::DsCmpstoreRtnB32 => one(format!("{n} v5, v7, v6, v8 offset:16")),
-            _ if ds_reads_data(op) => one(format!("{n} v5, v7, v6 offset:16")),
+            _ if of(VDS, LOAD | STORE | ATOMIC) && ds_reads_data(op) => {
+                one(format!("{n} v5, v7, v6 offset:16"))
+            }
             _ => valu_sample(op),
         }
     }
@@ -1829,7 +1473,7 @@ mod tests {
                     1 => format!("v{r}"),
                     _ => format!("v[{r}:{}]", r + n - 1),
                 };
-                let (result, [a, b, acc]) = op.valu_dwords_in(wave);
+                let (result, [a, b, acc]) = op.dwords_in(wave);
                 let spans = [span(16, result), span(4, a), span(8, b), span(16, acc)];
                 let read = format!("{} {}", op.name(), spans.join(", "));
                 assert!(spelt[k].starts_with(&read), "{wave:?}: {read}");

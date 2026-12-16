@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Extract gfx12 instructions from AMD's machine-readable RDNA4 ISA into Rust,
 for those manifest.json names under the encoding each is emitted in: each
-one's opcode, the decoder's name for it and its encoding's table, by AMD's
-own names.
+one's opcode, the decoder's name for it, its shape and its encoding's table,
+by AMD's own names.
 
 An instruction's opcode is the same in an encoding and its literal and DPP
 forms, and a VOP1, VOP2 or VOPC instruction's VOP3 opcode is its own plus an
@@ -23,18 +23,66 @@ PROMOTED = ("VOP1", "VOP2", "VOPC")
 
 
 # One row an instruction: the constant the encoder writes, the variant the
-# decoder answers with, and AMD's name in lower case.
+# decoder answers with, AMD's name in lower case, and its shape.
 MACRO = """\
+/// What AMD's description says an instruction's operands are, in the encoding
+/// it is listed under here. A size is in dwords of registers, and 0 where
+/// there is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    /// The register it writes.
+    pub out: u8,
+    /// Each operand it reads that its encoding names, but a lane mask.
+    pub ins: [u8; 4],
+    /// The source fields of its encoding it uses, a lane mask one of them.
+    pub srcs: u8,
+    /// The register that holds what it moves to or from memory.
+    pub data: u8,
+    /// The bytes of memory it reads or writes in each lane.
+    pub mem: u8,
+    pub flags: u16,
+}
+
+/// It reads memory into a register.
+pub const LOAD: u16 = 1 << 0;
+/// It writes memory and no register.
+pub const STORE: u16 = 1 << 1;
+/// It reads memory and writes it in one step.
+pub const ATOMIC: u16 = 1 << 2;
+/// It is in the transcendental subgroup.
+pub const TRANS: u16 = 1 << 3;
+/// It writes EXEC beside its destination.
+pub const EXEC: u16 = 1 << 4;
+/// It reads a lane mask its encoding names.
+pub const MASK: u16 = 1 << 5;
+/// It multiplies matrices, whose registers AMD counts for a wave of 32 lanes.
+pub const MATRIX: u16 = 1 << 6;
+pub const BRANCH: u16 = 1 << 7;
+pub const CONDITIONAL: u16 = 1 << 8;
+pub const TERMINATOR: u16 = 1 << 9;
+
 macro_rules! isa {
-    ($($enc:ident { $($code:ident = $value:literal, $op:ident, $name:literal;)* })*) => {
+    ($($enc:ident { $(
+        $code:ident = $value:literal, $op:ident, $name:literal,
+        $out:literal [$($in:literal)*] $srcs:literal $data:literal $mem:literal $flags:expr;
+    )* })*) => {
         $($(pub const $code: u32 = $value;)*)*
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Op { $($($op,)*)* }
 
+        const SHAPES: &[Shape] = &[$($(Shape {
+            out: $out, ins: [$($in),*], srcs: $srcs, data: $data, mem: $mem, flags: $flags,
+        },)*)*];
+
         impl Op {
             pub fn name(self) -> &'static str {
                 match self { $($(Op::$op => $name,)*)* }
+            }
+
+            #[inline]
+            pub fn shape(self) -> Shape {
+                SHAPES[self as usize]
             }
         }
 
@@ -42,6 +90,67 @@ macro_rules! isa {
     };
 }
 """.splitlines()
+
+REGISTERS = ("OPR_SDST", "OPR_SREG", "OPR_VGPR")
+MEMORY = ("OPR_GPUMEM", "OPR_DSMEM")
+DATA = ("VDATA", "VSRC", "DATA0", "SDATA")
+SOURCES = ("SRC", "VSRC", "SSRC")
+FLAGS = {
+    "IsBranch": "BRANCH",
+    "IsConditionalBranch": "CONDITIONAL",
+    "IsProgramTerminator": "TERMINATOR",
+}
+
+
+def shape(ins, enc):
+    """An instruction's row past its name: what it writes, reads and moves, from
+    the operands and the groups AMD gives it in `enc`."""
+    name = ins.findtext("InstructionName")
+    forms = [e for e in ins.find("InstructionEncodings") if e.findtext("EncodingName") == enc]
+    if len(forms) != 1:
+        raise SystemExit(f"{name} has {len(forms)} forms named {enc}")
+    operands = [
+        {
+            "field": o.findtext("FieldName") or "",
+            "type": o.findtext("OperandType"),
+            "dwords": -(-int(o.findtext("OperandSize")) // 32),
+            "bytes": -(-int(o.findtext("OperandSize")) // 8),
+            "in": o.get("Input") == "true",
+            "out": o.get("Output") == "true",
+            "implicit": o.get("IsImplicit") == "true",
+        }
+        for o in forms[0].find("Operands")
+    ]
+    named = [o for o in operands if not o["implicit"]]
+    outs = [o["dwords"] for o in named if o["out"] and o["type"] in REGISTERS]
+    ins_ = [o["dwords"] for o in named if o["in"] and o["type"] != "OPR_VCC"]
+    masks = [o for o in named if o["in"] and o["type"] == "OPR_VCC"]
+    if len(ins_) > 4:
+        raise SystemExit(f"{name} reads {len(ins_)} operands")
+    srcs = sum(o["field"].rstrip("0123456789") in SOURCES for o in named) + len(masks)
+    group = ins.find("FunctionalGroup")
+    subgroups = {s.text for s in group.iter("Subgroup")}
+    out = outs[0] if outs else 0
+    flags = []
+    data = [o["dwords"] for o in named if o["field"] in DATA]
+    if group.findtext("Name") in ("VMEM", "SMEM"):
+        data = data or [out]
+        flags.append("ATOMIC" if "ATOMIC" in subgroups else "LOAD" if out else "STORE")
+    if len(data) > 1:
+        raise SystemExit(f"{name} has {len(data)} data operands")
+    mem = {o["bytes"] for o in operands if o["implicit"] and o["type"] in MEMORY}
+    if len(mem) > 1:
+        raise SystemExit(f"{name} moves memory of {len(mem)} sizes")
+    flags += [f for f, g in (("TRANS", "TRANSCENDENTAL"), ("MATRIX", "WMMA")) if g in subgroups]
+    if any(o["implicit"] and o["out"] and o["type"] == "OPR_SDST_EXEC" for o in operands):
+        flags.append("EXEC")
+    if masks:
+        flags.append("MASK")
+    flags += [
+        FLAGS[f.tag] for f in ins.find("InstructionFlags") if f.text == "TRUE" and f.tag in FLAGS
+    ]
+    ins_ = " ".join(str(n) for n in ins_ + [0] * (4 - len(ins_)))
+    return f"{out} [{ins_}] {srcs} {sum(data)} {sum(mem)} {' | '.join(flags) or 0}"
 
 
 def base(enc):
@@ -90,10 +199,11 @@ def generate(archive, pin, manifest):
     with zipfile.ZipFile(archive) as z:
         root = ET.fromstring(z.read(manifest["xml"]))
     ops = opcodes(root)
+    described = {ins.findtext("InstructionName"): ins for ins in root.iter("Instruction")}
     out = [
         "//! GFX12 ISA instructions: each one's opcode under the encoding it is emitted",
-        "//! in, its name, and the table of its encoding; and where VOP3 places a VOP1,",
-        "//! VOP2 or VOPC opcode.",
+        "//! in, its name, its operands' sizes and what it does to memory, and the table",
+        "//! of its encoding; and where VOP3 places a VOP1, VOP2 or VOPC opcode.",
         "//!",
         f"//! Generated mechanically from AMD's machine-readable GPU ISA, release {pin['release']}",
         f"//! (`{pin['url']}`), `{manifest['xml']}`, by `tools/extract-isa/extract.py`.",
@@ -115,7 +225,8 @@ def generate(archive, pin, manifest):
             if enc not in ops[name]:
                 raise SystemExit(f"{name} has no {enc} encoding")
             variant = "".join(part.capitalize() for part in name.split("_"))
-            out.append(f'    OP_{name} = 0x{ops[name][enc]:03x}, {variant}, "{name.lower()}";')
+            row = f'OP_{name} = 0x{ops[name][enc]:03x}, {variant}, "{name.lower()}"'
+            out.append(f"    {row}, {shape(described[name], enc)};")
         out.append("}")
     out += ["}", ""]
     for enc, off in vop3_offsets(ops).items():
