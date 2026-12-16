@@ -373,7 +373,7 @@ fn nan32_of(x: u64) -> u32 {
 
 /// Every lane computes, on or not; the caller keeps the ones on.
 struct Lanes<'a> {
-    s: &'a [Row; 3],
+    s: [&'a Row; 3],
     n: usize,
     wide: &'a mut Row,
     bits: u64,
@@ -415,7 +415,7 @@ impl Lanes<'_> {
 /// a mask of the lanes whose compare holds or whose sum carries.
 pub(crate) fn eval(
     op: Op,
-    s: &[Row; 3],
+    s: [&Row; 3],
     n: usize,
     fp: Fp,
     wide: &mut Row,

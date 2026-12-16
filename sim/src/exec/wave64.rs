@@ -36,11 +36,7 @@ fn run_in(wave: &mut Wave, lines: &[&str], mem: &mut Memory, lds: &mut [u8]) {
     let words = assemble_at(wave.size, &text);
     let mut prog = Program::new(Code::Words(&words), Fp::from_float_mode(0).unwrap());
     let mut approx = Vec::new();
-    let mut env = Env {
-        mem,
-        lds,
-        approx: &mut approx,
-    };
+    let mut env = Env::new(mem, lds, &mut approx);
     while wave.step(&mut prog, &mut env).unwrap() != Flow::End {}
     assert_eq!(wave.undefined.get(), None, "{lines:?}");
 }
@@ -411,11 +407,8 @@ fn a_wave_matrix_multiply_lays_its_matrices_over_64_lanes() {
 
     let words = assemble_at(WaveSize::W64, &[line.into()]);
     let mut prog = Program::new(Code::Words(&words), Fp::from_float_mode(0).unwrap());
-    let mut env = Env {
-        mem: &mut Memory::default(),
-        lds: &mut [],
-        approx: &mut Vec::new(),
-    };
+    let (mut mem, mut approx) = (Memory::default(), Vec::new());
+    let mut env = Env::new(&mut mem, &mut [], &mut approx);
     let part = wave(24, u64::MAX >> 1).step(&mut prog, &mut env);
     assert!(matches!(part, Err(SimError::Unsupported(_))), "{part:?}");
 }

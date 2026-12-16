@@ -217,6 +217,24 @@ pub(crate) struct Env<'a> {
     pub mem: &'a mut dyn Space,
     pub lds: &'a mut [u8],
     pub approx: &'a mut Vec<&'static str>,
+    /// A VALU instruction's three sources and its result, by lane.
+    rows: [Row; 4],
+}
+
+impl<'a> Env<'a> {
+    pub(crate) fn new(
+        mem: &'a mut dyn Space,
+        lds: &'a mut [u8],
+        approx: &'a mut Vec<&'static str>,
+    ) -> Env<'a> {
+        let rows = [[0; LANES]; 4];
+        Env {
+            mem,
+            lds,
+            approx,
+            rows,
+        }
+    }
 }
 
 /// A buffer resource (V#) as §9.6 lays it out.
@@ -506,7 +524,7 @@ impl Wave {
             Unit::Salu => self.salu(i)?,
             Unit::Sopp => return self.sopp(i),
             Unit::Smem => self.smem(i, env.mem).map(|_| Flow::Next)?,
-            Unit::Valu => self.valu(i, fp, env.approx).map(|_| Flow::Next)?,
+            Unit::Valu => self.valu(i, fp, env).map(|_| Flow::Next)?,
             Unit::Buffer => self.buffer(i, env.mem).map(|_| Flow::Next)?,
             Unit::Lds if i.op == Op::DsBpermuteB32 => self.bpermute(i).map(|_| Flow::Next)?,
             Unit::Lds => self.lds(i, env.lds).map(|_| Flow::Next)?,
@@ -760,15 +778,13 @@ impl Wave {
         Ok(&self.vgpr[r * lanes..][..lanes])
     }
 
-    /// Source `k` of a VALU instruction into `v` for every lane, abs and
-    /// neg applied.
     fn source(
         &self,
         i: &Inst,
         k: usize,
         double: bool,
         exec: u64,
-        v: &mut Row,
+        v: &mut [u64],
     ) -> Result<(), SimError> {
         let sign = if double { 1 << 63 } else { u64::from(SIGN) };
         let abs = if i.abs >> k & 1 != 0 { sign } else { 0 };
@@ -969,7 +985,7 @@ impl Wave {
         Ok(())
     }
 
-    fn valu(&mut self, i: &Inst, fp: Fp, approx: &mut Vec<&'static str>) -> Result<(), SimError> {
+    fn valu(&mut self, i: &Inst, fp: Fp, env: &mut Env) -> Result<(), SimError> {
         if let Op::VDot4I32Iu8 | Op::VDot4U32U8 = i.op {
             return self.dot4(i);
         }
@@ -1014,8 +1030,8 @@ impl Wave {
             self.write_s(i.dst, x);
             return Ok(());
         }
-        if decode::is_trans(i.op) && exec != 0 && !approx.contains(&i.op.name()) {
-            approx.push(i.op.name());
+        if decode::is_trans(i.op) && exec != 0 && !env.approx.contains(&i.op.name()) {
+            env.approx.push(i.op.name());
         }
         let (result, dwords) = i.op.valu_dwords();
         let picks = match i.op.takes_mask() {
@@ -1026,22 +1042,23 @@ impl Wave {
             // Inactive lanes write 0 into a compare or carry mask (§7.2.3).
             return self.put_mask(i.sdst, 0);
         }
-        let mut s = [[0; LANES]; 3];
-        for (k, (&n, s)) in dwords.iter().zip(&mut s).enumerate() {
+        let n = self.lanes();
+        let [a, b, c, wide] = &mut env.rows;
+        for (k, (&dwords, s)) in dwords.iter().zip([&mut *a, b, c]).enumerate() {
+            let s = &mut s[..n];
             match (k, picks) {
                 (2, Some(picks)) => s
                     .iter_mut()
                     .enumerate()
                     .for_each(|(l, s)| *s = picks >> l & 1),
-                _ => self.source(i, k, n == 2, exec, s)?,
+                _ => self.source(i, k, dwords == 2, exec, s)?,
             }
         }
-        let mut wide = [0; LANES];
-        let mask = valu::eval(i.op, &s, self.lanes(), fp, &mut wide)?;
+        let mask = valu::eval(i.op, [a, b, c], n, fp, wide)?;
         // check_mods leaves omod and clamp to f32 results.
         if i.omod != 0 || i.clamp {
             let mods = |x: u64| u64::from(valu::out_mods(x as u32, i.omod, i.clamp));
-            wide.iter_mut().for_each(|x| *x = mods(*x));
+            wide[..n].iter_mut().for_each(|x| *x = mods(*x));
         }
         if let Dst::Vgpr(d) = i.dst {
             let d = usize::from(d);
@@ -1632,11 +1649,7 @@ pub(crate) mod tests {
             wave.set_sgpr(4 + k as u8, w);
         }
         let mut approx = Vec::new();
-        let mut env = Env {
-            mem: &mut mem,
-            lds: &mut [],
-            approx: &mut approx,
-        };
+        let mut env = Env::new(&mut mem, &mut [], &mut approx);
         while wave.step(&mut prog, &mut env).unwrap() != Flow::End {}
         assert_eq!(wave.s(8), 0x8877_6655);
         assert_eq!(wave.s(9), 0xccbb_aa99);
@@ -1666,11 +1679,7 @@ pub(crate) mod tests {
         wave.set_vgpr(1, 0, 0x4400_4200);
         wave.set_vgpr(2, 0, 0.5f32.to_bits());
         let mut approx = Vec::new();
-        let mut env = Env {
-            mem: &mut mem,
-            lds: &mut [],
-            approx: &mut approx,
-        };
+        let mut env = Env::new(&mut mem, &mut [], &mut approx);
         while wave.step(&mut prog, &mut env).unwrap() != Flow::End {}
         assert_eq!(f32::from_bits(wave.v(3, 0).unwrap()), 5.0);
         assert_eq!(f32::from_bits(wave.v(4, 0).unwrap()), -3.0);
@@ -1700,11 +1709,7 @@ pub(crate) mod tests {
         wave.set_vgpr(2, 0, 0xabcd);
         wave.set_vgpr(2, 1, 0x1234);
         let mut approx = Vec::new();
-        let mut env = Env {
-            mem: &mut mem,
-            lds: &mut [],
-            approx: &mut approx,
-        };
+        let mut env = Env::new(&mut mem, &mut [], &mut approx);
         while wave.step(&mut prog, &mut env).unwrap() != Flow::End {}
         assert_eq!(wave.v(3, 0).unwrap(), 0x1111_2222);
         assert_eq!(wave.v(3, 1).unwrap(), 0x3333_4444);
