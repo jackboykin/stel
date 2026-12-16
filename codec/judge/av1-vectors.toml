@@ -1,9 +1,11 @@
 # libaom's AV1 test vectors: each stream in an IVF container beside the MD5 of
 # every picture it decodes to. The Alliance for Open Media publishes them one
-# file at a time; each hash is that file's sha256. The dev shell fetches them
-# into one directory and names it `STEL_AV1_VECTORS`.
+# file at a time; each hash is that file's sha256, and `hash` is that of the
+# directory holding them all. The dev shell fetches them into one directory
+# and names it `STEL_AV1_VECTORS`.
 
 base = "https://storage.googleapis.com/aom-test-data/"
+hash = "sha256-RAt5x3gTo9sRKl+7C7fOfJ6I+q4MbToUTPsxLTk5+FM="
 
 [files]
 "av1-1-b10-00-quantizer-00.ivf" = "sha256-/mBTzk7iChwOxvf+NdsJfpKtJdijUFWYvYkWLHTXlE8="

@@ -58,18 +58,34 @@
           inherit (pin) hash;
         };
 
-    # A suite published one file at a time: every file of its pin, in one directory.
+    # A suite published one file at a time: every file of its pin, in one
+    # directory, by one fetch. Each file is held to its own hash and the
+    # directory to the pin's, and a transfer that stands still is given up
+    # and tried again.
     vectors = file: let
       pin = builtins.fromTOML (builtins.readFile file);
     in
-      pkgs.linkFarm "vectors" (pkgs.lib.mapAttrsToList (name: hash: {
-          inherit name;
-          path = pkgs.fetchurl {
-            url = pin.base + name;
-            inherit hash;
-          };
-        })
-        pin.files);
+      pkgs.runCommand "vectors" {
+        nativeBuildInputs = [pkgs.curl pkgs.openssl];
+        SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+        outputHashMode = "recursive";
+        outputHash = pin.hash;
+        files = pkgs.lib.concatStrings (pkgs.lib.mapAttrsToList (name: hash: "${name} ${hash}\n") pin.files);
+        passAsFile = ["files"];
+      } ''
+        mkdir $out
+        while read -r name hash; do
+          printf 'url = "%s"\noutput = "%s"\n' "${pin.base}$name" "$out/$name"
+        done < $filesPath > fetch
+        curl --config fetch --fail --location --parallel --parallel-max 16 \
+          --retry 5 --retry-all-errors --speed-limit 1024 --speed-time 20
+        while read -r name hash; do
+          [ "sha256-$(openssl dgst -sha256 -binary "$out/$name" | base64)" = "$hash" ] || {
+            echo "$name is not the file its hash names" >&2
+            exit 1
+          }
+        done < $filesPath
+      '';
 
     h264Pin = builtins.fromTOML (builtins.readFile ./codec/judge/h264-vectors.toml);
     h264Vectors = keep: let
@@ -130,7 +146,7 @@
           doCheck = false;
         }))
       ];
-      # scripts/gate.sh enters this shell unless it is already inside it.
+      # scripts/shell.sh enters this shell unless it is already inside it.
       STEL_SHELL = "1";
       # The gate type-checks for arm64 against a standard library cargo builds from this.
       RUST_LIB_SRC = "${pkgs.rustPlatform.rustLibSrc}";
