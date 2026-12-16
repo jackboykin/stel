@@ -11,34 +11,26 @@
 //! is recorded. Bytes written through a cpu view of vram are not seen here.
 
 use core::cell::Cell;
-use std::collections::BTreeMap;
+use std::vec::Vec;
 
 /// Byte ranges, kept apart and in order: start to end.
 #[derive(Default)]
-struct Spans(BTreeMap<u64, u64>);
+struct Spans(Vec<(u64, u64)>);
 
 impl Spans {
-    fn add(&mut self, mut start: u64, mut end: u64) {
+    fn add(&mut self, start: u64, end: u64) {
         // Every span touching the new one joins it.
-        let joined: std::vec::Vec<u64> = self
-            .0
-            .range(..=end)
-            .filter(|&(_, &e)| e >= start)
-            .map(|(&s, _)| s)
-            .collect();
-        for s in joined {
-            let e = self.0.remove(&s).unwrap_or(s);
-            start = start.min(s);
-            end = end.max(e);
-        }
-        self.0.insert(start, end);
+        let from = self.0.partition_point(|&(_, e)| e < start);
+        let to = self.0.partition_point(|&(s, _)| s <= end);
+        let joined = self.0[from..to]
+            .iter()
+            .fold((start, end), |(a, b), &(s, e)| (a.min(s), b.max(e)));
+        self.0.splice(from..to, [joined]);
     }
 
     fn overlaps(&self, start: u64, end: u64) -> bool {
-        self.0
-            .range(..end)
-            .next_back()
-            .is_some_and(|(_, &e)| e > start)
+        let before = self.0.partition_point(|&(s, _)| s < end);
+        before > 0 && self.0[before - 1].1 > start
     }
 }
 
