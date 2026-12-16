@@ -278,7 +278,11 @@ fn asked() -> Result<Asked, String> {
         let mut value = || args.next().ok_or(format!("{arg} takes a value\n{usage}"));
         let number = |v: String| v.parse::<usize>().map_err(|e| format!("{v}: {e}"));
         match arg.as_str() {
-            "--out" => asked.out = value()?.into(),
+            // The suite is run from its own directory, where a relative
+            // path would name another place.
+            "--out" => {
+                asked.out = std::path::absolute(value()?).map_err(|e| format!("--out: {e}"))?;
+            }
             "--icd" => asked.icd = value()?,
             "--jobs" => asked.jobs = number(value()?)?.max(1),
             "--timeout" => asked.timeout = Duration::from_secs(number(value()?)? as u64),
