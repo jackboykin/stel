@@ -69,6 +69,9 @@ pub enum CheckError {
         to: BlockId,
         copy: EdgeCopy,
     },
+    KeptWritten {
+        loc: PhysLoc,
+    },
     MissingPhiIncoming {
         from: BlockId,
         to: BlockId,
@@ -128,6 +131,9 @@ impl fmt::Display for CheckError {
             }
             Self::RowsOutOfRange { base, count } => {
                 write!(f, "regcheck: {count} rows at v{base} out of range")
+            }
+            Self::KeptWritten { loc } => {
+                write!(f, "regcheck: a write to {loc:?}, which the program keeps")
             }
             Self::IllegalEdgeCopy { from, to, copy } => write!(
                 f,
@@ -540,7 +546,33 @@ fn check_val_loc(func: &Function, at: At<'_>, val: Val) -> Result<PhysLoc, Check
     check_loc_valid(func, at.ra, val, loc)
 }
 
+fn check_kept(func: &Function, ra: &RegAlloc) -> Result<(), CheckError> {
+    let kept = |r: u8| r < 32 && func.kept_sgprs >> r & 1 != 0;
+    let written = |loc: PhysLoc, width: u8| match loc {
+        PhysLoc::Sgpr(r) if (r..r.saturating_add(width)).any(kept) => {
+            Err(CheckError::KeptWritten { loc })
+        }
+        _ => Ok(()),
+    };
+    written(PhysLoc::Sgpr(ra.scratch_sgpr), 1)?;
+    let made = func.blocks.iter().flat_map(|b| {
+        let insts = b.insts.iter().filter(|i| func.fixed_loc(&i.op).is_none());
+        (b.phis.iter().map(|p| p.dst)).chain(insts.filter_map(|i| i.dst))
+    });
+    for v in made {
+        if let Some(&Some(loc)) = ra.loc.get(v.0 as usize) {
+            written(loc, func.info(v).width)?;
+        }
+    }
+    let relocs = ra.inst_relocs.values().flat_map(|r| &r.copies);
+    for c in ra.edge_copies.values().flatten().chain(relocs) {
+        written(c.dst, c.width)?;
+    }
+    Ok(())
+}
+
 fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMap), CheckError> {
+    check_kept(func, ra)?;
     if ra.scratch_sgpr >= MAX_SGPRS || ra.num_sgprs > u32::from(MAX_SGPRS) {
         return Err(CheckError::ScratchOutOfRange {
             loc: PhysLoc::Sgpr(ra.scratch_sgpr),
@@ -3115,5 +3147,26 @@ mod tests {
                 ..
             }) if from == b_then && to == b_join
         ));
+    }
+
+    #[test]
+    fn a_write_to_a_kept_register_is_refused() {
+        let mut func = Function::new(0, 1, 1);
+        let b0 = func.new_block();
+        let s0 = func.emit(b0, ValInfo::S1, Op::UserSgpr { idx: 0, width: 1 });
+        let sum = func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Add, s0, s0));
+        func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Xor, sum, s0));
+        func.blocks[b0.0].term = Term::EndPgm;
+        let ra = crate::regalloc::allocate(&func).unwrap();
+        assert_eq!(check(&func, &ra), Ok(()));
+
+        func.kept_sgprs = 1 << 31;
+        assert_eq!(check(&func, &ra), Ok(()));
+        let Some(PhysLoc::Sgpr(r)) = ra.loc[sum.0 as usize] else {
+            panic!("the sum is in no scalar register");
+        };
+        func.kept_sgprs = 1 << r;
+        let loc = PhysLoc::Sgpr(r);
+        assert_eq!(check(&func, &ra), Err(CheckError::KeptWritten { loc }));
     }
 }
