@@ -20,7 +20,8 @@ use crate::ir::{Bank, BinOp, Block, Function, Inst, Op, UnOp, Val, ValInfo};
 
 /// Live VGPR dwords past which freeing a register comes before starting a
 /// value. 128 is 12 waves a SIMD, and the least measured to keep a block's
-/// loads in flight (`INFERENCE.md`).
+/// loads in flight: at 88, ggml's f32 `MUL_MAT` (m=4096 n=512 k=14336) took
+/// 29.3 ms where 128 takes 15.9 (Navi 48, `aa40560a`).
 const VGPR_BASE_TARGET: i32 = 128;
 const VGPR_HEADROOM: i32 = 32;
 const VGPR_MAX_TARGET: i32 = 192;
