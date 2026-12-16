@@ -776,6 +776,13 @@ impl Wave {
         Ok(&self.vgpr[r * lanes..][..lanes])
     }
 
+    fn lanes_of(&self, r: usize, exec: u64) -> Result<[u32; LANES], SimError> {
+        let row = self.row(r, exec)?;
+        let mut x = [0; LANES];
+        x[..row.len()].copy_from_slice(row);
+        Ok(x)
+    }
+
     fn source(
         &self,
         i: &Inst,
@@ -1415,47 +1422,59 @@ impl Wave {
                 | Op::DsStoreB128
         );
         let n = moved_bytes(i.op);
-        let (dwords, is_atomic) = (decode::data_dwords(i.op), decode::is_ds_atomic(i.op));
+        let dwords = usize::from(decode::data_dwords(i.op));
         let exec = self.exec();
-        let Dst::Vgpr(vdst) = i.dst else {
+        let (Dst::Vgpr(vdst), true) = (i.dst, exec != 0) else {
             return Ok(());
         };
+        let (vdst, data) = (usize::from(vdst), usize::from(m.data));
+        let at = self.lanes_of(usize::from(m.base), exec)?;
+        let at = at.map(|a| a.wrapping_add(m.offset) as usize);
+        if decode::is_ds_atomic(i.op) {
+            let val = self.lanes_of(data, exec)?;
+            // gfx11 on: the value to store first, what to compare with second.
+            let cmp = match i.op {
+                Op::DsCmpstoreRtnB32 => Some(self.lanes_of(usize::from(m.data1), exec)?),
+                _ => None,
+            };
+            let mut old = [0; LANES];
+            for lane in on(exec) {
+                let held = lds.get_mut(at[lane]..at[lane] + 4);
+                old[lane] = held
+                    .as_ref()
+                    .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                if let (true, Some(b)) = (cmp.is_none_or(|c| c[lane] == old[lane]), held) {
+                    b.copy_from_slice(&atomic(i.op, old[lane], val[lane]).to_le_bytes());
+                }
+            }
+            return self.put_row(vdst, exec, 0, |lane| old[lane]);
+        }
+        let mut x = [[0; LANES]; 4];
+        if store {
+            for (k, x) in x.iter_mut().enumerate().take(dwords) {
+                *x = self.lanes_of(data + k, exec)?;
+            }
+            for lane in on(exec) {
+                for (k, x) in x.iter().enumerate().take(dwords) {
+                    let bytes = x[lane].to_le_bytes();
+                    let to = lds.iter_mut().skip(at[lane] + 4 * k);
+                    to.zip(&bytes[..n]).for_each(|(d, b)| *d = *b);
+                }
+            }
+            return Ok(());
+        }
         for lane in on(exec) {
-            let addr = self.v(usize::from(m.base), lane)?.wrapping_add(m.offset) as usize;
-            for k in 0..usize::from(dwords) {
-                let a = addr + 4 * k;
-                if is_atomic {
-                    let val = self.v(usize::from(m.data), lane)?;
-                    let held = lds.get_mut(a..a + 4);
-                    let old = held
-                        .as_ref()
-                        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                    // gfx11 on: the value to store first, what to compare with second.
-                    let cmp = match i.op {
-                        Op::DsCmpstoreRtnB32 => self.v(usize::from(m.data1), lane)?,
-                        _ => old,
-                    };
-                    if let (true, Some(b)) = (old == cmp, held) {
-                        b.copy_from_slice(&atomic(i.op, old, val).to_le_bytes());
-                    }
-                    self.put_v(usize::from(vdst), lane, old)?;
-                    continue;
-                }
-                if store {
-                    let x = self.v(usize::from(m.data) + k, lane)?.to_le_bytes();
-                    lds.iter_mut()
-                        .skip(a)
-                        .zip(&x[..n])
-                        .for_each(|(d, b)| *d = *b);
-                    continue;
-                }
+            for (k, x) in x.iter_mut().enumerate().take(dwords) {
+                let a = at[lane] + 4 * k;
                 let mut w = [0; 4];
                 if let Some(b) = lds.get(a..a + n) {
                     w[..n].copy_from_slice(b);
                 }
-                let w = u32::from_le_bytes(w);
-                self.put_v(usize::from(vdst) + k, lane, w)?;
+                x[lane] = u32::from_le_bytes(w);
             }
+        }
+        for (k, x) in x.iter().enumerate().take(dwords) {
+            self.put_row(vdst + k, exec, 0, |lane| x[lane])?;
         }
         Ok(())
     }
