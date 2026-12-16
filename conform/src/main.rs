@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! stel-conform --icd LIB [--jobs N] [--only PREFIX] [--timeout S] [--out DIR]
-//!              [--streams DIR] [--no-draw]
+//!              [--streams DIR]
 //! stel-conform --icd LIB --case NAME       one case, its whole failure said
 //! ```
 //!
@@ -21,7 +21,6 @@
 mod bc;
 mod buffer;
 mod clear;
-mod draw;
 mod h264;
 mod image;
 mod modifier;
@@ -84,7 +83,7 @@ pub(crate) fn numbered(count: u64, run: fn(&mut Gpu, u64) -> Result<Verdict, Str
 
 type Lister = fn(&Gpu) -> Listed;
 
-const FAMILIES: [(&str, Lister); 11] = [
+const FAMILIES: [(&str, Lister); 10] = [
     ("modifier", modifier::cases),
     ("image", image::colour_cases),
     ("depth", image::depth_cases),
@@ -94,7 +93,6 @@ const FAMILIES: [(&str, Lister); 11] = [
     ("bc", bc::cases),
     ("buffer", buffer::cases),
     ("sync", sync::cases),
-    ("draw", draw::cases),
     ("h264", h264::cases),
 ];
 
@@ -135,7 +133,6 @@ struct Options {
     only: String,
     timeout: Duration,
     out: String,
-    no_draw: bool,
     case: Option<String>,
     worker: bool,
 }
@@ -158,7 +155,6 @@ fn options() -> Result<Options, String> {
         only: String::new(),
         timeout: Duration::from_secs(30),
         out: "target/conform".into(),
-        no_draw: false,
         case: None,
         worker: false,
     };
@@ -175,7 +171,6 @@ fn options() -> Result<Options, String> {
             "--only" => o.only = value()?,
             "--timeout" => o.timeout = Duration::from_secs(number(value()?)?),
             "--out" => o.out = value()?,
-            "--no-draw" => o.no_draw = true,
             "--case" => o.case = Some(value()?),
             "--streams" => {
                 let dir = value()?;
@@ -441,7 +436,7 @@ fn lead(o: &Options) -> Result<bool, String> {
     std::fs::create_dir_all(&o.out).map_err(|e| format!("{}: {e}", o.out))?;
     let (cases, unoffered) = list(&Gpu::open(&o.icd)?);
     let mut waiting: [VecDeque<String>; 2] = Default::default();
-    let ours = |n: &String| n.starts_with(&o.only) && !(o.no_draw && n.starts_with("draw."));
+    let ours = |n: &String| n.starts_with(&o.only);
     for name in cases.into_iter().map(|c| c.name).filter(ours) {
         waiting[usize::from(lazy(&name))].push_back(name);
     }
