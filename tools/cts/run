@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run cases of the Vulkan conformance suite against the driver:
-#   tools/cts/run [--card] [--wave64] [--proven] [--every N] [--census] [regex...]
+#   tools/cts/run [--card] [--wave64] [--proven] [--every N] [--jobs N] [--census] [regex...]
 #
 # Over the model of the card by default, which needs no card. The model
 # draws nothing, and its host computes (`hosts/mock`), so it can judge a
@@ -55,6 +55,10 @@ while [ $# -gt 0 ]; do
   --proven) unproven='' ;;
   --every)
     every=$2
+    shift
+    ;;
+  --jobs)
+    jobs=$2
     shift
     ;;
   --census) census=1 ;;
