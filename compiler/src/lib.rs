@@ -2052,34 +2052,72 @@ OpFunctionEnd
             push_bytes: 52,
         };
         let sh = compile_compute(&spv, "main", &Spec::default(), &layout, WaveSize::W32).unwrap();
-        let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
-        let lines: Vec<&str> = dis
-            .lines()
-            .map(|l| l.split("//").next().unwrap_or("").trim())
-            .filter(|l| !l.is_empty())
-            .collect();
-        let mut saw_resolved_edge_copy = false;
-        for win in lines.windows(3) {
-            if win[2].starts_with("s_branch ") && win[0].starts_with("s_mov_b32 s") {
-                assert!(
-                    win[1].contains("depctr_sa_sdst(0)"),
-                    "edge copy `{}` branches without resolving VALUReadSGPRHazard:\n{dis}",
-                    win[0]
-                );
-                saw_resolved_edge_copy = true;
+        let check_dis = |dis: &str| -> bool {
+            let lines: Vec<&str> = dis
+                .lines()
+                .map(|l| l.split("//").next().unwrap_or("").trim())
+                .filter(|l| !l.is_empty())
+                .collect();
+            let mut saw_resolved = false;
+            for win in lines.windows(3) {
+                if win[2].starts_with("s_branch ") && win[0].starts_with("s_mov_b32 s") {
+                    assert!(
+                        win[1].contains("depctr_sa_sdst(0)"),
+                        "edge copy `{}` branches without resolving VALUReadSGPRHazard:\n{dis}",
+                        win[0]
+                    );
+                    saw_resolved = true;
+                }
             }
-        }
-        for pair in lines.windows(2) {
-            if pair[1].starts_with("s_branch ") && pair[0].starts_with("s_mov_b32 s") {
-                panic!(
-                    "edge copy `{}` branches directly without s_wait_alu:\n{dis}",
-                    pair[0]
-                );
+            for pair in lines.windows(2) {
+                if pair[1].starts_with("s_branch ") && pair[0].starts_with("s_mov_b32 s") {
+                    panic!(
+                        "edge copy `{}` branches directly without s_wait_alu:\n{dis}",
+                        pair[0]
+                    );
+                }
             }
-        }
+            saw_resolved
+        };
+        let _ = check_dis(&disassemble_gfx12(&sh.code[..sh.exec_size / 4]));
+
+        let mut func = ir::Function::new(0, 0, 1);
+        let b0 = func.new_block();
+        let b1 = func.new_block();
+        let b2 = func.new_block();
+        let lid = func.emit(b0, ir::ValInfo::V1, ir::Op::LocalIdPacked);
+        let u0 = func.emit(b0, ir::ValInfo::S1, ir::Op::UserSgpr { idx: 0, width: 1 });
+        let u1 = func.emit(b0, ir::ValInfo::S1, ir::Op::UserSgpr { idx: 1, width: 1 });
+        let u2 = func.emit(b0, ir::ValInfo::S1, ir::Op::UserSgpr { idx: 2, width: 1 });
+        // A VALU read of s2, so an edge copy into s2 must wait out VALUReadSGPRHazard.
+        let v0 = func.emit(b0, ir::ValInfo::V1, ir::Op::Bin(ir::BinOp::Add, lid, u2));
+        let c = func.emit(b0, ir::ValInfo::SCC, ir::Op::Cmp(ir::CmpOp::EqU32, u0, u1));
+        func.blocks[b0.0].term = ir::Term::CondBranchScc {
+            cond: c,
+            if_true: b1,
+            if_false: b2,
+        };
+        let a = func.emit(b1, ir::ValInfo::S1, ir::Op::Bin(ir::BinOp::Add, u0, u1));
+        func.blocks[b1.0].term = ir::Term::Branch(b2);
+        let phi = func.new_val(ir::ValInfo::S1);
+        func.blocks[b2.0].phis.push(ir::Phi {
+            dst: phi,
+            incoming: vec![(b0, u0), (b1, a)],
+        });
+        let v = func.emit(b2, ir::ValInfo::V1, ir::Op::Bin(ir::BinOp::Add, v0, phi));
+        let v = func.emit(b2, ir::ValInfo::V1, ir::Op::Bin(ir::BinOp::Add, v, u0));
+        func.emit(b2, ir::ValInfo::V1, ir::Op::Bin(ir::BinOp::Add, v, u1));
+        func.blocks[b2.0].term = ir::Term::EndPgm;
+        let ra = regalloc::allocate(&func).unwrap();
+        let lc = lower::LoweredCompute {
+            func,
+            user_data: ComputeUserData::default(),
+        };
+        let sh2 = gfx12::emit::emit_compute(&lc, &ra).unwrap();
+        let dis2 = disassemble_gfx12(&sh2.code[..sh2.exec_size / 4]);
         assert!(
-            saw_resolved_edge_copy,
-            "expected resolved edge copy before s_branch:\n{dis}"
+            check_dis(&dis2),
+            "expected resolved edge copy before s_branch:\n{dis2}"
         );
     }
 
