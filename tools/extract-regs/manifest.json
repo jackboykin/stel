@@ -3130,6 +3130,7 @@
             "MES_SCH_API_REMOVE_QUEUE",
             "MES_SCH_API_SUSPEND",
             "MES_SCH_API_RESUME",
+            "MES_SCH_API_RESET",
             "MES_SCH_API_QUERY_SCHEDULER_STATUS",
             "MES_SCH_API_SET_HW_RSRC_1",
             "MES_SCH_API_INV_TLBS",
@@ -3261,6 +3262,19 @@
               ],
               "bitfields": [
                 "resume_all_gangs"
+              ]
+            },
+            {
+              "c": "union MESAPI__RESET",
+              "prefix": "MES_RESET",
+              "size": true,
+              "fields": [
+                "doorbell_offset",
+                "queue_type",
+                "api_status"
+              ],
+              "bitfields": [
+                "reset_queue_only"
               ]
             },
             {

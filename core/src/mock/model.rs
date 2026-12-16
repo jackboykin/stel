@@ -31,8 +31,8 @@ use super::super::ih::v7_0_regs::{
 };
 use super::super::mes::v12_api_defs::{
     API_FRAME_SIZE_IN_DWORDS, MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS,
-    MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME,
-    MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
+    MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET,
+    MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
 };
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::platform::field_get;
@@ -836,7 +836,7 @@ impl OracleState {
         }
         for idx in 0..self.user_queues.len() {
             let q = self.user_queues[idx];
-            if q.active && !q.faulted {
+            if q.active && !q.faulted && !q.reset {
                 self.process_user_gfx_queue(idx);
             }
         }
@@ -960,7 +960,21 @@ impl OracleState {
                             active: true,
                             pasid,
                             faulted: false,
+                            reset: false,
                         });
+                    }
+                }
+                // `MESAPI__RESET` of one queue, by its doorbell: it runs
+                // nothing more, and is still there to be removed.
+                MES_SCH_API_RESET => {
+                    let only = self.read_u32_vram(slot_off + 4) & 1 != 0;
+                    let db = self.read_u32_vram(slot_off + 16);
+                    let named = (self.user_queues.iter_mut())
+                        .find(|q| q.active && q.doorbell_dword == db)
+                        .filter(|_| only);
+                    match named {
+                        Some(q) => q.reset = true,
+                        None => ok = false,
                     }
                 }
                 MES_SCH_API_REMOVE_QUEUE => {
@@ -1002,6 +1016,7 @@ impl OracleState {
             MES_SCH_API_REMOVE_QUEUE => 24,
             MES_SCH_API_SUSPEND => 32,
             MES_SCH_API_RESUME => 16,
+            MES_SCH_API_RESET => 112,
             _ => 8,
         };
         let fence_mc = self.read_u64_vram(slot_off + status_off);

@@ -666,6 +666,8 @@ pub struct Ring {
     /// The fence value the last watch found with work behind it, and how
     /// long it has stood there since the first watch that found it.
     still: Option<(u64, u32)>,
+    /// A watch found the queue hung. It is handed nothing more.
+    hung: bool,
 }
 
 impl Ring {
@@ -674,6 +676,7 @@ impl Ring {
             queue,
             units: 0,
             still: None,
+            hung: false,
         }
     }
 
@@ -710,6 +713,7 @@ impl Ring {
     /// watch that finds the fence where it stands, so work is never judged
     /// to have stood longer than it has.
     pub(crate) fn watch<P: Platform>(&mut self, p: &P, elapsed_ms: u32) -> Result<bool, Error> {
+        self.sound()?;
         let done = self.completed(p).min(self.units);
         if done == self.units {
             self.still = None;
@@ -721,11 +725,19 @@ impl Ring {
         };
         self.still = Some((done, stood));
         if stood >= HANG_MS {
+            self.hung = true;
             return Err(ErrorKind::QueueTimeout
                 .at("queue fence standing ms", done, stood)
                 .want(HANG_MS));
         }
         Ok(true)
+    }
+
+    fn sound(&self) -> Result<(), Error> {
+        match self.hung {
+            true => Err(ErrorKind::Lost.at("queue, which hung", self.queue.slot, 0u8)),
+            false => Ok(()),
+        }
     }
 
     pub(crate) fn submit<P: Platform>(
@@ -734,6 +746,7 @@ impl Ring {
         hdp: Hdp,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
+        self.sound()?;
         if ibs.len() > MAX_IBS {
             return Err(ErrorKind::InvalidArgument
                 .at("indirect buffers per submission", 0u8, ibs.len())

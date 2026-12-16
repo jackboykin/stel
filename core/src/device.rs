@@ -775,12 +775,20 @@ impl<P: Platform> Device<P> {
 
     /// Tell the core `elapsed_ms` passed since `ring` was last watched:
     /// whether work is still outstanding on it. A queue whose fence stands
-    /// still with work behind it for `HANG_MS` has hung, which ends the
-    /// device, since only a reset takes a queue back from the card.
+    /// still with work behind it for `HANG_MS` has hung: the scheduler takes
+    /// it off the card, the other queues left running, and it is handed
+    /// nothing more, so all that is left to do with it is destroy it. A
+    /// scheduler that does not take it ends the device.
     pub fn watch(&mut self, ring: &mut Ring, elapsed_ms: u32) -> Result<bool, Error> {
         self.live()?;
-        ring.watch(&self.core.platform, elapsed_ms)
-            .map_err(|e| self.end(e))
+        let hung = match ring.watch(&self.core.platform, elapsed_ms) {
+            Err(e) if e.kind == ErrorKind::QueueTimeout => e,
+            watched => return watched,
+        };
+        let doorbell = ring.queue().doorbell_dword();
+        self.mes
+            .reset_gfx_queue(&self.core.platform, &self.core.gmc, doorbell)?;
+        Err(hung)
     }
 
     pub fn heat_limits(&mut self) -> Result<HeatLimits, Error> {

@@ -176,8 +176,8 @@ pub(super) struct World {
     video_touched: bool,
     /// The queues run only when the gpu does, however much time passes.
     queues_held: bool,
-    /// A queue hung, as one on a card whose queues are held does once time
-    /// passes, and the host resets the card.
+    /// The video ring hung, as one on a card whose queues are held does
+    /// once time passes, and the host resets the card.
     hung: bool,
     /// The card went.
     gone: bool,
@@ -934,7 +934,8 @@ impl World {
     /// not held runs them, and the host then watches every queue, as the
     /// kernel host does. A queue is judged hung only once its work has been
     /// outstanding that long with its fence standing still, and always
-    /// before it has stood a watch longer than that.
+    /// before it has stood a watch longer than that. One the scheduler then
+    /// took off the card is destroyed, as the kernel host destroys it.
     fn time(&mut self, step: u64, ms: u32) {
         if !self.queues_held {
             self.dev.platform().run_gpu();
@@ -945,9 +946,12 @@ impl World {
         self.log += &format!("{step}: {ms} ms pass\n");
         let (mut video_moved, mut video_outstanding) = (false, false);
         for c in 0..MAX_CLIENTS {
-            let live = self.clients[c].as_ref().filter(|client| !client.cut);
-            for q in 0..live.map_or(0, |client| client.queues.len()) {
-                let queue = &mut self.clients[c].as_mut().expect("live").queues[q];
+            let mut q = 0;
+            while let Some(queue) = (self.clients[c].as_mut())
+                .filter(|client| !client.cut)
+                .and_then(|client| client.queues.get_mut(q))
+            {
+                q += 1;
                 let p = self.dev.platform();
                 let done = p.aside(|| queue.work.completed(p));
                 let outstanding = done < queue.work.submitted();
@@ -966,9 +970,14 @@ impl World {
                 let stood = queue.standing.1;
                 let what = format!("client {c}'s queue on slot {}", queue.slot);
                 let watched = self.dev.watch(queue.ring_mut().expect("graphics"), ms);
-                if self.judge(step, honest, stood, &what, watched) {
+                if !self.judge(step, honest, stood, &what, watched) {
+                    continue;
+                }
+                if self.dead || self.broken.is_some() || self.dev.platform().gone() {
                     return;
                 }
+                q -= 1;
+                self.unqueue(c, step, q);
             }
         }
         if self.free_lanes.len() < VIDEO_LANES as usize {
@@ -991,20 +1000,23 @@ impl World {
         what: &str,
         watched: Result<bool, Error>,
     ) -> bool {
+        let ends = !self.ended;
         if let Err(e) = watched {
-            refused(&self.dev, &mut self.ended, &mut self.broken, e);
+            self.dead |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
         }
         if self.dev.platform().gone() {
             return true;
         }
         match watched {
-            Err(e) if e.kind == ErrorKind::QueueTimeout => {
+            // A hung queue is the scheduler's to take off the card, and the
+            // device ends only where the scheduler does not.
+            Err(e) if e.kind == ErrorKind::QueueTimeout || (ends && self.ended) => {
                 if honest && stood < HANG_MS.into() {
                     self.broken
                         .get_or_insert(format!("{what} was judged hung after {stood} ms"));
                 }
-                (self.dead, self.hung) = (true, true);
-                self.log += &format!("{step}: {what} hung\n");
+                self.hung |= self.dead && e.kind == ErrorKind::QueueTimeout;
+                self.log += &format!("{step}: {what} hung: {:?}\n", e.kind);
                 true
             }
             Err(e) => {

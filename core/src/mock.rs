@@ -129,6 +129,8 @@ struct MappedUserQueue {
     pasid: u16,
     /// A fault stopped the queue.
     faulted: bool,
+    /// The scheduler reset it: it runs nothing more.
+    reset: bool,
 }
 
 #[derive(Clone, Copy)]
