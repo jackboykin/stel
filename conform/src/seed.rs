@@ -1,8 +1,7 @@
 pub(crate) struct Seed(u64);
 
-/// A case's name, hashed: what its data is drawn from, so it follows the
-/// name and nothing else. FNV-1a, then mixed, so that every bit turns on
-/// every byte.
+/// FNV-1a, then mixed so that every bit turns on every byte: FNV's top bit
+/// alone splits names that differ in a digit nine to one.
 pub(crate) fn hash(name: &str) -> u64 {
     let fnv = name.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)

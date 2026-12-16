@@ -10,6 +10,10 @@
 //! A family lists its cases from what the device offers. What the device
 //! does not offer is said once, in `unoffered.txt`.
 //!
+//! Half the cases, by a hash of the name, run with the mock's queues lazy
+//! (`STEL_LAZY_QUEUES`: work runs only as the cpu waits). The mock reads it
+//! as it opens the card, so a worker runs cases of one mode.
+//!
 //! `--streams` names a directory of H.264 streams (`*.h264`), which the
 //! `h264` family decodes, a case a stream in the order of their names.
 //! Without it the family has no cases.
@@ -93,6 +97,13 @@ const FAMILIES: [(&str, Lister); 11] = [
     ("draw", draw::cases),
     ("h264", h264::cases),
 ];
+
+const LAZY: &str = "STEL_LAZY_QUEUES";
+
+/// By name alone, so alike in a run of any number of workers.
+fn lazy(name: &str) -> bool {
+    seed::hash(name) >> 63 == 1
+}
 
 /// The directory `--streams` names, and its streams.
 static STREAMS: OnceLock<(String, Vec<PathBuf>)> = OnceLock::new();
@@ -207,7 +218,20 @@ fn run(o: Options) -> Result<bool, String> {
     lead(&o)
 }
 
+/// One case, run again in its own queue mode if this process is in the other.
 fn alone(icd: &str, name: &str) -> Result<bool, String> {
+    let mode = if lazy(name) { "lazy" } else { "eager" };
+    if lazy(name) != std::env::var_os(LAZY).is_some() {
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut again = Command::new(me);
+        again.args(std::env::args_os().skip(1));
+        match lazy(name) {
+            true => again.env(LAZY, "1"),
+            false => again.env_remove(LAZY),
+        };
+        let status = again.status().map_err(|e| format!("running {name}: {e}"))?;
+        return Ok(status.success());
+    }
     let mut gpu = Gpu::open(icd)?;
     let (cases, _) = list(&gpu);
     let (status, said) = match cases.iter().find(|c| c.name == name) {
@@ -215,7 +239,7 @@ fn alone(icd: &str, name: &str) -> Result<bool, String> {
         None => ("unknown", Some(format!("no case {name} on this device"))),
     };
     println!(
-        "{name}: {status}{}",
+        "{name} ({mode} queues): {status}{}",
         said.map(|s| format!("\n{s}")).unwrap_or_default()
     );
     Ok(status == "pass")
@@ -260,6 +284,7 @@ fn work(icd: &str) -> Result<(), String> {
 struct Worker {
     child: Child,
     input: Option<ChildStdin>,
+    lazy: bool,
     within: Option<(String, Instant)>,
     /// How many workers the slot has had: what an earlier one said, as its
     /// output drains after it was replaced, is not this one's.
@@ -278,17 +303,16 @@ struct CaseResult {
     said: String,
 }
 
-/// The lead's state: the cases not yet given out, and the slots.
 struct Lead<'a> {
     o: &'a Options,
     tx: mpsc::Sender<Said>,
-    waiting: VecDeque<String>,
+    waiting: [VecDeque<String>; 2],
     workers: Vec<Option<Worker>>,
     results: BTreeMap<String, CaseResult>,
 }
 
 impl Lead<'_> {
-    fn spawn(&mut self, slot: usize, generation: usize) -> Result<(), String> {
+    fn spawn(&mut self, slot: usize, lazy: bool, generation: usize) -> Result<(), String> {
         let o = self.o;
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         let log = std::fs::OpenOptions::new()
@@ -304,6 +328,10 @@ impl Lead<'_> {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(log);
+        match lazy {
+            true => command.env(LAZY, "1"),
+            false => command.env_remove(LAZY),
+        };
         let mut child = command
             .spawn()
             .map_err(|e| format!("spawning a worker: {e}"))?;
@@ -328,18 +356,22 @@ impl Lead<'_> {
         self.workers[slot] = Some(Worker {
             child,
             input,
+            lazy,
             within: None,
             generation,
         });
         Ok(())
     }
 
-    /// Give the worker in `slot` its next case; with none left, it ends.
+    /// Give the worker in `slot` its next case; if its mode has none left
+    /// and the other has, a worker of the other mode takes the slot; with
+    /// none left, it ends.
     fn feed(&mut self, slot: usize) -> Result<(), String> {
         let Some(w) = self.workers[slot].as_mut() else {
             return Ok(());
         };
-        if let Some(name) = self.waiting.pop_front() {
+        let mine = usize::from(w.lazy);
+        if let Some(name) = self.waiting[mine].pop_front() {
             // An ended worker takes nothing; its end is heard, and the case
             // it was given is said to have crashed it.
             if let Some(i) = w.input.as_mut() {
@@ -348,9 +380,13 @@ impl Lead<'_> {
             w.within = Some((name, Instant::now()));
             return Ok(());
         }
+        let (lazy, generation) = (!w.lazy, w.generation + 1);
         let mut gone = self.workers[slot].take().ok_or("no worker")?;
         drop(gone.input.take());
         gone.child.wait().map_err(|e| e.to_string())?;
+        if !self.waiting[1 - mine].is_empty() {
+            self.spawn(slot, lazy, generation)?;
+        }
         Ok(())
     }
 
@@ -381,8 +417,6 @@ impl Lead<'_> {
         self.feed(slot)
     }
 
-    /// The worker in `slot` has ended, `how`: the case it was within is
-    /// so, and another takes the slot.
     fn ended(&mut self, slot: usize, how: &str) -> Result<(), String> {
         let Some(mut w) = self.workers[slot].take() else {
             return Ok(());
@@ -399,18 +433,22 @@ impl Lead<'_> {
         let took = t.elapsed().as_secs_f64();
         let status = how.into();
         self.results.insert(name, CaseResult { status, took, said });
-        self.spawn(slot, w.generation + 1)
+        self.spawn(slot, w.lazy, w.generation + 1)
     }
 }
 
 fn lead(o: &Options) -> Result<bool, String> {
     std::fs::create_dir_all(&o.out).map_err(|e| format!("{}: {e}", o.out))?;
     let (cases, unoffered) = list(&Gpu::open(&o.icd)?);
+    let mut waiting: [VecDeque<String>; 2] = Default::default();
     let ours = |n: &String| n.starts_with(&o.only) && !(o.no_draw && n.starts_with("draw."));
-    let waiting: VecDeque<String> = cases.into_iter().map(|c| c.name).filter(ours).collect();
+    for name in cases.into_iter().map(|c| c.name).filter(ours) {
+        waiting[usize::from(lazy(&name))].push_back(name);
+    }
     let unoffered: String = unoffered.iter().map(|u| format!("{u}\n")).collect();
     std::fs::write(format!("{}/unoffered.txt", o.out), unoffered).map_err(|e| e.to_string())?;
-    let slots = o.jobs.min(waiting.len());
+    let lazies = waiting[1].len();
+    let slots = o.jobs.min(waiting[0].len() + lazies);
     for slot in 0..o.jobs {
         std::fs::remove_file(format!("{}/worker-{slot}.log", o.out)).unwrap_or(());
     }
@@ -424,7 +462,8 @@ fn lead(o: &Options) -> Result<bool, String> {
         results: BTreeMap::new(),
     };
     for slot in 0..slots {
-        lead.spawn(slot, 0)?;
+        let lazy = (slot % 2 == 1 && !lead.waiting[1].is_empty()) || lead.waiting[0].is_empty();
+        lead.spawn(slot, lazy, 0)?;
     }
     while lead.workers.iter().any(Option::is_some) {
         match rx.recv_timeout(Duration::from_millis(200)) {
@@ -457,13 +496,14 @@ fn lead(o: &Options) -> Result<bool, String> {
             }
         }
     }
-    write_results(o, &lead.results, start.elapsed())
+    write_results(o, &lead.results, start.elapsed(), lazies)
 }
 
 fn write_results(
     o: &Options,
     results: &BTreeMap<String, CaseResult>,
     wall: Duration,
+    lazies: usize,
 ) -> Result<bool, String> {
     let mut csv = String::new();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -476,7 +516,7 @@ fn write_results(
     std::fs::write(format!("{}/results.csv", o.out), csv).map_err(|e| e.to_string())?;
     let counts: Vec<String> = counts.iter().map(|(s, n)| format!("{s} {n}")).collect();
     println!(
-        "{}; {:.1} s, {busy:.1} s in cases, {} workers; \
+        "{} ({lazies} with lazy queues); {:.1} s, {busy:.1} s in cases, {} workers; \
          what the device does not offer is in {}/unoffered.txt",
         counts.join(", "),
         wall.as_secs_f64(),
