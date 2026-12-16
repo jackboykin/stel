@@ -86,6 +86,8 @@ pub(super) struct WaitState {
     /// reads EXEC late, so neither may be written before `s_wait_expcnt`
     /// (ACO's `insert_waitcnt`: exports wait on their sources and on exec).
     vgpr_exp: [bool; 256],
+    /// VGPRs an in-flight `lds_param_load` writes on `expcnt`.
+    vgpr_exp_load: [bool; 256],
     exp_pending: bool,
 }
 
@@ -98,6 +100,7 @@ impl Default for WaitState {
             store: Counter::new(d::OP_S_WAIT_STORECNT, 62, true),
             ds: Counter::new(d::OP_S_WAIT_DSCNT, 62, true),
             vgpr_exp: [false; 256],
+            vgpr_exp_load: [false; 256],
             exp_pending: false,
         }
     }
@@ -112,6 +115,12 @@ impl WaitState {
         changed |= self.store.join(&other.store);
         changed |= self.ds.join(&other.ds);
         for (a, &b) in self.vgpr_exp.iter_mut().zip(&other.vgpr_exp) {
+            if b && !*a {
+                *a = true;
+                changed = true;
+            }
+        }
+        for (a, &b) in self.vgpr_exp_load.iter_mut().zip(&other.vgpr_exp_load) {
             if b && !*a {
                 *a = true;
                 changed = true;
@@ -146,6 +155,9 @@ impl WaitState {
         if let Some(rs) = self.sample.remaining(r, w) {
             self.sample.drain(asm, rs);
         }
+        if (r..r.saturating_add(w)).any(|k| self.vgpr_exp_load[k as usize]) {
+            self.drain_exp(asm);
+        }
     }
 
     pub(super) fn note_export(&mut self, vgprs: impl IntoIterator<Item = u8>) {
@@ -153,6 +165,11 @@ impl WaitState {
         for r in vgprs {
             self.vgpr_exp[r as usize] = true;
         }
+    }
+
+    pub(super) fn note_exp_load(&mut self, r: u8) {
+        self.exp_pending = true;
+        self.vgpr_exp_load[r as usize] = true;
     }
 
     pub(super) fn drain_exp(&mut self, asm: &mut Asm) {
@@ -165,6 +182,7 @@ impl WaitState {
     pub(super) fn forget_exp(&mut self) {
         self.exp_pending = false;
         self.vgpr_exp.fill(false);
+        self.vgpr_exp_load.fill(false);
     }
 
     /// A write waits for what a read waits for, and for the stores and

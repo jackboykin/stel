@@ -1817,14 +1817,18 @@ impl<'a> Emitter<'a> {
                 let vd = self.vdst_of(Self::need_dst(dst, "LdsParamLoad")?)?;
                 self.asm.lds_param_load(vd, attr, chan, 0, false);
                 self.asm.sopp(d::OP_S_WAIT_EXPCNT, 0);
+                self.wait.forget_exp();
                 self.haz.before_alu(&mut self.asm, true, &[Src::Vgpr(vd)]);
                 self.asm.vop1_dpp(d::OP_V_MOV_B32, vd, vd, 0x00);
             }
             Op::LdsParamRaw { attr, chan } => {
                 let vd = self.vdst_of(Self::need_dst(dst, "LdsParamRaw")?)?;
                 self.asm.lds_param_load(vd, attr, chan, 0, false);
+                self.wait.note_exp_load(vd);
             }
             Op::VInterpP10 { p, i } => {
+                // `v_interp_inreg` encodes `wait_exp: 0`, draining `expcnt` before operands.
+                self.wait.forget_exp();
                 let vp = self.vgpr_num(p)?;
                 let vi = self.vgpr_num(i)?;
                 let vd = self.vdst_of(Self::need_dst(dst, "VInterpP10")?)?;
@@ -1832,6 +1836,8 @@ impl<'a> Emitter<'a> {
                     .v_interp_inreg(d::OP_V_INTERP_P10_F32, vd, vp, vi, vp);
             }
             Op::VInterpP2 { p, j, acc } => {
+                // `v_interp_inreg` encodes `wait_exp: 0`, draining `expcnt` before operands.
+                self.wait.forget_exp();
                 let vp = self.vgpr_num(p)?;
                 let vj = self.vgpr_num(j)?;
                 let vacc = self.vgpr_num(acc)?;
