@@ -1074,12 +1074,14 @@ pub(crate) fn image_format_properties(
         .iter()
         .any(|&(u, f)| usage & u != 0 && viewed & f == 0);
     // 1d images are linear whatever is asked (mesa), and 3d ones tiled;
-    // depth and stencil are 2d only, and compressed formats tiled only.
+    // depth, stencil and multi-planar formats are 2d only
+    // (`VUID-VkImageCreateInfo-format-06412`), and compressed formats tiled
+    // only.
     let fmt = super::format::format(format);
     let depth_stencil = fmt.is_some_and(|d| d.depth_stencil);
     let block = fmt.map_or((1, 1), |d| d.block);
     let (extent, layers) = match ty {
-        VK_IMAGE_TYPE_1D if !depth_stencil && block == (1, 1) => {
+        VK_IMAGE_TYPE_1D if !depth_stencil && !planar && block == (1, 1) => {
             let w = MAX_SIDE.min(IMAGE_MAX_WIDTH);
             (
                 VkExtent3D {
@@ -1106,7 +1108,7 @@ pub(crate) fn image_format_properties(
             },
             IMAGE_MAX_ARRAY_LAYERS,
         ),
-        VK_IMAGE_TYPE_3D if !depth_stencil && tiling != VK_IMAGE_TILING_LINEAR => {
+        VK_IMAGE_TYPE_3D if !depth_stencil && !planar && tiling != VK_IMAGE_TILING_LINEAR => {
             let s = max_extent_3d();
             (
                 VkExtent3D {
