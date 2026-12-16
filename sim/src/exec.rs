@@ -364,20 +364,7 @@ impl Wave {
     }
 
     pub(crate) fn set_vgpr(&mut self, r: usize, lane: usize, v: u32) {
-        if let Ok(at) = self.slot(r, lane) {
-            self.vgpr[at] = v;
-            self.vdef[r] |= 1 << lane;
-        }
-    }
-
-    #[inline]
-    fn slot(&self, r: usize, lane: usize) -> Result<usize, SimError> {
-        let lanes = self.lanes();
-        if r < self.vdef.len() && lane < lanes {
-            Ok(r * lanes + lane)
-        } else {
-            Err(self.vgpr_range(r))
-        }
+        self.put_v(r, lane, v).unwrap_or(());
     }
 
     fn note_undefined(&self) {
@@ -415,11 +402,7 @@ impl Wave {
 
     #[inline]
     fn v(&self, r: usize, lane: usize) -> Result<u32, SimError> {
-        let at = self.slot(r, lane)?;
-        if self.vdef[r] >> lane & 1 == 0 {
-            self.note_undefined();
-        }
-        Ok(self.vgpr[at])
+        Ok(self.row(r, 1 << lane)?[lane])
     }
 
     fn vgpr_range(&self, r: usize) -> SimError {
@@ -432,10 +415,7 @@ impl Wave {
 
     #[inline]
     fn put_v(&mut self, r: usize, lane: usize, x: u32) -> Result<(), SimError> {
-        let at = self.slot(r, lane)?;
-        self.vgpr[at] = x;
-        self.vdef[r] |= 1 << lane;
-        Ok(())
+        self.put_row(r, 1 << lane, 0, |_| x)
     }
 
     fn read(&self, s: Src, lane: usize) -> Result<u32, SimError> {
