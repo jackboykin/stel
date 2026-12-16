@@ -1,5 +1,3 @@
-use core::mem::size_of;
-
 use super::super::discovery_defs::{GC_HWID, MMHUB_HWID, OSSSYS_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::gc::v12_0::grbm_select;
@@ -50,23 +48,33 @@ use super::super::vm::{AddressSpace, MAX_VM_PFN, check_block_span};
 use super::super::waits::Wait;
 use super::v12_api_defs::{
     AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_API_STATUS,
-    MES_ADD_QUEUE_DOORBELL_OFFSET, MES_ADD_QUEUE_MAP_LEGACY_KQ, MES_ADD_QUEUE_MQD_ADDR,
-    MES_ADD_QUEUE_PAGE_TABLE_BASE_ADDR, MES_ADD_QUEUE_PIPE_ID, MES_ADD_QUEUE_QUEUE_TYPE,
-    MES_ADD_QUEUE_VM_CONTEXT_CNTL, MES_ADD_QUEUE_WPTR_ADDR, MES_API_HEADER_DWSIZE,
-    MES_API_HEADER_OPCODE, MES_API_HEADER_TYPE, MES_API_TYPE_SCHEDULER, MES_INV_TLBS_API_STATUS,
-    MES_INV_TLBS_INV_SEL, MES_QUERY_STATUS_API_STATUS, MES_QUEUE_TYPE_GFX, MES_QUEUE_TYPE_SCHQ,
+    MES_ADD_QUEUE_DOORBELL_OFFSET, MES_ADD_QUEUE_GANG_CONTEXT_ADDR,
+    MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL, MES_ADD_QUEUE_GANG_QUANTUM, MES_ADD_QUEUE_GDS_SIZE,
+    MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, MES_ADD_QUEUE_MAP_LEGACY_KQ,
+    MES_ADD_QUEUE_MAP_LEGACY_KQ_WORD, MES_ADD_QUEUE_MQD_ADDR, MES_ADD_QUEUE_PAGE_TABLE_BASE_ADDR,
+    MES_ADD_QUEUE_PROCESS_CONTEXT_ADDR, MES_ADD_QUEUE_PROCESS_ID, MES_ADD_QUEUE_PROCESS_QUANTUM,
+    MES_ADD_QUEUE_PROCESS_VA_END, MES_ADD_QUEUE_QUEUE_TYPE, MES_ADD_QUEUE_VM_CONTEXT_CNTL,
+    MES_ADD_QUEUE_WPTR_ADDR, MES_API_HEADER_DWSIZE, MES_API_HEADER_OPCODE, MES_API_HEADER_TYPE,
+    MES_API_TYPE_SCHEDULER, MES_INV_TLBS_API_STATUS, MES_INV_TLBS_FLUSH_TYPE,
+    MES_INV_TLBS_INV_SEL_ID, MES_QUERY_STATUS_API_STATUS, MES_QUEUE_TYPE_GFX, MES_QUEUE_TYPE_SCHQ,
     MES_REMOVE_QUEUE_API_STATUS, MES_REMOVE_QUEUE_DOORBELL_OFFSET,
     MES_REMOVE_QUEUE_GANG_CONTEXT_ADDR, MES_REMOVE_QUEUE_QUEUE_TYPE, MES_RESUME_API_STATUS,
-    MES_RESUME_GANG_CONTEXT_ADDR, MES_RESUME_RESUME_ALL_GANGS, MES_SCH_API_ADD_QUEUE,
-    MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE,
-    MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
+    MES_RESUME_DOORBELL_OFFSET, MES_RESUME_GANG_CONTEXT_ADDR, MES_RESUME_RESUME_ALL_GANGS,
+    MES_RESUME_RESUME_ALL_GANGS_WORD, MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS,
+    MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME,
+    MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
     MES_SET_HW_RSRC_1_API_STATUS, MES_SET_HW_RSRC_1_CLEANER_SHADER_FENCE_MC_ADDR,
-    MES_SET_HW_RSRC_API_STATUS, MES_SET_HW_RSRC_DISABLE_MES_LOG, MES_SET_HW_RSRC_DISABLE_RESET,
-    MES_SET_HW_RSRC_ENABLE_LEVEL_PROCESS_QUANTUM_CHECK, MES_SET_HW_RSRC_ENABLE_REG_ACTIVE_POLL,
-    MES_SET_HW_RSRC_FLAGS, MES_SET_HW_RSRC_G_SCH_CTX_GPU_MC_PTR, MES_SET_HW_RSRC_GC_BASE,
+    MES_SET_HW_RSRC_1_MES_KIQ_UNMAP_TIMEOUT, MES_SET_HW_RSRC_AGGREGATED_DOORBELLS,
+    MES_SET_HW_RSRC_API_STATUS, MES_SET_HW_RSRC_COMPUTE_HQD_MASK, MES_SET_HW_RSRC_DISABLE_MES_LOG,
+    MES_SET_HW_RSRC_DISABLE_RESET, MES_SET_HW_RSRC_ENABLE_LEVEL_PROCESS_QUANTUM_CHECK,
+    MES_SET_HW_RSRC_ENABLE_REG_ACTIVE_POLL, MES_SET_HW_RSRC_FLAGS,
+    MES_SET_HW_RSRC_G_SCH_CTX_GPU_MC_PTR, MES_SET_HW_RSRC_GC_BASE, MES_SET_HW_RSRC_GFX_HQD_MASK,
+    MES_SET_HW_RSRC_MMHUB_BASE, MES_SET_HW_RSRC_OSSSYS_BASE,
+    MES_SET_HW_RSRC_OVERSUBSCRIPTION_TIMER, MES_SET_HW_RSRC_QUERY_STATUS_FENCE_GPU_MC_PTR,
     MES_SET_HW_RSRC_UNMAPPED_DOORBELL_HANDLING, MES_SET_HW_RSRC_USE_DIFFERENT_VMID_COMPUTE,
-    MES_SUSPEND_API_STATUS, MES_SUSPEND_GANG_CONTEXT_ADDR, MES_SUSPEND_SUSPEND_ALL_GANGS,
-    MES_SUSPEND_SUSPEND_FENCE_ADDR,
+    MES_SET_HW_RSRC_VMID_MASK_GFXHUB, MES_SET_HW_RSRC_VMID_MASK_MMHUB, MES_SUSPEND_API_STATUS,
+    MES_SUSPEND_DOORBELL_OFFSET, MES_SUSPEND_GANG_CONTEXT_ADDR, MES_SUSPEND_SUSPEND_ALL_GANGS,
+    MES_SUSPEND_SUSPEND_ALL_GANGS_WORD,
 };
 
 pub(crate) const MES_VMIDS: u16 = 0xff00;
@@ -80,232 +88,31 @@ const MES_FRAME_BYTES: usize = (API_FRAME_SIZE_IN_DWORDS as usize) * 4;
 /// placed past the kernel doorbell page (`amdgpu_doorbell_mgr.c:162`).
 const AGGREGATED_DB_BASE_QWORD: u32 = 0x200;
 
-// ---- Wire-format MES 12 API packets (`#pragma pack(push, 8)` in mes_v12_api_def.h) ----
+/// One command to the scheduler: a frame of zeros under its header, each
+/// field written where AMD's header lays it and as wide as its value.
+struct Frame([u8; MES_FRAME_BYTES]);
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct MesApiStatus {
-    fence_addr: u64,
-    fence_value: u64,
+impl Frame {
+    fn new(opcode: u32) -> Self {
+        let mut frame = Self([0; MES_FRAME_BYTES]);
+        frame.put(0, mes_header(opcode).to_le_bytes());
+        frame
+    }
+
+    fn put<const N: usize>(&mut self, at: usize, bytes: [u8; N]) {
+        for (to, byte) in self.0.iter_mut().skip(at).zip(bytes) {
+            *to = byte;
+        }
+    }
+
+    fn put_words(&mut self, at: usize, words: impl IntoIterator<Item = u32>) {
+        let bytes = words.into_iter().flat_map(u32::to_le_bytes);
+        for (to, byte) in self.0.iter_mut().skip(at).zip(bytes) {
+            *to = byte;
+        }
+    }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MesSetHwResources {
-    header: u32,
-    vmid_mask_mmhub: u32,
-    vmid_mask_gfxhub: u32,
-    gds_size: u32,
-    paging_vmid: u32,
-    compute_hqd_mask: [u32; 8],
-    gfx_hqd_mask: [u32; 2],
-    sdma_hqd_mask: [u32; 2],
-    aggregated_doorbells: [u32; 5],
-    g_sch_ctx_gpu_mc_ptr: u64,
-    query_status_fence_gpu_mc_ptr: u64,
-    gc_base: [u32; 8],
-    mmhub_base: [u32; 8],
-    osssys_base: [u32; 8],
-    api_status: MesApiStatus,
-    flags: u32,
-    oversubscription_timer: u32,
-    doorbell_info: u64,
-    event_intr_history_gpu_mc_ptr: u64,
-    timestamp: u64,
-    os_tdr_timeout_in_sec: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MesSetHwResources1 {
-    header: u32,
-    _pad0: u32,
-    api_status: MesApiStatus,
-    timestamp: u64,
-    flags: u32,
-    _pad1: u32,
-    mes_debug_ctx_mc_addr: u64,
-    mes_debug_ctx_size: u32,
-    mes_kiq_unmap_timeout: u32,
-    coop_sch_shared_mc_addr: u64,
-    cleaner_shader_fence_mc_addr: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MesAddQueue {
-    header: u32,
-    process_id: u32,
-    page_table_base_addr: u64,
-    process_va_start: u64,
-    process_va_end: u64,
-    process_quantum: u64,
-    process_context_addr: u64,
-    gang_quantum: u64,
-    gang_context_addr: u64,
-    inprocess_gang_priority: u32,
-    gang_global_priority_level: u32,
-    doorbell_offset: u32,
-    _pad0: u32,
-    mqd_addr: u64,
-    wptr_addr: u64,
-    h_context: u64,
-    h_queue: u64,
-    queue_type: u32,
-    gds_base: u32,
-    gds_size: u32,
-    gws_base: u32,
-    gws_size: u32,
-    oa_mask: u32,
-    trap_handler_addr: u64,
-    vm_context_cntl: u32,
-    flags: u32,
-    api_status: MesApiStatus,
-    tma_addr: u64,
-    sch_id: u32,
-    _pad1: u32,
-    timestamp: u64,
-    process_context_array_index: u32,
-    gang_context_array_index: u32,
-    pipe_id: u32,
-    queue_id: u32,
-    alignment_mode_setting: u32,
-    full_sh_mem_config_data: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MesRemoveQueue {
-    header: u32,
-    doorbell_offset: u32,
-    gang_context_addr: u64,
-    flags: u32,
-    _pad0: u32,
-    api_status: MesApiStatus,
-    pipe_id: u32,
-    queue_id: u32,
-    tf_addr: u64,
-    tf_data: u32,
-    queue_type: u32,
-    timestamp: u64,
-    gang_context_array_index: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MesSuspend {
-    header: u32,
-    flags: u32,
-    gang_context_addr: u64,
-    suspend_fence_addr: u64,
-    suspend_fence_value: u32,
-    _pad0: u32,
-    api_status: MesApiStatus,
-    sch_id: u32,
-    doorbell_offset: u32,
-    timestamp: u64,
-    legacy_uq_type: u32,
-    legacy_uq_priority_level: u32,
-    gang_context_array_index: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MesResume {
-    header: u32,
-    flags: u32,
-    gang_context_addr: u64,
-    api_status: MesApiStatus,
-    doorbell_offset: u32,
-    _pad0: u32,
-    timestamp: u64,
-    gang_context_array_index: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MesQueryStatus {
-    header: u32,
-    subopcode: u32,
-    api_status: MesApiStatus,
-    timestamp: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MesInvTlbs {
-    header: u32,
-    _pad0: u32,
-    api_status: MesApiStatus,
-    inv_sel: u8,
-    flush_type: u8,
-    inv_sel_id: u16,
-    hub_id: u32,
-    inv_range_va_start: u64,
-    inv_range_size: u64,
-    reserved: u64,
-}
-
-const _: () = assert!(size_of::<MesSetHwResources>() <= MES_FRAME_BYTES);
-const _: () = assert!(size_of::<MesSetHwResources1>() <= MES_FRAME_BYTES);
-const _: () = assert!(size_of::<MesAddQueue>() <= MES_FRAME_BYTES);
-const _: () = assert!(size_of::<MesRemoveQueue>() <= MES_FRAME_BYTES);
-const _: () = assert!(size_of::<MesSuspend>() <= MES_FRAME_BYTES);
-const _: () = assert!(size_of::<MesResume>() <= MES_FRAME_BYTES);
-const _: () = assert!(size_of::<MesQueryStatus>() <= MES_FRAME_BYTES);
-const _: () = assert!(size_of::<MesInvTlbs>() <= MES_FRAME_BYTES);
-
-const _: () = assert!(
-    core::mem::offset_of!(MesSetHwResources, g_sch_ctx_gpu_mc_ptr)
-        == MES_SET_HW_RSRC_G_SCH_CTX_GPU_MC_PTR
-);
-const _: () = assert!(core::mem::offset_of!(MesSetHwResources, gc_base) == MES_SET_HW_RSRC_GC_BASE);
-const _: () =
-    assert!(core::mem::offset_of!(MesSetHwResources, api_status) == MES_SET_HW_RSRC_API_STATUS);
-const _: () = assert!(core::mem::offset_of!(MesSetHwResources, flags) == MES_SET_HW_RSRC_FLAGS);
-const _: () =
-    assert!(core::mem::offset_of!(MesSetHwResources1, api_status) == MES_SET_HW_RSRC_1_API_STATUS);
-const _: () = assert!(
-    core::mem::offset_of!(MesSetHwResources1, cleaner_shader_fence_mc_addr)
-        == MES_SET_HW_RSRC_1_CLEANER_SHADER_FENCE_MC_ADDR
-);
-const _: () = assert!(
-    core::mem::offset_of!(MesAddQueue, page_table_base_addr) == MES_ADD_QUEUE_PAGE_TABLE_BASE_ADDR
-);
-const _: () =
-    assert!(core::mem::offset_of!(MesAddQueue, doorbell_offset) == MES_ADD_QUEUE_DOORBELL_OFFSET);
-const _: () = assert!(core::mem::offset_of!(MesAddQueue, mqd_addr) == MES_ADD_QUEUE_MQD_ADDR);
-const _: () = assert!(core::mem::offset_of!(MesAddQueue, wptr_addr) == MES_ADD_QUEUE_WPTR_ADDR);
-const _: () = assert!(core::mem::offset_of!(MesAddQueue, queue_type) == MES_ADD_QUEUE_QUEUE_TYPE);
-const _: () =
-    assert!(core::mem::offset_of!(MesAddQueue, vm_context_cntl) == MES_ADD_QUEUE_VM_CONTEXT_CNTL);
-const _: () = assert!(core::mem::offset_of!(MesAddQueue, api_status) == MES_ADD_QUEUE_API_STATUS);
-const _: () = assert!(core::mem::offset_of!(MesAddQueue, pipe_id) == MES_ADD_QUEUE_PIPE_ID);
-const _: () = assert!(
-    core::mem::offset_of!(MesRemoveQueue, doorbell_offset) == MES_REMOVE_QUEUE_DOORBELL_OFFSET
-);
-const _: () = assert!(
-    core::mem::offset_of!(MesRemoveQueue, gang_context_addr) == MES_REMOVE_QUEUE_GANG_CONTEXT_ADDR
-);
-const _: () =
-    assert!(core::mem::offset_of!(MesRemoveQueue, api_status) == MES_REMOVE_QUEUE_API_STATUS);
-const _: () =
-    assert!(core::mem::offset_of!(MesRemoveQueue, queue_type) == MES_REMOVE_QUEUE_QUEUE_TYPE);
-const _: () =
-    assert!(core::mem::offset_of!(MesSuspend, gang_context_addr) == MES_SUSPEND_GANG_CONTEXT_ADDR);
-const _: () = assert!(
-    core::mem::offset_of!(MesSuspend, suspend_fence_addr) == MES_SUSPEND_SUSPEND_FENCE_ADDR
-);
-const _: () = assert!(core::mem::offset_of!(MesSuspend, api_status) == MES_SUSPEND_API_STATUS);
-const _: () =
-    assert!(core::mem::offset_of!(MesResume, gang_context_addr) == MES_RESUME_GANG_CONTEXT_ADDR);
-const _: () = assert!(core::mem::offset_of!(MesResume, api_status) == MES_RESUME_API_STATUS);
-const _: () =
-    assert!(core::mem::offset_of!(MesQueryStatus, api_status) == MES_QUERY_STATUS_API_STATUS);
-const _: () = assert!(core::mem::offset_of!(MesInvTlbs, api_status) == MES_INV_TLBS_API_STATUS);
-const _: () = assert!(core::mem::offset_of!(MesInvTlbs, inv_sel) == MES_INV_TLBS_INV_SEL);
-
-#[inline]
 const fn mes_header(opcode: u32) -> u32 {
     let mut h = 0u32;
     h = field_set(h, MES_API_HEADER_TYPE, MES_API_TYPE_SCHEDULER);
@@ -479,29 +286,44 @@ impl MesContext {
         gmc: &GmcConfig,
         params: &AddGfxQueueParams,
     ) -> Result<(), Error> {
-        let mut pkt = zeroed::<MesAddQueue>();
-        pkt.header = mes_header(MES_SCH_API_ADD_QUEUE);
-        pkt.process_id = params.process_id;
-        pkt.page_table_base_addr = params.page_table_base_addr;
-        pkt.process_va_start = 0;
-        pkt.process_va_end = MAX_VM_PFN - 1;
+        let mut pkt = Frame::new(MES_SCH_API_ADD_QUEUE);
+        pkt.put(MES_ADD_QUEUE_PROCESS_ID, params.process_id.to_le_bytes());
+        pkt.put(
+            MES_ADD_QUEUE_PAGE_TABLE_BASE_ADDR,
+            params.page_table_base_addr.to_le_bytes(),
+        );
+        pkt.put(MES_ADD_QUEUE_PROCESS_VA_END, (MAX_VM_PFN - 1).to_le_bytes());
         // 10 ms (100 ns units)
-        pkt.process_quantum = 100_000;
-        pkt.process_context_addr = params.process_context_mc;
+        pkt.put(MES_ADD_QUEUE_PROCESS_QUANTUM, 100_000u64.to_le_bytes());
+        pkt.put(
+            MES_ADD_QUEUE_PROCESS_CONTEXT_ADDR,
+            params.process_context_mc.to_le_bytes(),
+        );
         // 1 ms
-        pkt.gang_quantum = 10_000;
-        pkt.gang_context_addr = params.gang_context_mc;
-        pkt.inprocess_gang_priority = AMD_PRIORITY_LEVEL_NORMAL;
-        pkt.gang_global_priority_level = AMD_PRIORITY_LEVEL_NORMAL;
-        pkt.doorbell_offset = params.doorbell_dword;
-        pkt.mqd_addr = params.mqd_mc;
-        pkt.wptr_addr = params.wptr_mc;
-        pkt.queue_type = MES_QUEUE_TYPE_GFX;
-        pkt.gds_size = params.queue_size_dwords;
-        pkt.vm_context_cntl = params.vm_context_cntl;
-
-        let status_off = core::mem::offset_of!(MesAddQueue, api_status);
-        self.submit_and_poll(p, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
+        pkt.put(MES_ADD_QUEUE_GANG_QUANTUM, 10_000u64.to_le_bytes());
+        pkt.put(
+            MES_ADD_QUEUE_GANG_CONTEXT_ADDR,
+            params.gang_context_mc.to_le_bytes(),
+        );
+        let normal = AMD_PRIORITY_LEVEL_NORMAL.to_le_bytes();
+        pkt.put(MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, normal);
+        pkt.put(MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL, normal);
+        pkt.put(
+            MES_ADD_QUEUE_DOORBELL_OFFSET,
+            params.doorbell_dword.to_le_bytes(),
+        );
+        pkt.put(MES_ADD_QUEUE_MQD_ADDR, params.mqd_mc.to_le_bytes());
+        pkt.put(MES_ADD_QUEUE_WPTR_ADDR, params.wptr_mc.to_le_bytes());
+        pkt.put(MES_ADD_QUEUE_QUEUE_TYPE, MES_QUEUE_TYPE_GFX.to_le_bytes());
+        pkt.put(
+            MES_ADD_QUEUE_GDS_SIZE,
+            params.queue_size_dwords.to_le_bytes(),
+        );
+        pkt.put(
+            MES_ADD_QUEUE_VM_CONTEXT_CNTL,
+            params.vm_context_cntl.to_le_bytes(),
+        );
+        self.submit_and_poll(p, gmc, PIPE_SCHED, pkt, MES_ADD_QUEUE_API_STATUS)
     }
 
     pub fn remove_gfx_queue<P: Platform>(
@@ -511,14 +333,20 @@ impl MesContext {
         doorbell_dword: u32,
         gang_context_mc: u64,
     ) -> Result<(), Error> {
-        let mut pkt = zeroed::<MesRemoveQueue>();
-        pkt.header = mes_header(MES_SCH_API_REMOVE_QUEUE);
-        pkt.doorbell_offset = doorbell_dword;
-        pkt.gang_context_addr = gang_context_mc;
-        pkt.queue_type = MES_QUEUE_TYPE_GFX;
-
-        let status_off = core::mem::offset_of!(MesRemoveQueue, api_status);
-        self.submit_and_poll(p, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
+        let mut pkt = Frame::new(MES_SCH_API_REMOVE_QUEUE);
+        pkt.put(
+            MES_REMOVE_QUEUE_DOORBELL_OFFSET,
+            doorbell_dword.to_le_bytes(),
+        );
+        pkt.put(
+            MES_REMOVE_QUEUE_GANG_CONTEXT_ADDR,
+            gang_context_mc.to_le_bytes(),
+        );
+        pkt.put(
+            MES_REMOVE_QUEUE_QUEUE_TYPE,
+            MES_QUEUE_TYPE_GFX.to_le_bytes(),
+        );
+        self.submit_and_poll(p, gmc, PIPE_SCHED, pkt, MES_REMOVE_QUEUE_API_STATUS)
     }
 
     /// Suspend one gang (or all gangs when `gang_context_mc == 0`).
@@ -529,18 +357,16 @@ impl MesContext {
         gang_context_mc: u64,
         doorbell_dword: u32,
     ) -> Result<(), Error> {
-        let mut pkt = zeroed::<MesSuspend>();
-        pkt.header = mes_header(MES_SCH_API_SUSPEND);
-        pkt.flags = field_set(
+        let mut pkt = Frame::new(MES_SCH_API_SUSPEND);
+        let all = field_set(
             0,
             MES_SUSPEND_SUSPEND_ALL_GANGS,
             u32::from(gang_context_mc == 0),
         );
-        pkt.gang_context_addr = gang_context_mc;
-        pkt.doorbell_offset = doorbell_dword;
-
-        let status_off = core::mem::offset_of!(MesSuspend, api_status);
-        self.submit_and_poll(p, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
+        pkt.put(MES_SUSPEND_SUSPEND_ALL_GANGS_WORD, all.to_le_bytes());
+        pkt.put(MES_SUSPEND_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
+        pkt.put(MES_SUSPEND_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
+        self.submit_and_poll(p, gmc, PIPE_SCHED, pkt, MES_SUSPEND_API_STATUS)
     }
 
     /// Resume one gang (or all gangs when `gang_context_mc == 0`).
@@ -551,18 +377,16 @@ impl MesContext {
         gang_context_mc: u64,
         doorbell_dword: u32,
     ) -> Result<(), Error> {
-        let mut pkt = zeroed::<MesResume>();
-        pkt.header = mes_header(MES_SCH_API_RESUME);
-        pkt.flags = field_set(
+        let mut pkt = Frame::new(MES_SCH_API_RESUME);
+        let all = field_set(
             0,
             MES_RESUME_RESUME_ALL_GANGS,
             u32::from(gang_context_mc == 0),
         );
-        pkt.gang_context_addr = gang_context_mc;
-        pkt.doorbell_offset = doorbell_dword;
-
-        let status_off = core::mem::offset_of!(MesResume, api_status);
-        self.submit_and_poll(p, gmc, PIPE_SCHED, as_bytes(&pkt), status_off)
+        pkt.put(MES_RESUME_RESUME_ALL_GANGS_WORD, all.to_le_bytes());
+        pkt.put(MES_RESUME_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
+        pkt.put(MES_RESUME_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
+        self.submit_and_poll(p, gmc, PIPE_SCHED, pkt, MES_RESUME_API_STATUS)
     }
 
     /// Ask MES to invalidate TLBs for `pasid` on GFXHUB (`hub_id = 0`).
@@ -574,18 +398,12 @@ impl MesContext {
         gmc: &GmcConfig,
         pasid: u16,
     ) -> Result<(), Error> {
-        let mut pkt = zeroed::<MesInvTlbs>();
-        pkt.header = mes_header(MES_SCH_API_INV_TLBS);
-        // by pasid
-        pkt.inv_sel = 0;
+        // By pasid, which is selector 0, on GFXHUB, which is hub 0.
+        let mut pkt = Frame::new(MES_SCH_API_INV_TLBS);
         // heavyweight
-        pkt.flush_type = 2;
-        pkt.inv_sel_id = pasid;
-        // GFXHUB
-        pkt.hub_id = 0;
-
-        let status_off = core::mem::offset_of!(MesInvTlbs, api_status);
-        self.submit_and_poll(p, gmc, PIPE_KIQ, as_bytes(&pkt), status_off)
+        pkt.put(MES_INV_TLBS_FLUSH_TYPE, [2u8]);
+        pkt.put(MES_INV_TLBS_INV_SEL_ID, pasid.to_le_bytes());
+        self.submit_and_poll(p, gmc, PIPE_KIQ, pkt, MES_INV_TLBS_API_STATUS)
     }
 
     pub fn revoke<P: Platform>(
@@ -614,18 +432,20 @@ impl MesContext {
 
     fn map_sched_pipe<P: Platform>(&mut self, p: &P, gmc: &GmcConfig) -> Result<(), Error> {
         let sched = self.pipes[PIPE_SCHED];
-        let mut pkt = zeroed::<MesAddQueue>();
-        pkt.header = mes_header(MES_SCH_API_ADD_QUEUE);
-        pkt.pipe_id = 0;
-        pkt.queue_id = 0;
-        pkt.doorbell_offset = sched.doorbell_dword;
-        pkt.mqd_addr = gmc.vram_to_mc(sched.mqd_vram.offset());
-        pkt.wptr_addr = gmc.vram_to_mc(sched.wptr_vram.offset());
-        pkt.queue_type = MES_QUEUE_TYPE_SCHQ;
-        pkt.flags = field_set(0, MES_ADD_QUEUE_MAP_LEGACY_KQ, 1);
-
-        let status_off = core::mem::offset_of!(MesAddQueue, api_status);
-        self.submit_and_poll(p, gmc, PIPE_KIQ, as_bytes(&pkt), status_off)
+        // Pipe 0's queue 0, which a frame of zeros names.
+        let mut pkt = Frame::new(MES_SCH_API_ADD_QUEUE);
+        pkt.put(
+            MES_ADD_QUEUE_DOORBELL_OFFSET,
+            sched.doorbell_dword.to_le_bytes(),
+        );
+        let mqd = gmc.vram_to_mc(sched.mqd_vram.offset());
+        pkt.put(MES_ADD_QUEUE_MQD_ADDR, mqd.to_le_bytes());
+        let wptr = gmc.vram_to_mc(sched.wptr_vram.offset());
+        pkt.put(MES_ADD_QUEUE_WPTR_ADDR, wptr.to_le_bytes());
+        pkt.put(MES_ADD_QUEUE_QUEUE_TYPE, MES_QUEUE_TYPE_SCHQ.to_le_bytes());
+        let legacy = field_set(0, MES_ADD_QUEUE_MAP_LEGACY_KQ, 1);
+        pkt.put(MES_ADD_QUEUE_MAP_LEGACY_KQ_WORD, legacy.to_le_bytes());
+        self.submit_and_poll(p, gmc, PIPE_KIQ, pkt, MES_ADD_QUEUE_API_STATUS)
     }
 
     fn set_hw_resources<P: Platform>(
@@ -635,28 +455,41 @@ impl MesContext {
         gmc: &GmcConfig,
         pipe: usize,
     ) -> Result<(), Error> {
-        let mut pkt = zeroed::<MesSetHwResources>();
-        pkt.header = mes_header(MES_SCH_API_SET_HW_RSRC);
+        let mut pkt = Frame::new(MES_SCH_API_SET_HW_RSRC);
 
+        // The paging vmid is 0, as a frame of zeros says.
         if pipe == PIPE_SCHED {
-            pkt.vmid_mask_mmhub = MES_VMIDS.into();
-            pkt.vmid_mask_gfxhub = MES_VMIDS.into();
-            pkt.paging_vmid = 0;
+            let vmids = u32::from(MES_VMIDS).to_le_bytes();
+            pkt.put(MES_SET_HW_RSRC_VMID_MASK_MMHUB, vmids);
+            pkt.put(MES_SET_HW_RSRC_VMID_MASK_GFXHUB, vmids);
             // GC 12.0.1 has 8 GFX queues on pipe 0 (`amdgpu_mes.c:109-111`,
             // `gfx_v12_0.c:1418-1420`) and 4 compute queues per pipe with kernel queues disabled.
-            pkt.gfx_hqd_mask[0] = 0xff;
-            pkt.compute_hqd_mask[0] = 0x0f;
-            pkt.compute_hqd_mask[1] = 0x0f;
-            pkt.aggregated_doorbells = self.aggregated_doorbells;
+            pkt.put_words(MES_SET_HW_RSRC_GFX_HQD_MASK, [0xff]);
+            pkt.put_words(MES_SET_HW_RSRC_COMPUTE_HQD_MASK, [0x0f, 0x0f]);
+            pkt.put_words(
+                MES_SET_HW_RSRC_AGGREGATED_DOORBELLS,
+                self.aggregated_doorbells,
+            );
         }
 
-        pkt.g_sch_ctx_gpu_mc_ptr = gmc.vram_to_mc(self.pipes[pipe].sch_ctx_vram.offset());
-        pkt.query_status_fence_gpu_mc_ptr =
-            gmc.vram_to_mc(self.pipes[pipe].query_fence_vram.offset());
+        let sch_ctx = gmc.vram_to_mc(self.pipes[pipe].sch_ctx_vram.offset());
+        pkt.put(MES_SET_HW_RSRC_G_SCH_CTX_GPU_MC_PTR, sch_ctx.to_le_bytes());
+        let fence = gmc.vram_to_mc(self.pipes[pipe].query_fence_vram.offset());
+        pkt.put(
+            MES_SET_HW_RSRC_QUERY_STATUS_FENCE_GPU_MC_PTR,
+            fence.to_le_bytes(),
+        );
 
-        copy_ip_bases(ips, GC_HWID, &mut pkt.gc_base);
-        copy_ip_bases(ips, MMHUB_HWID, &mut pkt.mmhub_base);
-        copy_ip_bases(ips, OSSSYS_HWID, &mut pkt.osssys_base);
+        for (hw_id, at) in [
+            (GC_HWID, MES_SET_HW_RSRC_GC_BASE),
+            (MMHUB_HWID, MES_SET_HW_RSRC_MMHUB_BASE),
+            (OSSSYS_HWID, MES_SET_HW_RSRC_OSSSYS_BASE),
+        ] {
+            if let Some(entry) = ips.find(hw_id, 0) {
+                let n = (entry.num_bases as usize).min(5);
+                pkt.put_words(at, entry.bases.into_iter().take(n));
+            }
+        }
 
         let mut flags = 0u32;
         flags = field_set(flags, MES_SET_HW_RSRC_DISABLE_RESET, 1);
@@ -665,11 +498,9 @@ impl MesContext {
         flags = field_set(flags, MES_SET_HW_RSRC_ENABLE_LEVEL_PROCESS_QUANTUM_CHECK, 1);
         flags = field_set(flags, MES_SET_HW_RSRC_ENABLE_REG_ACTIVE_POLL, 1);
         flags = field_set(flags, MES_SET_HW_RSRC_UNMAPPED_DOORBELL_HANDLING, 2);
-        pkt.flags = flags;
-        pkt.oversubscription_timer = 50;
-
-        let status_off = core::mem::offset_of!(MesSetHwResources, api_status);
-        self.submit_and_poll(p, gmc, pipe, as_bytes(&pkt), status_off)
+        pkt.put(MES_SET_HW_RSRC_FLAGS, flags.to_le_bytes());
+        pkt.put(MES_SET_HW_RSRC_OVERSUBSCRIPTION_TIMER, 50u32.to_le_bytes());
+        self.submit_and_poll(p, gmc, pipe, pkt, MES_SET_HW_RSRC_API_STATUS)
     }
 
     fn set_hw_resources_1<P: Platform>(
@@ -678,14 +509,17 @@ impl MesContext {
         gmc: &GmcConfig,
         pipe: usize,
     ) -> Result<(), Error> {
-        let mut pkt = zeroed::<MesSetHwResources1>();
-        pkt.header = mes_header(MES_SCH_API_SET_HW_RSRC_1);
-        pkt.mes_kiq_unmap_timeout = 0x0a;
-        pkt.cleaner_shader_fence_mc_addr =
-            gmc.vram_to_mc(self.pipes[pipe].cleaner_fence_vram.offset());
-
-        let status_off = core::mem::offset_of!(MesSetHwResources1, api_status);
-        self.submit_and_poll(p, gmc, pipe, as_bytes(&pkt), status_off)
+        let mut pkt = Frame::new(MES_SCH_API_SET_HW_RSRC_1);
+        pkt.put(
+            MES_SET_HW_RSRC_1_MES_KIQ_UNMAP_TIMEOUT,
+            0x0au32.to_le_bytes(),
+        );
+        let fence = gmc.vram_to_mc(self.pipes[pipe].cleaner_fence_vram.offset());
+        pkt.put(
+            MES_SET_HW_RSRC_1_CLEANER_SHADER_FENCE_MC_ADDR,
+            fence.to_le_bytes(),
+        );
+        self.submit_and_poll(p, gmc, pipe, pkt, MES_SET_HW_RSRC_1_API_STATUS)
     }
 
     fn query_scheduler_status<P: Platform>(
@@ -694,10 +528,8 @@ impl MesContext {
         gmc: &GmcConfig,
         pipe: usize,
     ) -> Result<(), Error> {
-        let mut pkt = zeroed::<MesQueryStatus>();
-        pkt.header = mes_header(MES_SCH_API_QUERY_SCHEDULER_STATUS);
-        let status_off = core::mem::offset_of!(MesQueryStatus, api_status);
-        self.submit_and_poll(p, gmc, pipe, as_bytes(&pkt), status_off)
+        let pkt = Frame::new(MES_SCH_API_QUERY_SCHEDULER_STATUS);
+        self.submit_and_poll(p, gmc, pipe, pkt, MES_QUERY_STATUS_API_STATUS)
     }
 
     fn submit_and_poll<P: Platform>(
@@ -705,15 +537,9 @@ impl MesContext {
         p: &P,
         gmc: &GmcConfig,
         pipe: usize,
-        pkt_bytes: &[u8],
-        api_status_off: usize,
+        mut frame: Frame,
+        api_status: usize,
     ) -> Result<(), Error> {
-        if pkt_bytes.len() > MES_FRAME_BYTES || api_status_off + 16 > MES_FRAME_BYTES {
-            return Err(ErrorKind::InvalidArgument
-                .at("mes packet length", api_status_off, pkt_bytes.len())
-                .want(MES_FRAME_BYTES));
-        }
-
         if self.ended() {
             return Err(ErrorKind::Lost.at("card, which ended earlier", pipe, 0u8));
         }
@@ -724,25 +550,19 @@ impl MesContext {
         p.vram_write64(ps.status_vram.at(0), 0);
         let seq = ps.fence_seq.wrapping_add(1);
 
-        let mut frame = [0u8; MES_FRAME_BYTES];
-        frame[..pkt_bytes.len()].copy_from_slice(pkt_bytes);
-        frame[api_status_off..api_status_off + 8].copy_from_slice(&status_mc.to_le_bytes());
-        frame[api_status_off + 8..api_status_off + 16].copy_from_slice(&1u64.to_le_bytes());
-
-        let mut qpkt = zeroed::<MesQueryStatus>();
-        qpkt.header = mes_header(MES_SCH_API_QUERY_SCHEDULER_STATUS);
-        qpkt.api_status.fence_addr = fence_mc;
-        qpkt.api_status.fence_value = seq;
-        let mut qframe = [0u8; MES_FRAME_BYTES];
-        let qbytes = as_bytes(&qpkt);
-        qframe[..qbytes.len()].copy_from_slice(qbytes);
+        // A status is where to answer, then the value to answer with.
+        frame.put(api_status, status_mc.to_le_bytes());
+        frame.put(api_status + 8, 1u64.to_le_bytes());
+        let mut query = Frame::new(MES_SCH_API_QUERY_SCHEDULER_STATUS);
+        query.put(MES_QUERY_STATUS_API_STATUS, fence_mc.to_le_bytes());
+        query.put(MES_QUERY_STATUS_API_STATUS + 8, seq.to_le_bytes());
 
         // The pipe's write pointer and sequence move only once the doorbell
         // has handed both frames to the firmware. A failure before it leaves
         // nothing in the ring that a later command would carry along.
         let frame_dw = API_FRAME_SIZE_IN_DWORDS as u64;
-        write_ring_frame(p, ps, ps.wptr_dw, &frame);
-        write_ring_frame(p, ps, ps.wptr_dw.wrapping_add(frame_dw), &qframe);
+        write_ring_frame(p, ps, ps.wptr_dw, &frame.0);
+        write_ring_frame(p, ps, ps.wptr_dw.wrapping_add(frame_dw), &query.0);
         let wptr = ps.wptr_dw.wrapping_add(2 * frame_dw);
         p.vram_write64(ps.wptr_vram.at(0), wptr);
         self.hdp.flush(p);
@@ -1095,21 +915,4 @@ fn read_mes_version<P: Platform>(p: &P, ips: &IpTable, pipe: u32) -> Result<u32,
     let ver = rreg32(p, ips.reg_offset(GC_HWID, CP_MES_GP3_LO)?);
     grbm_select(p, ips, 0, 0, 0, 0)?;
     Ok(ver)
-}
-
-fn copy_ip_bases(ips: &IpTable, hw_id: u16, dst: &mut [u32; 8]) {
-    if let Some(entry) = ips.find(hw_id, 0) {
-        let n = (entry.num_bases as usize).min(5);
-        dst[..n].copy_from_slice(&entry.bases[..n]);
-    }
-}
-
-fn zeroed<T: Copy>() -> T {
-    // SAFETY: all MES wire structs here are plain integer POD types where all-zeros is valid.
-    unsafe { core::mem::zeroed() }
-}
-
-fn as_bytes<T>(val: &T) -> &[u8] {
-    // SAFETY: plain `#[repr(C)]` integer POD structs initialized with zeroed padding.
-    unsafe { core::slice::from_raw_parts((val as *const T).cast::<u8>(), size_of::<T>()) }
 }
