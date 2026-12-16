@@ -1204,7 +1204,7 @@ impl OracleState {
         let Some(mut shaders) = self.shaders.take() else {
             return;
         };
-        let last = core::cell::Cell::new(None);
+        let walked = Default::default();
         let ran = shaders.packet(
             queue,
             opcode,
@@ -1212,7 +1212,7 @@ impl OracleState {
             &mut Through {
                 st: self,
                 root,
-                last,
+                walked,
             },
         );
         self.shaders = Some(shaders);
@@ -1411,8 +1411,8 @@ impl OracleState {
 
 /// A queue's memory as its shaders reach it: through the queue's page
 /// tables, a page at a time, into vram or host memory. It lives for one
-/// packet, over which the tables do not change, so the last page it walked to
-/// is kept.
+/// packet, over which the tables do not change, so the pages it walked to
+/// are kept, each in the slot its page and the access it needs pick.
 #[derive(Clone, Copy)]
 struct CachedPage {
     va: u64,
@@ -1423,66 +1423,55 @@ struct CachedPage {
 struct Through<'a> {
     st: &'a mut OracleState,
     root: u64,
-    last: core::cell::Cell<Option<CachedPage>>,
+    walked: [core::cell::Cell<Option<CachedPage>>; 16],
 }
 
 impl Through<'_> {
     fn page(&self, va: u64, need: u64) -> Option<Target> {
-        if let Some(c) = self.last.get()
+        let key = (va ^ need).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let slot = &self.walked[(key >> 60) as usize];
+        if let Some(c) = slot.get()
             && c.va == va
             && c.need == need
         {
             return Some(c.target);
         }
         let target = self.st.translate_va(self.root, va, need)?;
-        self.last.set(Some(CachedPage { va, need, target }));
+        slot.set(Some(CachedPage { va, need, target }));
         Some(target)
     }
 
-    fn pages(
-        &self,
-        va: u64,
-        len: usize,
-        need: u64,
-        mut each: impl FnMut(&Self, Target, usize, usize),
-    ) -> Result<(), u64> {
-        let mut done = 0;
-        while done < len {
-            let at = va + done as u64;
-            let n = ((0x1000 - (at & 0xfff)) as usize).min(len - done);
-            let target = self.page(at & !0xfff, need).ok_or(at)?.add(at & 0xfff);
-            each(self, target, done, n);
-            done += n;
-        }
-        Ok(())
+    fn piece(&self, va: u64, len: usize, done: usize, need: u64) -> Result<(Target, usize), u64> {
+        let at = va + done as u64;
+        let n = ((0x1000 - (at & 0xfff)) as usize).min(len - done);
+        let target = self.page(at & !0xfff, need).ok_or(at)?;
+        Ok((target.add(at & 0xfff), n))
     }
 }
 
 impl super::GpuMemory for Through<'_> {
     fn read(&self, va: u64, out: &mut [u8]) -> Result<(), u64> {
-        self.pages(va, out.len(), AMDGPU_PTE_READABLE, |t, target, from, n| {
-            t.st.read_target_bytes(target, &mut out[from..from + n]);
-        })
+        let mut done = 0;
+        while done < out.len() {
+            let (target, n) = self.piece(va, out.len(), done, AMDGPU_PTE_READABLE)?;
+            self.st.read_target_bytes(target, &mut out[done..done + n]);
+            done += n;
+        }
+        Ok(())
     }
 
     /// Every page is translated before any is written, so a write that
     /// faults writes nothing.
     fn write(&mut self, va: u64, data: &[u8]) -> Result<(), u64> {
-        struct PageWrite {
-            target: Target,
-            from: usize,
-            len: usize,
+        let mut done = 0;
+        while done < data.len() {
+            done += self.piece(va, data.len(), done, AMDGPU_PTE_WRITEABLE)?.1;
         }
-        let mut at = std::vec::Vec::with_capacity(data.len().div_ceil(0x1000) + 1);
-        self.pages(
-            va,
-            data.len(),
-            AMDGPU_PTE_WRITEABLE,
-            |_, target, from, len| at.push(PageWrite { target, from, len }),
-        )?;
-        for w in at {
-            self.st
-                .write_target_bytes(w.target, &data[w.from..w.from + w.len]);
+        done = 0;
+        while done < data.len() {
+            let (target, n) = self.piece(va, data.len(), done, AMDGPU_PTE_WRITEABLE)?;
+            self.st.write_target_bytes(target, &data[done..done + n]);
+            done += n;
         }
         Ok(())
     }
