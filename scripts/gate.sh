@@ -124,7 +124,7 @@ while [ $# -gt 0 ]; do
   fast | push | gold)
     case $1 in
     fast) t=fast b=60 ;;
-    push) t='fast push' b=300 ;;
+    push) t='fast push' b=300 pushed=1 ;;
     gold) t=gold b=0 ;;
     esac
     [ $b -le $budget ] || budget=$b
@@ -182,6 +182,17 @@ if [ $budget -gt 0 ] && [ $took -gt $budget ]; then
   slowest=$(for each in $plan; do echo "$(cat "$O/${each%%=*}.took") ${each%%=*}"; done | sort -rn | head -n 1)
   echo "FAIL  budget       ${took}s, past ${budget}s; the slowest step: $slowest"
   over=1
+fi
+if [ -n "${pushed:-}" ]; then
+  git notes --ref=gate list | while read -r note tree; do
+    git cat-file blob "$note" | grep -qx card && echo "$tree"
+  done > $O/carded
+  last=$(git log --format='%h %T' | awk 'NR == FNR { t[$1]; next } $2 in t { print $1; exit }' $O/carded -)
+  if [ -z "$last" ]; then
+    echo "card  has passed on no commit of this branch"
+  else
+    echo "card  last passed on $last; $(git rev-list --count "$last"..HEAD -- vk compiler core hosts) commits of driver code since"
+  fi
 fi
 
 bad=${over:-0} ok=
