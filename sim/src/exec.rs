@@ -113,45 +113,52 @@ impl<'a> Program<'a> {
         }
     }
 
-    fn fetch(&mut self, pc: usize, mem: &dyn Space) -> Result<Inst, SimError> {
-        if let Some(Some(i)) = self.cache.get(pc) {
-            return Ok(*i);
-        }
-        let code = match self.code {
-            Code::Words(words) => words,
-            Code::At(va) => {
-                let mut step = [0u8; CODE_STEP];
-                let mut word = [0u8; 4];
-                while self.read.len() < pc + LONGEST {
-                    let at = va + 4 * self.read.len() as u64;
-                    let got = if mem.read(at, &mut step).is_ok() {
-                        &step[..]
-                    } else if mem.read(at, &mut word).is_ok() {
-                        &word[..]
-                    } else {
-                        break;
-                    };
-                    let words = got.as_chunks::<4>().0;
-                    self.read
-                        .extend(words.iter().map(|w| u32::from_le_bytes(*w)));
-                }
-                &self.read
-            }
-        };
-        if pc >= code.len() {
-            return Err(SimError::Decode(format!(
-                "pc ran off the code to byte {:#x}",
-                pc * 4
-            )));
-        }
-        let i = decode::decode(code, pc).map_err(|e| SimError::Decode(e.0))?;
-        check_supported(&i, pc)?;
+    fn fetch(&mut self, pc: usize, mem: &dyn Space) -> Result<&Inst, SimError> {
         if self.cache.len() <= pc {
             self.cache.resize(pc + 1, None);
         }
-        self.cache[pc] = Some(i);
-        Ok(i)
+        match &mut self.cache[pc] {
+            Some(i) => Ok(i),
+            slot => Ok(slot.insert(decode_at(self.code, &mut self.read, pc, mem)?)),
+        }
     }
+}
+
+fn decode_at(
+    code: Code,
+    read: &mut Vec<u32>,
+    pc: usize,
+    mem: &dyn Space,
+) -> Result<Inst, SimError> {
+    let code = match code {
+        Code::Words(words) => words,
+        Code::At(va) => {
+            let mut step = [0u8; CODE_STEP];
+            let mut word = [0u8; 4];
+            while read.len() < pc + LONGEST {
+                let at = va + 4 * read.len() as u64;
+                let got = if mem.read(at, &mut step).is_ok() {
+                    &step[..]
+                } else if mem.read(at, &mut word).is_ok() {
+                    &word[..]
+                } else {
+                    break;
+                };
+                let words = got.as_chunks::<4>().0;
+                read.extend(words.iter().map(|w| u32::from_le_bytes(*w)));
+            }
+            read
+        }
+    };
+    if pc >= code.len() {
+        return Err(SimError::Decode(format!(
+            "pc ran off the code to byte {:#x}",
+            pc * 4
+        )));
+    }
+    let i = decode::decode(code, pc).map_err(|e| SimError::Decode(e.0))?;
+    check_supported(&i, pc)?;
+    Ok(i)
 }
 
 fn check_supported(i: &Inst, pc: usize) -> Result<(), SimError> {
@@ -478,12 +485,13 @@ impl Wave {
     }
 
     pub(crate) fn step(&mut self, prog: &mut Program, env: &mut Env) -> Result<Flow, SimError> {
+        let (code, fp) = (prog.code, prog.fp);
         let i = prog.fetch(self.pc, &*env.mem)?;
         self.steps += 1;
         let next = self.pc + usize::from(i.words);
         let flow = match i.unit {
             Unit::Salu if i.op == Op::SGetpcB64 => {
-                let Code::At(va) = prog.code else {
+                let Code::At(va) = code else {
                     return Err(SimError::Unsupported(format!(
                         "s_getpc_b64 in code not in memory, at byte {:#x}",
                         self.pc * 4
@@ -494,16 +502,16 @@ impl Wave {
                 self.put_scalar(i.dst, 2, pc)?;
                 Flow::Next
             }
-            Unit::Salu => self.salu(&i)?,
-            Unit::Sopp => return self.sopp(&i),
-            Unit::Smem => self.smem(&i, env.mem).map(|_| Flow::Next)?,
-            Unit::Valu => self.valu(&i, prog.fp, env.approx).map(|_| Flow::Next)?,
-            Unit::Buffer => self.buffer(&i, env.mem).map(|_| Flow::Next)?,
-            Unit::Lds if i.op == Op::DsBpermuteB32 => self.bpermute(&i).map(|_| Flow::Next)?,
-            Unit::Lds => self.lds(&i, env.lds).map(|_| Flow::Next)?,
-            Unit::Image => self.image(&i, env).map(|_| Flow::Next)?,
-            Unit::Global => self.global(&i, env.mem).map(|_| Flow::Next)?,
-            Unit::Scratch => self.scratch(&i).map(|_| Flow::Next)?,
+            Unit::Salu => self.salu(i)?,
+            Unit::Sopp => return self.sopp(i),
+            Unit::Smem => self.smem(i, env.mem).map(|_| Flow::Next)?,
+            Unit::Valu => self.valu(i, fp, env.approx).map(|_| Flow::Next)?,
+            Unit::Buffer => self.buffer(i, env.mem).map(|_| Flow::Next)?,
+            Unit::Lds if i.op == Op::DsBpermuteB32 => self.bpermute(i).map(|_| Flow::Next)?,
+            Unit::Lds => self.lds(i, env.lds).map(|_| Flow::Next)?,
+            Unit::Image => self.image(i, env).map(|_| Flow::Next)?,
+            Unit::Global => self.global(i, env.mem).map(|_| Flow::Next)?,
+            Unit::Scratch => self.scratch(i).map(|_| Flow::Next)?,
             Unit::Export | Unit::LdsDir => {
                 return Err(SimError::Unsupported(format!(
                     "{} at byte {:#x}",
