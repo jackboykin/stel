@@ -107,6 +107,7 @@ const NARROW_STORAGE: Status = Proven;
 /// Integers and floats of other widths than 32 bits, computed with.
 const WIDTHS: Status = Proven;
 
+/// `VK_AMD_device_coherent_memory`: the suite has no case of it.
 pub(crate) const COHERENT_MEMORY: Status = Unproven;
 
 /// A subgroup's 16x16 matrices: two of halves multiplied onto one of floats,
@@ -340,6 +341,8 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         VK_KHR_IMAGE_FORMAT_LIST_SPEC_VERSION,
         Proven,
     ),
+    // Every case of `robustness.robustness2` skips: neither
+    // `robustBufferAccess2` nor `robustImageAccess2` is offered.
     ext(
         VK_KHR_ROBUSTNESS_2_EXTENSION_NAME,
         VK_KHR_ROBUSTNESS_2_SPEC_VERSION,
@@ -397,6 +400,7 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         VK_EXT_PHYSICAL_DEVICE_DRM_SPEC_VERSION,
         Proven,
     ),
+    // As the KHR one.
     ext(
         VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
         VK_EXT_ROBUSTNESS_2_SPEC_VERSION,
@@ -477,6 +481,7 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         VK_KHR_SWAPCHAIN_SPEC_VERSION,
         WSI,
     ),
+    // The suite's cases need a display.
     ext(
         VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME,
         VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_SPEC_VERSION,
@@ -547,6 +552,7 @@ const FEATURES: &[(Feature, Status)] = &[
     // Helper lanes are kept from memory; a writing shader without early
     // tests draws with late Z.
     (Feature::fragmentStoresAndAtomics, Proven),
+    // No case of the suite names it apart.
     (Feature::fillModeNonSolid, Unproven),
     (Feature::wideLines, Proven),
     (Feature::timelineSemaphore, Proven),
