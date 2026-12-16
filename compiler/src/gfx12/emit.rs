@@ -1,3 +1,4 @@
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
@@ -294,6 +295,7 @@ struct Emitter<'a> {
     edge_wait: Vec<(BlockId, WaitState)>,
     block_entry_reads: Vec<u64>,
     block_gen_reads: Vec<u64>,
+    cur_locs: BTreeMap<Val, PhysLoc>,
 }
 
 /// Propagate per-block VALU SGPR-pair reads across the CFG (including loop
@@ -381,6 +383,7 @@ impl<'a> Emitter<'a> {
             edge_wait: Vec::new(),
             block_entry_reads: vec![0; nblks],
             block_gen_reads: vec![0; nblks],
+            cur_locs: BTreeMap::new(),
         }
     }
 
@@ -388,11 +391,18 @@ impl<'a> Emitter<'a> {
         dst.ok_or_else(|| CompileError::new(format!("gfx12 emit: {what} missing destination")))
     }
 
+    fn loc_of(&self, v: Val) -> Result<PhysLoc, CompileError> {
+        if let Some(&loc) = self.cur_locs.get(&v) {
+            return Ok(loc);
+        }
+        self.ra.get(v)
+    }
+
     fn src_of(&mut self, v: Val) -> Result<Src, CompileError> {
         if let Some(c) = self.inline_consts[v.0 as usize] {
             return Ok(Src::imm_u32(c));
         }
-        self.read(self.ra.get(v)?, self.func.info(v).width)
+        self.read(self.loc_of(v)?, self.func.info(v).width)
     }
 
     fn read(&mut self, at: PhysLoc, w: u8) -> Result<Src, CompileError> {
@@ -412,7 +422,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn rests(&self, v: Val, at: PhysLoc) -> Result<bool, CompileError> {
-        Ok(self.inline_consts[v.0 as usize].is_none() && self.ra.get(v)? == at)
+        Ok(self.inline_consts[v.0 as usize].is_none() && self.loc_of(v)? == at)
     }
 
     fn lane_src(&mut self, lane: Lane) -> Result<Src, CompileError> {
@@ -447,7 +457,7 @@ impl<'a> Emitter<'a> {
 
     fn vdst_of(&mut self, v: Val) -> Result<u8, CompileError> {
         let w = self.func.info(v).width;
-        match self.ra.get(v)? {
+        match self.loc_of(v)? {
             PhysLoc::Vgpr(r) => {
                 self.wait.wait_vgpr_write(&mut self.asm, r, w);
                 Ok(r)
@@ -464,7 +474,7 @@ impl<'a> Emitter<'a> {
 
     fn sgpr_num(&mut self, v: Val) -> Result<u8, CompileError> {
         let w = self.func.info(v).width;
-        match self.ra.get(v)? {
+        match self.loc_of(v)? {
             PhysLoc::Sgpr(r) => {
                 self.wait.wait_sgpr(&mut self.asm, r, w);
                 Ok(r)
@@ -477,7 +487,7 @@ impl<'a> Emitter<'a> {
 
     fn vgpr_num(&mut self, v: Val) -> Result<u8, CompileError> {
         let w = self.func.info(v).width;
-        match self.ra.get(v)? {
+        match self.loc_of(v)? {
             PhysLoc::Vgpr(r) => {
                 self.wait.wait_vgpr_read(&mut self.asm, r, w);
                 Ok(r)
@@ -489,7 +499,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_move_into(&mut self, d: Val, src: Src) -> Result<(), CompileError> {
-        match self.ra.get(d)? {
+        match self.loc_of(d)? {
             PhysLoc::Sgpr(r) => {
                 let w = self.func.info(d).width;
                 self.wait.wait_sgpr(&mut self.asm, r, w);
@@ -644,7 +654,7 @@ impl<'a> Emitter<'a> {
                 const_moves.push((dst_v, c));
                 continue;
             }
-            let src_loc = self.ra.get(val)?;
+            let src_loc = self.loc_of(val)?;
             let dst_loc = PhysLoc::Vgpr(dst_v);
             if src_loc != dst_loc {
                 reg_moves.push(regalloc::ParallelMove {
@@ -688,11 +698,19 @@ impl<'a> Emitter<'a> {
             let _ = self.haz.take_block_reads();
 
             let blk = &self.func.blocks[bi];
-            for inst in &blk.insts {
+            let cur = BlockId(bi);
+            self.cur_locs = self.ra.block_entry(cur);
+            for (ii, inst) in blk.insts.iter().enumerate() {
+                if let Some(reloc) = self.ra.inst_relocs.get(&(cur, ii)) {
+                    let copies = reloc.copies.clone();
+                    self.emit_copy_list(&copies)?;
+                    for &(v, l) in &reloc.moves {
+                        self.cur_locs.insert(v, l);
+                    }
+                }
                 self.emit_inst(inst.dst, &inst.op)?;
             }
 
-            let cur = BlockId(bi);
             self.emit_logical_copies(cur)?;
             let next_fallthrough = order.get(at + 1).map(|&b| BlockId(b));
 
@@ -863,7 +881,7 @@ impl<'a> Emitter<'a> {
                 if !self.materialized_consts[d.0 as usize] {
                     return Ok(());
                 }
-                match self.ra.get(d)? {
+                match self.loc_of(d)? {
                     PhysLoc::Sgpr(r) => {
                         let w = self.func.info(d).width;
                         self.wait.wait_sgpr(&mut self.asm, r, w);
@@ -882,7 +900,7 @@ impl<'a> Emitter<'a> {
             }
             Op::DataAddr => {
                 let v = Self::need_dst(dst, "DataAddr")?;
-                let PhysLoc::Sgpr(r) = self.ra.get(v)? else {
+                let PhysLoc::Sgpr(r) = self.loc_of(v)? else {
                     return Err(CompileError::new("DataAddr outside scalar registers"));
                 };
                 // s_getpc_b64 gives 48 bits, which GFX12 leaves unextended.
@@ -919,7 +937,7 @@ impl<'a> Emitter<'a> {
             }
             Op::Copy(s) => {
                 let d = Self::need_dst(dst, "Copy")?;
-                if !self.rests(s, self.ra.get(d)?)? {
+                if !self.rests(s, self.loc_of(d)?)? {
                     let src = self.src_of(s)?;
                     self.emit_move_into(d, src)?;
                 }
@@ -949,7 +967,7 @@ impl<'a> Emitter<'a> {
                 // The elements move into `base + i` in parallel: one may sit where
                 // another has to go (`Combine([v1, v2, v3, v4])` into `v[4:7]` is a shift).
                 let d = Self::need_dst(dst, "Combine")?;
-                let (base, vector) = match self.ra.get(d)? {
+                let (base, vector) = match self.loc_of(d)? {
                     PhysLoc::Vgpr(base) => (base, true),
                     PhysLoc::Sgpr(base) => (base, false),
                     PhysLoc::Scc => {
@@ -1002,8 +1020,8 @@ impl<'a> Emitter<'a> {
             }
             Op::Extract(tup, idx) => {
                 let d = Self::need_dst(dst, "Extract")?;
-                let part = self.ra.get(tup)?.above(idx);
-                if self.ra.get(d)? != part {
+                let part = self.loc_of(tup)?.above(idx);
+                if self.loc_of(d)? != part {
                     let src = self.read(part, 1)?;
                     self.emit_move_into(d, src)?;
                 }

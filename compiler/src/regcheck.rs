@@ -465,13 +465,19 @@ fn overlaps_rows(func: &Function, ra: &RegAlloc, start: u8, width: u8) -> bool {
     s0 < r1 && s1 > r0
 }
 
-fn check_val_loc(func: &Function, ra: &RegAlloc, val: Val) -> Result<PhysLoc, CheckError> {
+#[derive(Clone, Copy)]
+struct At<'a> {
+    ra: &'a RegAlloc,
+    cur: &'a BTreeMap<Val, PhysLoc>,
+}
+
+fn check_loc_valid(
+    func: &Function,
+    ra: &RegAlloc,
+    val: Val,
+    loc: PhysLoc,
+) -> Result<PhysLoc, CheckError> {
     let idx = val.0 as usize;
-    let loc = ra
-        .loc
-        .get(idx)
-        .and_then(|&x| x)
-        .ok_or(CheckError::Unallocated { val })?;
     if idx >= func.values.len() {
         return Err(CheckError::Unallocated { val });
     }
@@ -523,6 +529,17 @@ fn check_val_loc(func: &Function, ra: &RegAlloc, val: Val) -> Result<PhysLoc, Ch
     Ok(loc)
 }
 
+fn check_val_loc(func: &Function, at: At<'_>, val: Val) -> Result<PhysLoc, CheckError> {
+    let idx = val.0 as usize;
+    let loc = at
+        .cur
+        .get(&val)
+        .copied()
+        .or_else(|| at.ra.loc.get(idx).and_then(|&x| x))
+        .ok_or(CheckError::Unallocated { val })?;
+    check_loc_valid(func, at.ra, val, loc)
+}
+
 fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMap), CheckError> {
     if ra.scratch_sgpr >= MAX_SGPRS || ra.num_sgprs > u32::from(MAX_SGPRS) {
         return Err(CheckError::ScratchOutOfRange {
@@ -544,15 +561,77 @@ fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMa
             loc: PhysLoc::Vgpr(ra.scratch_vgpr),
         });
     }
+    let empty = BTreeMap::new();
+    for (&blk, entries) in &ra.entry_locs {
+        if blk.0 >= func.blocks.len() {
+            return Err(CheckError::InvalidOperand {
+                block: blk,
+                site: Site::Inst(0),
+                msg: "entry_locs names a block that does not exist",
+            });
+        }
+        for &(v, loc) in entries {
+            check_loc_valid(func, ra, v, loc)?;
+        }
+    }
+    for (&(blk, ii), reloc) in &ra.inst_relocs {
+        if blk.0 >= func.blocks.len() || ii >= func.blocks[blk.0].insts.len() {
+            return Err(CheckError::InvalidOperand {
+                block: blk,
+                site: Site::Inst(ii),
+                msg: "inst_relocs names an instruction that does not exist",
+            });
+        }
+        for &copy in &reloc.copies {
+            let ok = copy.width >= 1
+                && match (copy.dst, copy.src) {
+                    (PhysLoc::Sgpr(d), PhysLoc::Sgpr(s)) => {
+                        u32::from(d) + u32::from(copy.width) <= ra.num_sgprs
+                            && u32::from(s) + u32::from(copy.width) <= ra.num_sgprs
+                    }
+                    (PhysLoc::Vgpr(d), PhysLoc::Vgpr(s)) => {
+                        u32::from(d) + u32::from(copy.width) <= ra.num_vgprs
+                            && u32::from(s) + u32::from(copy.width) <= ra.num_vgprs
+                            && !overlaps_rows(func, ra, d, copy.width)
+                            && !overlaps_rows(func, ra, s, copy.width)
+                    }
+                    _ => false,
+                };
+            if !ok {
+                return Err(CheckError::IllegalEdgeCopy {
+                    from: blk,
+                    to: blk,
+                    copy,
+                });
+            }
+        }
+        for &(v, loc) in &reloc.moves {
+            check_loc_valid(func, ra, v, loc)?;
+        }
+    }
     let mut entry_s = ScalarKnown::empty();
     let mut entry_v = RegMap::default();
     for (bi, blk) in func.blocks.iter().enumerate() {
         let block = BlockId(bi);
-        validate_phis_static(func, ra, block, &blk.phis)?;
+        validate_phis_static(func, At { ra, cur: &empty }, block, &blk.phis)?;
+        let mut cur = ra.block_entry(block);
         for (ii, inst) in blk.insts.iter().enumerate() {
-            validate_inst_static(func, ra, block, ii, inst, &mut entry_s, &mut entry_v)?;
+            if let Some(reloc) = ra.inst_relocs.get(&(block, ii)) {
+                for &(v, l) in &reloc.moves {
+                    cur.insert(v, l);
+                }
+            }
+            validate_inst_static(
+                func,
+                At { ra, cur: &cur },
+                block,
+                ii,
+                inst,
+                &mut entry_s,
+                &mut entry_v,
+            )?;
         }
-        validate_term_static(func, ra, block, &blk.term)?;
+        validate_term_static(func, At { ra, cur: &cur }, block, &blk.term)?;
     }
     validate_edge_copies_static(func, ra)?;
     Ok((entry_s, entry_v))
@@ -560,7 +639,7 @@ fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMa
 
 fn validate_phis_static(
     func: &Function,
-    ra: &RegAlloc,
+    ra: At<'_>,
     block: BlockId,
     phis: &[Phi],
 ) -> Result<(), CheckError> {
@@ -590,7 +669,7 @@ fn validate_phis_static(
 
 fn validate_inst_static(
     func: &Function,
-    ra: &RegAlloc,
+    ra: At<'_>,
     block: BlockId,
     ii: usize,
     inst: &Inst,
@@ -609,7 +688,14 @@ fn validate_inst_static(
         return Err(e);
     }
     if let Some(dst) = inst.dst {
-        let loc = check_val_loc(func, ra, dst)?;
+        let loc = ra
+            .ra
+            .loc
+            .get(dst.0 as usize)
+            .copied()
+            .flatten()
+            .ok_or(CheckError::Unallocated { val: dst })?;
+        check_loc_valid(func, ra.ra, dst, loc)?;
         if let Some(expected) = func.fixed_loc(&inst.op) {
             if loc != expected {
                 return Err(CheckError::FixedLocMismatch {
@@ -645,7 +731,7 @@ fn validate_inst_static(
 
 fn global_address(
     func: &Function,
-    ra: &RegAlloc,
+    ra: At<'_>,
     block: BlockId,
     site: Site,
     base: Option<Val>,
@@ -667,7 +753,7 @@ fn global_address(
 
 fn require_sgpr(
     func: &Function,
-    ra: &RegAlloc,
+    ra: At<'_>,
     block: BlockId,
     site: Site,
     val: Val,
@@ -697,7 +783,7 @@ fn require_sgpr(
 
 fn require_vgpr(
     func: &Function,
-    ra: &RegAlloc,
+    ra: At<'_>,
     block: BlockId,
     site: Site,
     val: Val,
@@ -714,7 +800,7 @@ fn require_vgpr(
 
 fn require_scc(
     func: &Function,
-    ra: &RegAlloc,
+    ra: At<'_>,
     block: BlockId,
     site: Site,
     val: Val,
@@ -767,7 +853,7 @@ fn widths_agree(func: &Function, inst: &Inst) -> bool {
 
 fn check_inst_constraints(
     func: &Function,
-    ra: &RegAlloc,
+    ra: At<'_>,
     block: BlockId,
     ii: usize,
     inst: &Inst,
@@ -1146,7 +1232,7 @@ fn check_inst_constraints(
 
 fn validate_term_static(
     func: &Function,
-    ra: &RegAlloc,
+    ra: At<'_>,
     block: BlockId,
     term: &Term,
 ) -> Result<(), CheckError> {
@@ -1156,14 +1242,14 @@ fn validate_term_static(
         Term::TailJump { pc, outputs } => {
             require_sgpr(func, ra, block, site, *pc, 2)?;
             for &(dst_v, val) in outputs {
-                if u32::from(dst_v) >= ra.num_vgprs || overlaps_rows(func, ra, dst_v, 1) {
+                if u32::from(dst_v) >= ra.ra.num_vgprs || overlaps_rows(func, ra.ra, dst_v, 1) {
                     return Err(CheckError::OutOfRange {
                         val,
                         loc: PhysLoc::Vgpr(dst_v),
                         width: 1,
                     });
                 }
-                if dst_v == ra.scratch_vgpr {
+                if dst_v == ra.ra.scratch_vgpr {
                     return Err(CheckError::ScratchOverlapTailOutput { block, vgpr: dst_v });
                 }
                 if check_val_loc(func, ra, val)? == PhysLoc::Scc {
@@ -1517,7 +1603,39 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
 }
 
 impl Ctx<'_> {
-    fn step_inst(&self, state: &mut BlockState, block: BlockId, inst: &Inst) {
+    fn loc_in(&self, cur: &BTreeMap<Val, PhysLoc>, val: Val) -> Option<PhysLoc> {
+        cur.get(&val)
+            .copied()
+            .or_else(|| self.ra.loc[val.0 as usize])
+    }
+
+    fn apply_inst_reloc(
+        &self,
+        st: &mut BlockState,
+        cur: &mut BTreeMap<Val, PhysLoc>,
+        block: BlockId,
+        ii: usize,
+    ) {
+        let Some(reloc) = self.ra.inst_relocs.get(&(block, ii)) else {
+            return;
+        };
+        for wave in [&mut st.active, &mut st.zero] {
+            if let ScalarState::Known(sk) = &mut wave.scalar {
+                apply_scalar_copies(sk, &reloc.copies);
+            }
+        }
+        for &(v, l) in &reloc.moves {
+            cur.insert(v, l);
+        }
+    }
+
+    fn step_inst(
+        &self,
+        state: &mut BlockState,
+        block: BlockId,
+        inst: &Inst,
+        cur: &BTreeMap<Val, PhysLoc>,
+    ) {
         if self.func.fixed_loc(&inst.op).is_some() {
             return;
         }
@@ -1525,8 +1643,8 @@ impl Ctx<'_> {
         if let Some(dst) = inst.dst
             && let Some(dst_loc) = self.ra.loc[dst.0 as usize]
         {
-            self.apply_def(&mut state.active, inst, dst, dst_loc, true);
-            self.apply_def(&mut state.zero, inst, dst, dst_loc, false);
+            self.apply_def(&mut state.active, inst, dst, dst_loc, cur, true);
+            self.apply_def(&mut state.zero, inst, dst, dst_loc, cur, false);
         }
         let clob = op_clobbers(&inst.op, dst_bank);
         for (wave, run_vec) in [(&mut state.active, true), (&mut state.zero, false)] {
@@ -1593,13 +1711,14 @@ impl Ctx<'_> {
         inst: &Inst,
         dst: Val,
         dst_loc: PhysLoc,
+        cur: &BTreeMap<Val, PhysLoc>,
         run_vec: bool,
     ) {
         if !run_vec && matches!(dst_loc, PhysLoc::Vgpr(_)) {
             return;
         }
         let w = self.func.info(dst).width;
-        let loc = |v: Val| self.ra.loc[v.0 as usize];
+        let loc = |v: Val| self.loc_in(cur, v);
         let alias_src: Option<Vec<(PhysLoc, u8)>> = match inst.op {
             Op::Copy(s) => loc(s).map(|l| (0..w).map(|sub| (l, sub)).collect()),
             Op::Extract(tup, idx) => loc(tup).map(|l| (0..w).map(|sub| (l, idx + sub)).collect()),
@@ -1667,8 +1786,10 @@ impl Ctx<'_> {
         while let Some(bi) = queue.pop() {
             in_queue[bi.0] = false;
             let mut st = states[bi.0].clone();
-            for inst in &self.func.blocks[bi.0].insts {
-                self.step_inst(&mut st, bi, inst);
+            let mut cur = self.ra.block_entry(bi);
+            for (ii, inst) in self.func.blocks[bi.0].insts.iter().enumerate() {
+                self.apply_inst_reloc(&mut st, &mut cur, bi, ii);
+                self.step_inst(&mut st, bi, inst, &cur);
             }
             self.propagate_block(bi, &st, &mut states, &mut queue, &mut in_queue);
         }
@@ -1857,6 +1978,7 @@ impl Ctx<'_> {
         &self,
         scalar: &ScalarState,
         vector: &VectorState,
+        cur: &BTreeMap<Val, PhysLoc>,
         block: BlockId,
         site: Site,
         val: Val,
@@ -1864,7 +1986,9 @@ impl Ctx<'_> {
         if self.cfg.undef[val.0 as usize] {
             return Ok(());
         }
-        let loc = self.ra.loc[val.0 as usize].ok_or(CheckError::Unallocated { val })?;
+        let loc = self
+            .loc_in(cur, val)
+            .ok_or(CheckError::Unallocated { val })?;
         let w = self.func.info(val).width;
         for sub in 0..w {
             check_slot_present(scalar, vector, block, site, SlotVal { val, sub }, loc)?;
@@ -1875,17 +1999,20 @@ impl Ctx<'_> {
     fn check_use_in_state(
         &self,
         st: &BlockState,
+        cur: &BTreeMap<Val, PhysLoc>,
         block: BlockId,
         site: Site,
         val: Val,
         sub_only: Option<u8>,
     ) -> Result<(), CheckError> {
-        let loc = self.ra.loc[val.0 as usize].ok_or(CheckError::Unallocated { val })?;
+        let loc = self
+            .loc_in(cur, val)
+            .ok_or(CheckError::Unallocated { val })?;
         let is_vec = matches!(loc, PhysLoc::Vgpr(_));
         let check_one = |s: &ScalarState, v: &VectorState| match sub_only {
             Some(_) if self.cfg.undef[val.0 as usize] => Ok(()),
             Some(sub) => check_slot_present(s, v, block, site, SlotVal { val, sub }, loc),
-            None => self.check_val_present(s, v, block, site, val),
+            None => self.check_val_present(s, v, cur, block, site, val),
         };
         if is_vec {
             if st.active.reachable() {
@@ -1912,21 +2039,23 @@ impl Ctx<'_> {
             }
             let block = BlockId(bi);
             let mut st = states[bi].clone();
+            let mut cur = self.ra.block_entry(block);
 
             for (ii, inst) in blk.insts.iter().enumerate() {
+                self.apply_inst_reloc(&mut st, &mut cur, block, ii);
                 let site = Site::Inst(ii);
                 if self.func.fixed_loc(&inst.op).is_some()
                     && let Some(dst) = inst.dst
                 {
-                    self.check_use_in_state(&st, block, site, dst, None)?;
+                    self.check_use_in_state(&st, &cur, block, site, dst, None)?;
                 }
                 if let Op::Extract(tup, idx) = inst.op {
-                    self.check_use_in_state(&st, block, site, tup, Some(idx))?;
+                    self.check_use_in_state(&st, &cur, block, site, tup, Some(idx))?;
                 } else {
                     let mut err = None;
                     inst.op.visit_uses(|u| {
                         if err.is_none()
-                            && let Err(e) = self.check_use_in_state(&st, block, site, u, None)
+                            && let Err(e) = self.check_use_in_state(&st, &cur, block, site, u, None)
                         {
                             err = Some(e);
                         }
@@ -1935,13 +2064,13 @@ impl Ctx<'_> {
                         return Err(e);
                     }
                 }
-                self.step_inst(&mut st, block, inst);
+                self.step_inst(&mut st, block, inst, &cur);
             }
 
             let mut term_err = None;
             blk.term.visit_uses(|u| {
                 if term_err.is_none()
-                    && let Err(e) = self.check_use_in_state(&st, block, Site::Term, u, None)
+                    && let Err(e) = self.check_use_in_state(&st, &cur, block, Site::Term, u, None)
                 {
                     term_err = Some(e);
                 }
@@ -1950,12 +2079,17 @@ impl Ctx<'_> {
                 return Err(e);
             }
 
-            self.verify_edges(block, &st)?;
+            self.verify_edges(block, &st, &cur)?;
         }
         Ok(())
     }
 
-    fn verify_edges(&self, from: BlockId, st: &BlockState) -> Result<(), CheckError> {
+    fn verify_edges(
+        &self,
+        from: BlockId,
+        st: &BlockState,
+        cur: &BTreeMap<Val, PhysLoc>,
+    ) -> Result<(), CheckError> {
         for &succ in &self.cfg.lin_succs[from.0] {
             let copies = self
                 .ra
@@ -1977,12 +2111,12 @@ impl Ctx<'_> {
             };
             if check_active {
                 if st.active.scalar != ScalarState::Top {
-                    self.verify_scalar_phi_edge(from, succ, &st.active, copies)?;
+                    self.verify_scalar_phi_edge(from, succ, &st.active, cur, copies)?;
                 }
                 if self.cfg.vec_phi_preds[succ.0].contains(&from)
                     && st.active.vector != VectorState::Top
                 {
-                    self.verify_vector_phi_edge(from, succ, &st.active, copies)?;
+                    self.verify_vector_phi_edge(from, succ, &st.active, cur, copies)?;
                 }
             }
             if check_zero {
@@ -1993,16 +2127,21 @@ impl Ctx<'_> {
                     z.meet_with(&st.active);
                 }
                 if z.scalar != ScalarState::Top {
-                    self.verify_scalar_phi_edge(from, succ, &z, copies)?;
+                    self.verify_scalar_phi_edge(from, succ, &z, cur, copies)?;
                 }
             }
         }
-        self.verify_logical_edges(from, st)
+        self.verify_logical_edges(from, st, cur)
     }
 
     /// Checks the edges a divergent branch takes for its vector phis, which
     /// the linear successors do not name.
-    fn verify_logical_edges(&self, from: BlockId, st: &BlockState) -> Result<(), CheckError> {
+    fn verify_logical_edges(
+        &self,
+        from: BlockId,
+        st: &BlockState,
+        cur: &BTreeMap<Val, PhysLoc>,
+    ) -> Result<(), CheckError> {
         let targets = &self.cfg.logical_targets[from.0];
         let VectorState::Known(vk) = &st.active.vector else {
             return Ok(());
@@ -2024,6 +2163,7 @@ impl Ctx<'_> {
                         self.check_val_present(
                             &st.active.scalar,
                             &st.active.vector,
+                            cur,
                             from,
                             site,
                             iv,
@@ -2035,6 +2175,7 @@ impl Ctx<'_> {
                 apply_vector_copies(&mut v_log, s_ref, copies);
             }
         }
+        let empty = BTreeMap::new();
         for &target in targets {
             let mut v_edge = v_log.clone();
             let pairs = phi_pairs_for_edge(
@@ -2045,7 +2186,14 @@ impl Ctx<'_> {
             self.rename(&mut v_edge, &pairs);
             let v_state = VectorState::Known(v_edge);
             for &(dst, _) in &pairs {
-                self.check_val_present(&st.active.scalar, &v_state, from, Site::Edge(target), dst)?;
+                self.check_val_present(
+                    &st.active.scalar,
+                    &v_state,
+                    &empty,
+                    from,
+                    Site::Edge(target),
+                    dst,
+                )?;
             }
         }
         Ok(())
@@ -2056,6 +2204,7 @@ impl Ctx<'_> {
         from: BlockId,
         succ: BlockId,
         wave: &WaveState,
+        cur: &BTreeMap<Val, PhysLoc>,
         copies: &[EdgeCopy],
     ) -> Result<(), CheckError> {
         let indices = &self.cfg.scalar_phis[succ.0];
@@ -2086,7 +2235,7 @@ impl Ctx<'_> {
                 to: succ,
                 phi_dst: phi.dst,
             })?;
-            self.check_val_present(&wave.scalar, &wave.vector, from, site, iv)?;
+            self.check_val_present(&wave.scalar, &wave.vector, cur, from, site, iv)?;
             pairs.push((phi.dst, iv));
         }
         let mut s_edge = match &wave.scalar {
@@ -2096,8 +2245,9 @@ impl Ctx<'_> {
         apply_scalar_copies(&mut s_edge, copies);
         self.rename(&mut s_edge.sgpr, &pairs);
         let s_state = ScalarState::Known(s_edge);
+        let empty = BTreeMap::new();
         for &(dst, _) in &pairs {
-            self.check_val_present(&s_state, &wave.vector, from, site, dst)?;
+            self.check_val_present(&s_state, &wave.vector, &empty, from, site, dst)?;
         }
         Ok(())
     }
@@ -2107,6 +2257,7 @@ impl Ctx<'_> {
         from: BlockId,
         succ: BlockId,
         wave: &WaveState,
+        cur: &BTreeMap<Val, PhysLoc>,
         copies: &[EdgeCopy],
     ) -> Result<(), CheckError> {
         let indices = &self.cfg.vector_phis[succ.0];
@@ -2130,7 +2281,7 @@ impl Ctx<'_> {
                 }
             }
             if let Some(iv) = found {
-                self.check_val_present(&wave.scalar, &wave.vector, from, site, iv)?;
+                self.check_val_present(&wave.scalar, &wave.vector, cur, from, site, iv)?;
                 pairs.push((phi.dst, iv));
             }
         }
@@ -2145,8 +2296,9 @@ impl Ctx<'_> {
         apply_vector_copies(&mut v_edge, s_ref, copies);
         self.rename(&mut v_edge, &pairs);
         let v_state = VectorState::Known(v_edge);
+        let empty = BTreeMap::new();
         for &(dst, _) in &pairs {
-            self.check_val_present(&wave.scalar, &v_state, from, site, dst)?;
+            self.check_val_present(&wave.scalar, &v_state, &empty, from, site, dst)?;
         }
         Ok(())
     }

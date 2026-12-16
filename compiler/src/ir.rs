@@ -29,9 +29,17 @@ pub struct EdgeCopy {
     pub width: u8,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InstReloc {
+    pub copies: Vec<EdgeCopy>,
+    pub moves: Vec<(Val, PhysLoc)>,
+}
+
 pub struct RegAlloc {
     pub loc: Vec<Option<PhysLoc>>,
     pub edge_copies: BTreeMap<(BlockId, BlockId), Vec<EdgeCopy>>,
+    pub inst_relocs: BTreeMap<(BlockId, usize), InstReloc>,
+    pub entry_locs: BTreeMap<BlockId, Vec<(Val, PhysLoc)>>,
     pub num_sgprs: u32,
     pub num_vgprs: u32,
     pub scratch_sgpr: u8,
@@ -45,6 +53,13 @@ impl RegAlloc {
             .get(v.0 as usize)
             .and_then(|&x| x)
             .ok_or_else(|| CompileError::new(format!("regalloc: unallocated SSA value {v:?}")))
+    }
+
+    pub fn block_entry(&self, blk: BlockId) -> BTreeMap<Val, PhysLoc> {
+        self.entry_locs
+            .get(&blk)
+            .map(|v| v.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     pub fn row_vgpr(&self, row: u8) -> u8 {

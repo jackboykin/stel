@@ -273,6 +273,8 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
     Ok(RegAlloc {
         loc,
         edge_copies,
+        inst_relocs: BTreeMap::new(),
+        entry_locs: BTreeMap::new(),
         num_sgprs,
         num_vgprs,
         scratch_sgpr,
