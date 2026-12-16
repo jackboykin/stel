@@ -627,6 +627,7 @@ struct LowerCtx<'a> {
     /// The rows held so far, where arrays every lane agrees on live in rows
     /// and not in registers.
     rows: Option<u8>,
+    most_rows: u8,
     local_vars: Vec<LocalVarInfo>,
     /// Per `(block, slot, comp)` current SSA value (Braun et al. SSA construction).
     var_defs: BTreeMap<VarDefKey, Val>,
@@ -700,6 +701,7 @@ impl<'a> LowerCtx<'a> {
             mask_helpers: false,
             helper: None,
             rows: None,
+            most_rows: 0,
             local_vars: Vec::new(),
             var_defs: BTreeMap::new(),
             incomplete_phis: BTreeMap::new(),

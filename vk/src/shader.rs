@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use stel_compiler::gfx12::raw;
 use stel_compiler::{
-    CompileError, ComputeShader, PipelineLayoutDesc, PixelShader, Spec, SpecEntry, VertexShader,
-    WaveSize, compile_compute, compile_pixel, compile_vertex,
+    CompileError, ComputeShader, PipelineLayoutDesc, PixelShader, Regs, Spec, SpecEntry,
+    VertexShader, WaveSize, compile_compute, compile_pixel, compile_vertex,
 };
 use stel_core::error::{Error, ErrorKind};
 
@@ -93,6 +93,21 @@ pub(crate) fn refusing<T>(
 ) -> Result<T, CompileError> {
     let panicked = |_| Err(CompileError::new("the compiler panicked"));
     catch_unwind(AssertUnwindSafe(compile)).unwrap_or_else(panicked)
+}
+
+/// `STEL_REGS=<sgprs>,<vgprs>`: `24,` makes most programs spill scalars,
+/// `,96` fits more waves at once.
+fn regs_asked() -> Regs {
+    static ASKED: std::sync::OnceLock<Regs> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let Some(text) = super::cmd::said("STEL_REGS") else {
+            return Regs::default();
+        };
+        Regs::parse(&text).unwrap_or_else(|| {
+            eprintln!("[stel-vk] STEL_REGS={text}: not <sgprs>,<vgprs>");
+            Regs::default()
+        })
+    })
 }
 
 fn dump_shader(stage: &str, spirv: &[u32], entry: &str, spec: &Spec, layout: &PipelineLayoutDesc) {
@@ -299,6 +314,7 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
             let spec = Spec {
                 entries: &entries,
                 data,
+                regs: regs_asked(),
             };
             let spirv = stage_spirv(&info.stage);
             let layout_desc = layout.to_compiler_desc();
@@ -449,6 +465,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             let vs_spec = Spec {
                 entries: &vs_entries,
                 data: vs_data,
+                regs: regs_asked(),
             };
             let vs_spirv = stage_spirv(vs_stage);
             let vs_key = ShaderKey::new(vs_spirv, vs_entry, &vs_spec, &layout_desc, WaveSize::W32);
@@ -484,6 +501,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
             let ps_spec = Spec {
                 entries: &ps_in.entries,
                 data: ps_in.data,
+                regs: regs_asked(),
             };
             let ps_key = ShaderKey::new(
                 ps_in.spirv,

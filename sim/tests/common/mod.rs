@@ -12,6 +12,7 @@ pub(crate) fn compiled(path: &str, wave: WaveSize) -> ComputeShader {
             size: 4,
         }],
         data: &wave.lanes().to_le_bytes(),
+        ..Spec::default()
     };
     let layout = PipelineLayoutDesc {
         sets: vec![SetLayoutDesc {

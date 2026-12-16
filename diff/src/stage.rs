@@ -82,7 +82,7 @@ pub(crate) enum Unsound {
 pub(crate) fn checked<L, S>(
     case: &Case,
     wave: WaveSize,
-    lower: impl Fn(&spirv::SpvModule, bool) -> Result<L, CompileError>,
+    lower: impl Fn(&spirv::SpvModule, u8) -> Result<L, CompileError>,
     func: impl Fn(&mut L) -> &mut Function,
     emit: impl FnOnce(&L, &RegAlloc) -> Result<S, CompileError>,
     exec: impl FnOnce(&S) -> &[u32],
@@ -93,7 +93,8 @@ pub(crate) fn checked<L, S>(
     }
     let module =
         spirv::SpvModule::parse(&case.words, &case.pipeline.spec(), wave).map_err(refused)?;
-    let (mut l, ra) = placed(|rows| lower(&module, rows), &func).map_err(refused)?;
+    let (mut l, ra) =
+        placed(|rows| lower(&module, rows), &func, case.pipeline.regs).map_err(refused)?;
     regcheck::check(func(&mut l), &ra).map_err(failed)?;
     let sh = emit(&l, &ra).map_err(refused)?;
     let words = exec(&sh);

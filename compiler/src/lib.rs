@@ -35,7 +35,7 @@ pub use record::{
     PixelUserData, PsInput, PushLoc, SetLayoutDesc, VERTEX_ENTRY_DWORDS, VertexShader,
     VertexUserData, XFB_BUFFERS, XFB_TABLE_DWORDS,
 };
-pub use spec::{Spec, SpecEntry};
+pub use spec::{Regs, Spec, SpecEntry};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WaveSize {
@@ -74,19 +74,22 @@ pub const MAX_WORKGROUPS: [u32; 3] = [u32::MAX, 1 << 16, 1 << 16];
 
 /// A lowered program and a register for each of its values. Arrays every
 /// lane agrees on move to rows when registers run out. What still does not
-/// fit leaves its register: a constant or a scalar load of read-only memory
-/// is made again where it is read, and any other vector value spills to
-/// per-lane scratch memory.
+/// fit is made again where it is read if it can be, else spills to scratch.
 pub fn placed<L>(
-    lower: impl Fn(bool) -> Result<L, CompileError>,
+    lower: impl Fn(u8) -> Result<L, CompileError>,
     func: impl Fn(&mut L) -> &mut ir::Function,
+    regs: Regs,
 ) -> Result<(L, regalloc::RegAlloc), CompileError> {
-    let mut l = lower(false)?;
+    let mut l = lower(0)?;
+    func(&mut l).regs = regs;
     opt::optimize(func(&mut l));
     if let Ok(ra) = regalloc::allocate(func(&mut l)) {
         return Ok((l, ra));
     }
-    let mut l_rows = lower(true)?;
+    // Rows leave the program's own vectors 32 registers at least.
+    let rows = regs.vgprs.saturating_sub(32).min(u8::MAX.into()) as u8;
+    let mut l_rows = lower(rows)?;
+    func(&mut l_rows).regs = regs;
     opt::optimize(func(&mut l_rows));
     let ra = regalloc::allocate_or_spill(func(&mut l_rows))?;
     Ok((l_rows, ra))
@@ -96,13 +99,13 @@ fn compile_stage<L, S>(
     spirv_words: &[u32],
     spec: &Spec,
     wave: WaveSize,
-    lower: impl Fn(&spirv::SpvModule, bool) -> Result<L, CompileError>,
+    lower: impl Fn(&spirv::SpvModule, u8) -> Result<L, CompileError>,
     func: impl Fn(&mut L) -> &mut ir::Function,
     emit: impl FnOnce(&L, &regalloc::RegAlloc) -> Result<S, CompileError>,
     exec_words: impl FnOnce(&S) -> &[u32],
 ) -> Result<S, CompileError> {
     let module = spirv::SpvModule::parse(spirv_words, spec, wave)?;
-    let (lowered, ra) = placed(|rows| lower(&module, rows), &func)?;
+    let (lowered, ra) = placed(|rows| lower(&module, rows), &func, spec.regs)?;
     #[cfg(debug_assertions)]
     {
         let mut lowered = lowered;
@@ -1928,7 +1931,7 @@ OpFunctionEnd
         );
         let layout = ssbo_layout(2, 8);
         let module = spirv::SpvModule::parse(&spv, &Spec::default(), WaveSize::W32).unwrap();
-        let mut lc = lower::lower_compute(&module, "main", &layout, false).unwrap();
+        let mut lc = lower::lower_compute(&module, "main", &layout, 0).unwrap();
         opt::optimize(&mut lc.func);
         let ra = regalloc::allocate(&lc.func).unwrap();
         for blk in &lc.func.blocks {

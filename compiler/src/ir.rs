@@ -2,8 +2,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use crate::WaveSize;
 use crate::record::CompileError;
+use crate::{Regs, WaveSize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PhysLoc {
@@ -940,6 +940,7 @@ pub struct Function {
     /// Per-lane scratch memory in bytes.
     pub scratch_bytes: u32,
     pub wave: WaveSize,
+    pub regs: Regs,
 }
 
 impl Function {
@@ -959,6 +960,7 @@ impl Function {
             rows: 0,
             scratch_bytes: 0,
             wave: WaveSize::W32,
+            regs: Regs::default(),
         }
     }
 

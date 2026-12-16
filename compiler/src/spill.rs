@@ -1,7 +1,6 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::gfx12::encode::MAX_VGPRS;
 use crate::ir::{Bank, Block, BlockId, Function, Inst, Op, Part, Term, Val, ValInfo};
 use crate::record::CompileError;
 use crate::regalloc::Flow;
@@ -133,7 +132,7 @@ impl Tail {
 }
 
 pub(crate) fn vgpr_limit(func: &Function) -> u32 {
-    u32::from((MAX_VGPRS - u16::from(func.rows)).saturating_sub(2))
+    u32::from((func.regs.vgprs.saturating_sub(func.rows.into())).saturating_sub(2))
 }
 
 struct Stats {

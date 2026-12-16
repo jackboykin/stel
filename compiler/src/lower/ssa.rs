@@ -185,6 +185,9 @@ impl LowerCtx<'_> {
         let elems = self.spv.components(ty).ok()? / parts;
         let groups = elems.div_ceil(self.func.wave.lanes() as usize);
         let held = u8::try_from(usize::from(first) + parts * groups).ok()?;
+        if held > self.most_rows {
+            return None;
+        }
         self.rows = Some(held);
         self.func.rows = self.func.rows.max(held);
         Some(Rows {

@@ -16,7 +16,7 @@ pub fn lower_vertex(
     spv: &SpvModule,
     entry_name: &str,
     layout: &PipelineLayoutDesc,
-    rows: bool,
+    rows: u8,
 ) -> Result<LoweredVertex, CompileError> {
     let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_VERTEX, "vertex", entry_name)?;
     let analysis = analyze(spv, reach(spv, spv_fn)?)?;
@@ -135,7 +135,8 @@ pub fn lower_vertex(
         Vec::new(),
         ud.push,
     );
-    ctx.rows = rows.then_some(0);
+    ctx.rows = (rows > 0).then_some(0);
+    ctx.most_rows = rows;
     ctx.lower_vertex_entry(&ud, &input_locs, &output_locs, &capture)?;
     ctx.settle_phis();
 

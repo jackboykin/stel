@@ -10,16 +10,18 @@
 //! set
 //! binding 0 SingleSlot 1
 //! spec 0 32
+//! regs 24,96
 //! ```
 //!
 //! `binding` joins the last `set`. `spec` is an id, its value, and the
-//! value's bytes when they are not 4.
+//! value's bytes when they are not 4. `regs` caps the scalar and vector
+//! registers.
 
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::{BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, Spec, SpecEntry};
+use crate::{BindingDesc, BindingKind, PipelineLayoutDesc, Regs, SetLayoutDesc, Spec, SpecEntry};
 
 const KINDS: [(&str, BindingKind); 2] = [
     ("SingleSlot", BindingKind::SingleSlot),
@@ -33,6 +35,7 @@ pub struct Pipeline {
     pub layout: PipelineLayoutDesc,
     pub spec: Vec<SpecEntry>,
     pub data: Vec<u8>,
+    pub regs: Regs,
 }
 
 impl Pipeline {
@@ -40,6 +43,7 @@ impl Pipeline {
         Spec {
             entries: &self.spec,
             data: &self.data,
+            regs: self.regs,
         }
     }
 
@@ -63,6 +67,9 @@ impl Pipeline {
             } else {
                 format!(" {}\n", e.size)
             };
+        }
+        if spec.regs != Regs::default() {
+            out += &format!("regs {},{}\n", spec.regs.sgprs, spec.regs.vgprs);
         }
         out
     }
@@ -109,7 +116,8 @@ impl Pipeline {
                 });
                 self.data.extend_from_slice(bytes);
             }
-            ("stage" | "entry" | "push_bytes" | "set" | "binding" | "spec", _) => {
+            ("regs", &[regs]) => self.regs = Regs::parse(regs).ok_or_else(bad)?,
+            ("stage" | "entry" | "push_bytes" | "set" | "binding" | "spec" | "regs", _) => {
                 return Err(bad());
             }
             _ => return Ok(false),
@@ -171,6 +179,10 @@ mod tests {
         let spec = Spec {
             entries: &entries,
             data: &data,
+            regs: Regs {
+                sgprs: 24,
+                vgprs: 96,
+            },
         };
         let text = Pipeline::text("compute", "main", &spec, &layout);
         let p = Pipeline::parse(&text).unwrap();

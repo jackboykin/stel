@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use stel_compiler::{
-    ComputeShader, PipelineLayoutDesc, PixelShader, Spec, SpecEntry, VertexShader, WaveSize,
+    ComputeShader, PipelineLayoutDesc, PixelShader, Regs, Spec, SpecEntry, VertexShader, WaveSize,
 };
 
 use super::device::Device;
@@ -23,6 +23,7 @@ pub(crate) struct ShaderKey {
     spec_data: Vec<u8>,
     layout: PipelineLayoutDesc,
     wave: WaveSize,
+    regs: Regs,
 }
 
 impl ShaderKey {
@@ -40,6 +41,7 @@ impl ShaderKey {
             spec_data: spec.data.to_vec(),
             layout: layout.clone(),
             wave,
+            regs: spec.regs,
         }
     }
 }

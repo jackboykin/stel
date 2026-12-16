@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 use core::ops::Range;
 
-use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
+use crate::gfx12::encode::MAX_VGPRS;
 use crate::ir::{Bank, BlockId, Function, Inst, Op, Val, ValInfo};
 pub use crate::ir::{EdgeCopy, PhysLoc, RegAlloc};
 use crate::record::CompileError;
@@ -18,7 +18,7 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
 
 pub fn allocate_or_spill(func: &mut Function) -> Result<RegAlloc, CompileError> {
     let mut spiller = crate::spill::Spiller::default();
-    let mut target = [u32::from(MAX_SGPRS - 2), crate::spill::vgpr_limit(func)];
+    let mut target = [sgpr_limit(func).into(), crate::spill::vgpr_limit(func)];
     for _ in 0..32 {
         match allocate_inner(func) {
             Ok(ra) => return Ok(ra),
@@ -35,10 +35,19 @@ pub fn allocate_or_spill(func: &mut Function) -> Result<RegAlloc, CompileError> 
     allocate(func)
 }
 
+/// The scalars values may take: all but the register that breaks a cycle of
+/// copies and the one after it, and never fewer than launch loads.
+fn sgpr_limit(func: &Function) -> u8 {
+    let card = crate::spec::Regs::default().sgprs - 2;
+    let launch = func.min_sgprs.min(card.into()) as u8;
+    func.regs.sgprs.saturating_sub(2).max(launch)
+}
+
 fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileError)> {
-    let vgprs = MAX_VGPRS - u16::from(func.rows);
+    let vgprs = func.regs.vgprs.saturating_sub(func.rows.into());
     let flow = Flow::new(func);
-    let sgpr_limit = u32::from(MAX_SGPRS - 2);
+    let sgprs = sgpr_limit(func);
+    let sgpr_limit = u32::from(sgprs);
     if let Some(live) = flow.over_limit(false, sgpr_limit) {
         return Err((
             Some(Bank::Sgpr),
@@ -94,7 +103,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
         } = match func.values[v].bank {
             Bank::Sgpr | Bank::Vcc => BankFile {
                 index: 0,
-                limit: MAX_SGPRS - 2,
+                limit: sgprs,
                 name: "SGPR",
                 wrap: PhysLoc::Sgpr,
             },
@@ -181,7 +190,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
     }
     let scratch_sgpr_u32 = max_sgpr.max(func.min_sgprs);
     let scratch_vgpr_u32 = max_vgpr.max(min_vgpr);
-    let max_scratch_sgpr = u32::from(MAX_SGPRS - 1);
+    let max_scratch_sgpr = u32::from(sgprs + 1);
     let max_scratch_vgpr = u32::from(vgprs.saturating_sub(1));
     if scratch_sgpr_u32 >= max_scratch_sgpr {
         return Err((

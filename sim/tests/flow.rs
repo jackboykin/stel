@@ -86,6 +86,7 @@ fn check_at(spv: &str, v: u32, push: [u32; 2], want: impl Fn(usize) -> u32) -> C
     let spec = Spec {
         entries: &entries,
         data: &v.to_le_bytes(),
+        ..Spec::default()
     };
     let sh = compile(spv, &spec, WAVE.get());
     for (i, got) in lanes(&sh, spv, push).into_iter().enumerate().take(LANES) {

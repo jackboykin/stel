@@ -1,6 +1,7 @@
 use alloc::format;
 use alloc::vec::Vec;
 
+use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
 use crate::opt::single_of_half;
 use crate::record::CompileError;
 use crate::spirv::{SpvConst, SpvInst, SpvModule, SpvType};
@@ -13,10 +14,42 @@ pub struct SpecEntry {
     pub size: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Regs {
+    pub sgprs: u8,
+    pub vgprs: u16,
+}
+
+impl Default for Regs {
+    fn default() -> Self {
+        Self {
+            sgprs: MAX_SGPRS,
+            vgprs: MAX_VGPRS,
+        }
+    }
+}
+
+impl Regs {
+    /// `<sgprs>,<vgprs>`, either left out for the card's: `24,`, `,96`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (s, v) = text.split_once(',')?;
+        let card = Self::default();
+        let count = |t: &str, most: u16| match t.trim() {
+            "" => Some(most),
+            t => Some(t.parse::<u16>().ok()?.min(most)),
+        };
+        Some(Self {
+            sgprs: count(s, card.sgprs.into())? as u8,
+            vgprs: count(v, card.vgprs)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Spec<'a> {
     pub entries: &'a [SpecEntry],
     pub data: &'a [u8],
+    pub regs: Regs,
 }
 
 impl Spec<'_> {

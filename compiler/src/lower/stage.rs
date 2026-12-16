@@ -13,7 +13,7 @@ pub fn lower_compute(
     spv: &SpvModule,
     entry_name: &str,
     layout: &PipelineLayoutDesc,
-    rows: bool,
+    rows: u8,
 ) -> Result<LoweredCompute, CompileError> {
     let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_GLCOMPUTE, "compute", entry_name)?;
 
@@ -89,7 +89,8 @@ pub fn lower_compute(
         lds_offsets,
         user_data.push,
     );
-    ctx.rows = rows.then_some(0);
+    ctx.rows = (rows > 0).then_some(0);
+    ctx.most_rows = rows;
     ctx.lower_entry(&user_data, zero_lds)?;
     ctx.settle_phis();
     Ok(LoweredCompute { func, user_data })

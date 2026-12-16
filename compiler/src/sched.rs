@@ -25,7 +25,7 @@ const VGPR_BASE_TARGET: i32 = 128;
 const VGPR_HEADROOM: i32 = 32;
 const VGPR_MAX_TARGET: i32 = 192;
 
-/// The same for SGPRs, well under their 104: they do not spill.
+/// The same for SGPRs, well under their 104.
 const SGPR_BASE_TARGET: i32 = 72;
 const SGPR_HEADROOM: i32 = 8;
 const SGPR_MAX_TARGET: i32 = 94;
@@ -52,11 +52,15 @@ struct NodeInfo {
 pub(crate) fn schedule(func: &mut Function) {
     let live_out = compute_live_out(func);
     let values = func.values.clone();
+    let most = [
+        i32::from(func.regs.sgprs) - 2 - SGPR_HEADROOM,
+        i32::from(func.regs.vgprs) - 2 - VGPR_HEADROOM,
+    ];
     for (bi, blk) in func.blocks.iter_mut().enumerate() {
         if blk.insts.len() <= 2 {
             continue;
         }
-        schedule_block(blk, &values, &live_out[bi]);
+        schedule_block(blk, &values, &live_out[bi], most);
     }
 }
 
@@ -508,7 +512,7 @@ struct Pressure {
     target: [i32; 2],
 }
 
-fn schedule_block(blk: &mut Block, values: &[ValInfo], live_out: &BTreeSet<Val>) {
+fn schedule_block(blk: &mut Block, values: &[ValInfo], live_out: &BTreeSet<Val>, most: [i32; 2]) {
     let n = blk.insts.len();
     let mut dag = build_dag(blk, values);
 
@@ -542,8 +546,12 @@ fn schedule_block(blk: &mut Block, values: &[ValInfo], live_out: &BTreeSet<Val>)
     let mut pressure = Pressure {
         cur,
         target: [
-            (cur[0] + SGPR_HEADROOM).clamp(SGPR_BASE_TARGET, SGPR_MAX_TARGET),
-            (cur[1] + VGPR_HEADROOM).clamp(VGPR_BASE_TARGET, VGPR_MAX_TARGET),
+            (cur[0] + SGPR_HEADROOM)
+                .clamp(SGPR_BASE_TARGET, SGPR_MAX_TARGET)
+                .min(most[0]),
+            (cur[1] + VGPR_HEADROOM)
+                .clamp(VGPR_BASE_TARGET, VGPR_MAX_TARGET)
+                .min(most[1]),
         ],
     };
 
