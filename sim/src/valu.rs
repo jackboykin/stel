@@ -375,7 +375,7 @@ fn nan32_of(x: u64) -> u32 {
 struct Lanes<'a> {
     s: &'a [Row; 3],
     n: usize,
-    wide: Row,
+    wide: &'a mut Row,
     bits: u64,
 }
 
@@ -411,13 +411,19 @@ impl Lanes<'_> {
     }
 }
 
-/// What `op` computes in the first `n` lanes of sources `s`: the results,
-/// and a mask of the lanes whose compare holds or whose sum carries.
-pub(crate) fn eval(op: Op, s: &[Row; 3], n: usize, fp: Fp) -> Result<(Row, u64), SimError> {
+/// What `op` computes in the first `n` lanes: the results into `wide`, and
+/// a mask of the lanes whose compare holds or whose sum carries.
+pub(crate) fn eval(
+    op: Op,
+    s: &[Row; 3],
+    n: usize,
+    fp: Fp,
+    wide: &mut Row,
+) -> Result<u64, SimError> {
     let mut w = Lanes {
         s,
         n,
-        wide: [0; 64],
+        wide,
         bits: 0,
     };
     let below = |lane: u32| (1u64 << lane) - 1;
@@ -569,5 +575,5 @@ pub(crate) fn eval(op: Op, s: &[Row; 3], n: usize, fp: Fp) -> Result<(Row, u64),
             )));
         }
     }
-    Ok((w.wide, w.bits))
+    Ok(w.bits)
 }

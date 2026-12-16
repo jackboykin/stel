@@ -751,8 +751,16 @@ impl Wave {
         Ok(&self.vgpr[r * lanes..][..lanes])
     }
 
-    /// Source `k` of a VALU instruction for every lane, abs and neg applied.
-    fn source(&self, i: &Inst, k: usize, double: bool, exec: u64) -> Result<Row, SimError> {
+    /// Source `k` of a VALU instruction into `v` for every lane, abs and
+    /// neg applied.
+    fn source(
+        &self,
+        i: &Inst,
+        k: usize,
+        double: bool,
+        exec: u64,
+        v: &mut Row,
+    ) -> Result<(), SimError> {
         let sign = if double { 1 << 63 } else { u64::from(SIGN) };
         let abs = if i.abs >> k & 1 != 0 { sign } else { 0 };
         let neg = if i.neg >> k & 1 != 0 { sign } else { 0 };
@@ -763,7 +771,8 @@ impl Wave {
             } else {
                 u64::from(self.read(i.src[k], 0)?)
             };
-            return Ok([mods(x); LANES]);
+            v.fill(mods(x));
+            return Ok(());
         };
         let r = usize::from(r);
         let low = self.row(r, exec)?;
@@ -772,11 +781,10 @@ impl Wave {
         } else {
             &[0; LANES]
         };
-        let mut v = [0; LANES];
         for ((v, &lo), &hi) in v.iter_mut().zip(low).zip(high) {
             *v = mods(u64::from(lo) | u64::from(hi) << 32);
         }
-        Ok(v)
+        Ok(())
     }
 
     /// Writes `x` into the bits of register `r` that `keep` leaves, in the
@@ -1010,13 +1018,17 @@ impl Wave {
             return self.put_mask(i.sdst, 0);
         }
         let mut s = [[0; LANES]; 3];
-        for (k, &n) in dwords.iter().enumerate() {
-            s[k] = match (k, picks) {
-                (2, Some(picks)) => core::array::from_fn(|lane| picks >> lane & 1),
-                _ => self.source(i, k, n == 2, exec)?,
-            };
+        for (k, (&n, s)) in dwords.iter().zip(&mut s).enumerate() {
+            match (k, picks) {
+                (2, Some(picks)) => s
+                    .iter_mut()
+                    .enumerate()
+                    .for_each(|(l, s)| *s = picks >> l & 1),
+                _ => self.source(i, k, n == 2, exec, s)?,
+            }
         }
-        let (mut wide, mask) = valu::eval(i.op, &s, self.lanes(), fp)?;
+        let mut wide = [0; LANES];
+        let mask = valu::eval(i.op, &s, self.lanes(), fp, &mut wide)?;
         // check_mods leaves omod and clamp to f32 results.
         if i.omod != 0 || i.clamp {
             let mods = |x: u64| u64::from(valu::out_mods(x as u32, i.omod, i.clamp));
