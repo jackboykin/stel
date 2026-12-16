@@ -47,7 +47,7 @@ cts="tools/cts/run --jobs $half & w=\$!; tools/cts/run --wave64 --jobs $half && 
 
 steps() {
   cat << E
-fmt|fast|cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check $nix && clang-format --dry-run --Werror $c
+fmt|fast|{ cargo fmt --all --check && ruff format --check . && shfmt -i 2 -sr -d $shell && alejandra --quiet --check $nix && clang-format --dry-run --Werror $c; } || { echo "scripts/fmt.sh writes it"; false; }
 lint|fast|cargo lint
 clippy|fast|CARGO_TARGET_DIR=target/clippy cargo clippy --workspace --all-targets -- -D warnings
 test|fast|scripts/tests.sh $O
