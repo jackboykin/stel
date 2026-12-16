@@ -62,7 +62,7 @@ def tighten(path, results, caselists):
         name, result = line.split(",")[:2]
         ran[name] = result.removeprefix("UnexpectedImprovement(").removesuffix(")")
     # Cases that end some other way than `Fail` stay as they are written.
-    kept = {p: s for p, s in expected.items() if s != "Fail"}
+    kept = {p: s for p, s in expected.items() if s != "Fail" and ran.get(p) != "Pass"}
     # Under each group: how many cases must stay expected, and how many must not be.
     must, never = {}, {}
     names = []
