@@ -20,6 +20,7 @@ use crate::image::{self, Filter, Ssharp, Tsharp};
 use crate::valu::{self, Fp};
 
 const LANES: usize = 64;
+type Row = [u64; LANES];
 const TTMP0: u8 = 108;
 const TTMP15: u8 = 123;
 const SIGN: u32 = 0x8000_0000;
@@ -740,37 +741,64 @@ impl Wave {
         Ok(())
     }
 
-    fn lane_sources(
-        &self,
-        i: &Inst,
-        dwords: [u8; 3],
-        picks: Option<u64>,
-        lane: usize,
-    ) -> Result<[u64; 3], SimError> {
-        let mut s = [0u64; 3];
-        for (k, v) in s.iter_mut().enumerate() {
-            if let (2, Some(picks)) = (k, picks) {
-                *v = picks >> lane & 1;
-                continue;
-            }
-            let double = dwords[k] == 2;
-            let sign = if double { 1 << 63 } else { u64::from(SIGN) };
-            *v = match i.src[k] {
-                Src::Vgpr(r) if double => {
-                    let [low, high] = [0, 1].map(|n| self.v(usize::from(r) + n, lane));
-                    u64::from(low?) | u64::from(high?) << 32
-                }
-                src if double => self.read64(src)?,
-                src => u64::from(self.read(src, lane)?),
-            };
-            if i.abs >> k & 1 != 0 {
-                *v &= !sign;
-            }
-            if i.neg >> k & 1 != 0 {
-                *v ^= sign;
-            }
+    /// Register `r` for every lane, noted undefined if a lane `exec` names
+    /// was never written.
+    fn row(&self, r: usize, exec: u64) -> Result<&[u32], SimError> {
+        let def = self.vdef.get(r).ok_or_else(|| self.vgpr_range(r))?;
+        if !def & exec != 0 {
+            self.note_undefined();
         }
-        Ok(s)
+        let lanes = self.lanes();
+        Ok(&self.vgpr[r * lanes..][..lanes])
+    }
+
+    /// Source `k` of a VALU instruction for every lane, abs and neg applied.
+    fn source(&self, i: &Inst, k: usize, double: bool, exec: u64) -> Result<Row, SimError> {
+        let sign = if double { 1 << 63 } else { u64::from(SIGN) };
+        let abs = if i.abs >> k & 1 != 0 { sign } else { 0 };
+        let neg = if i.neg >> k & 1 != 0 { sign } else { 0 };
+        let mods = |x: u64| x & !abs ^ neg;
+        let Src::Vgpr(r) = i.src[k] else {
+            let x = if double {
+                self.read64(i.src[k])?
+            } else {
+                u64::from(self.read(i.src[k], 0)?)
+            };
+            return Ok([mods(x); LANES]);
+        };
+        let r = usize::from(r);
+        let low = self.row(r, exec)?;
+        let high = if double {
+            self.row(r + 1, exec)?
+        } else {
+            &[0; LANES]
+        };
+        let mut v = [0; LANES];
+        for ((v, &lo), &hi) in v.iter_mut().zip(low).zip(high) {
+            *v = mods(u64::from(lo) | u64::from(hi) << 32);
+        }
+        Ok(v)
+    }
+
+    /// Writes `x` into the bits of register `r` that `keep` leaves, in the
+    /// lanes `exec` names.
+    fn put_row(
+        &mut self,
+        r: usize,
+        exec: u64,
+        keep: u32,
+        x: impl Fn(usize) -> u32,
+    ) -> Result<(), SimError> {
+        if r >= self.vdef.len() {
+            return Err(self.vgpr_range(r));
+        }
+        self.vdef[r] |= exec;
+        let lanes = self.lanes();
+        let row = &mut self.vgpr[r * lanes..][..lanes];
+        for lane in on(exec) {
+            row[lane] = row[lane] & keep | x(lane) & !keep;
+        }
+        Ok(())
     }
 
     fn dot4(&mut self, i: &Inst) -> Result<(), SimError> {
@@ -978,29 +1006,41 @@ impl Wave {
             true => Some(self.mask(i.src[2])?),
             false => None,
         };
-        let mut mask = 0u64;
+        if exec == 0 {
+            // Inactive lanes write 0 into a compare or carry mask (§7.2.3).
+            return self.put_mask(i.sdst, 0);
+        }
+        let mut s = [[0; LANES]; 3];
+        for (k, &n) in dwords.iter().enumerate() {
+            s[k] = match (k, picks) {
+                (2, Some(picks)) => core::array::from_fn(|lane| picks >> lane & 1),
+                _ => self.source(i, k, n == 2, exec)?,
+            };
+        }
+        let (mut wide, mut mask) = ([0; LANES], 0);
         for lane in on(exec) {
-            let s = self.lane_sources(i, dwords, picks, lane)?;
-            let (wide, bit) = valu::eval(i.op, s, lane as u32, fp)?;
-            let mut r = wide as u32;
-            if valu::float_result(i.op) {
-                r = valu::out_mods(r, i.omod, i.clamp);
-            }
+            let (r, bit) = valu::eval(i.op, [0, 1, 2].map(|k| s[k][lane]), lane as u32, fp)?;
+            wide[lane] = r;
             mask |= u64::from(bit) << lane;
-            if let Dst::Vgpr(d) = i.dst {
-                let d = usize::from(d);
-                if valu::low_half_result(i.op) {
-                    let kept = self.vgpr[self.slot(d, lane)?];
-                    r = kept & 0xffff_0000 | r & 0xffff;
-                }
-                self.put_v(d, lane, r)?;
-                if result == 2 {
-                    self.put_v(d + 1, lane, (wide >> 32) as u32)?;
-                }
+        }
+        // check_mods leaves omod and clamp to f32 results.
+        if i.omod != 0 || i.clamp {
+            let mods = |x: u64| u64::from(valu::out_mods(x as u32, i.omod, i.clamp));
+            wide.iter_mut().for_each(|x| *x = mods(*x));
+        }
+        if let Dst::Vgpr(d) = i.dst {
+            let d = usize::from(d);
+            let keep = if valu::low_half_result(i.op) {
+                0xffff_0000
+            } else {
+                0
+            };
+            self.put_row(d, exec, keep, |lane| wide[lane] as u32)?;
+            if result == 2 {
+                self.put_row(d + 1, exec, 0, |lane| (wide[lane] >> 32) as u32)?;
             }
         }
-        // Inactive lanes write 0 into a compare or carry mask (§7.2.3).
-        self.put_mask(i.sdst, mask)
+        self.put_mask(i.sdst, mask & exec)
     }
 
     /// The `N` dwords of a descriptor from SGPR `s`, which starts on a quad.
