@@ -1,2 +1,1 @@
 line-length = 100
-extend-include = ["tools/zink-probe/run"]

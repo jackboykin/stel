@@ -1,7 +1,7 @@
 # Pinned mesa whose AMD tables generate checked-in Rust: the gfx12 PM4 packet
 # table (src/amd/packets), the gfx12 register databases (src/amd/registers)
-# and addrlib's types (src/amd/addrlib), and whose zink tools/zink-probe
-# runs. The dev shell fetches it and names the tree `STEL_MESA`.
+# and addrlib's types (src/amd/addrlib). The dev shell fetches it and names
+# the tree `STEL_MESA`.
 
 repo = "https://gitlab.freedesktop.org/mesa/mesa.git"
 tag = "mesa-26.3.1"

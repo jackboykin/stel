@@ -134,12 +134,8 @@
       STEL_SHELL = "1";
       # The gate type-checks for arm64 against a standard library cargo builds from this.
       RUST_LIB_SRC = "${pkgs.rustPlatform.rustLibSrc}";
-      # vk/check, the differential harness and the zink probe load this loader by path.
       VULKAN_LOADER = "${pkgs.vulkan-loader}/lib/libvulkan.so.1";
-      LIBGLVND = "${pkgs.libglvnd}";
-      LIBGLVND_DEV = "${pkgs.libglvnd.dev}";
       GFXRECONSTRUCT = "${pkgs.gfxreconstruct}";
-      # What the extractors, the zink probe and the differential corpus read.
       STEL_LINUX = "${pinned ./tools/extract-regs/pin.toml}";
       STEL_MESA = "${pinned ./tools/extract-mesa/pin.toml}";
       STEL_VULKAN_HEADERS = "${pinned ./tools/extract-vk/pin.toml}";
