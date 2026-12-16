@@ -4,7 +4,7 @@ use super::super::discovery_defs::{MMRCC_CONFIG_MEMSIZE, MP0_HWID, MP1_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::le::Le;
-use super::super::mem::VramBlock;
+use super::super::mem::Page;
 use super::super::nbif::v6_3_1::{rreg32_smn, set_bus_master};
 use super::super::platform::{LogLevel, Platform, field_get, rreg32, wreg32};
 use super::super::props::{ClockCaps, ClockRange, IpTable};
@@ -38,10 +38,7 @@ use super::v14_0_2_defs::{
     SMU_METRICS_TEMP_EDGE, SMU_METRICS_TEMP_EDGE_WIDTH, SMU_METRICS_TEMP_HOTSPOT,
     SMU_METRICS_TEMP_HOTSPOT_WIDTH, SMU_METRICS_TEMP_MEM, SMU_METRICS_TEMP_MEM_WIDTH,
     SMU_METRICS_VDD_GFX_MV, SMU_METRICS_VDD_GFX_MV_WIDTH, SMU_METRICS_VDD_SOC_MV,
-    SMU_METRICS_VDD_SOC_MV_WIDTH, SMU_PPTABLE_LIMIT_HOTSPOT, SMU_PPTABLE_LIMIT_HOTSPOT_WIDTH,
-    SMU_PPTABLE_LIMIT_MEM, SMU_PPTABLE_LIMIT_MEM_WIDTH, SMU_PPTABLE_SIZE,
-    SMU_PPTABLE_STRUCTURE_SIZE, SMU_PPTABLE_STRUCTURE_SIZE_WIDTH, TABLE_COMBO_PPTABLE,
-    TABLE_SMU_METRICS,
+    SMU_METRICS_VDD_SOC_MV_WIDTH, TABLE_SMU_METRICS,
 };
 
 const PCI_COMMAND_OFF: u16 = 0x04;
@@ -92,12 +89,8 @@ pub(crate) struct Ready;
 
 #[derive(Debug)]
 pub(crate) struct SmuState<S = Ready> {
-    /// Where the smu copies its tables for the driver to read. A whole
-    /// block: the largest table is `DRIVER_TABLE_BYTES`, and the smu is
-    /// never told how much room it has.
-    driver_table: VramBlock,
-    /// The card's limits, once read.
-    heat: Option<HeatLimits>,
+    /// The page the smu copies its tables to for the driver to read.
+    driver_table: Page,
     _state: PhantomData<S>,
 }
 
@@ -132,10 +125,9 @@ fn send_mailbox<P: Platform, const POLL_IDLE: bool>(
 }
 
 impl SmuState<Cold> {
-    pub(crate) const fn after_fw_load(driver_table: VramBlock) -> Self {
+    pub(crate) const fn after_fw_load(driver_table: Page) -> Self {
         Self {
             driver_table,
-            heat: None,
             _state: PhantomData,
         }
     }
@@ -152,7 +144,6 @@ impl SmuState<Cold> {
         Ok((
             SmuState {
                 driver_table: self.driver_table,
-                heat: self.heat,
                 _state: PhantomData,
             },
             resp,
@@ -241,89 +232,7 @@ impl core::fmt::Display for SmuMetrics {
     }
 }
 
-/// The temperatures the card's own table sets as its limits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HeatLimits {
-    pub hotspot_c: u32,
-    pub mem_c: u32,
-}
-
-impl core::fmt::Display for HeatLimits {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "hotspot {} C, mem {} C", self.hotspot_c, self.mem_c)
-    }
-}
-
-/// The most the smu copies to the driver table: the region of its combo
-/// pptable (`MP0_MP1_DATA_REGION_SIZE_COMBOPPTABLE`, `smu_v14_0_2_ppt.c`).
-pub(crate) const DRIVER_TABLE_BYTES: usize = 0x4000;
-
-/// A guard stops a run this far under the card's limits.
-const HEAT_MARGIN_C: u32 = 10;
-
 impl SmuState {
-    /// The metrics, or a refusal once hotspot or memory is within
-    /// `HEAT_MARGIN_C` of the card's own limit for it.
-    pub(crate) fn check_heat<P: Platform>(
-        &mut self,
-        p: &P,
-        ips: &IpTable,
-    ) -> Result<SmuMetrics, Error> {
-        let limits = self.heat_limits(p, ips)?;
-        let m = self.read_metrics(p, ips)?;
-        let near = |read: u32, limit: u32| read.saturating_add(HEAT_MARGIN_C) >= limit;
-        if near(m.temp_hotspot_c, limits.hotspot_c) {
-            return Err(ErrorKind::Unsupported
-                .at("hotspot under the card's limit (C)", 0u8, m.temp_hotspot_c)
-                .want(limits.hotspot_c));
-        }
-        if near(m.temp_mem_c, limits.mem_c) {
-            return Err(ErrorKind::Unsupported
-                .at("memory under the card's limit (C)", 0u8, m.temp_mem_c)
-                .want(limits.mem_c));
-        }
-        Ok(m)
-    }
-
-    /// The card's limits, read from it once.
-    pub(crate) fn heat_limits<P: Platform>(
-        &mut self,
-        p: &P,
-        ips: &IpTable,
-    ) -> Result<HeatLimits, Error> {
-        if let Some(limits) = self.heat {
-            return Ok(limits);
-        }
-        let read = self.read_heat_limits(p, ips)?;
-        Ok(*self.heat.insert(read))
-    }
-
-    /// Have the smu copy its pptable into the driver table
-    /// (`smu_cmn_get_combo_pptable`) and read the limits there
-    /// (`smu_v14_0_2_get_thermal_temperature_range`). A table of another
-    /// size is another layout, and is refused.
-    fn read_heat_limits<P: Platform>(&mut self, p: &P, ips: &IpTable) -> Result<HeatLimits, Error> {
-        self.send_msg(
-            p,
-            ips,
-            PPSMC_MSG_TRANSFERTABLESMU2DRAM,
-            Some(TABLE_COMBO_PPTABLE),
-        )?;
-        let mut buf = [0u8; SMU_PPTABLE_SIZE];
-        p.vram_read_bytes(self.driver_table.at(0), &mut buf);
-        let t = Le::new(&buf, ErrorKind::SmuFailed);
-        let size: u32 = t.uint((SMU_PPTABLE_STRUCTURE_SIZE, SMU_PPTABLE_STRUCTURE_SIZE_WIDTH))?;
-        if size as usize != SMU_PPTABLE_SIZE {
-            return Err(ErrorKind::SmuFailed
-                .at("pptable size", 0u8, size)
-                .want(SMU_PPTABLE_SIZE));
-        }
-        Ok(HeatLimits {
-            hotspot_c: t.uint((SMU_PPTABLE_LIMIT_HOTSPOT, SMU_PPTABLE_LIMIT_HOTSPOT_WIDTH))?,
-            mem_c: t.uint((SMU_PPTABLE_LIMIT_MEM, SMU_PPTABLE_LIMIT_MEM_WIDTH))?,
-        })
-    }
-
     /// Have the smu copy its metrics table into the driver table
     /// (`TransferTableSmu2Dram`) and read it there. HDP 7.0 keeps
     /// no read cache to invalidate first (`hdp_v7_0_funcs`).
@@ -692,7 +601,7 @@ pub(crate) fn init_and_enable_dpm<P: Platform>(
     p: &P,
     ips: &IpTable,
     gmc: &GmcConfig,
-    driver_table: VramBlock,
+    driver_table: Page,
 ) -> Result<SmuInit, Error> {
     wait_fw_interrupts_enabled(p, ips)?;
 
@@ -743,11 +652,10 @@ pub(crate) fn init_and_enable_dpm<P: Platform>(
 pub(crate) fn adopt<P: Platform>(
     p: &P,
     ips: &IpTable,
-    driver_table: VramBlock,
+    driver_table: Page,
 ) -> Result<SmuInit, Error> {
     let mut smu = SmuState::<Ready> {
         driver_table,
-        heat: None,
         _state: PhantomData,
     };
     let smu_version = smu.send_msg(p, ips, PPSMC_MSG_GETSMUVERSION, None)?;

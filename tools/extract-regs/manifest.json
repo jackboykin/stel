@@ -2197,8 +2197,7 @@
             "FEATURE_DPM_FCLK_BIT",
             "FEATURE_DPM_SOCCLK_BIT",
             "FEATURE_PWR_ALL",
-            "TABLE_SMU_METRICS",
-            "TABLE_COMBO_PPTABLE"
+            "TABLE_SMU_METRICS"
           ]
         }
       ],
@@ -2290,41 +2289,6 @@
                 {
                   "c": "SmuMetrics.AvgVoltage[SVI_PLANE_VDD_SOC]",
                   "rust": "VDD_SOC_MV",
-                  "width": true
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "header": "drivers/gpu/drm/amd/pm/swsmu/inc/smu_v14_0_2_pptable.h",
-          "type": "usize",
-          "defines": [
-            "__counted_by(n)"
-          ],
-          "after": [
-            "drivers/gpu/drm/amd/include/atomfirmware.h",
-            "drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu14_driver_if_v14_0.h"
-          ],
-          "structs": [
-            {
-              "c": "struct smu_14_0_2_powerplay_table",
-              "prefix": "SMU_PPTABLE",
-              "size": true,
-              "fields": [
-                {
-                  "c": "header.structuresize",
-                  "rust": "STRUCTURE_SIZE",
-                  "width": true
-                },
-                {
-                  "c": "smc_pptable.CustomSkuTable.TemperatureLimit[TEMP_HOTSPOT]",
-                  "rust": "LIMIT_HOTSPOT",
-                  "width": true
-                },
-                {
-                  "c": "smc_pptable.CustomSkuTable.TemperatureLimit[TEMP_MEM]",
-                  "rust": "LIMIT_MEM",
                   "width": true
                 }
               ]

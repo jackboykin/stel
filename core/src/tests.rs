@@ -868,8 +868,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1662, 0x7d76_0501_7ac5_b12f), "cold");
-    assert_eq!(run(true), (1284, 0xff3c_09e5_13cb_0187), "warm");
+    assert_eq!(run(false), (1662, 0x3f1c_d2d6_0b41_05c4), "cold");
+    assert_eq!(run(true), (1284, 0x0a56_136f_75e8_c50e), "warm");
 }
 
 #[test]
@@ -1052,15 +1052,6 @@ fn an_event_is_taken_only_for_a_connectors_detector() {
     ] {
         assert_eq!(plugs.take(&io, &event(c.client, c.src, c.context)), None);
     }
-}
-
-#[test]
-fn a_card_whose_limits_cannot_be_read_is_not_run() {
-    let dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
-    let mut card = Local::from_device(dev).unwrap();
-    // The mock's smu copies no table, so the pptable reads as one of no size.
-    let refused = card.device().check_heat().unwrap_err();
-    assert_eq!(refused.kind, ErrorKind::SmuFailed);
 }
 
 #[test]

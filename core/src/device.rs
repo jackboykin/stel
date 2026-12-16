@@ -47,7 +47,7 @@ use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_SMU, GFX_FW_TYPE_VCN,
 };
 use super::psp::v14_0::{self as psp14, FwReserveRegion, PspBacking, PspContext};
-use super::smu::v14_0_2::{self as smu14, DisplayClock, HeatLimits, SmuMetrics, SmuState};
+use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::state::{self, QueueState, State};
 use super::vbios::{self, Vbios};
 use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, Vcn, VcnPowered, Waiting};
@@ -63,10 +63,10 @@ const FREE_BATCH: usize = 128;
 const FW_STAGING_BYTES: usize = 2 * 1024 * 1024;
 /// Driver-chosen conservative top-of-VRAM reservation before PSP reports exact bounds.
 const DEFAULT_TOP_RESERVE_BYTES: u64 = 80 * 1024 * 1024;
-const ARENA_BLOCKS: u64 = 3;
+const ARENA_BLOCKS: u64 = 2;
 const ARENA_BYTES: u64 = ARENA_BLOCKS * BLOCK_SIZE;
 const ARENA_PAGE_OWN: usize = 0;
-const ARENA_PAGE_PSP: usize = ARENA_PAGE_OWN + 3;
+const ARENA_PAGE_PSP: usize = ARENA_PAGE_OWN + 4;
 const ARENA_PAGE_IH: usize = ARENA_PAGE_PSP + psp14::PAGES;
 const ARENA_PAGE_MES_SCHED: usize = ARENA_PAGE_IH + ih7::PAGES;
 const ARENA_PAGE_MES_KIQ: usize = ARENA_PAGE_MES_SCHED + PIPE_PAGES;
@@ -789,17 +789,6 @@ impl<P: Platform> Device<P> {
         self.mes
             .reset_gfx_queue(&self.core.platform, &self.core.gmc, doorbell)?;
         Err(hung)
-    }
-
-    pub fn heat_limits(&mut self) -> Result<HeatLimits, Error> {
-        self.smu
-            .heat_limits(&self.core.platform, &self.core.props.ips)
-    }
-
-    /// The metrics, or a refusal once the card is near its own limits.
-    pub fn check_heat(&mut self) -> Result<SmuMetrics, Error> {
-        self.smu
-            .check_heat(&self.core.platform, &self.core.props.ips)
     }
 
     pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
@@ -2374,12 +2363,12 @@ impl Arena {
         self.base
     }
 
-    const fn smu_table(self) -> VramBlock {
-        VramBlock(self.base.0.wrapping_add(1))
+    const fn smu_table(self) -> Page {
+        self.page(ARENA_PAGE_OWN + 3)
     }
 
     const fn page(self, slot: usize) -> Page {
-        VramBlock(self.base.0.wrapping_add(2)).page(slot)
+        VramBlock(self.base.0.wrapping_add(1)).page(slot)
     }
 
     fn pages<const N: usize>(self, from: usize) -> [Page; N] {
@@ -2466,7 +2455,7 @@ fn init_vram_reservations(
 struct OwnPages {
     scratch: Page,
     vmid0_pt: Page,
-    smu_table: VramBlock,
+    smu_table: Page,
     csb: Page,
 }
 
@@ -2477,13 +2466,11 @@ impl OwnPages {
             p.vram_zero(page.at(0), PAGE_SIZE as usize);
             page
         };
-        let smu_table = arena.smu_table();
-        p.vram_zero(smu_table.at(0), smu14::DRIVER_TABLE_BYTES);
         Self {
             scratch: zeroed(ARENA_PAGE_OWN),
             vmid0_pt: zeroed(ARENA_PAGE_OWN + 1),
             csb: zeroed(ARENA_PAGE_OWN + 2),
-            smu_table,
+            smu_table: zeroed(ARENA_PAGE_OWN + 3),
         }
     }
 }

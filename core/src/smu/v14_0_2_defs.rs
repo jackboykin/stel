@@ -5,7 +5,6 @@
 //! - `drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu_v14_0_2_ppsmc.h`
 //! - `drivers/gpu/drm/amd/pm/swsmu/smu14/smu_v14_0_2_ppt.c`
 //! - `drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu14_driver_if_v14_0.h`
-//! - `drivers/gpu/drm/amd/pm/swsmu/inc/smu_v14_0_2_pptable.h`
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
@@ -43,7 +42,6 @@ pub(crate) const FEATURE_DPM_FCLK_BIT: u32 = 0x00000004;
 pub(crate) const FEATURE_DPM_SOCCLK_BIT: u32 = 0x00000005;
 pub(crate) const FEATURE_PWR_ALL: u32 = 0x00000000;
 pub(crate) const TABLE_SMU_METRICS: u32 = 0x00000005;
-pub(crate) const TABLE_COMBO_PPTABLE: u32 = 0x00000001;
 
 pub(crate) const SMU_METRICS_SIZE: usize = 412;
 pub(crate) const SMU_METRICS_CURR_GFXCLK: usize = 0;
@@ -78,11 +76,3 @@ pub(crate) const SMU_METRICS_VDD_GFX_MV: usize = 108;
 pub(crate) const SMU_METRICS_VDD_GFX_MV_WIDTH: usize = 2;
 pub(crate) const SMU_METRICS_VDD_SOC_MV: usize = 110;
 pub(crate) const SMU_METRICS_VDD_SOC_MV_WIDTH: usize = 2;
-
-pub(crate) const SMU_PPTABLE_SIZE: usize = 5812;
-pub(crate) const SMU_PPTABLE_STRUCTURE_SIZE: usize = 0;
-pub(crate) const SMU_PPTABLE_STRUCTURE_SIZE_WIDTH: usize = 2;
-pub(crate) const SMU_PPTABLE_LIMIT_HOTSPOT: usize = 4946;
-pub(crate) const SMU_PPTABLE_LIMIT_HOTSPOT_WIDTH: usize = 2;
-pub(crate) const SMU_PPTABLE_LIMIT_MEM: usize = 4952;
-pub(crate) const SMU_PPTABLE_LIMIT_MEM_WIDTH: usize = 2;

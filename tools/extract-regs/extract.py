@@ -266,8 +266,7 @@ def extract_c_structs(
     `defines` stand in for kernel macros the header expects from elsewhere.
     A header that leans on the rest of the kernel names its `excerpt`: the
     structs and defines the probe takes from its text, in order, instead of
-    including it. A group's `after` are headers, by their path in the tree,
-    that the probe includes first. A group's `values` are C expressions in the header's own
+    including it. A group's `values` are C expressions in the header's own
     macros, each printed as the constant it names.
     """
     hdr_path = linux_dir / group["header"]
@@ -293,7 +292,6 @@ def extract_c_structs(
         "#define __packed __attribute__((packed))",
         "#define __printf(a, b)",
         *(f"#define {d}" for d in group.get("defines", [])),
-        *(f'#include "{linux_dir / rel}"' for rel in group.get("after", [])),
         *(
             (excerpt(hdr_path, item) for item in group["excerpt"])
             if "excerpt" in group
