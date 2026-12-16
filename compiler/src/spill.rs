@@ -162,8 +162,9 @@ fn made(func: &Function) -> Vec<Option<&Op>> {
     made
 }
 
-/// What makes `v` again wherever it is read: a constant, or a scalar load
-/// of memory nothing writes, whole or the dword an extract takes of it.
+/// What makes `v` again wherever it is read, if anything does. A raw
+/// attribute has no other home: it lies in lanes that may not run, where a
+/// store to scratch would not take it.
 fn recipe(made: &[Option<&Op>], v: Val) -> Option<Op> {
     let load = |v: Val| match made[v.0 as usize] {
         Some(
@@ -175,6 +176,7 @@ fn recipe(made: &[Option<&Op>], v: Val) -> Option<Op> {
     };
     match *made[v.0 as usize]? {
         Op::Const(c) => Some(Op::Const(c)),
+        ref op @ (Op::LdsParamLoad { .. } | Op::LdsParamRaw { .. }) => Some(op.clone()),
         Op::Extract(whole, i) => dword(&load(whole)?, i),
         _ => load(v),
     }
@@ -898,6 +900,29 @@ mod tests {
         let ra = regalloc::allocate_or_spill(&mut func).expect("scalars take slots");
         assert_eq!(regcheck::check(&func, &ra), Ok(()));
         assert!(func.rows > 0);
+        assert_eq!(func.scratch_bytes, 0);
+    }
+
+    #[test]
+    fn raw_attributes_past_the_registers_are_loaded_again_not_stored() {
+        let mut func = Function::new(0, 0, 1);
+        let b0 = func.new_block();
+        let i = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+        let raw = |func: &mut Function, n: u16| {
+            let (attr, chan) = ((n / 4) as u8, (n % 4) as u8);
+            func.emit(b0, ValInfo::V1, Op::LdsParamRaw { attr, chan })
+        };
+        let params: Vec<Val> = (0..300).map(|n| raw(&mut func, n)).collect();
+        let mut acc = i;
+        for &p in &params {
+            let t = func.emit(b0, ValInfo::V1, Op::VInterpP10 { p, i });
+            acc = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Xor, acc, t));
+        }
+        func.blocks[b0.0].term = Term::EndPgm;
+
+        assert!(regalloc::allocate(&func).is_err());
+        let ra = regalloc::allocate_or_spill(&mut func).expect("attributes load again");
+        assert_eq!(regcheck::check(&func, &ra), Ok(()));
         assert_eq!(func.scratch_bytes, 0);
     }
 
