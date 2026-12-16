@@ -73,8 +73,10 @@ impl WaveSize {
 pub const MAX_WORKGROUPS: [u32; 3] = [u32::MAX, 1 << 16, 1 << 16];
 
 /// A lowered program and a register for each of its values. Arrays every
-/// lane agrees on move to rows when registers run out, and any remaining
-/// VGPR overflow spills to per-lane scratch memory.
+/// lane agrees on move to rows when registers run out. What still does not
+/// fit leaves its register: a constant or a scalar load of read-only memory
+/// is made again where it is read, and any other vector value spills to
+/// per-lane scratch memory.
 pub fn placed<L>(
     lower: impl Fn(bool) -> Result<L, CompileError>,
     func: impl Fn(&mut L) -> &mut ir::Function,

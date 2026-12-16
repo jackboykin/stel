@@ -50,17 +50,20 @@ enum Src {
 }
 
 impl Spiller {
-    /// Spills VGPR values to per-lane scratch memory until peak live VGPR
-    /// pressure drops to `target` (or, if already `<= target`, spills the
-    /// best single candidate to relieve coloring fragmentation). Returns
-    /// `Ok(true)` if at least one value was spilled.
-    pub(crate) fn spill_vgprs(
+    /// Takes values out of `bank`'s registers until the most live at once
+    /// is `target` (or, if already `<= target`, the best single candidate,
+    /// to relieve coloring fragmentation). A value with a recipe is made
+    /// again where it is read; any other vector value waits in per-lane
+    /// scratch memory, and any other scalar value stays. Returns `Ok(true)`
+    /// if at least one value left.
+    pub(crate) fn spill(
         &mut self,
         func: &mut Function,
+        bank: Bank,
         target: u32,
     ) -> Result<bool, CompileError> {
         self.unspillable.resize(func.values.len(), false);
-        let victims = pick_victims(func, target, &self.unspillable);
+        let victims = pick_victims(func, bank == Bank::Vgpr, target, &self.unspillable);
         if victims.is_empty() {
             return Ok(false);
         }
@@ -135,15 +138,60 @@ pub(crate) fn vgpr_limit(func: &Function) -> u32 {
 
 struct Stats {
     uses: Vec<u32>,
-    is_const: Vec<Option<u32>>,
+    is_const: Vec<bool>,
     eligible: Vec<bool>,
+}
+
+fn made(func: &Function) -> Vec<Option<&Op>> {
+    let mut made = vec![None; func.values.len()];
+    for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+        if let Some(d) = inst.dst {
+            made[d.0 as usize] = Some(&inst.op);
+        }
+    }
+    made
+}
+
+/// What makes `v` again wherever it is read: a constant, or a scalar load
+/// of memory nothing writes, whole or the dword an extract takes of it.
+fn recipe(made: &[Option<&Op>], v: Val) -> Option<Op> {
+    let load = |v: Val| match made[v.0 as usize] {
+        Some(
+            op @ Op::SLoad {
+                coherent: false, ..
+            },
+        ) => Some(op.clone()),
+        _ => None,
+    };
+    match *made[v.0 as usize]? {
+        Op::Const(c) => Some(Op::Const(c)),
+        Op::Extract(whole, i) => match load(whole)? {
+            Op::SLoad {
+                base,
+                soffset,
+                offset,
+                width,
+                part: Part::Dwords,
+                coherent,
+            } if i < width && offset + 4 * i32::from(i) < 1 << 23 => Some(Op::SLoad {
+                base,
+                soffset,
+                offset: offset + 4 * i32::from(i),
+                width: 1,
+                part: Part::Dwords,
+                coherent,
+            }),
+            _ => None,
+        },
+        _ => load(v),
+    }
 }
 
 fn collect_stats(func: &Function, flow: &Flow<'_>, unspillable: &[bool]) -> Stats {
     let n = func.values.len();
     let mut uses = vec![0u32; n];
     let mut is_undef = vec![false; n];
-    let mut is_const = vec![None; n];
+    let made = made(func);
     for blk in &func.blocks {
         for phi in &blk.phis {
             for &(_, v) in &phi.incoming {
@@ -153,11 +201,8 @@ fn collect_stats(func: &Function, flow: &Flow<'_>, unspillable: &[bool]) -> Stat
         for inst in &blk.insts {
             inst.op
                 .visit_uses(|u| uses[u.0 as usize] = uses[u.0 as usize].saturating_add(1));
-            let Some(d) = inst.dst else { continue };
-            match inst.op {
-                Op::Undef => is_undef[d.0 as usize] = true,
-                Op::Const(c) => is_const[d.0 as usize] = Some(c),
-                _ => {}
+            if let (Some(d), Op::Undef) = (inst.dst, &inst.op) {
+                is_undef[d.0 as usize] = true;
             }
         }
         blk.term
@@ -165,22 +210,28 @@ fn collect_stats(func: &Function, flow: &Flow<'_>, unspillable: &[bool]) -> Stat
     }
     let eligible = (0..n)
         .map(|v| {
-            func.values[v].bank == Bank::Vgpr
-                && !is_undef[v]
-                && !unspillable[v]
-                && flow.fixed[v].is_none()
+            let leaves = match func.values[v].bank {
+                Bank::Vgpr => !is_undef[v],
+                _ => recipe(&made, Val(v as u32)).is_some(),
+            };
+            leaves && !unspillable[v] && flow.fixed[v].is_none()
         })
         .collect();
     Stats {
         uses,
-        is_const,
+        is_const: made
+            .iter()
+            .map(|m| matches!(m, Some(Op::Const(_))))
+            .collect(),
         eligible,
     }
 }
 
-fn pick_victims(func: &Function, target: u32, unspillable: &[bool]) -> Vec<Val> {
+fn pick_victims(func: &Function, vector: bool, target: u32, unspillable: &[bool]) -> Vec<Val> {
     let flow = Flow::new(func);
-    let stats = collect_stats(func, &flow, unspillable);
+    let mut stats = collect_stats(func, &flow, unspillable);
+    let held = |v: usize| flow.vgprs.has(v) == vector && func.values[v].bank != Bank::Scc;
+    (0..func.values.len()).for_each(|v| stats.eligible[v] &= held(v));
     let n = func.values.len();
     let mut all_hits = vec![0u32; n];
     let mut over_hits = vec![0u32; n];
@@ -191,7 +242,7 @@ fn pick_victims(func: &Function, target: u32, unspillable: &[bool]) -> Vec<Val> 
                 return;
             }
             let mut total = 0u32;
-            for v in live.ones().filter(|&v| flow.vgprs.has(v)) {
+            for v in live.ones().filter(|&v| held(v)) {
                 total += u32::from(func.values[v].width);
                 if stats.eligible[v] {
                     all_hits[v] = all_hits[v].saturating_add(1);
@@ -210,7 +261,7 @@ fn pick_victims(func: &Function, target: u32, unspillable: &[bool]) -> Vec<Val> 
     }
     let score = |v: usize, hits: u32| -> u64 {
         let w = u64::from(func.values[v].width);
-        let bonus = if stats.is_const[v].is_some() { 4 } else { 1 };
+        let bonus = if stats.is_const[v] { 4 } else { 1 };
         u64::from(hits) * w * 1024 * bonus / u64::from(stats.uses[v] + 1)
     };
     if sites.is_empty() {
@@ -276,10 +327,8 @@ impl Spiller {
             return Ok(());
         };
         let width = func.values[v.0 as usize].width;
-        if let DefSite::Inst { blk, idx } = def
-            && let Op::Const(c) = func.blocks[blk].insts[idx].op
-        {
-            self.rematerialize_const(func, v, c);
+        if let Some(op) = recipe(&made(func), v) {
+            self.rematerialize(func, v, &op);
             return Ok(());
         }
         let slot = func.alloc_scratch(4 * u32::from(width))?;
@@ -316,46 +365,44 @@ impl Spiller {
         Ok(())
     }
 
-    fn rematerialize_const(&mut self, func: &mut Function, v: Val, c: u32) {
-        self.resource(v, Src::Const(c));
+    /// Runs `op`, which makes `v`, before each read of `v` in place of the
+    /// one that made it. What a load makes may be read later as other
+    /// values leave, so it may leave again.
+    fn rematerialize(&mut self, func: &mut Function, v: Val, op: &Op) {
+        let info = func.info(v);
+        let settled = matches!(*op, Op::Const(_));
+        if let Op::Const(c) = *op {
+            self.resource(v, Src::Const(c));
+        }
         let unspillable = &mut self.unspillable;
-        let mut phi_reloads: Vec<PhiIncomingSite> = Vec::new();
-        for (bi, blk) in func.blocks.iter().enumerate() {
-            for (pi, phi) in blk.phis.iter().enumerate() {
-                for (ii, &(pred, iv)) in phi.incoming.iter().enumerate() {
-                    if iv == v {
-                        phi_reloads.push(PhiIncomingSite {
-                            block: bi,
-                            phi: pi,
-                            incoming: ii,
-                            pred,
-                        });
+        let mut again = |func: &mut Function, out: &mut Vec<Inst>, settled: bool| {
+            let r = func.new_val(info);
+            unspillable.push(settled);
+            let op = op.clone();
+            out.push(Inst { dst: Some(r), op });
+            r
+        };
+        for bi in 0..func.blocks.len() {
+            for pi in 0..func.blocks[bi].phis.len() {
+                for ii in 0..func.blocks[bi].phis[pi].incoming.len() {
+                    let (pred, x) = func.blocks[bi].phis[pi].incoming[ii];
+                    if x == v {
+                        let mut out = core::mem::take(&mut func.blocks[pred.0].insts);
+                        let r = again(func, &mut out, true);
+                        func.blocks[pred.0].insts = out;
+                        func.blocks[bi].phis[pi].incoming[ii].1 = r;
                     }
                 }
             }
         }
-        for site in phi_reloads {
-            let r = func.new_val(ValInfo::V1);
-            unspillable.push(true);
-            func.blocks[site.pred.0].insts.push(Inst {
-                dst: Some(r),
-                op: Op::Const(c),
-            });
-            func.blocks[site.block].phis[site.phi].incoming[site.incoming].1 = r;
-        }
         for bi in 0..func.blocks.len() {
             let old = core::mem::take(&mut func.blocks[bi].insts);
             let mut out = Vec::with_capacity(old.len());
-            for mut inst in old {
+            for mut inst in old.into_iter().filter(|i| i.dst != Some(v)) {
                 let mut reads = false;
                 inst.op.visit_uses(|u| reads |= u == v);
                 if reads {
-                    let r = func.new_val(ValInfo::V1);
-                    unspillable.push(true);
-                    out.push(Inst {
-                        dst: Some(r),
-                        op: Op::Const(c),
-                    });
+                    let r = again(func, &mut out, settled);
                     inst.op.map_uses(|u| {
                         if *u == v {
                             *u = r;
@@ -367,12 +414,7 @@ impl Spiller {
             let mut term_reads = false;
             func.blocks[bi].term.visit_uses(|u| term_reads |= u == v);
             if term_reads {
-                let r = func.new_val(ValInfo::V1);
-                unspillable.push(true);
-                out.push(Inst {
-                    dst: Some(r),
-                    op: Op::Const(c),
-                });
+                let r = again(func, &mut out, true);
                 func.blocks[bi].term.map_uses(|u| {
                     if *u == v {
                         *u = r;
@@ -701,6 +743,36 @@ mod tests {
         ]);
         assert_eq!(slots, [4, 8, 0, 0, 20, 16, 7, 99]);
         assert!(peak <= 2, "{peak} registers at once");
+    }
+
+    #[test]
+    fn scalar_loads_past_the_registers_are_made_again_where_read() {
+        let mut func = Function::new(0, 2, 1);
+        let b0 = func.new_block();
+        let base = func.emit(b0, ValInfo::S2, Op::UserSgpr { idx: 0, width: 2 });
+        let mut rows = Vec::new();
+        for k in 0..40 {
+            let load = Op::SLoad {
+                base,
+                soffset: None,
+                offset: 16 * k,
+                width: 4,
+                part: Part::Dwords,
+                coherent: false,
+            };
+            rows.push(func.emit(b0, ValInfo::sgpr(4), load));
+        }
+        let mut acc = func.emit(b0, ValInfo::S1, Op::Extract(rows[0], 0));
+        for &row in &rows {
+            let e = func.emit(b0, ValInfo::S1, Op::Extract(row, 3));
+            acc = func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Xor, acc, e));
+        }
+        func.blocks[b0.0].term = Term::EndPgm;
+
+        assert!(regalloc::allocate(&func).is_err());
+        let ra = regalloc::allocate_or_spill(&mut func).expect("loads are made again");
+        assert_eq!(regcheck::check(&func, &ra), Ok(()));
+        assert_eq!(func.scratch_bytes, 0);
     }
 
     #[test]

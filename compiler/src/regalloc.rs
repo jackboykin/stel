@@ -18,30 +18,30 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
 
 pub fn allocate_or_spill(func: &mut Function) -> Result<RegAlloc, CompileError> {
     let mut spiller = crate::spill::Spiller::default();
-    let limit = crate::spill::vgpr_limit(func);
-    let mut target = limit.saturating_sub(8);
+    let mut target = [u32::from(MAX_SGPRS - 2), crate::spill::vgpr_limit(func)];
     for _ in 0..32 {
         match allocate_inner(func) {
             Ok(ra) => return Ok(ra),
-            Err((false, e)) => return Err(e),
-            Err((true, e)) => {
-                if !spiller.spill_vgprs(func, target)? {
+            Err((None, e)) => return Err(e),
+            Err((Some(bank), e)) => {
+                let target = &mut target[usize::from(bank == Bank::Vgpr)];
+                *target = target.saturating_sub(8).max(32);
+                if !spiller.spill(func, bank, *target)? {
                     return Err(e);
                 }
-                target = target.saturating_sub(8).max(32);
             }
         }
     }
     allocate(func)
 }
 
-fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
+fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileError)> {
     let vgprs = MAX_VGPRS - u16::from(func.rows);
     let flow = Flow::new(func);
     let sgpr_limit = u32::from(MAX_SGPRS - 2);
     if let Some(live) = flow.over_limit(false, sgpr_limit) {
         return Err((
-            false,
+            Some(Bank::Sgpr),
             CompileError::new(format!(
                 "out of SGPR registers: at least {live} live at once (limit {sgpr_limit}, no spilling)"
             )),
@@ -50,7 +50,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
     let vgpr_limit = u32::from(vgprs.saturating_sub(2));
     if let Some(live) = flow.over_limit(true, vgpr_limit) {
         return Err((
-            true,
+            Some(Bank::Vgpr),
             CompileError::new(format!(
                 "out of VGPR registers: at least {live} live at once (limit {vgpr_limit}, no spilling)"
             )),
@@ -154,7 +154,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
         let first = || (0..=u16::from(limit)).find(|&b| fits(b));
         let base = granted.or_else(first).ok_or_else(|| {
             (
-                f == 1,
+                Some([Bank::Sgpr, Bank::Vgpr][f]),
                 CompileError::new(format!(
                     "out of {name} registers: {} live at once (limit {limit}, no spilling)",
                     flow.peak(f == 1)
@@ -185,7 +185,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
     let max_scratch_vgpr = u32::from(vgprs.saturating_sub(1));
     if scratch_sgpr_u32 >= max_scratch_sgpr {
         return Err((
-            false,
+            Some(Bank::Sgpr),
             CompileError::new(format!(
                 "SGPR register allocation exhausted: needed {scratch_sgpr_u32} + scratch (limit {max_scratch_sgpr}, no spilling)"
             )),
@@ -193,7 +193,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
     }
     if scratch_vgpr_u32 >= max_scratch_vgpr {
         return Err((
-            true,
+            Some(Bank::Vgpr),
             CompileError::new(format!(
                 "VGPR register allocation exhausted: needed {scratch_vgpr_u32} + scratch (limit {max_scratch_vgpr}, no spilling)"
             )),
@@ -227,7 +227,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
             for &(pred, iv) in &phi.incoming {
                 let src_loc = loc[iv.0 as usize].ok_or_else(|| {
                     (
-                        false,
+                        None,
                         CompileError::new(format!(
                             "regalloc: unallocated phi incoming {iv:?} for {:?} in bb{bi} from bb{}",
                             phi.dst, pred.0
@@ -251,7 +251,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (bool, CompileError)> {
                 &mut used_scratch_s,
                 &mut used_scratch_v,
             )
-            .map_err(|e| (false, e))?;
+            .map_err(|e| (None, e))?;
             if !ordered.is_empty() {
                 edge_copies.insert((pred, succ), ordered);
             }
