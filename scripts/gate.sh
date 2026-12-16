@@ -117,11 +117,17 @@ word() {
   case $1 in fast | push | gold) return 0 ;; esac
   steps | grep -q "^$1|"
 }
+budget=0
 plan=
 while [ $# -gt 0 ]; do
   case $1 in
   fast | push | gold)
-    [ "$1" = push ] && t='fast push' || t=$1
+    case $1 in
+    fast) t=fast b=60 ;;
+    push) t='fast push' b=300 ;;
+    gold) t=gold b=0 ;;
+    esac
+    [ $b -le $budget ] || budget=$b
     shift
     for step in $(tiers $t); do
       if printf '%s\n' "$have" | grep -qx "$step"; then
@@ -143,6 +149,7 @@ while [ $# -gt 0 ]; do
   plan="$plan $name${argument:+=$argument}"
 done
 
+began=$(date +%s)
 for each in $plan; do
   name=${each%%=*} argument=${each#*=}
   [ "$argument" != "$each" ] || argument=
@@ -170,8 +177,14 @@ for each in $plan; do
   ) &
 done
 wait
+took=$(($(date +%s) - began))
+if [ $budget -gt 0 ] && [ $took -gt $budget ]; then
+  slowest=$(for each in $plan; do echo "$(cat "$O/${each%%=*}.took") ${each%%=*}"; done | sort -rn | head -n 1)
+  echo "FAIL  budget       ${took}s, past ${budget}s; the slowest step: $slowest"
+  over=1
+fi
 
-bad=0 ok=
+bad=${over:-0} ok=
 for each in $plan; do
   name=${each%%=*}
   [ -e "$O/$name.ok" ] && ok="$ok $name" || bad=1
