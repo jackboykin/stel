@@ -221,6 +221,7 @@ pub(crate) fn route_vcn_doorbells<P: Platform>(p: &P, ips: &IpTable) -> Result<(
         port4 = field_set(port4, field, value);
     }
     wreg32(p, s2a_4, port4);
+    flush_mmio_read(p, s2a_4);
     Ok(())
 }
 

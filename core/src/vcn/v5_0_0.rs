@@ -5,7 +5,9 @@ use super::super::list::List;
 use super::super::mem::{PAGE_SIZE, VramBlock};
 use super::super::mes::v12_0::MES_VMIDS;
 use super::super::nbif::v6_3_1::{VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
-use super::super::platform::{Platform, field_set, ring_doorbell32, rreg32, until, wreg32};
+use super::super::platform::{
+    Platform, field_get, field_set, flush_mmio_read, ring_doorbell32, rreg32, until, wreg32,
+};
 use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_VCN0_RAM;
@@ -16,25 +18,26 @@ use super::super::smu::v14_0_2_defs::{PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPV
 use super::super::waits::Wait;
 use super::v5_0_0_regs::{
     AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE, AMDGPU_VCN_CONTEXT_SIZE,
-    AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG, AMDGPU_VCN_STACK_SIZE, FW_SHARED_PRESENT_FLAG_0,
-    FW_SHARED_SIZE, FW_SHARED_SQ_IS_ENABLED, UVD_GFX10_ADDR_CONFIG, UVD_LMI_CTRL,
-    UVD_LMI_CTRL_CRC_RESET, UVD_LMI_CTRL_DATA_COHERENCY_EN, UVD_LMI_CTRL_MASK_MC_URGENT,
-    UVD_LMI_CTRL_REQ_MODE, UVD_LMI_CTRL_VCPU_DATA_COHERENCY_EN, UVD_LMI_CTRL_WRITE_CLEAN_TIMER,
+    AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG, AMDGPU_VCN_STACK_SIZE, FW_QUEUE_DPG_HOLD_OFF,
+    FW_QUEUE_RING_RESET, FW_SHARED_PRESENT_FLAG_0, FW_SHARED_SIZE, FW_SHARED_SQ_IS_ENABLED,
+    FW_SHARED_SQ_QUEUE_MODE, UVD_GFX10_ADDR_CONFIG, UVD_LMI_CTRL, UVD_LMI_CTRL_CRC_RESET,
+    UVD_LMI_CTRL_DATA_COHERENCY_EN, UVD_LMI_CTRL_MASK_MC_URGENT, UVD_LMI_CTRL_REQ_MODE,
+    UVD_LMI_CTRL_VCPU_DATA_COHERENCY_EN, UVD_LMI_CTRL_WRITE_CLEAN_TIMER,
     UVD_LMI_CTRL_WRITE_CLEAN_TIMER_EN, UVD_LMI_CTRL2, UVD_LMI_CTRL2_RE_OFLD_MIF_WR_REQ_NUM,
     UVD_LMI_VCPU_CACHE_64BIT_BAR_HIGH, UVD_LMI_VCPU_CACHE_64BIT_BAR_LOW,
     UVD_LMI_VCPU_CACHE1_64BIT_BAR_HIGH, UVD_LMI_VCPU_CACHE1_64BIT_BAR_LOW,
     UVD_LMI_VCPU_CACHE2_64BIT_BAR_HIGH, UVD_LMI_VCPU_CACHE2_64BIT_BAR_LOW,
     UVD_LMI_VCPU_NC0_64BIT_BAR_HIGH, UVD_LMI_VCPU_NC0_64BIT_BAR_LOW, UVD_MASTINT_EN,
-    UVD_MASTINT_EN_VCPU_EN, UVD_POWER_STATUS, UVD_POWER_STATUS_UVD_PG_EN,
-    UVD_POWER_STATUS_UVD_PG_MODE, UVD_POWER_STATUS_UVD_POWER_STATUS, UVD_RB_BASE_HI,
-    UVD_RB_BASE_LO, UVD_RB_RPTR, UVD_RB_SIZE, UVD_RB_WPTR, UVD_RB_WPTR_RB_WPTR,
-    UVD_VCPU_CACHE_OFFSET0, UVD_VCPU_CACHE_OFFSET1, UVD_VCPU_CACHE_OFFSET2, UVD_VCPU_CACHE_SIZE0,
-    UVD_VCPU_CACHE_SIZE1, UVD_VCPU_CACHE_SIZE2, UVD_VCPU_CNTL, UVD_VCPU_CNTL_BLK_RST,
-    UVD_VCPU_CNTL_CLK_EN, UVD_VCPU_CNTL_PRB_TIMEOUT_VAL, UVD_VCPU_NONCACHE_OFFSET0,
-    UVD_VCPU_NONCACHE_SIZE0, VCN_AON_IP_ADDRESS, VCN_AON_SOC_ADDRESS, VCN_ENC_CMD_END,
-    VCN_ENC_CMD_FENCE, VCN_ENC_CMD_IB, VCN_ENC_CMD_NO_OP, VCN_ENC_CMD_TRAP, VCN_RB_ENABLE,
-    VCN_RB_ENABLE_RB1_EN, VCN_RB1_DB_CTRL, VCN_RB1_DB_CTRL_EN, VCN_RB1_DB_CTRL_OFFSET,
-    VCN_VID_IP_ADDRESS, VCN_VID_SOC_ADDRESS,
+    UVD_MASTINT_EN_VCPU_EN, UVD_POWER_STATUS, UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF,
+    UVD_POWER_STATUS_UVD_PG_EN, UVD_POWER_STATUS_UVD_PG_MODE, UVD_POWER_STATUS_UVD_POWER_STATUS,
+    UVD_RB_BASE_HI, UVD_RB_BASE_LO, UVD_RB_RPTR, UVD_RB_SIZE, UVD_RB_WPTR, UVD_RB_WPTR_RB_WPTR,
+    UVD_STATUS, UVD_VCPU_CACHE_OFFSET0, UVD_VCPU_CACHE_OFFSET1, UVD_VCPU_CACHE_OFFSET2,
+    UVD_VCPU_CACHE_SIZE0, UVD_VCPU_CACHE_SIZE1, UVD_VCPU_CACHE_SIZE2, UVD_VCPU_CNTL,
+    UVD_VCPU_CNTL_BLK_RST, UVD_VCPU_CNTL_CLK_EN, UVD_VCPU_CNTL_PRB_TIMEOUT_VAL,
+    UVD_VCPU_NONCACHE_OFFSET0, UVD_VCPU_NONCACHE_SIZE0, VCN_AON_IP_ADDRESS, VCN_AON_SOC_ADDRESS,
+    VCN_ENC_CMD_END, VCN_ENC_CMD_FENCE, VCN_ENC_CMD_IB, VCN_ENC_CMD_NO_OP, VCN_ENC_CMD_TRAP,
+    VCN_RB_ENABLE, VCN_RB_ENABLE_RB1_EN, VCN_RB1_DB_CTRL, VCN_RB1_DB_CTRL_EN,
+    VCN_RB1_DB_CTRL_OFFSET, VCN_VID_IP_ADDRESS, VCN_VID_SOC_ADDRESS,
 };
 
 const CONTEXT_AT: u64 = AMDGPU_VCN_STACK_SIZE as u64;
@@ -218,6 +221,16 @@ impl VcnPowered {
     }
 }
 
+fn write_queue_mode<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    block: VramBlock,
+    mode: u8,
+) -> Result<(), Error> {
+    p.vram_write_bytes(block.at(SHARED_AT + FW_SHARED_SQ_QUEUE_MODE), &[mode]);
+    flush_hdp(p, ips)
+}
+
 fn power_down_vcn<P: Platform>(p: &P, ips: &IpTable, smu: &mut SmuState) -> Result<(), Error> {
     let power = ips.reg_offset(UVD_HWID, UVD_POWER_STATUS)?;
     wreg32(
@@ -225,6 +238,7 @@ fn power_down_vcn<P: Platform>(p: &P, ips: &IpTable, smu: &mut SmuState) -> Resu
         power,
         rreg32(p, power) & !UVD_POWER_STATUS_UVD_PG_MODE.mask(),
     );
+    flush_mmio_read(p, ips.reg_offset(UVD_HWID, UVD_STATUS)?);
     smu.send_msg(p, ips, PPSMC_MSG_POWERDOWNVCN, Some(0))
         .map(|_| ())
 }
@@ -236,6 +250,30 @@ impl Vcn {
         ips: &IpTable,
         smu: &mut SmuState,
     ) -> Result<VramBlock, Error> {
+        write_queue_mode(p, ips, self.block, FW_QUEUE_DPG_HOLD_OFF)?;
+        let power = ips.reg_offset(UVD_HWID, UVD_POWER_STATUS)?;
+        // A gone card reads all ones, whose low bit is also 1.
+        let tiles_off = |got: u32| {
+            got != u32::MAX
+                && field_get(got, UVD_POWER_STATUS_UVD_POWER_STATUS)
+                    == UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF
+        };
+        if let Err(got) = until(
+            p,
+            Wait::VideoPower,
+            (100, HANG_MS * 1000),
+            || rreg32(p, power),
+            tiles_off,
+        ) {
+            return Err(ErrorKind::QueueTimeout
+                .at("video block power status", power, got)
+                .want(UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF));
+        }
+        let wptr = rreg32(p, ips.reg_offset(UVD_HWID, UVD_RB_WPTR)?);
+        if wptr == u32::MAX {
+            return Err(ErrorKind::Lost.at("video ring write pointer", self.wptr, wptr));
+        }
+        drain_to(p, ips, wptr)?;
         power_down_vcn(p, ips, smu)?;
         Ok(self.block)
     }
@@ -317,20 +355,32 @@ impl Vcn {
         wreg32(p, reg(UVD_RB_BASE_HI)?, (ring >> 32) as u32);
         wreg32(p, reg(UVD_RB_SIZE)?, RING_WORDS);
         let enable = reg(VCN_RB_ENABLE)?;
+        let rptr_reg = reg(UVD_RB_RPTR)?;
+        let wptr_reg = reg(UVD_RB_WPTR)?;
         wreg32(p, enable, rreg32(p, enable) & !VCN_RB_ENABLE_RB1_EN.mask());
-        wreg32(p, reg(UVD_RB_RPTR)?, 0);
-        wreg32(p, reg(UVD_RB_WPTR)?, 0);
+        write_queue_mode(p, ips, block, FW_QUEUE_RING_RESET)?;
+        wreg32(p, rptr_reg, 0);
+        let rptr = rreg32(p, rptr_reg);
+        wreg32(p, wptr_reg, rptr);
+        let wptr = rreg32(p, wptr_reg);
+        if wptr >= RING_WORDS {
+            return Err(ErrorKind::Lost
+                .at("video ring write pointer", wptr_reg, wptr)
+                .want(RING_WORDS));
+        }
         wreg32(p, enable, rreg32(p, enable) | VCN_RB_ENABLE_RB1_EN.mask());
+        write_queue_mode(p, ips, block, 0)?;
         route_vcn_doorbells(p, ips)?;
         wreg32(
             p,
             reg(VCN_RB1_DB_CTRL)?,
             field_set(0, VCN_RB1_DB_CTRL_OFFSET, DOORBELL) | VCN_RB1_DB_CTRL_EN.mask(),
         );
+        flush_mmio_read(p, reg(UVD_STATUS)?);
         Ok(Self {
             block,
             free: CONTEXTS,
-            wptr: 0,
+            wptr,
             stood_ms: None,
             ran: None,
         })
@@ -467,16 +517,20 @@ impl Vcn {
     }
 
     pub(crate) fn drain<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<(), Error> {
-        let rptr = ips.reg_offset(UVD_HWID, UVD_RB_RPTR)?;
-        let read = || rreg32(p, rptr);
-        match until(p, Wait::VideoRing, (20_000, HANG_MS * 1000), read, |read| {
-            read == self.wptr
-        }) {
-            Ok(_) => Ok(()),
-            Err(read) => Err(ErrorKind::QueueTimeout
-                .at("video ring read to", self.wptr, read)
-                .want(self.wptr)),
-        }
+        drain_to(p, ips, self.wptr)
+    }
+}
+
+fn drain_to<P: Platform>(p: &P, ips: &IpTable, want: u32) -> Result<(), Error> {
+    let rptr = ips.reg_offset(UVD_HWID, UVD_RB_RPTR)?;
+    let read = || rreg32(p, rptr);
+    match until(p, Wait::VideoRing, (20_000, HANG_MS * 1000), read, |read| {
+        read == want
+    }) {
+        Ok(_) => Ok(()),
+        Err(read) => Err(ErrorKind::QueueTimeout
+            .at("video ring read to", want, read)
+            .want(want)),
     }
 }
 

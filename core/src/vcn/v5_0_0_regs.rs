@@ -11,6 +11,7 @@
 
 use super::super::reg::{Field, Reg};
 
+pub(crate) const UVD_STATUS: Reg = Reg::extracted(1, 0x0183);
 pub(crate) const UVD_POWER_STATUS: Reg = Reg::extracted(1, 0x0002);
 pub(crate) const UVD_VCPU_CNTL: Reg = Reg::extracted(1, 0x01d6);
 pub(crate) const UVD_MASTINT_EN: Reg = Reg::extracted(1, 0x0121);
@@ -74,6 +75,10 @@ pub(crate) const VCN_ENC_CMD_REG_WRITE: u32 = 0x0000000b;
 pub(crate) const VCN_ENC_CMD_REG_WAIT: u32 = 0x0000000c;
 pub(crate) const AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE: u32 = 0x00000004;
 pub(crate) const AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG: u32 = 0x00000800;
+pub(crate) const UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF: u32 = 0x00000001;
+
+pub(crate) const FW_QUEUE_RING_RESET: u8 = 0x01;
+pub(crate) const FW_QUEUE_DPG_HOLD_OFF: u8 = 0x02;
 
 pub(crate) const VCN_VID_SOC_ADDRESS: u32 = 0x0001fc00;
 pub(crate) const VCN_AON_SOC_ADDRESS: u32 = 0x0001f800;
@@ -83,3 +88,4 @@ pub(crate) const VCN_AON_IP_ADDRESS: u32 = 0x00030000;
 pub(crate) const FW_SHARED_SIZE: u64 = 532;
 pub(crate) const FW_SHARED_PRESENT_FLAG_0: u64 = 0;
 pub(crate) const FW_SHARED_SQ_IS_ENABLED: u64 = 16;
+pub(crate) const FW_SHARED_SQ_QUEUE_MODE: u64 = 17;

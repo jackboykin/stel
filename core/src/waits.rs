@@ -21,6 +21,7 @@ waits! {
     RlcSafeMode: "rlc safe mode",
     RlcAutoload: "rlc autoload",
     VideoRing: "video ring",
+    VideoPower: "video power",
     Aux: "aux",
     Display: "display",
     Micro: "display microcontroller",

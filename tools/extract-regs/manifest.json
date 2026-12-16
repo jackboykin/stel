@@ -3410,7 +3410,16 @@
             "VCN_ENC_CMD_REG_WRITE",
             "VCN_ENC_CMD_REG_WAIT",
             "AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE",
-            "AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG"
+            "AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG",
+            "UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/amdgpu/amdgpu_vcn.h",
+          "type": "u8",
+          "names": [
+            "FW_QUEUE_RING_RESET",
+            "FW_QUEUE_DPG_HOLD_OFF"
           ]
         },
         {
@@ -3428,6 +3437,7 @@
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/vcn/vcn_5_0_0_offset.h",
           "names": [
+            "regUVD_STATUS",
             "regUVD_POWER_STATUS",
             "regUVD_VCPU_CNTL",
             "regUVD_MASTINT_EN",
@@ -3500,6 +3510,10 @@
                 {
                   "c": "sq.is_enabled",
                   "rust": "SQ_IS_ENABLED"
+                },
+                {
+                  "c": "sq.queue_mode",
+                  "rust": "SQ_QUEUE_MODE"
                 }
               ]
             }

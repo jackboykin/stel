@@ -1870,6 +1870,28 @@ fn video_jobs_wait_their_turn() {
     dev.shutdown().unwrap();
 }
 
+/// Stopping the video block right after a job finishes must hold off DPG,
+/// wait for tiles-off, and flush its register write before powering down;
+/// otherwise back-to-back queue lifecycles wedge the block on the next job.
+#[test]
+fn video_power_cycles_cleanly_back_to_back() {
+    let mock = MockPlatform::new(false, false);
+    let mut card = Local::open(mock.clone()).unwrap();
+    let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    for cycle in 1..=5u32 {
+        let queue = card.create_queue(Engine::Video).unwrap();
+        let value = 0x5eed_0000 | cycle;
+        let seq = card.submit(&queue, &[video_write(&mem, value)]).unwrap();
+        assert!(card.wait(&queue, seq, 1_000_000_000).unwrap());
+        assert_eq!(video_written(&mem), value);
+        card.destroy_queue(queue).unwrap();
+    }
+    card.free(mem).unwrap();
+    mock.assert_never_violated();
+    assert_eq!(mock.take_refused(), None);
+    card.close().unwrap();
+}
+
 /// A wait in the process itself watches the queue it waits on, so a queue
 /// hung with no fault ends the wait rather than holding it, and the queue
 /// is destroyed as any is.

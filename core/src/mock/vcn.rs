@@ -47,6 +47,10 @@ const PSPS: [u32; 21] = [
 
 const RPTR: u32 = reg_addr!(BASE_VCN, vcn::UVD_RB_RPTR);
 const WPTR: u32 = reg_addr!(BASE_VCN, vcn::UVD_RB_WPTR);
+const POWER_STATUS: u32 = reg_addr!(BASE_VCN, vcn::UVD_POWER_STATUS);
+const RB_ENABLE: u32 = reg_addr!(BASE_VCN, vcn::VCN_RB_ENABLE);
+const VCN_WINDOW_START: u32 = POWER_STATUS & !0x7ff;
+const VCN_WINDOW_END: u32 = VCN_WINDOW_START + 0x1000;
 
 const ENGINE: u32 = 17;
 const ENGINE_DIST: u32 =
@@ -63,12 +67,40 @@ pub(super) struct Vcn {
     rptr: u32,
     wptr: u32,
     hung: bool,
+    wedged: bool,
+    posted: bool,
+    dpg_idle_ticks: u8,
+    started: bool,
     sem: bool,
 }
 
 impl OracleState {
+    fn vcn_shared_vram(&self) -> Option<u64> {
+        let ram = |r: u32| self.vcn.ram.get(&r).copied().unwrap_or(0);
+        let mc = u64::from(ram(reg_addr!(
+            BASE_VCN,
+            vcn::UVD_LMI_VCPU_NC0_64BIT_BAR_LOW
+        ))) | u64::from(ram(reg_addr!(
+            BASE_VCN,
+            vcn::UVD_LMI_VCPU_NC0_64BIT_BAR_HIGH
+        ))) << 32;
+        let off = mc.checked_sub(MOCK_MC_BASE)?;
+        (off.saturating_add(vcn::FW_SHARED_SIZE) <= self.vram.len() as u64).then_some(off)
+    }
+
     pub(super) fn vcn_power(&mut self, on: bool) {
-        self.vcn.powered = on;
+        if on {
+            self.vcn.powered = true;
+            self.vcn.posted = false;
+            self.vcn.dpg_idle_ticks = 0;
+        } else {
+            if self.vcn.powered && (self.vcn.posted || self.vcn.dpg_idle_ticks > 0) {
+                self.vcn.wedged = true;
+            }
+            self.vcn.powered = false;
+            self.vcn.started = false;
+            self.vcn.dpg_idle_ticks = 0;
+        }
     }
 
     pub(super) fn vcn_load(&mut self, fw_type: u32, at: u64, len: u32) -> bool {
@@ -99,6 +131,9 @@ impl OracleState {
     }
 
     pub(super) fn vcn_read(&mut self, addr: u32) -> Option<u32> {
+        if (VCN_WINDOW_START..VCN_WINDOW_END).contains(&addr) && !PSPS.contains(&addr) {
+            self.vcn.posted = false;
+        }
         match addr {
             RPTR => Some(self.vcn.rptr),
             WPTR => Some(self.vcn.wptr),
@@ -108,8 +143,52 @@ impl OracleState {
     }
 
     pub(super) fn vcn_write(&mut self, addr: u32, val: u32) -> bool {
+        if PSPS.contains(&addr) {
+            return true;
+        }
+        if (VCN_WINDOW_START..VCN_WINDOW_END).contains(&addr) {
+            self.vcn.posted = true;
+        }
         match addr {
-            RPTR => self.vcn.rptr = val & vcn::UVD_RB_WPTR_RB_WPTR.mask(),
+            POWER_STATUS => {
+                let prev = self.reg(POWER_STATUS);
+                let leaving_dpg = self.vcn.started
+                    && prev & vcn::UVD_POWER_STATUS_UVD_PG_MODE.mask() != 0
+                    && val & vcn::UVD_POWER_STATUS_UVD_PG_MODE.mask() == 0;
+                if leaving_dpg {
+                    let hold_off = self.vcn_shared_vram().is_some_and(|shared| {
+                        self.read_u8_vram(shared + vcn::FW_SHARED_SQ_QUEUE_MODE)
+                            & vcn::FW_QUEUE_DPG_HOLD_OFF
+                            != 0
+                    });
+                    if self.vcn.dpg_idle_ticks > 0 || !hold_off {
+                        self.vcn.wedged = true;
+                    }
+                }
+                let next = if self.vcn.dpg_idle_ticks > 0 {
+                    val & !vcn::UVD_POWER_STATUS_UVD_POWER_STATUS.mask()
+                } else {
+                    val
+                };
+                self.regs.insert(POWER_STATUS, next);
+            }
+            RB_ENABLE => {
+                if val & vcn::VCN_RB_ENABLE_RB1_EN.mask() != 0 {
+                    self.vcn.started = true;
+                }
+                self.regs.insert(RB_ENABLE, val);
+            }
+            RPTR => {
+                let rb_off = self.reg(RB_ENABLE) & vcn::VCN_RB_ENABLE_RB1_EN.mask() == 0;
+                let reset_set = self.vcn_shared_vram().is_some_and(|shared| {
+                    self.read_u8_vram(shared + vcn::FW_SHARED_SQ_QUEUE_MODE)
+                        & vcn::FW_QUEUE_RING_RESET
+                        != 0
+                });
+                if self.vcn.rptr == 0 || (rb_off && reset_set) {
+                    self.vcn.rptr = val & vcn::UVD_RB_WPTR_RB_WPTR.mask();
+                }
+            }
             WPTR => self.vcn.wptr = val & vcn::UVD_RB_WPTR_RB_WPTR.mask(),
             SEM => self.vcn.sem = val & 1 != 0,
             REQ => {
@@ -118,7 +197,7 @@ impl OracleState {
                 self.tlb_video_invalidated(answered);
                 self.regs.insert(ACK, answered);
             }
-            _ => return PSPS.contains(&addr),
+            _ => return false,
         }
         true
     }
@@ -146,7 +225,7 @@ impl OracleState {
         let ours = routed
             && ctl & vcn::VCN_RB1_DB_CTRL_EN.mask() != 0
             && field_get(ctl, vcn::VCN_RB1_DB_CTRL_OFFSET) == dword_index;
-        if ours {
+        if ours && !self.vcn.posted {
             self.regs.insert(ctl_at, ctl | 1 << 31);
             self.vcn.wptr = val as u32 & vcn::UVD_RB_WPTR_RB_WPTR.mask();
         }
@@ -176,6 +255,7 @@ impl OracleState {
         ))) << 32;
         self.vcn.powered
             && !self.vcn.hung
+            && !self.vcn.wedged
             && self.vcn.firmware
             && power & dynamic == dynamic
             && vcpu & vcn::UVD_VCPU_CNTL_CLK_EN.mask() != 0
@@ -190,6 +270,9 @@ impl OracleState {
                 & vcn::AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE
                 != 0
             && self.read_u8_vram(shared + vcn::FW_SHARED_SQ_IS_ENABLED) == 1
+            && self.read_u8_vram(shared + vcn::FW_SHARED_SQ_QUEUE_MODE)
+                & (vcn::FW_QUEUE_RING_RESET | vcn::FW_QUEUE_DPG_HOLD_OFF)
+                == 0
             && self.reg(reg_addr!(BASE_VCN, vcn::VCN_RB_ENABLE)) & vcn::VCN_RB_ENABLE_RB1_EN.mask()
                 != 0
     }
@@ -197,6 +280,14 @@ impl OracleState {
     /// The block runs the first job its ring holds and reads on to where the
     /// writes end, passing over what else it was handed.
     pub(super) fn vcn_run(&mut self) {
+        if self.vcn.powered && self.vcn.dpg_idle_ticks > 0 && self.vcn.rptr == self.vcn.wptr {
+            self.vcn.dpg_idle_ticks -= 1;
+            if self.vcn.dpg_idle_ticks == 0 {
+                let power =
+                    self.reg(POWER_STATUS) | vcn::UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF;
+                self.regs.insert(POWER_STATUS, power);
+            }
+        }
         let words =
             self.reg(reg_addr!(BASE_VCN, vcn::UVD_RB_SIZE)) & vcn::UVD_RB_WPTR_RB_WPTR.mask();
         if self.vcn.rptr == self.vcn.wptr || words == 0 || !self.vcn_up() {
@@ -206,6 +297,9 @@ impl OracleState {
             self.vcn.hung = true;
             return;
         }
+        let awake = self.reg(POWER_STATUS) & !vcn::UVD_POWER_STATUS_UVD_POWER_STATUS.mask();
+        self.regs.insert(POWER_STATUS, awake);
+        self.vcn.dpg_idle_ticks = 2;
         let ring = (u64::from(self.reg(reg_addr!(BASE_VCN, vcn::UVD_RB_BASE_LO)))
             | u64::from(self.reg(reg_addr!(BASE_VCN, vcn::UVD_RB_BASE_HI))) << 32)
             .wrapping_sub(MOCK_MC_BASE);
