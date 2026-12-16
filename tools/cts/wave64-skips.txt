@@ -1,4 +1,5 @@
 # Cases --wave64 would only repeat: they name every subgroup size they run
 # at, or build no shader.
-.*requiredsubgroupsize.*
-dEQP-VK\.(api\.)?info\..*
+*requiredsubgroupsize*
+dEQP-VK.info.*
+dEQP-VK.api.info.*

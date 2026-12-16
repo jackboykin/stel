@@ -15,6 +15,7 @@ members = [
     "vk/defs",
     "diff",
     "sim",
+    "tools/cts",
     "tools/lint",
 ]
 

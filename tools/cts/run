@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run cases of the Vulkan conformance suite against the driver:
-#   tools/cts/run [--card] [--wave64] [--proven] [--every N] [--jobs N] [--census] [regex...]
+#   tools/cts/run [--card] [--wave64] [--proven] [--every N] [--jobs N] [--strike] [pattern...]
 #
 # Over the model of the card by default, which needs no card. The model
 # draws nothing, and its host computes (`hosts/mock`), so it can judge a
@@ -13,48 +13,41 @@
 # With --card, on the card through the kernel's host (`hosts/drm` over the
 # `stel` module that holds the card): every case of the suite, or one in
 # every N with --every. The module is the installed one; the library is the
-# working tree's. card-skips.txt names the cases that end the card for every
-# process on it, and card-flakes.txt those that fail in some runs, which
-# are run and not judged.
+# working tree's. card-skips.txt names the cases that can end the card for
+# every process on it, and card-flakes.txt those that fail in some runs,
+# which are run and not judged.
 #
-# A case that fails must be in model.csv or card.csv, and a case there that
-# runs must fail: the list only shrinks, and tools/cts/strike takes out of it
-# what the last run found passing. A line there is a case, or a group and
-# `.*` for every case under it (expect.py). What failed, and each failure's
-# log, is under target/cts. A regex names the cases to run instead of the
-# default.
+# A case that fails must be in model-fails.txt or card-fails.txt, and a case
+# there that runs must fail: the list only shrinks, and --strike writes it
+# again by the last run, without what that run found passing. The suite's
+# own binary is driven by `tools/cts` (stel-cts), which says what the lists
+# hold, what a run leaves under target/cts, and what a pattern is. A pattern
+# names the cases to run instead of the default.
 #
 # The unproven entries are on: the suite judges what is built. With
-# --proven they are off, and the cases that need them skip, so only a
-# failure outside the list fails the run. With --wave64 a compute stage
+# --proven they are off, and the cases that need them skip or pass, so only
+# a failure outside the list fails the run. With --wave64 a compute stage
 # that requires no subgroup size runs in waves of 64 lanes (`STEL_WAVE64`)
 # and the run is kept apart: the same cases are expected to pass at either
 # size, so it leaves out the cases wave64-skips.txt names.
-#
-# With --census nothing is expected of the cases: they run into
-# target/cts/census, and every line the driver or its host said is counted,
-# heaviest first, then the suite's own word on each case that did not pass
-# (census.py). A module stops at its first refusal, so the counts are of
-# first refusals.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 [ -n "${STEL_SHELL:-}" ] || exec "$root/scripts/shell.sh" "$0" "$@"
 out=$root/target/cts
-cts=$STEL_VULKAN_CTS
 
 on=model profile=suite package=stel-mock lib=libstel_mock.so
-jobs=0 flakes=''
-cases='dEQP-VK\.((api\.)?info|compute\.pipeline|spirv_assembly\.instruction\.compute|ssbo\.layout\.single_basic_type|subgroups\.[a-z_]+\.compute|subgroups\.size_control\.generic)\.'
-wave='' same='' unproven=STEL_UNPROVEN=1 every=1 census=''
+jobs=$(nproc) flakes='' skips="--skips $here/model-skips.txt"
+cases='dEQP-VK.info.* dEQP-VK.api.info.* dEQP-VK.compute.pipeline.* dEQP-VK.spirv_assembly.instruction.compute.* dEQP-VK.ssbo.layout.single_basic_type.* dEQP-VK.subgroups.*.compute.* dEQP-VK.subgroups.size_control.generic.*'
+wave='' unproven='--env STEL_UNPROVEN=1' every=1 strike=''
 while [ $# -gt 0 ]; do
   case $1 in
   --card)
     on=card profile=release package=stel-drm lib=libstel_drm.so
-    jobs=8 cases='' flakes="--flakes $here/card-flakes.txt"
+    jobs=8 cases='' skips="--skips $here/card-skips.txt" flakes="--flakes $here/card-flakes.txt"
     ;;
-  --wave64) wave=STEL_WAVE64=1 same=$here/wave64-skips.txt ;;
-  --proven) unproven='' ;;
+  --wave64) wave=1 ;;
+  --proven) unproven=--may-pass ;;
   --every)
     every=$2
     shift
@@ -63,7 +56,7 @@ while [ $# -gt 0 ]; do
     jobs=$2
     shift
     ;;
-  --census) census=1 ;;
+  --strike) strike=1 ;;
   -*)
     sed -n '2,3p' "$0" >&2
     exit 2
@@ -72,15 +65,15 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ $# -gt 0 ] || [ -z "$cases" ] || set -- "$cases"
-
-if [ $on = card ]; then
+if [ $on = card ] && [ -z "$strike" ]; then
   dev=$(grep -ls 0x7550 /sys/bus/pci/devices/*/device | head -n 1)
   dev=${dev%/device}
   [ "$(basename "$(readlink "$dev/driver")")" = stel ] || {
     echo "stel does not hold the card: scripts/card.sh bind stel" >&2
     exit 1
   }
+  # A queue that hangs is taken off the card alone, but a fault in a
+  # process's memory still resets the card under everyone on it.
   nodes=$(for n in "$dev"/drm/*; do echo "/dev/dri/${n##*/}"; done)
   users=$(for fd in /proc/[0-9]*/fd/*; do
     readlink "$fd" 2> /dev/null | grep -qxF "$nodes" || continue
@@ -92,42 +85,30 @@ if [ $on = card ]; then
     exit 1
   }
 fi
+# From here a `*` is a pattern's, and no file's.
+set -f
+[ $# -gt 0 ] || set -- $cases
+only=''
+for pattern; do only="$only --only $pattern"; done
+into=$out/$on${wave:+64}
+[ -z "$wave" ] || wave="--env STEL_WAVE64=1 --skips $here/wave64-skips.txt"
+lists=$(find "$STEL_VULKAN_CTS/vk-default" -name '*.txt' | sort)
+cts="cargo run --quiet --profile suite --manifest-path $root/Cargo.toml --package stel-cts --"
+
+if [ -n "$strike" ]; then
+  exec $cts --out "$into" --expect "$here/$on-fails.txt" --strike $flakes $lists
+fi
 
 nice cargo build --quiet --profile $profile --manifest-path "$root/Cargo.toml" --package $package
 [ $profile = release ] && built=$root/target/release || built=$root/target/$profile
 # A run judges its own copy of the driver: a build beside it rewrites the
 # library it was built to. It runs in a memory group of its own
 # (scripts/held.sh) and says what it held, unless the gate's group holds it.
-suite() {
-  into=$1
-  shift
-  rm -rf "$into"
-  mkdir -p "$into"
-  cp "$built/$lib" "$into/"
-  "$root/scripts/icd-json.sh" "$into/$lib" > "$into/icd.json"
-  ran=0
-  nice "$root/scripts/held.sh" "$into.held" deqp-runner run --deqp "$cts/bin/deqp-vk" --output "$into" \
-    --timeout 60 --jobs $jobs --env VK_DRIVER_FILES="$into/icd.json" $unproven $wave "$@" || ran=$?
-  [ ! -e "$into.held" ] || echo "memory held: $(cat "$into.held")" >&2
-  return $ran
-}
-lists=$(find "$cts/vk-default" -name '*.txt' | sort | tr '\n' ' ')
-all="--caselist $lists"
-include=''
-for regex; do include="$include --include-tests $regex"; done
-
-if [ -n "$census" ]; then
-  suite "$out/census" $all $include 2> /dev/null | grep '^Pass:' | tail -n 1 || true
-  cat "$out"/census/*.r1.log | python3 -I "$here/census.py" "${STEL_MESA:?}/src/compiler/spirv"
-  exit
-fi
-
-into=$out/$on${wave:+64}
-python3 -I "$here/expect.py" expand "$here/$on.csv" $lists > "$into.csv"
-status=0
-suite "$into" $all $include --fraction "$every" --baseline "$into.csv" --skips "$here/$on-skips.txt" $same $flakes || status=$?
-[ $status != 0 ] || exit 0
-# A case under a group of the list may skip. Unproven entries off, any case
-# the list expects to fail may.
-[ -n "$unproven" ] && may=',UnexpectedImprovement(Skip)$' || may=',UnexpectedImprovement'
-[ -s "$into/failures.csv" ] && ! grep -qv "$may" "$into/failures.csv"
+mkdir -p "$into"
+cp "$built/$lib" "$into/"
+"$root/scripts/icd-json.sh" "$into/$lib" > "$into/icd.json"
+ran=0
+nice "$root/scripts/held.sh" "$into.held" $cts --out "$into" --icd "$into/icd.json" --jobs "$jobs" \
+  --every "$every" --expect "$here/$on-fails.txt" $unproven $wave $skips $flakes $only $lists || ran=$?
+[ ! -e "$into.held" ] || echo "memory held: $(cat "$into.held")" >&2
+exit $ran

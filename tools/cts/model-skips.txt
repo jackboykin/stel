@@ -2,6 +2,7 @@
 # each of their 64 and 128 workgroups is 1014 invocations walking the 16384
 # words of the card's workgroup memory, over a second of the simulator. They
 # pass run alone with no timeout.
-dEQP-VK\.compute\.pipeline\.zero_initialize_workgroup_memory\.max_workgroup_memory\.(64|128)
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.64
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.128
 # A draw among the compute cases, and the model draws nothing.
-dEQP-VK\.spirv_assembly\.instruction\.compute\.opunreachable\.unreachable-switch-merge-in-loop
+dEQP-VK.spirv_assembly.instruction.compute.opunreachable.unreachable-switch-merge-in-loop

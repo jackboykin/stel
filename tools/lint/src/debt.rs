@@ -91,6 +91,7 @@ pub(crate) const OS_FILES: &[&str] = &[
     "hosts/linux/card.rs",
     "hosts/linux/ioctl.rs",
     "hosts/mock/src/lib.rs",
+    "tools/cts/src/main.rs",
     "tools/lint/src/main.rs",
     "vk/src/advert.rs",
     "vk/src/cmd.rs",
