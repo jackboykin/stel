@@ -1091,7 +1091,7 @@ impl Wave {
                 | Op::BufferLoadU16
         );
         let bytes = moved_bytes(i.op);
-        let atomic = decode::is_buffer_atomic(i.op);
+        let (dwords, atomic) = (decode::data_dwords(i.op), decode::is_buffer_atomic(i.op));
         if !(store || load || atomic) {
             return Err(SimError::Unsupported(format!(
                 "{} at byte {:#x}",
@@ -1115,7 +1115,7 @@ impl Wave {
                 self.atomic_at(i, m.data, (!oob).then_some(addr), lane, mem)?;
                 continue;
             }
-            for k in 0..usize::from(decode::data_dwords(i.op)) {
+            for k in 0..usize::from(dwords) {
                 let off = u64::from(m.offset.wrapping_add(voff).wrapping_add(4 * k as u32));
                 let oob = rsrc.out_of_bounds(u64::from(idx), off, soff, bytes as u64);
                 let addr = rsrc.base + soff + rsrc.stride * u64::from(idx) + off;
@@ -1294,7 +1294,8 @@ impl Wave {
         if decode::image_reads_data(i.op) {
             t.check_store()?;
         }
-        if decode::is_image_atomic(i.op) && t.texel_bytes() != 4 {
+        let atomic = decode::is_image_atomic(i.op);
+        if atomic && t.texel_bytes() != 4 {
             let what = format!("{} on a texel that is no one dword", i.op.name());
             return Err(SimError::Unsupported(what));
         }
@@ -1345,7 +1346,7 @@ impl Wave {
                         env.mem.write(at, bytes)?;
                         continue;
                     }
-                    if decode::is_image_atomic(i.op) {
+                    if atomic {
                         self.atomic_at(i, g.data, Some(at), lane, env.mem)?;
                         continue;
                     }
@@ -1398,15 +1399,16 @@ impl Wave {
                 | Op::DsStoreB128
         );
         let n = moved_bytes(i.op);
+        let (dwords, is_atomic) = (decode::data_dwords(i.op), decode::is_ds_atomic(i.op));
         let exec = self.exec();
         let Dst::Vgpr(vdst) = i.dst else {
             return Ok(());
         };
         for lane in on(exec) {
             let addr = self.v(usize::from(m.base), lane)?.wrapping_add(m.offset) as usize;
-            for k in 0..usize::from(decode::data_dwords(i.op)) {
+            for k in 0..usize::from(dwords) {
                 let a = addr + 4 * k;
-                if decode::is_ds_atomic(i.op) {
+                if is_atomic {
                     let val = self.v(usize::from(m.data), lane)?;
                     let held = lds.get_mut(a..a + 4);
                     let old = held
