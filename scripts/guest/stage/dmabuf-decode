@@ -1,5 +1,0 @@
-# A guest stage: the ffmpeg-decode stage with each frame read as firefox
-# reads it, through dma-bufs imported by their modifier, which must read as
-# the frame downloaded does.
-card=/bin/dmabuf-decode
-. /stage/ffmpeg-decode

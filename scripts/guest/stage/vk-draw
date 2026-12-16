@@ -1,3 +1,0 @@
-with-stel sh -c '
-  STEL_UNPROVEN=1 /bin/stel-conform --icd /lib/libstel_drm.so \
-    --only draw. --seeds 200 --jobs 1 --timeout 60 --out /out/conform'

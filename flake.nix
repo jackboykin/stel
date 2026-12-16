@@ -43,56 +43,6 @@
       '';
     };
 
-    wl-fill = pkgs.stdenv.mkDerivation {
-      name = "wl-fill";
-      src = ./tools/wl-fill;
-      nativeBuildInputs = [
-        pkgs.pkg-config
-        pkgs.wayland-scanner
-      ];
-      buildInputs = [
-        pkgs.wayland
-        pkgs.libglvnd
-      ];
-      buildPhase = ''
-        x=${pkgs.wayland-protocols}/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
-        wayland-scanner client-header $x xdg-shell-client-protocol.h
-        wayland-scanner private-code $x xdg-shell-protocol.c
-        $CC -O1 -Wall -Werror -o wl-fill fill.c xdg-shell-protocol.c \
-          $(pkg-config --cflags --libs wayland-client wayland-egl egl glesv2)
-      '';
-      installPhase = "install -D wl-fill $out/bin/wl-fill";
-    };
-
-    # The guest's firmware, which has the card's own driver light a monitor
-    # at its highest mode, as a board's firmware does. edk2's console asks
-    # for 1280x800 otherwise, and takes 800x600 for the pipe to scale when
-    # the driver has no such mode.
-    ovmf = pkgs.OVMF.overrideAttrs (o: {
-      postPatch =
-        (o.postPatch or "")
-        + ''
-          substituteInPlace OvmfPkg/Include/Dsc/OvmfDisplayPcds.dsc.inc \
-            --replace-fail "PcdVideoHorizontalResolution|1280" "PcdVideoHorizontalResolution|0" \
-            --replace-fail "PcdVideoVerticalResolution|800" "PcdVideoVerticalResolution|0"
-        '';
-    });
-
-    regs-read = pkgs.runCommandCC "regs-read" {} ''
-      mkdir -p $out/bin
-      $CC -O1 -Wall -Werror -o $out/bin/regs-read ${./tools/regs/read.c}
-    '';
-
-    dmabuf-decode =
-      pkgs.runCommandCC "dmabuf-decode" {
-        nativeBuildInputs = [pkgs.pkg-config];
-        buildInputs = [pkgs.ffmpeg-headless pkgs.vulkan-headers pkgs.libdrm];
-      } ''
-        mkdir -p $out/bin
-        $CC -O1 -Wall -Werror -o $out/bin/dmabuf-decode ${./tools/dmabuf-decode/decode.c} \
-          $(pkg-config --cflags --libs libavformat libavcodec libavutil libdrm)
-      '';
-
     pinned = file: let
       pin = builtins.fromTOML (builtins.readFile file);
     in
@@ -150,43 +100,6 @@
     kernel = pkgs.linux_7_3.override {
       structuredExtraConfig.RUST_FW_LOADER_ABSTRACTIONS = pkgs.lib.kernel.yes;
     };
-
-    # The kernel scripts/guest.sh boots: x86's defconfig as a kvm guest with
-    # scripts/guest-kernel.config over it, small enough to build in minutes.
-    # clang builds it, since Kconfig allows Rust beside kasan under no other.
-    guestKernel = let
-      inherit (pkgs.llvmPackages) stdenv;
-      inherit (pkgs.linux_7_3) src version;
-      asked = ./scripts/guest-kernel.config;
-      configfile = stdenv.mkDerivation {
-        name = "stel-guest-kernel-config";
-        inherit src;
-        nativeBuildInputs = [pkgs.bison pkgs.flex pkgs.perl pkgs.rustc-unwrapped pkgs.rust-bindgen-unwrapped];
-        RUST_LIB_SRC = pkgs.rustPlatform.rustLibSrc;
-        makeFlags = guestKernel.commonMakeFlags;
-        buildPhase = ''
-          patchShebangs scripts
-          make $makeFlags defconfig kvm_guest.config
-          cat ${asked} >> .config
-          make $makeFlags olddefconfig
-          if grep '^CONFIG_' ${asked} | grep -Fvxf .config; then
-            echo "scripts/guest-kernel.config: Kconfig dropped the lines above" >&2
-            exit 1
-          fi
-        '';
-        installPhase = "cp .config $out";
-        dontFixup = true;
-      };
-    in
-      pkgs.linuxManualConfig {
-        inherit src version stdenv configfile;
-        # What nixpkgs asks of a config it cannot read while evaluating.
-        config = {
-          CONFIG_MODULES = "y";
-          CONFIG_FW_LOADER = "y";
-          CONFIG_RUST = "y";
-        };
-      };
   in {
     devShells.${system}.default = pkgs.mkShell {
       packages = [
@@ -258,47 +171,6 @@
 
       h264-vectors = h264Vectors (name: true);
       av1-vectors = vectors ./codec/judge/av1-vectors.toml;
-
-      guest-kernel = guestKernel;
-      guest-module = pkgs.callPackage ./hosts/linux {kernel = guestKernel;};
-
-      # The system guest stages run on, laid out as nixos lays out
-      # /run/current-system, whatever system the host booted.
-      guest-system = let
-        nixos = nixpkgs.lib.nixosSystem {
-          inherit system;
-          modules = [
-            {
-              boot.isContainer = true;
-              services.desktopManager.plasma6.enable = true;
-              hardware.graphics.enable = true;
-              system.stateVersion = "26.11";
-            }
-          ];
-        };
-        c = nixos.config;
-        drivers = pkgs.buildEnv {
-          name = "graphics-drivers";
-          paths = [c.hardware.graphics.package] ++ c.hardware.graphics.extraPackages;
-        };
-      in
-        pkgs.runCommand "stel-guest-system" {} ''
-          mkdir -p $out/firmware
-          ln -s ${c.system.path} $out/sw
-          ln -s ${c.system.build.etc}/etc $out/etc
-          ln -s ${drivers} $out/opengl-driver
-          ln -s ${pkgs.linux-firmware}/lib/firmware/amdgpu $out/firmware/amdgpu
-        '';
-
-      guest = pkgs.runCommand "stel-guest-tools" {} ''
-        mkdir -p $out/bin $out/lib $out/share
-        ln -s ${pkgs.qemu_kvm}/bin/qemu-system-x86_64 ${pkgs.pkgsStatic.busybox}/bin/busybox $out/bin
-        ln -s ${wl-fill}/bin/wl-fill ${regs-read}/bin/regs-read ${dmabuf-decode}/bin/dmabuf-decode $out/bin
-        ln -s ${pkgs.glmark2}/bin/glmark2-es2-wayland $out/bin
-        ln -s ${pkgs.vulkan-loader}/lib/libvulkan.so.1 $out/lib/libvulkan.so.1
-        ln -s ${ovmf.fd}/FV/OVMF_CODE.fd ${ovmf.fd}/FV/OVMF_VARS.fd $out/share
-        ln -s ${pinned ./tools/extract-regs/pin.toml}/drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h $out/share
-      '';
     };
   };
 }

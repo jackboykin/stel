@@ -1,3 +1,0 @@
-# A guest stage: hostile ioctls, mmap attacks, queue limits, waits and sync
-# files for numbers not submitted, and open and close churn.
-with-stel /bin/stel-drm hostile

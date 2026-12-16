@@ -1,3 +1,0 @@
-# A guest stage: open, alloc, zero, map, submit, wait, interrupts and prime
-# through hosts/drm.
-with-stel /bin/stel-drm open

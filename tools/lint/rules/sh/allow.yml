@@ -1,4 +1,3 @@
-# Blind spot: the guest's scripts under scripts/guest, as for comments.
 id: allow-sh
 language: bash
 severity: error

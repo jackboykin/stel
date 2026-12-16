@@ -255,7 +255,7 @@ const BUS_TIMEOUT_HOLD: u32 = 0x200;
 /// back all ones, and minutes later the host resets itself on an
 /// uncorrected error. Guarded, that read comes back zero in under half a
 /// millisecond on a navi 48, `RBBMIF_STATUS` names the client given up on,
-/// and the bus answers on (the guest's `timeout` stage). A card with no
+/// and the bus answers on. A card with no
 /// such block is left be.
 pub(crate) fn guard_bus<P: Platform>(p: &P, ips: &IpTable) {
     let at = |reg| ips.reg_offset(DMU_HWID, reg).ok();
