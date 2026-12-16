@@ -378,7 +378,8 @@ impl Wave {
     }
 
     fn exec_words(&self, dwords: u8) -> u64 {
-        let [lo, hi] = [0, 1].map(|k| u64::from(self.sgpr[usize::from(EXEC_LO) + k]));
+        let at = usize::from(EXEC_LO);
+        let (lo, hi) = (u64::from(self.sgpr[at]), u64::from(self.sgpr[at + 1]));
         match dwords {
             2 => lo | hi << 32,
             _ => lo,
