@@ -1,36 +1,53 @@
-//! BC images filled with blocks drawn at random, read back through nearest
+//! BC images filled with blocks of each mode in turn, their other bits
+//! drawn, read back through nearest
 //! blits to RGBA32F and judged by the Khronos Data Format Specification
 //! 1.3's decode (sections 18 to 20).
 
 use stel_vk_defs::{
     Compression, FORMATS, FormatDesc, NumericFormat, VK_FORMAT_FEATURE_BLIT_DST_BIT,
     VK_FORMAT_FEATURE_BLIT_SRC_BIT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VkImageBlit, VkImageSubresourceLayers, VkOffset3D,
+    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VkFormat, VkImageBlit, VkImageSubresourceLayers,
+    VkOffset3D,
 };
 
-use crate::Verdict;
 use crate::clear::{f16_to_f32, read_bits};
-use crate::image::{Region, draw_image, level_extent};
+use crate::image::{EACH, ONE, Region, fit, level_extent, named};
 use crate::seed::Seed;
 use crate::vk::{Command, Gpu, ImageDesc};
+use crate::{Listed, Verdict};
 
-pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
-    let mut s = Seed::new(seed);
-    let formats: Vec<&FormatDesc> = FORMATS
-        .iter()
-        .filter(|f| f.compressed == Some(Compression::Bc))
-        .collect();
-    let f = formats[s.below(formats.len() as u64) as usize];
-    let out_format = VK_FORMAT_R32G32B32A32_SFLOAT;
-    if gpu.features(f.format) & VK_FORMAT_FEATURE_BLIT_SRC_BIT == 0
-        || gpu.features(out_format) & VK_FORMAT_FEATURE_BLIT_DST_BIT == 0
-    {
-        return Ok(Verdict::Skip(format!("{}: no blits", f.name)));
+const OUT: VkFormat = VK_FORMAT_R32G32B32A32_SFLOAT;
+
+pub(crate) fn cases(gpu: &Gpu) -> Listed {
+    let mut l = Listed::default();
+    if gpu.features(OUT) & VK_FORMAT_FEATURE_BLIT_DST_BIT == 0 {
+        l.unoffered("no blits to R32G32B32A32_SFLOAT".into());
+        return l;
     }
-    let desc = match draw_image(&mut s, gpu, f, VK_IMAGE_TYPE_2D) {
-        Ok(d) => d,
-        Err(why) => return Ok(Verdict::Skip(why)),
-    };
+    let bc = FORMATS
+        .iter()
+        .filter(|f| f.compressed == Some(Compression::Bc));
+    for f in bc {
+        if gpu.features(f.format) & VK_FORMAT_FEATURE_BLIT_SRC_BIT == 0 {
+            l.unoffered(format!("{}: no blits", f.name));
+            continue;
+        }
+        for shape in [ONE, EACH] {
+            match fit(gpu, f, &shape) {
+                Ok(d) => {
+                    let name = named(f, &d);
+                    let seed = crate::seed::hash(&name);
+                    l.case(name, move |gpu| case(gpu, seed, f, d));
+                }
+                Err(why) => l.unoffered(format!("{}: {why}", f.name)),
+            }
+        }
+    }
+    l
+}
+
+fn case(gpu: &mut Gpu, seed: u64, f: &FormatDesc, desc: ImageDesc) -> Result<Verdict, String> {
+    let mut s = Seed::new(seed);
     let image = gpu
         .image(&desc)
         .map_err(|why| format!("{why}, making {desc:?}"))?;
@@ -53,7 +70,7 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     for level in 0..desc.levels {
         let [w, h, _] = level_extent(&desc, level);
         let out = ImageDesc {
-            format: out_format,
+            format: OUT,
             kind: VK_IMAGE_TYPE_2D,
             tiling: VK_IMAGE_TILING_OPTIMAL,
             extent: [w, h, 1],
@@ -129,25 +146,26 @@ fn layers(level: u32, count: u32) -> VkImageSubresourceLayers {
     }
 }
 
-/// `n` bytes of blocks of `f`. BC6H and BC7 blocks take each mode alike,
-/// reserved ones among them; BC4 and BC5 signed endpoints are never -128,
+/// `n` bytes of blocks of `f`. BC6H and BC7 blocks take each mode in turn,
+/// reserved ones among them, so a level of 18 blocks holds them all; BC4
+/// and BC5 signed endpoints are never -128,
 /// whose pairing with -127 the specification leaves undefined.
 fn draw_blocks(s: &mut Seed, f: &FormatDesc, n: usize) -> Vec<u8> {
     let mut data = s.bytes(n);
-    for b in data.chunks_mut(usize::from(f.block_size)) {
+    for (k, b) in data.chunks_mut(usize::from(f.block_size)).enumerate() {
         match f.class {
             "BC6H" => {
                 const MODES: [u8; 18] = [
                     0, 1, 2, 3, 6, 7, 10, 11, 14, 15, 18, 22, 26, 30, 19, 23, 27, 31,
                 ];
-                let m = MODES[s.below(18) as usize];
+                let m = MODES[k % MODES.len()];
                 b[0] = match m < 2 {
                     true => b[0] & !3 | m,
                     false => b[0] & !31 | m,
                 };
             }
             "BC7" => {
-                let m = s.below(9) as u32;
+                let m = (k % 9) as u32;
                 b[0] = match m {
                     8 => 0,
                     _ => ((u32::from(b[0]) << (m + 1)) | 1 << m) as u8,

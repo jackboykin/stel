@@ -1,5 +1,15 @@
 pub(crate) struct Seed(u64);
 
+/// A case's name, hashed: what its data is drawn from, so it follows the
+/// name and nothing else. FNV-1a, then mixed, so that every bit turns on
+/// every byte.
+pub(crate) fn hash(name: &str) -> u64 {
+    let fnv = name.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    Seed(fnv).next()
+}
+
 impl Seed {
     pub(crate) fn new(seed: u64) -> Seed {
         Seed(seed)
@@ -15,23 +25,6 @@ impl Seed {
 
     pub(crate) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
-    }
-
-    pub(crate) fn edge(&mut self, n: u64) -> u64 {
-        if self.below(2) == 0 {
-            return self.below(n);
-        }
-        let edges = [
-            0,
-            1,
-            2,
-            3,
-            n / 2,
-            n.saturating_sub(4),
-            n.saturating_sub(2),
-            n - 1,
-        ];
-        edges[self.below(edges.len() as u64) as usize].min(n - 1)
     }
 
     pub(crate) fn word(&mut self) -> u32 {

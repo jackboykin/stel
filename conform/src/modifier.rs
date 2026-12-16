@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use stel_vk_defs::{
     FORMATS, FormatDesc, VK_FORMAT_FEATURE_TRANSFER_DST_BIT, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT,
     VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, VK_IMAGE_TILING_LINEAR,
@@ -5,40 +7,79 @@ use stel_vk_defs::{
     VkOffset3D, VkSubresourceLayout,
 };
 
-use crate::Verdict;
-use crate::image::{Plane, colour, planar, planes};
+use crate::image::{Plane, colour, planar, planes, short, tile};
 use crate::seed::Seed;
 use crate::vk::{Buffer, Command, Gpu, Image, ImageDesc, Shared};
+use crate::{Listed, Verdict};
 
-/// Long enough for a row to cross a 64 KiB tile of single-byte texels.
-const LONGEST: u64 = 640;
-const MOST_TEXELS: u64 = 1 << 17;
-
-pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
-    if !gpu.sharing() {
-        return Ok(Verdict::Skip("the device does not share images".into()));
-    }
+fn offered(gpu: &Gpu, f: &FormatDesc) -> Vec<u64> {
     let both = VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    let offered = |f: &FormatDesc| -> Vec<u64> {
-        let each = gpu.modifiers(f.format).into_iter();
-        let copies = each.filter(|m| m.drmFormatModifierTilingFeatures & both == both);
-        copies.map(|m| m.drmFormatModifier).collect()
-    };
-    let shareable = |f: &&FormatDesc| (colour(f) || planar(f)) && !offered(f).is_empty();
-    let pool: Vec<&FormatDesc> = FORMATS.iter().filter(shareable).collect();
-    if pool.is_empty() {
-        return Ok(Verdict::Skip("no format is shared by modifier".into()));
+    let each = gpu.modifiers(f.format).into_iter();
+    let copies = each.filter(|m| m.drmFormatModifierTilingFeatures & both == both);
+    copies.map(|m| m.drmFormatModifier).collect()
+}
+
+/// The extents a format is shared in: `EACH`'s, one texel, and for a
+/// colour format those of `image::sweep` that cross a layout: a linear row
+/// just past 256 bytes and a level past a tile's edge both ways.
+fn extents(f: &FormatDesc) -> Vec<[u32; 2]> {
+    let bytes = u32::from(f.block_size);
+    let t = tile(bytes);
+    match planar(f) {
+        true => vec![[21, 13], [1, 1]],
+        false => vec![[21, 13], [1, 1], [256 / bytes + 1, 3], [t[0] + 1, t[1] + 1]],
     }
+}
+
+pub(crate) fn cases(gpu: &Gpu) -> Listed {
+    let mut l = Listed::default();
+    if !gpu.sharing() {
+        l.unoffered("the device does not share images".into());
+        return l;
+    }
+    let mut swept = HashSet::new();
+    for f in FORMATS.iter().filter(|f| colour(f) || planar(f)) {
+        let all = offered(gpu, f);
+        if all.is_empty() {
+            l.unoffered(format!("{}: no modifier that copies both ways", f.name));
+            continue;
+        }
+        let class = (planar(f).then_some(f.format), f.block_size);
+        let mut lists: Vec<Vec<u64>> = all.iter().map(|&m| vec![m]).collect();
+        if all.len() > 1 {
+            lists.push(all.clone());
+            lists.push(all.iter().rev().copied().collect());
+        }
+        for (k, extent) in extents(f).into_iter().enumerate() {
+            if k > 0 && !swept.insert((class, k)) {
+                continue;
+            }
+            for list in lists.iter().filter(|list| k == 0 || list.len() == 1) {
+                let from: Vec<String> = list.iter().map(|m| format!("{m:#x}")).collect();
+                let from = from.join("+");
+                let name = format!("{}.{from}.{}x{}", short(f), extent[0], extent[1]);
+                let seed = crate::seed::hash(&name);
+                let list = list.clone();
+                l.case(name, move |gpu| case(gpu, seed, f, &list, extent));
+            }
+        }
+    }
+    l
+}
+
+fn case(
+    gpu: &mut Gpu,
+    seed: u64,
+    f: &FormatDesc,
+    list: &[u64],
+    extent: [u32; 2],
+) -> Result<Verdict, String> {
     let mut s = Seed::new(seed);
-    let f = pool[s.below(pool.len() as u64) as usize];
-    let list = listed(&mut s, offered(f));
     let planes = planes(f)?;
     let step = planes
         .iter()
         .fold(1, |a, p| a.max(p.divisor[0]).max(p.divisor[1]));
-    let width = s.edge(LONGEST) + 1;
-    let height = s.edge(LONGEST.min(MOST_TEXELS / width)) + 1;
-    let [width, height] = [width, height].map(|e| (e as u32).next_multiple_of(step));
+    let [width, height] = extent.map(|e| e.next_multiple_of(step));
     let desc = ImageDesc {
         format: f.format,
         kind: VK_IMAGE_TYPE_2D,
@@ -49,7 +90,7 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     };
     let named: Vec<String> = list.iter().map(|m| format!("{m:#x}")).collect();
     let what = format!("{} {width}x{height} from [{}]", f.name, named.join(", "));
-    let made = gpu.shared(&desc, Shared::Listed(&list), None);
+    let made = gpu.shared(&desc, Shared::Listed(list), None);
     let first = made.map_err(|why| format!("{why}, making {what}"))?;
     let m = gpu.modifier(first)?;
     if !list.contains(&m) {
@@ -158,17 +199,6 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
         }
     }
     Ok(Verdict::Pass)
-}
-
-fn listed(s: &mut Seed, mut offered: Vec<u64>) -> Vec<u64> {
-    let mut list = Vec::new();
-    while !offered.is_empty() {
-        let m = offered.swap_remove(s.below(offered.len() as u64) as usize);
-        if list.is_empty() || s.below(2) == 0 {
-            list.push(m);
-        }
-    }
-    list
 }
 
 fn extent_of(d: &ImageDesc, p: &Plane) -> [u32; 3] {

@@ -14,9 +14,9 @@ use stel_vk_defs::{
     VkSemaphore,
 };
 
-use crate::Verdict;
 use crate::seed::Seed;
 use crate::vk::{self, Buffer, Command, Gpu};
+use crate::{Listed, Verdict};
 
 const CELLS: u64 = 6;
 /// Longer than any work here takes: a wait that must end is given this.
@@ -662,10 +662,16 @@ impl Live {
     }
 }
 
-pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
+pub(crate) fn cases(gpu: &Gpu) -> Listed {
     if !gpu.timelines() {
-        return Ok(Verdict::Skip("no timeline semaphores".into()));
+        let mut l = Listed::default();
+        l.unoffered("no timeline semaphores".into());
+        return l;
     }
+    crate::numbered(2000, case)
+}
+
+fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     let (start, steps) = draw(&mut Seed::new(seed));
     let mut live = Live::new(gpu, &start)?;
     for (n, step) in steps.iter().enumerate() {

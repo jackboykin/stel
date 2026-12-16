@@ -2,10 +2,13 @@
 //! driver's library, with no loader and no other program between.
 //!
 //! ```text
-//! stel-conform --icd LIB [--jobs N] [--seeds N] [--only PREFIX] [--timeout S] [--out DIR]
+//! stel-conform --icd LIB [--jobs N] [--only PREFIX] [--timeout S] [--out DIR]
 //!              [--streams DIR] [--no-draw]
 //! stel-conform --icd LIB --case NAME       one case, its whole failure said
 //! ```
+//!
+//! A family lists its cases from what the device offers. What the device
+//! does not offer is said once, in `unoffered.txt`.
 //!
 //! `--streams` names a directory of H.264 streams (`*.h264`), which the
 //! `h264` family decodes, a case a stream in the order of their names.
@@ -22,10 +25,10 @@ mod seed;
 mod sync;
 mod vk;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -37,87 +40,65 @@ pub(crate) enum Verdict {
     Skip(String),
 }
 
-type Family = fn(&mut Gpu, u64) -> Result<Verdict, String>;
-type Cases = fn(&Options) -> u64;
+type Run = Box<dyn Fn(&mut Gpu) -> Result<Verdict, String>>;
 
-#[derive(Clone, Copy)]
-struct FamilyEntry {
-    name: &'static str,
-    run: Family,
-    cases: Cases,
+pub(crate) struct Case {
+    name: String,
+    run: Run,
 }
 
-const FAMILIES: [FamilyEntry; 11] = [
-    FamilyEntry {
-        name: "buffer",
-        run: buffer::case,
-        cases: seeded,
-    },
-    FamilyEntry {
-        name: "image",
-        run: image::case,
-        cases: seeded,
-    },
-    FamilyEntry {
-        name: "depth",
-        run: image::depth,
-        cases: seeded,
-    },
-    FamilyEntry {
-        name: "planar",
-        run: image::planar_case,
-        cases: seeded,
-    },
-    FamilyEntry {
-        name: "clear",
-        run: clear::case,
-        cases: seeded,
-    },
-    FamilyEntry {
-        name: "clear_depth",
-        run: clear::depth,
-        cases: seeded,
-    },
-    FamilyEntry {
-        name: "draw",
-        run: draw::case,
-        cases: drawn,
-    },
-    FamilyEntry {
-        name: "bc",
-        run: bc::case,
-        cases: seeded,
-    },
-    FamilyEntry {
-        name: "sync",
-        run: sync::case,
-        cases: seeded,
-    },
-    FamilyEntry {
-        name: "h264",
-        run: h264::case,
-        cases: streamed,
-    },
-    FamilyEntry {
-        name: "modifier",
-        run: modifier::case,
-        cases: seeded,
-    },
+#[derive(Default)]
+pub(crate) struct Listed {
+    cases: Vec<Case>,
+    unoffered: Vec<String>,
+}
+
+impl Listed {
+    pub(crate) fn case(
+        &mut self,
+        name: String,
+        run: impl Fn(&mut Gpu) -> Result<Verdict, String> + 'static,
+    ) {
+        self.cases.push(Case {
+            name,
+            run: Box::new(run),
+        });
+    }
+
+    pub(crate) fn unoffered(&mut self, why: String) {
+        self.unoffered.push(why);
+    }
+}
+
+pub(crate) fn numbered(count: u64, run: fn(&mut Gpu, u64) -> Result<Verdict, String>) -> Listed {
+    let mut l = Listed::default();
+    for k in 0..count {
+        l.case(k.to_string(), move |gpu| run(gpu, k));
+    }
+    l
+}
+
+type Lister = fn(&Gpu) -> Listed;
+
+const FAMILIES: [(&str, Lister); 11] = [
+    ("modifier", modifier::cases),
+    ("image", image::colour_cases),
+    ("depth", image::depth_cases),
+    ("planar", image::planar_cases),
+    ("clear", clear::cases),
+    ("clear_depth", clear::depth_cases),
+    ("bc", bc::cases),
+    ("buffer", buffer::cases),
+    ("sync", sync::cases),
+    ("draw", draw::cases),
+    ("h264", h264::cases),
 ];
 
 /// The directory `--streams` names, and its streams.
 static STREAMS: OnceLock<(String, Vec<PathBuf>)> = OnceLock::new();
 
-fn seeded(o: &Options) -> u64 {
-    o.seeds
-}
-
-fn drawn(o: &Options) -> u64 {
-    if o.no_draw { 0 } else { o.seeds }
-}
-
-fn streamed(_: &Options) -> u64 {
-    STREAMS.get().map_or(0, |(_, all)| all.len() as u64)
+pub(crate) fn streams() -> usize {
+    STREAMS.get().map_or(0, |(_, all)| all.len())
 }
 
 pub(crate) fn stream(n: u64) -> Option<(String, Result<Vec<u8>, String>)> {
@@ -127,7 +108,7 @@ pub(crate) fn stream(n: u64) -> Option<(String, Result<Vec<u8>, String>)> {
     Some((name, bytes))
 }
 
-fn streams(dir: &str) -> Result<Vec<PathBuf>, String> {
+fn read_streams(dir: &str) -> Result<Vec<PathBuf>, String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("--streams {dir}: {e}"))?;
     let mut all: Vec<PathBuf> = entries
         .filter_map(|e| Some(e.ok()?.path()))
@@ -137,23 +118,15 @@ fn streams(dir: &str) -> Result<Vec<PathBuf>, String> {
     Ok(all)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct WorkerSpec {
-    shard: usize,
-    of: usize,
-    from: usize,
-}
-
 struct Options {
     icd: String,
     jobs: usize,
-    seeds: u64,
     only: String,
     timeout: Duration,
     out: String,
     no_draw: bool,
     case: Option<String>,
-    worker: Option<WorkerSpec>,
+    worker: bool,
 }
 
 fn main() -> ExitCode {
@@ -171,13 +144,12 @@ fn options() -> Result<Options, String> {
     let mut o = Options {
         icd: String::new(),
         jobs: std::thread::available_parallelism().map_or(1, |n| n.get()),
-        seeds: 1000,
         only: String::new(),
         timeout: Duration::from_secs(30),
         out: "target/conform".into(),
         no_draw: false,
         case: None,
-        worker: None,
+        worker: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -189,7 +161,6 @@ fn options() -> Result<Options, String> {
         match a.as_str() {
             "--icd" => o.icd = value()?,
             "--jobs" => o.jobs = number(value()?)?.max(1) as usize,
-            "--seeds" => o.seeds = number(value()?)?,
             "--only" => o.only = value()?,
             "--timeout" => o.timeout = Duration::from_secs(number(value()?)?),
             "--out" => o.out = value()?,
@@ -197,19 +168,12 @@ fn options() -> Result<Options, String> {
             "--case" => o.case = Some(value()?),
             "--streams" => {
                 let dir = value()?;
-                let all = streams(&dir)?;
+                let all = read_streams(&dir)?;
                 STREAMS
                     .set((dir, all))
                     .map_err(|_| "--streams is given once")?;
             }
-            "--worker" => {
-                let v = value()?;
-                let n: Vec<usize> = v.split('/').filter_map(|x| x.parse().ok()).collect();
-                let [shard, of, from] = n[..] else {
-                    return Err(format!("--worker takes shard/of/from, not {v}"));
-                };
-                o.worker = Some(WorkerSpec { shard, of, from });
-            }
+            "--worker" => o.worker = true,
             _ => return Err(format!("unknown argument {a}")),
         }
     }
@@ -219,44 +183,46 @@ fn options() -> Result<Options, String> {
     Ok(o)
 }
 
-fn cases(o: &Options) -> Vec<String> {
-    let all = FAMILIES
-        .iter()
-        .flat_map(|f| (0..(f.cases)(o)).map(move |s| format!("{}.{s}", f.name)));
-    all.filter(|n| n.starts_with(&o.only)).collect()
+fn list(gpu: &Gpu) -> (Vec<Case>, Vec<String>) {
+    let mut cases = Vec::new();
+    let mut unoffered = Vec::new();
+    for (family, lister) in FAMILIES {
+        let l = lister(gpu);
+        cases.extend(l.cases.into_iter().map(|c| Case {
+            name: format!("{family}.{}", c.name),
+            run: c.run,
+        }));
+        unoffered.extend(l.unoffered.into_iter().map(|u| format!("{family}: {u}")));
+    }
+    (cases, unoffered)
 }
 
 fn run(o: Options) -> Result<bool, String> {
-    if let Some(WorkerSpec { shard, of, from }) = o.worker {
-        let mine: Vec<String> = cases(&o)
-            .into_iter()
-            .skip(shard)
-            .step_by(of)
-            .skip(from)
-            .collect();
-        return work(&o.icd, &mine).map(|()| true);
+    if o.worker {
+        return work(&o.icd).map(|()| true);
     }
     if let Some(name) = &o.case {
-        let mut gpu = Gpu::open(&o.icd)?;
-        let (status, said) = one(&mut gpu, name);
-        println!(
-            "{name}: {status}{}",
-            said.map(|s| format!("\n{s}")).unwrap_or_default()
-        );
-        return Ok(status == "pass");
+        return alone(&o.icd, name);
     }
     lead(&o)
 }
 
-fn one(gpu: &mut Gpu, name: &str) -> (&'static str, Option<String>) {
-    let parsed = name.rsplit_once('.').and_then(|(family, seed)| {
-        let f = FAMILIES.iter().find(|entry| entry.name == family)?.run;
-        Some((f, seed.parse::<u64>().ok()?))
-    });
-    let Some((family, seed)) = parsed else {
-        return ("unknown", Some(format!("no case {name}")));
+fn alone(icd: &str, name: &str) -> Result<bool, String> {
+    let mut gpu = Gpu::open(icd)?;
+    let (cases, _) = list(&gpu);
+    let (status, said) = match cases.iter().find(|c| c.name == name) {
+        Some(case) => one(&mut gpu, case),
+        None => ("unknown", Some(format!("no case {name} on this device"))),
     };
-    let outcome = family(gpu, seed);
+    println!(
+        "{name}: {status}{}",
+        said.map(|s| format!("\n{s}")).unwrap_or_default()
+    );
+    Ok(status == "pass")
+}
+
+fn one(gpu: &mut Gpu, case: &Case) -> (&'static str, Option<String>) {
+    let outcome = (case.run)(gpu);
     let reset = gpu.reset();
     match (outcome, reset) {
         (Ok(Verdict::Pass), Ok(())) => ("pass", None),
@@ -266,36 +232,42 @@ fn one(gpu: &mut Gpu, name: &str) -> (&'static str, Option<String>) {
     }
 }
 
-fn work(icd: &str, cases: &[String]) -> Result<(), String> {
+fn work(icd: &str) -> Result<(), String> {
     let mut gpu = Gpu::open(icd)?;
+    let (cases, _) = list(&gpu);
+    let by_name: HashMap<&str, &Case> = cases.iter().map(|c| (c.name.as_str(), c)).collect();
     let mut out = std::io::stdout().lock();
-    for name in cases {
-        let line = |out: &mut std::io::StdoutLock, l: String| {
-            writeln!(out, "{l}").and_then(|()| out.flush())
-        };
-        line(&mut out, format!("> {name}")).map_err(|e| e.to_string())?;
+    let mut say = |l: String| {
+        writeln!(out, "{l}")
+            .and_then(|()| out.flush())
+            .map_err(|e| e.to_string())
+    };
+    say("ready".into())?;
+    for name in std::io::stdin().lock().lines() {
+        let name = name.map_err(|e| e.to_string())?;
         let start = Instant::now();
-        let (status, said) = one(&mut gpu, name);
+        let (status, said) = match by_name.get(name.as_str()) {
+            Some(case) => one(&mut gpu, case),
+            None => ("unknown", Some(format!("no case {name} on this device"))),
+        };
         let said = said.unwrap_or_default().replace('\n', " ");
         let took = start.elapsed().as_secs_f64();
-        line(&mut out, format!("= {name} {status} {took:.6} {said}")).map_err(|e| e.to_string())?;
+        say(format!("= {name} {status} {took:.6} {said}"))?;
     }
     Ok(())
 }
 
 struct Worker {
     child: Child,
-    done: usize,
-    total: usize,
+    input: Option<ChildStdin>,
     within: Option<(String, Instant)>,
-    alive: bool,
-    /// How many workers the shard has had: what an earlier one said, as its
+    /// How many workers the slot has had: what an earlier one said, as its
     /// output drains after it was replaced, is not this one's.
     generation: usize,
 }
 
 struct Said {
-    shard: usize,
+    slot: usize,
     generation: usize,
     line: Option<String>,
 }
@@ -306,175 +278,186 @@ struct CaseResult {
     said: String,
 }
 
-fn spawn(
-    o: &Options,
-    (shard, generation): (usize, usize),
-    from: usize,
-    tx: &mpsc::Sender<Said>,
-) -> Result<Child, String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(format!("{}/worker-{shard}.log", o.out))
-        .map_err(|e| e.to_string())?;
-    let streams = STREAMS.get().map(|(dir, _)| ["--streams", dir.as_str()]);
-    let mut child = Command::new(me)
-        .args([
-            "--icd",
-            &o.icd,
-            "--seeds",
-            &o.seeds.to_string(),
-            "--only",
-            &o.only,
-        ])
-        .args(["--worker", &format!("{shard}/{}/{from}", o.jobs)])
-        .args(o.no_draw.then_some("--no-draw"))
-        .args(streams.into_iter().flatten())
-        .stdout(Stdio::piped())
-        .stderr(log)
-        .spawn()
-        .map_err(|e| format!("spawning a worker: {e}"))?;
-    let stdout = child.stdout.take().ok_or("a worker without its output")?;
-    let tx = tx.clone();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if tx
-                .send(Said {
-                    shard,
+/// The lead's state: the cases not yet given out, and the slots.
+struct Lead<'a> {
+    o: &'a Options,
+    tx: mpsc::Sender<Said>,
+    waiting: VecDeque<String>,
+    workers: Vec<Option<Worker>>,
+    results: BTreeMap<String, CaseResult>,
+}
+
+impl Lead<'_> {
+    fn spawn(&mut self, slot: usize, generation: usize) -> Result<(), String> {
+        let o = self.o;
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(format!("{}/worker-{slot}.log", o.out))
+            .map_err(|e| e.to_string())?;
+        let streams = STREAMS.get().map(|(dir, _)| ["--streams", dir.as_str()]);
+        let mut command = Command::new(me);
+        command
+            .args(["--icd", &o.icd, "--worker"])
+            .args(streams.into_iter().flatten())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(log);
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("spawning a worker: {e}"))?;
+        let stdout = child.stdout.take().ok_or("a worker without its output")?;
+        let input = child.stdin.take();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let say = |line| {
+                tx.send(Said {
+                    slot,
                     generation,
-                    line: Some(line),
+                    line,
                 })
-                .is_err()
-            {
-                return;
+            };
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if say(Some(line)).is_err() {
+                    return;
+                }
             }
-        }
-        tx.send(Said {
-            shard,
+            say(None).unwrap_or(());
+        });
+        self.workers[slot] = Some(Worker {
+            child,
+            input,
+            within: None,
             generation,
-            line: None,
-        })
-        .unwrap_or(());
-    });
-    Ok(child)
+        });
+        Ok(())
+    }
+
+    /// Give the worker in `slot` its next case; with none left, it ends.
+    fn feed(&mut self, slot: usize) -> Result<(), String> {
+        let Some(w) = self.workers[slot].as_mut() else {
+            return Ok(());
+        };
+        if let Some(name) = self.waiting.pop_front() {
+            // An ended worker takes nothing; its end is heard, and the case
+            // it was given is said to have crashed it.
+            if let Some(i) = w.input.as_mut() {
+                writeln!(i, "{name}").unwrap_or(());
+            }
+            w.within = Some((name, Instant::now()));
+            return Ok(());
+        }
+        let mut gone = self.workers[slot].take().ok_or("no worker")?;
+        drop(gone.input.take());
+        gone.child.wait().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn heard(&mut self, slot: usize, line: &str) -> Result<(), String> {
+        let Some(w) = self.workers[slot].as_mut() else {
+            return Ok(());
+        };
+        if line == "ready" {
+            return self.feed(slot);
+        }
+        let Some(rest) = line.strip_prefix("= ") else {
+            return Ok(());
+        };
+        let mut f = rest.splitn(4, ' ');
+        let name = f.next().unwrap_or("");
+        let status = f.next().unwrap_or("");
+        let took = f.next().unwrap_or("");
+        let said = f.next().unwrap_or("").to_string();
+        self.results.insert(
+            name.into(),
+            CaseResult {
+                status: status.into(),
+                took: took.parse().unwrap_or(0.0),
+                said,
+            },
+        );
+        w.within = None;
+        self.feed(slot)
+    }
+
+    /// The worker in `slot` has ended, `how`: the case it was within is
+    /// so, and another takes the slot.
+    fn ended(&mut self, slot: usize, how: &str) -> Result<(), String> {
+        let Some(mut w) = self.workers[slot].take() else {
+            return Ok(());
+        };
+        let status = w.child.wait().map_err(|e| e.to_string())?;
+        let Some((name, t)) = w.within.take() else {
+            let o = self.o;
+            return Err(format!(
+                "worker {slot} ended before it took a case: {status}; see {}/worker-{slot}.log",
+                o.out
+            ));
+        };
+        let said = format!("the worker ended: {status}");
+        let took = t.elapsed().as_secs_f64();
+        let status = how.into();
+        self.results.insert(name, CaseResult { status, took, said });
+        self.spawn(slot, w.generation + 1)
+    }
 }
 
 fn lead(o: &Options) -> Result<bool, String> {
     std::fs::create_dir_all(&o.out).map_err(|e| format!("{}: {e}", o.out))?;
-    for shard in 0..o.jobs {
-        std::fs::remove_file(format!("{}/worker-{shard}.log", o.out)).unwrap_or(());
+    let (cases, unoffered) = list(&Gpu::open(&o.icd)?);
+    let ours = |n: &String| n.starts_with(&o.only) && !(o.no_draw && n.starts_with("draw."));
+    let waiting: VecDeque<String> = cases.into_iter().map(|c| c.name).filter(ours).collect();
+    let unoffered: String = unoffered.iter().map(|u| format!("{u}\n")).collect();
+    std::fs::write(format!("{}/unoffered.txt", o.out), unoffered).map_err(|e| e.to_string())?;
+    let slots = o.jobs.min(waiting.len());
+    for slot in 0..o.jobs {
+        std::fs::remove_file(format!("{}/worker-{slot}.log", o.out)).unwrap_or(());
     }
-    let all = cases(o);
     let start = Instant::now();
     let (tx, rx) = mpsc::channel::<Said>();
-    let mut workers = Vec::new();
-    for shard in 0..o.jobs.min(all.len().max(1)) {
-        let total = all.iter().skip(shard).step_by(o.jobs).count();
-        let child = spawn(o, (shard, 0), 0, &tx)?;
-        workers.push(Worker {
-            child,
-            done: 0,
-            total,
-            within: None,
-            alive: true,
-            generation: 0,
-        });
+    let mut lead = Lead {
+        o,
+        tx,
+        waiting,
+        workers: (0..slots).map(|_| None).collect(),
+        results: BTreeMap::new(),
+    };
+    for slot in 0..slots {
+        lead.spawn(slot, 0)?;
     }
-    let mut results: BTreeMap<String, CaseResult> = BTreeMap::new();
-    while workers.iter().any(|w| w.alive) {
+    while lead.workers.iter().any(Option::is_some) {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(Said {
-                shard: k,
-                generation: g,
-                ..
-            }) if g != workers[k].generation => {}
+                slot, generation, ..
+            }) if lead.workers[slot]
+                .as_ref()
+                .is_none_or(|w| w.generation != generation) => {}
             Ok(Said {
-                shard: k,
+                slot,
                 line: Some(line),
                 ..
-            }) => heard(&mut workers[k], &line, &mut results),
+            }) => lead.heard(slot, &line)?,
             Ok(Said {
-                shard: k,
-                line: None,
-                ..
-            }) => ended(o, k, &mut workers[k], &tx, &mut results, "crash")?,
+                slot, line: None, ..
+            }) => lead.ended(slot, "crash")?,
             Err(_) => {}
         }
-        for (k, w) in workers.iter_mut().enumerate() {
+        for slot in 0..slots {
+            let Some(w) = lead.workers[slot].as_mut() else {
+                continue;
+            };
             let hung = w
                 .within
                 .as_ref()
                 .is_some_and(|(_, t)| t.elapsed() > o.timeout);
             if hung {
                 w.child.kill().unwrap_or(());
-                ended(o, k, w, &tx, &mut results, "timeout")?;
+                lead.ended(slot, "timeout")?;
             }
         }
     }
-    write_results(o, &results, start.elapsed())
-}
-
-fn heard(w: &mut Worker, line: &str, results: &mut BTreeMap<String, CaseResult>) {
-    if let Some(name) = line.strip_prefix("> ") {
-        w.within = Some((name.to_string(), Instant::now()));
-        return;
-    }
-    let Some(rest) = line.strip_prefix("= ") else {
-        return;
-    };
-    let mut f = rest.splitn(4, ' ');
-    let name = f.next().unwrap_or("");
-    let status = f.next().unwrap_or("");
-    let took = f.next().unwrap_or("");
-    let said = f.next().unwrap_or("").to_string();
-    results.insert(
-        name.into(),
-        CaseResult {
-            status: status.into(),
-            took: took.parse().unwrap_or(0.0),
-            said,
-        },
-    );
-    w.within = None;
-    w.done += 1;
-}
-
-fn ended(
-    o: &Options,
-    k: usize,
-    w: &mut Worker,
-    tx: &mpsc::Sender<Said>,
-    results: &mut BTreeMap<String, CaseResult>,
-    how: &str,
-) -> Result<(), String> {
-    if !w.alive {
-        return Ok(());
-    }
-    let status = w.child.wait().map_err(|e| e.to_string())?;
-    if let Some((name, t)) = w.within.take() {
-        let said = format!("the worker ended: {status}");
-        results.insert(
-            name,
-            CaseResult {
-                status: how.into(),
-                took: t.elapsed().as_secs_f64(),
-                said,
-            },
-        );
-        w.done += 1;
-    } else if w.done < w.total {
-        return Err(format!(
-            "worker {k} could not start: {status}; see {}/worker-{k}.log",
-            o.out
-        ));
-    }
-    w.alive = w.done < w.total;
-    w.generation += 1;
-    if w.alive {
-        w.child = spawn(o, (k, w.generation), w.done, tx)?;
-    }
-    Ok(())
+    write_results(o, &lead.results, start.elapsed())
 }
 
 fn write_results(
@@ -493,10 +476,12 @@ fn write_results(
     std::fs::write(format!("{}/results.csv", o.out), csv).map_err(|e| e.to_string())?;
     let counts: Vec<String> = counts.iter().map(|(s, n)| format!("{s} {n}")).collect();
     println!(
-        "{}; {:.1} s, {busy:.1} s in cases, {} workers",
+        "{}; {:.1} s, {busy:.1} s in cases, {} workers; \
+         what the device does not offer is in {}/unoffered.txt",
         counts.join(", "),
         wall.as_secs_f64(),
-        o.jobs
+        o.jobs,
+        o.out
     );
     Ok(results
         .values()

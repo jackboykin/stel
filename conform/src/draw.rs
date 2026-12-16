@@ -10,12 +10,12 @@ use stel_vk_defs::{
     VkImageSubresourceRange, VkImageView, VkOffset2D, VkOffset3D, VkRect2D,
 };
 
-use crate::Verdict;
 use crate::seed::Seed;
 use crate::vk::gfx::{
     ClearVal, PipelineDesc, RenderAttachment, RenderOp, RenderPass, StencilFace, tri_push,
 };
 use crate::vk::{Buffer, Command, Gpu, Image};
+use crate::{Listed, Verdict};
 
 const COLOR_FMT: VkFormat = VK_FORMAT_R8G8B8A8_UNORM;
 const FULLSCREEN: [(f32, f32); 3] = [(-1.0, -1.0), (3.0, -1.0), (-1.0, 3.0)];
@@ -622,7 +622,12 @@ fn msaa_diagonal_winding(gpu: &mut Gpu, s: &mut Seed) -> Result<Verdict, String>
     Ok(Verdict::Pass)
 }
 
-pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
+/// Four scenes in turn, their rectangles and sizes drawn.
+pub(crate) fn cases(_: &Gpu) -> Listed {
+    crate::numbered(200, case)
+}
+
+fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     let mut s = Seed::new(seed);
     match seed % 4 {
         0 => load_op_clear(gpu, &mut s),

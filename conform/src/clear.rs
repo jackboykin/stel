@@ -1,16 +1,18 @@
+use std::collections::HashSet;
+
 use stel_vk_defs::{
     ComponentName, FORMATS, FormatDesc, NumericFormat, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D,
-    VK_IMAGE_TYPE_3D, VK_REMAINING_ARRAY_LAYERS, VK_REMAINING_MIP_LEVELS, VkImageAspectFlags,
-    VkImageSubresourceRange,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_REMAINING_ARRAY_LAYERS,
+    VK_REMAINING_MIP_LEVELS, VkImageAspectFlags, VkImageSubresourceRange,
 };
 
-use crate::Verdict;
 use crate::image::{
-    Held, Plane, Region, colour, depth_or_stencil, draw_image, fill, level_extent, planes, texels,
+    Held, Plane, Region, colour, depth_or_stencil, fill, level_extent, named, planes, shapes,
+    texels,
 };
 use crate::seed::Seed;
 use crate::vk::{Buffer, Command, Gpu, ImageDesc};
+use crate::{Listed, Verdict};
 
 #[derive(Clone, Copy, Debug)]
 struct Place {
@@ -149,66 +151,77 @@ fn f32_to_f16_exact(x: f32) -> u16 {
         .unwrap_or(0)
 }
 
-fn draw_value(s: &mut Seed, p: &Place) -> u32 {
+fn values(s: &mut Seed, p: &Place) -> Vec<u32> {
+    let floats = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect();
     match p.number {
         NumericFormat::Uint => {
-            let most = if p.bits == 32 {
-                u64::from(u32::MAX) + 1
-            } else {
-                1 << p.bits
-            };
-            s.edge(most) as u32
+            let top = u32::MAX >> (32 - p.bits);
+            vec![0, 1, top, top - 1, s.word() & top]
         }
         NumericFormat::Sint => {
-            let half = 1u64 << (p.bits - 1);
-            (s.edge(2 * half) as i64 - half as i64) as i32 as u32
+            let top = i32::MAX >> (32 - p.bits);
+            let ends = [0, -1, 1, top, -top - 1, s.word() as i32 >> (32 - p.bits)];
+            ends.map(|v| v as u32).into()
         }
-        NumericFormat::Sfloat if p.bits == 16 => loop {
-            let h = s.word() as u16;
-            if h & 0x7c00 != 0x7c00 {
-                break f16_to_f32(h).to_bits();
-            }
-        },
-        NumericFormat::Sfloat => loop {
-            let x = f32::from_bits(s.word());
-            if x.is_finite() && (x == 0.0 || x.is_normal()) {
-                break x.to_bits();
-            }
-        },
-        _ => {
-            let edges = [0.0f32, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 1e-3, 0.999];
-            if s.below(2) == 0 {
-                edges[s.below(edges.len() as u64) as usize].to_bits()
-            } else {
-                (s.below(1 << 24) as f32 / (1 << 23) as f32 - 0.5).to_bits()
-            }
-        }
+        NumericFormat::Sfloat if p.bits == 16 => floats(&[
+            0.0,
+            -0.0,
+            1.0,
+            -2.5,
+            65504.0,
+            -(2f32.powi(-14)),
+            2f32.powi(-24),
+            f16_to_f32(s.word() as u16 % 0x7c00),
+        ]),
+        NumericFormat::Sfloat => floats(&[
+            0.0,
+            -0.0,
+            1.0,
+            -2.5,
+            f32::MAX,
+            -f32::MIN_POSITIVE,
+            f32::from_bits(s.word() & 0x7f7f_ffff | 0x0080_0000),
+        ]),
+        _ => floats(&[
+            0.0,
+            1.0,
+            -1.0,
+            0.5,
+            2.0,
+            1e-3,
+            0.999,
+            s.below(1 << 24) as f32 / (1 << 23) as f32 - 0.5,
+        ]),
     }
 }
 
-fn draw_range(
-    s: &mut Seed,
+/// The `k`th clear's range: the first every level from the middle of the
+/// chain on, in every layer; each after it one level, in turn, from one
+/// layer on, alone or to the last in turn.
+fn nth_range(
+    k: usize,
     levels: u32,
     layers: u32,
     aspect: VkImageAspectFlags,
 ) -> VkImageSubresourceRange {
-    let base = s.edge(u64::from(levels)) as u32;
-    let count = s.edge(u64::from(levels - base)) as u32 + 1;
-    let layer = s.edge(u64::from(layers)) as u32;
-    let layer_count = s.edge(u64::from(layers - layer)) as u32 + 1;
+    if k == 0 {
+        return VkImageSubresourceRange {
+            aspectMask: aspect,
+            baseMipLevel: levels / 2,
+            levelCount: VK_REMAINING_MIP_LEVELS,
+            baseArrayLayer: 0,
+            layerCount: VK_REMAINING_ARRAY_LAYERS,
+        };
+    }
+    let k = k as u32 - 1;
     VkImageSubresourceRange {
         aspectMask: aspect,
-        baseMipLevel: base,
-        levelCount: if s.below(4) == 0 {
-            VK_REMAINING_MIP_LEVELS
-        } else {
-            count
-        },
-        baseArrayLayer: layer,
-        layerCount: if s.below(4) == 0 {
-            VK_REMAINING_ARRAY_LAYERS
-        } else {
-            layer_count
+        baseMipLevel: k % levels,
+        levelCount: 1,
+        baseArrayLayer: k % layers,
+        layerCount: match k % 2 {
+            0 => 1,
+            _ => VK_REMAINING_ARRAY_LAYERS,
         },
     }
 }
@@ -231,20 +244,41 @@ fn mark_cleared(
     }
 }
 
-pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
+pub(crate) fn cases(gpu: &Gpu) -> Listed {
+    listed(gpu, clearable, colour_clears)
+}
+
+pub(crate) fn depth_cases(gpu: &Gpu) -> Listed {
+    listed(gpu, depth_or_stencil, depth_clears)
+}
+
+type Clears = fn(&mut Gpu, u64, &FormatDesc, ImageDesc) -> Result<Verdict, String>;
+
+fn listed(gpu: &Gpu, ours: fn(&FormatDesc) -> bool, clears: Clears) -> Listed {
+    let mut l = Listed::default();
+    let mut swept = HashSet::new();
+    for f in FORMATS.iter().filter(|f| ours(f)) {
+        match shapes(gpu, f, &mut swept) {
+            Err(why) => l.unoffered(why),
+            Ok(all) => {
+                for d in all {
+                    let name = named(f, &d);
+                    let seed = crate::seed::hash(&name);
+                    l.case(name, move |gpu| clears(gpu, seed, f, d));
+                }
+            }
+        }
+    }
+    l
+}
+
+fn colour_clears(
+    gpu: &mut Gpu,
+    seed: u64,
+    f: &FormatDesc,
+    desc: ImageDesc,
+) -> Result<Verdict, String> {
     let mut s = Seed::new(seed);
-    let formats: Vec<&FormatDesc> = FORMATS.iter().filter(|f| clearable(f)).collect();
-    let f = formats[s.below(formats.len() as u64) as usize];
-    let kind = [
-        VK_IMAGE_TYPE_1D,
-        VK_IMAGE_TYPE_2D,
-        VK_IMAGE_TYPE_2D,
-        VK_IMAGE_TYPE_3D,
-    ][s.below(4) as usize];
-    let desc = match draw_image(&mut s, gpu, f, kind) {
-        Ok(d) => d,
-        Err(why) => return Ok(Verdict::Skip(why)),
-    };
     let block = usize::from(f.block_size);
     let comps = places(f);
     let mut held = Held::new(desc, block);
@@ -270,14 +304,19 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
         .map(|l| vec![None; l.len() / block])
         .collect();
     let mut clears = Vec::new();
-    for k in 0..s.below(3) as usize + 1 {
+    let values: Vec<(usize, Vec<u32>)> = comps
+        .iter()
+        .map(|p| (p.channel, values(&mut s, p)))
+        .collect();
+    // A clear past one a subresource has only overwrites it whole.
+    let most = values.iter().map(|(_, v)| v.len()).max().unwrap_or(1);
+    let count = most.min((desc.levels * desc.layers) as usize);
+    for k in 0..count {
         let value: [u32; 4] = core::array::from_fn(|c| {
-            comps
-                .iter()
-                .find(|p| p.channel == c)
-                .map_or(0, |p| draw_value(&mut s, p))
+            let of = values.iter().find(|(channel, _)| *channel == c);
+            of.map_or(0, |(_, v)| v[(k + c) % v.len()])
         });
-        let range = draw_range(&mut s, desc.levels, desc.layers, VK_IMAGE_ASPECT_COLOR_BIT);
+        let range = nth_range(k, desc.levels, desc.layers, VK_IMAGE_ASPECT_COLOR_BIT);
         mark_cleared(&held, &mut cleared, &range, k);
         commands.push(Command::Clear {
             image,
@@ -339,22 +378,6 @@ pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     Ok(Verdict::Pass)
 }
 
-fn draw_depth_value(s: &mut Seed) -> (f32, u32) {
-    let edges = [0.0f32, 1.0, 0.5, 0.25, 0.75, 1e-3, 0.999];
-    let depth = if s.below(2) == 0 {
-        edges[s.below(edges.len() as u64) as usize]
-    } else {
-        s.below((1 << 24) + 1) as f32 / (1 << 24) as f32
-    };
-    let stencil = s.edge(256) as u32
-        | if s.below(4) == 0 {
-            (s.word() & 0xff) << 8
-        } else {
-            0
-        };
-    (depth, stencil)
-}
-
 fn plane_place(f: &FormatDesc, p: Plane) -> Place {
     let (name, channel) = if p.aspect == VK_IMAGE_ASPECT_DEPTH_BIT {
         (ComponentName::D, 0)
@@ -410,14 +433,6 @@ fn check_plane(
     None
 }
 
-fn draw_aspect(s: &mut Seed, ps: &[Plane]) -> VkImageAspectFlags {
-    let all = ps.iter().fold(0, |m, p| m | p.aspect);
-    if ps.len() == 1 {
-        return all;
-    }
-    [VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, all][s.below(3) as usize]
-}
-
 fn init_planes(
     s: &mut Seed,
     gpu: &mut Gpu,
@@ -446,18 +461,14 @@ fn init_planes(
     Ok(held)
 }
 
-pub(crate) fn depth(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
+fn depth_clears(
+    gpu: &mut Gpu,
+    seed: u64,
+    f: &FormatDesc,
+    desc: ImageDesc,
+) -> Result<Verdict, String> {
     let mut s = Seed::new(seed);
-    let formats: Vec<&FormatDesc> = FORMATS.iter().filter(|f| depth_or_stencil(f)).collect();
-    let f = formats[s.below(formats.len() as u64) as usize];
-    let ps = match planes(f) {
-        Ok(ps) => ps,
-        Err(why) => return Ok(Verdict::Skip(why)),
-    };
-    let desc = match draw_image(&mut s, gpu, f, VK_IMAGE_TYPE_2D) {
-        Ok(d) => d,
-        Err(why) => return Ok(Verdict::Skip(why)),
-    };
+    let ps = planes(f)?;
     let image = gpu
         .image(&desc)
         .map_err(|why| format!("{why}, making {desc:?}"))?;
@@ -487,11 +498,27 @@ pub(crate) fn depth(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
                 .finish()
         }
     }
+    let depths = [
+        0.0f32,
+        1.0,
+        0.5,
+        0.25,
+        1e-3,
+        0.999,
+        s.below((1 << 24) + 1) as f32 / (1 << 24) as f32,
+    ];
+    let stencils = [0, 0xff, 1, 0x80, 0x1a5, s.word() & 0xff];
+    let all = ps.iter().fold(0, |m, p| m | p.aspect);
+    let aspects = match ps.len() {
+        1 => vec![all],
+        _ => vec![all, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT],
+    };
     let mut clears = Vec::new();
-    for k in 0..s.below(3) as usize + 1 {
-        let (depth, stencil) = draw_depth_value(&mut s);
-        let aspect = draw_aspect(&mut s, &ps);
-        let range = draw_range(&mut s, desc.levels, desc.layers, aspect);
+    let count = depths.len().min((desc.levels * desc.layers) as usize);
+    for (k, &depth) in depths.iter().enumerate().take(count) {
+        let stencil = stencils[k % stencils.len()];
+        let aspect = aspects[k % aspects.len()];
+        let range = nth_range(k, desc.levels, desc.layers, aspect);
         for (i, p) in ps.iter().enumerate() {
             if range.aspectMask & p.aspect != 0 {
                 mark_cleared(&held[i], &mut cleared[i], &range, k);

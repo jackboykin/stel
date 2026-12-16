@@ -1,14 +1,33 @@
 use stel_vk_defs::{VK_WHOLE_SIZE, VkBufferCopy};
 
-use crate::Verdict;
 use crate::seed::Seed;
 use crate::vk::{Buffer, Command, Gpu};
+use crate::{Listed, Verdict};
 
 const SIZES: [usize; 22] = [
     1, 2, 3, 4, 5, 7, 8, 63, 64, 65, 255, 256, 257, 4095, 4096, 4097, 65535, 65536, 65537, 262_143,
     262_144, 262_145,
 ];
 const UPDATE_MOST: u64 = 65536;
+
+/// Below `n`: half the time anywhere, half the time at an edge (the ends,
+/// their neighbours, the middle), where offsets and lengths go wrong.
+fn edge(s: &mut Seed, n: u64) -> u64 {
+    if s.below(2) == 0 {
+        return s.below(n);
+    }
+    let edges = [
+        0,
+        1,
+        2,
+        3,
+        n / 2,
+        n.saturating_sub(4),
+        n.saturating_sub(2),
+        n - 1,
+    ];
+    edges[s.below(edges.len() as u64) as usize].min(n - 1)
+}
 
 #[derive(Debug)]
 enum Op {
@@ -47,12 +66,12 @@ fn draw(s: &mut Seed) -> (Vec<usize>, Vec<Op>) {
                 }
             }
             1 if size >= 4 => {
-                let at = s.edge(size / 4) * 4;
+                let at = edge(s, size / 4) * 4;
                 let left = (size - at) / 4;
                 let bytes = if s.below(4) == 0 {
                     VK_WHOLE_SIZE
                 } else {
-                    (s.edge(left) + 1) * 4
+                    (edge(s, left) + 1) * 4
                 };
                 let word = s.word();
                 ops.push(Op::Fill {
@@ -63,9 +82,9 @@ fn draw(s: &mut Seed) -> (Vec<usize>, Vec<Op>) {
                 });
             }
             2 if size >= 4 => {
-                let at = s.edge(size / 4) * 4;
+                let at = edge(s, size / 4) * 4;
                 let most = ((size - at) / 4).min(UPDATE_MOST / 4);
-                let words = s.edge(most) + 1;
+                let words = edge(s, most) + 1;
                 let data = s.bytes(words as usize * 4);
                 ops.push(Op::Update { to, at, data });
             }
@@ -85,8 +104,8 @@ fn regions(s: &mut Seed, from: u64, to: u64, same: bool) -> Vec<[u64; 3]> {
         if out.len() == 4 {
             break;
         }
-        let bytes = s.edge(from.min(to)) + 1;
-        let (src, dst) = (s.edge(from - bytes + 1), s.edge(to - bytes + 1));
+        let bytes = edge(s, from.min(to)) + 1;
+        let (src, dst) = (edge(s, from - bytes + 1), edge(s, to - bytes + 1));
         let clash = out.iter().any(|&[f, t, n]| {
             meets(dst, bytes, t, n)
                 || (same && (meets(src, bytes, t, n) || meets(dst, bytes, f, n)))
@@ -135,7 +154,11 @@ fn oracle(mut held: Vec<Vec<u8>>, ops: &[Op]) -> Vec<Vec<u8>> {
     held
 }
 
-pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
+pub(crate) fn cases(_: &Gpu) -> Listed {
+    crate::numbered(1000, case)
+}
+
+fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     let mut s = Seed::new(seed);
     let (sizes, ops) = draw(&mut s);
     let start: Vec<Vec<u8>> = sizes.iter().map(|&n| s.bytes(n)).collect();

@@ -5,11 +5,15 @@ use stel_vk_defs::{
     StdVideoDecodeH264ReferenceInfo, StdVideoDecodeH264ReferenceInfoFlags,
 };
 
-use crate::Verdict;
 use crate::vk::Gpu;
 use crate::vk::video::{Asked, Decode, Sets, Video};
+use crate::{Listed, Verdict};
 
-pub(crate) fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
+pub(crate) fn cases(_: &Gpu) -> Listed {
+    crate::numbered(crate::streams() as u64, case)
+}
+
+fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
     let Some((name, bytes)) = crate::stream(seed) else {
         return Ok(Verdict::Skip(format!("no stream {seed}")));
     };
