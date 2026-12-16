@@ -116,10 +116,17 @@ pub fn lower_pixel(
                         )));
                     }
                     let comps = spv_scalar_count(spv, pointee)?;
+                    let first = dec.and_then(|d| d.component).unwrap_or(0) as usize;
+                    if first + comps > 4 {
+                        return Err(CompileError::new(format!(
+                            "fragment output of {comps} components at component {first}"
+                        )));
+                    }
                     ps_outputs.push(PixelOutputSpec {
                         location: loc as u8,
                         index: index as u8,
                         gid,
+                        first,
                         comps,
                     });
                 }
@@ -455,6 +462,8 @@ struct PixelOutputSpec {
     location: u8,
     index: u8,
     gid: u32,
+    /// The target's component its first one is (`Component`).
+    first: usize,
     comps: usize,
 }
 
@@ -462,6 +471,7 @@ struct PixelOutputSpec {
 struct ColorSlot {
     mrt_slot: u8,
     local: usize,
+    first: usize,
     comps: usize,
 }
 
@@ -621,6 +631,7 @@ impl LowerCtx<'_> {
             location: loc,
             index: idx,
             gid,
+            first,
             comps,
         } in ps_outputs
         {
@@ -642,6 +653,7 @@ impl LowerCtx<'_> {
             color_slots.push(ColorSlot {
                 mrt_slot: slot_idx,
                 local,
+                first,
                 comps,
             });
         }
@@ -679,20 +691,32 @@ impl LowerCtx<'_> {
         let mut tail_outputs: Vec<(u8, Val)> = Vec::new();
         let zero_s = self.emit_const_s(exit, 0);
         let zero_v = self.ensure_vgpr(exit, zero_s);
+        // A target takes each component from the variable that names it,
+        // and zero where none does: several variables may share a target,
+        // each with components of its own.
+        let mut targets: Vec<(u8, [Val; 4])> = Vec::new();
         for ColorSlot {
             mrt_slot,
             local,
+            first,
             comps,
         } in color_slots
         {
-            for c in 0..4 {
-                let v = if c < comps {
-                    let raw = self.read_var(exit, local, c);
-                    self.ensure_vgpr(exit, raw)
-                } else {
-                    zero_v
-                };
-                tail_outputs.push((mrt_slot * 4 + c as u8, v));
+            let at = match targets.iter().position(|&(slot, _)| slot == mrt_slot) {
+                Some(at) => at,
+                None => {
+                    targets.push((mrt_slot, [zero_v; 4]));
+                    targets.len() - 1
+                }
+            };
+            for c in 0..comps {
+                let raw = self.read_var(exit, local, c);
+                targets[at].1[first + c] = self.ensure_vgpr(exit, raw);
+            }
+        }
+        for (mrt_slot, vals) in targets {
+            for (c, v) in (0u8..).zip(vals) {
+                tail_outputs.push((mrt_slot * 4 + c, v));
             }
         }
         for (at, slot) in (z_vgpr..).zip(z_slots) {
