@@ -96,7 +96,8 @@ fi
 nice cargo build --quiet --profile $profile --manifest-path "$root/Cargo.toml" --package $package
 [ $profile = release ] && built=$root/target/release || built=$root/target/$profile
 # A run judges its own copy of the driver: a build beside it rewrites the
-# library it was built to.
+# library it was built to. It runs in a memory group of its own
+# (scripts/held.sh) and says what it held, unless the gate's group holds it.
 suite() {
   into=$1
   shift
@@ -104,8 +105,11 @@ suite() {
   mkdir -p "$into"
   cp "$built/$lib" "$into/"
   "$root/scripts/icd-json.sh" "$into/$lib" > "$into/icd.json"
-  nice deqp-runner run --deqp "$cts/bin/deqp-vk" --output "$into" --timeout 60 --jobs $jobs \
-    --env VK_DRIVER_FILES="$into/icd.json" $unproven $wave "$@"
+  ran=0
+  nice "$root/scripts/held.sh" "$into.held" deqp-runner run --deqp "$cts/bin/deqp-vk" --output "$into" \
+    --timeout 60 --jobs $jobs --env VK_DRIVER_FILES="$into/icd.json" $unproven $wave "$@" || ran=$?
+  [ ! -e "$into.held" ] || echo "memory held: $(cat "$into.held")" >&2
+  return $ran
 }
 lists=$(find "$cts/vk-default" -name '*.txt' | sort | tr '\n' ' ')
 all="--caselist $lists"

@@ -13,7 +13,8 @@
 #                               tree, or on the working tree as it stands, and
 #                               whether that is all of fast and push
 #
-# Steps run side by side, logging to target/gate/. A pass is recorded as a
+# Steps run side by side, logging to target/gate/, each in a memory group of
+# its own (scripts/held.sh), and what it held is said beside its time. A pass is recorded as a
 # git note on the tree (refs/notes/gate), and a tier skips that step on that
 # tree again; a step named alone always runs.
 set -u
@@ -102,6 +103,7 @@ case ${1:-} in
 --list)
   steps | while IFS='|' read -r name tier command; do
     took=$(cat "$O/$name.took" 2> /dev/null || echo "not run here yet")
+    took="$took $(cat "$O/$name.held" 2> /dev/null)"
     printf '%-12s %-5s %s\n             %s\n' "$name" "$tier" "$took" "$command"
   done
   exit
@@ -161,16 +163,17 @@ for each in $plan; do
   (
     [ "$tier" = gold ] || export STEL_OFFLINE=1
     start=$(date +%s%N)
-    nice sh -c "$command" "$name" $argument > "$O/$name.log" 2>&1
+    nice scripts/held.sh "$O/$name.held" sh -c "$command" "$name" $argument > "$O/$name.log" 2>&1
     status=$?
+    held=$(cat "$O/$name.held" 2> /dev/null)
     ms=$((($(date +%s%N) - start) / 1000000))
     took=$(printf '%d.%ds%s' $((ms / 1000)) $((ms % 1000 / 100)) "${argument:+ for $argument}")
     echo "$took" > "$O/$name.took"
     if [ $status = 0 ]; then
       : > "$O/$name.ok"
-      printf 'ok    %-12s %s\n' "$name" "$took"
+      printf 'ok    %-12s %-7s %s\n' "$name" "$took" "$held"
     else
-      printf 'FAIL  %-12s %s (%s)\n' "$name" "$took" "$O/$name.log"
+      printf 'FAIL  %-12s %-7s %s (%s)\n' "$name" "$took" "$held" "$O/$name.log"
     fi
   ) &
 done
