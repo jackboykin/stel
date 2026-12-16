@@ -66,17 +66,19 @@ impl Block {
 
 /// In the order bring-up powers them, so the blocks safe to read at any
 /// stage are a prefix.
-pub(crate) const BLOCKS: [&Block; 6] = [
+pub(crate) const BLOCKS: [&Block; 7] = [
     &super::psp::v14_0::SHOWN,
     &super::smu::v14_0_2::SHOWN,
     &super::gmc::v12_0::MMHUB_SHOWN,
     &super::gmc::v12_0::GFXHUB_SHOWN,
     &super::gc::v12_0::SHOWN,
     &super::mes::v12_0::SHOWN,
+    &super::vcn::v5_0_0::SHOWN,
 ];
 
 pub(crate) const ALWAYS_ON: usize = 3;
-pub(crate) const GC_POWERED: usize = BLOCKS.len();
+pub(crate) const GC_POWERED: usize = 6;
+pub(crate) const VCN_POWERED: usize = BLOCKS.len();
 
 const WORDS: usize = {
     let mut n = 0;

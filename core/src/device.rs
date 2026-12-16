@@ -1202,7 +1202,12 @@ impl<P: Platform> Device<P> {
     /// Reading moves the command processor's packet logs on, so a host reads
     /// it where it would show it, not to look.
     pub fn state(&self) -> State {
-        self.core.state_over(self.cause(), state::GC_POWERED)
+        let blocks = if self.vcn.is_some() {
+            state::VCN_POWERED
+        } else {
+            state::GC_POWERED
+        };
+        self.core.state_over(self.cause(), blocks)
     }
 
     pub fn queue_state(&self, space: &AddressSpace, work: &Work) -> QueueState {

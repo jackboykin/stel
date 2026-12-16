@@ -15,6 +15,7 @@ use super::super::psp::v14_0::PspContext;
 use super::super::reg::Reg;
 use super::super::smu::v14_0_2::SmuState;
 use super::super::smu::v14_0_2_defs::{PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN};
+use super::super::state::{At, Block, Shown, shown};
 use super::super::waits::Wait;
 use super::v5_0_0_regs::{
     AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE, AMDGPU_VCN_CONTEXT_SIZE,
@@ -146,6 +147,18 @@ impl Waiting {
         }
     }
 }
+
+pub(crate) const SHOWN: Block = Block::new(
+    "vcn",
+    &[
+        shown!(UVD_HWID, UVD_POWER_STATUS),
+        shown!(UVD_HWID, UVD_STATUS),
+        shown!(UVD_HWID, UVD_RB_RPTR),
+        shown!(UVD_HWID, UVD_RB_WPTR),
+        shown!(UVD_HWID, VCN_RB_ENABLE),
+        shown!(UVD_HWID, VCN_RB1_DB_CTRL),
+    ],
+);
 
 pub(crate) struct Vcn {
     block: VramBlock,

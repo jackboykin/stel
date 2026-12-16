@@ -1892,6 +1892,25 @@ fn video_power_cycles_cleanly_back_to_back() {
     card.close().unwrap();
 }
 
+#[test]
+fn state_shows_vcn_only_while_powered() {
+    let mock = MockPlatform::new(false, false);
+    let mut dev = Device::bring_up(mock).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let has_vcn = |d: &Device<MockPlatform>| {
+        d.state()
+            .lines()
+            .any(|line| std::format!("{line}").starts_with("vcn "))
+    };
+    assert!(!has_vcn(&dev));
+    let queue = dev.create_video_queue(&mut space).unwrap();
+    assert!(has_vcn(&dev));
+    dev.destroy_video_queue(queue, &mut space).unwrap();
+    assert!(!has_vcn(&dev));
+    dev.destroy_address_space(space).unwrap();
+    dev.shutdown().unwrap();
+}
+
 /// A wait in the process itself watches the queue it waits on, so a queue
 /// hung with no fault ends the wait rather than holding it, and the queue
 /// is destroyed as any is.
