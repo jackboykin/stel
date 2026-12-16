@@ -676,7 +676,7 @@ mod tests {
 
     #[test]
     fn plant_dropped_kmcnt_and_loadcnt_on_compiled_shader() {
-        let spv = crate::tests::words(include_bytes!("../../../vk/check/shaders/wide_copy.spv"));
+        let spv = crate::tests::words(include_bytes!("../../tests/shaders/wide_copy.spv"));
         let sh = compile_compute(
             &spv,
             "main",
@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn plant_dropped_dscnt_for_lds_load_and_barrier() {
-        let spv = crate::tests::words(include_bytes!("../../../vk/check/shaders/lds_reverse.spv"));
+        let spv = crate::tests::words(include_bytes!("../../tests/shaders/lds_reverse.spv"));
         let sh = compile_compute(
             &spv,
             "main",
@@ -736,8 +736,7 @@ mod tests {
 
     #[test]
     fn plant_dropped_expcnt_on_vertex_export_and_pixel_interp() {
-        let vs_spv =
-            crate::tests::words(include_bytes!("../../../vk/check/shaders/tri_rgb.vert.spv"));
+        let vs_spv = crate::tests::words(include_bytes!("../../tests/shaders/tri_rgb.vert.spv"));
         let vs = compile_vertex(
             &vs_spv,
             "main",
@@ -754,8 +753,7 @@ mod tests {
             "expected expcnt error on vertex export, got: {err}"
         );
 
-        let ps_spv =
-            crate::tests::words(include_bytes!("../../../vk/check/shaders/tri_rgb.frag.spv"));
+        let ps_spv = crate::tests::words(include_bytes!("../../tests/shaders/tri_rgb.frag.spv"));
         let ps = compile_pixel(
             &ps_spv,
             "main",

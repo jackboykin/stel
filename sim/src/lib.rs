@@ -511,7 +511,7 @@ mod tests {
     /// barrier all have to be right for the words to land reversed.
     #[test]
     fn lds_reverse_reverses_each_workgroup() {
-        let spv = include_bytes!("../../vk/check/shaders/lds_reverse.spv");
+        let spv = include_bytes!("../../compiler/tests/shaders/lds_reverse.spv");
         let words: Vec<u32> = spv
             .as_chunks::<4>()
             .0

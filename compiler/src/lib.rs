@@ -622,43 +622,43 @@ OpFunctionEnd
         let cases: &[VkCheckShader] = &[
             VkCheckShader {
                 name: "const_store",
-                spv: include_bytes!("../../vk/check/shaders/const_store.spv"),
+                spv: include_bytes!("../tests/shaders/const_store.spv"),
                 bindings: 2,
                 push_bytes: 0,
             },
             VkCheckShader {
                 name: "lds_reverse",
-                spv: include_bytes!("../../vk/check/shaders/lds_reverse.spv"),
+                spv: include_bytes!("../tests/shaders/lds_reverse.spv"),
                 bindings: 2,
                 push_bytes: 0,
             },
             VkCheckShader {
                 name: "grid_store",
-                spv: include_bytes!("../../vk/check/shaders/grid_store.spv"),
+                spv: include_bytes!("../tests/shaders/grid_store.spv"),
                 bindings: 2,
                 push_bytes: 0,
             },
             VkCheckShader {
                 name: "arith_loop",
-                spv: include_bytes!("../../vk/check/shaders/arith_loop.spv"),
+                spv: include_bytes!("../tests/shaders/arith_loop.spv"),
                 bindings: 2,
                 push_bytes: 16,
             },
             VkCheckShader {
                 name: "wide_copy",
-                spv: include_bytes!("../../vk/check/shaders/wide_copy.spv"),
+                spv: include_bytes!("../tests/shaders/wide_copy.spv"),
                 bindings: 2,
                 push_bytes: 0,
             },
             VkCheckShader {
                 name: "stress_fma",
-                spv: include_bytes!("../../vk/check/shaders/stress_fma.spv"),
+                spv: include_bytes!("../tests/shaders/stress_fma.spv"),
                 bindings: 1,
                 push_bytes: 16,
             },
             VkCheckShader {
                 name: "indirect_push",
-                spv: include_bytes!("../../vk/check/shaders/indirect_push.spv"),
+                spv: include_bytes!("../tests/shaders/indirect_push.spv"),
                 bindings: 1,
                 push_bytes: 128,
             },
@@ -871,7 +871,7 @@ OpFunctionEnd
 
     #[test]
     fn hostile_spirv_bound_does_not_size_allocations() {
-        let orig = words(include_bytes!("../../vk/check/shaders/const_store.spv"));
+        let orig = words(include_bytes!("../tests/shaders/const_store.spv"));
         let layout = ssbo_layout(2, 0);
         let expected =
             compile_compute(&orig, "main", &Spec::default(), &layout, WaveSize::W32).unwrap();
@@ -1149,7 +1149,7 @@ OpFunctionEnd
     /// must be set outright before any vector instruction or saveexec reads it.
     #[test]
     fn a_vertex_wave_sets_exec_before_reading_it() {
-        let spv = words(include_bytes!("../../vk/check/shaders/tri_solid.vert.spv"));
+        let spv = words(include_bytes!("../tests/shaders/tri_solid.vert.spv"));
         let vs = compile_vertex(
             &spv,
             "main",
@@ -1879,7 +1879,7 @@ OpFunctionEnd
 
     #[test]
     fn nothing_overwrites_what_an_export_reads() {
-        let spv = words(include_bytes!("../../vk/check/shaders/tri_rgb.vert.spv"));
+        let spv = words(include_bytes!("../tests/shaders/tri_rgb.vert.spv"));
         let vs = compile_vertex(
             &spv,
             "main",

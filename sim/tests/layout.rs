@@ -1,4 +1,4 @@
-//! Scalar block layout run end to end: vk/check's `scalar_layout.comp` reads
+//! Scalar block layout run end to end: `scalar_layout.comp` reads
 //! vectors that sit at any multiple of four bytes, in a block, an array and
 //! a structure, and writes an array of them twelve bytes apart. stel compiles
 //! it, the simulator runs it, and every lane is checked against the same sum
@@ -26,7 +26,7 @@ fn vectors_sit_at_any_multiple_of_four_bytes() {
         push_bytes: 0,
     };
     let path = format!(
-        "{}/../vk/check/shaders/scalar_layout.spv",
+        "{}/../compiler/tests/shaders/scalar_layout.spv",
         env!("CARGO_MANIFEST_DIR")
     );
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));

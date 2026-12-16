@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn a_dispatch_runs_as_its_packets_say() {
-        let spv = include_bytes!("../../vk/check/shaders/lds_reverse.spv");
+        let spv = include_bytes!("../../compiler/tests/shaders/lds_reverse.spv");
         let binding = |b| BindingDesc {
             binding: b,
             kind: BindingKind::SingleSlot,

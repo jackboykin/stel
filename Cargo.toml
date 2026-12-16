@@ -15,7 +15,6 @@ members = [
     "hosts/vfio",
     "vk",
     "vk/defs",
-    "vk/check",
     "diff",
     "sim",
     "tools/lint",

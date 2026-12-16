@@ -47,7 +47,6 @@ pub(crate) const UNSAFE_FILES: &[&str] = &[
     "hosts/vfio/src/lib.rs",
     "hosts/vfio/src/main.rs",
     "hosts/vfio/src/vfio.rs",
-    "vk/check/src/main.rs",
     "vk/src/advert.rs",
     "vk/src/cmd.rs",
     "vk/src/descriptor.rs",
@@ -100,7 +99,6 @@ pub(crate) const OS_FILES: &[&str] = &[
     "hosts/vfio/src/main.rs",
     "hosts/vfio/src/vfio.rs",
     "tools/lint/src/main.rs",
-    "vk/check/src/main.rs",
     "vk/src/advert.rs",
     "vk/src/cmd.rs",
     "vk/src/lib.rs",
@@ -114,11 +112,8 @@ pub(crate) const TRANSMUTE: List = List {
     what: "`transmute`",
     instead: "Convert through a function that names both types: `from_bits`, `from_ne_bytes`, a pointer cast.",
 };
-pub(crate) const TRANSMUTES: &[(&str, usize)] = &[
-    ("diff/src/runner.rs", 3),
-    ("vk/check/src/main.rs", 2),
-    ("vk/src/wayland.rs", 1),
-];
+pub(crate) const TRANSMUTES: &[(&str, usize)] =
+    &[("diff/src/runner.rs", 3), ("vk/src/wayland.rs", 1)];
 
 pub(crate) const ASK: List = List {
     name: "ASKS in tools/lint/src/debt.rs",
