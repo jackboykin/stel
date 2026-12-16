@@ -318,6 +318,10 @@ impl<P: Platform> Interface for Local<P> {
                 .ok_or(ErrorKind::OutOfMemory.at("host allocation bytes", bytes, 0u8))?;
             let pages = u32::try_from(blocks.saturating_mul(PAGES_PER_BLOCK as u64))
                 .map_err(|_| ErrorKind::OutOfMemory.at("host allocation pages", blocks, 0u8))?;
+            // One piece of order 9 or more, which a host whose memory has
+            // fragmented refuses, and the queue that wanted it is not made.
+            // The card reaches host pages through its own tables, so the
+            // runs need not be one.
             let dma = self
                 .dev
                 .platform_mut()

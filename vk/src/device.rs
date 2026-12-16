@@ -654,7 +654,8 @@ pub(crate) unsafe extern "system" fn destroy_device(
         }
         // If a queue hung and could not be unmapped, skip per-block
         // `heap.release` (which would call `mes.suspend_gang` on each
-        // block) so `Opened::drop` halts MES and CP immediately.
+        // block) so `Opened::drop` halts MES and CP immediately. The host's
+        // mappings and drm's gem handles then stay until the card is closed.
         if !hung {
             if let Some((rings, _)) = dev.rings.take()
                 && let Err(e) = dev.heap().free(&mut **card, rings)
