@@ -352,11 +352,18 @@ pub(crate) struct ParallelMove<L, W> {
 /// Put parallel moves in an order in which no move
 /// overwrites a source another still has to read. Where every pending move
 /// is blocked the moves form a cycle, and the first one's source goes to
-/// `scratch(src, payload)` first.
+/// `scratch(src, payload)` first. That holds while no place is written
+/// twice, so moves that write one twice are refused: among them every move
+/// can be blocked with no cycle to break, and the loop would not end.
 pub(crate) fn order_parallel_moves<L: Copy + PartialEq, W: Copy>(
     mut pending: Vec<ParallelMove<L, W>>,
     mut scratch: impl FnMut(L, W) -> Result<L, CompileError>,
 ) -> Result<Vec<ParallelMove<L, W>>, CompileError> {
+    let twice =
+        |(at, m): (usize, &ParallelMove<L, W>)| pending[..at].iter().any(|o| o.dst == m.dst);
+    if pending.iter().enumerate().any(twice) {
+        return Err(CompileError::new("parallel moves write one place twice"));
+    }
     let mut out = Vec::new();
     while !pending.is_empty() {
         let ready = pending
@@ -1660,6 +1667,19 @@ mod tests {
         }
         assert!(!scratch_v);
         (regs, scratch_s)
+    }
+
+    /// Two moves into one register, each blocked by a reader of it, have no
+    /// cycle to break: ordering them once ran without end.
+    #[test]
+    fn moves_that_write_one_place_twice_are_refused() {
+        let pair = |[dst, src]: [u8; 2]| ParallelMove {
+            dst,
+            src,
+            payload: (),
+        };
+        let twice = [[0, 1], [0, 2], [1, 0], [2, 0]].map(pair).to_vec();
+        assert!(order_parallel_moves(twice, |_, ()| Ok(9)).is_err());
     }
 
     #[test]
