@@ -9,7 +9,7 @@ use crate::spirv::{SpvInst, decode_fn_inst};
 use crate::spirv_operands::op_shape;
 use crate::tests::{compile_glsl_stage, scratch, words};
 use crate::{
-    CompileError, WaveSize, compile_compute, compile_pixel, compile_vertex, spirv_defs as spv,
+    CompileError, Regs, WaveSize, compile_compute, compile_pixel, compile_vertex, spirv_defs as spv,
 };
 
 const FAULTS: u64 = 64;
@@ -231,6 +231,28 @@ fn every_spelling_of_a_kept_shader_compiles() {
             .map(|c| s.spawn(|| kept(c).into_iter().collect::<Vec<_>>()));
         let spelled = cases.iter().map(|c| s.spawn(|| spelled(c)));
         let runs: Vec<_> = kept.chain(spelled).collect();
+        runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
+    });
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn a_kept_shader_compiles_under_any_cap() {
+    let caps = [(16, 256), (24, 64)];
+    let mut cases = corpus();
+    let bad: Vec<String> = std::thread::scope(|s| {
+        let runs: Vec<_> = (cases.iter_mut())
+            .map(|c| {
+                s.spawn(move || {
+                    let refused = |&(sgprs, vgprs): &(u8, u16)| {
+                        c.pipeline.regs = Regs { sgprs, vgprs };
+                        let e = compile(c, &c.spirv).err()?;
+                        Some(format!("{} at {sgprs},{vgprs}: {}", c.name, e.msg))
+                    };
+                    caps.iter().filter_map(refused).collect::<Vec<_>>()
+                })
+            })
+            .collect();
         runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
     });
     assert!(bad.is_empty(), "{}", bad.join("\n"));
