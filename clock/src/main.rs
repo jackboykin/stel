@@ -1,4 +1,21 @@
-//! Time GFX12 instructions via `stel-diff` (requires `STEL_RAW_CODE`).
+//! `stel-clock`: the card's own instructions timed by the card's own count.
+//!
+//! ```text
+//! stel-clock kernels DIR 512 1
+//! STEL_RAW_CODE=1 stel-diff run --loader $VULKAN_LOADER --icd hosts/drm/stel_icd.json --out OUT DIR
+//! stel-clock read DIR OUT
+//! ```
+//!
+//! A kernel is a few instructions in a loop, written with the compiler's
+//! assembler and handed to the driver where a SPIR-V module goes
+//! (`STEL_RAW_CODE`). The wave reads its SQ's cycle counter
+//! (`HW_REG_SHADER_CYCLES_LO`) around segments of growing length, and the
+//! slope is cycles a turn: it does not move with gfxclk, the host or the
+//! dispatch, and a wave alone repeats to a thousandth of a cycle. Latency
+//! is a chain of one kind, each reading the last; issue is six chains
+//! woven. In a crowd the slope is wrong, as a wave waits in long pieces,
+//! and `read` gives `stay` instead: the median wave's whole stay over the
+//! instructions it ran.
 
 mod kernels;
 

@@ -1,6 +1,20 @@
 //! `stel-codec`: video codecs as their specifications write them. For each
 //! codec, its syntax, parsed from a stream into the specification's own
 //! elements, and its decoding process. Nothing here knows a card or an API.
+//!
+//! - The specification is the only source: no other decoder is read, run or
+//!   recalled. Each is pinned (`codec/*-spec.toml`), and its tables are
+//!   extracted from the pinned text by `tools/extract-*`, never typed.
+//! - A function is one syntax structure or process, and its doc is the
+//!   section's number. Syntax elements and variables keep the
+//!   specification's names.
+//! - What a flag says is present is an `Option`, and the flag is not kept.
+//! - A requirement of bitstream conformance is checked where its element is
+//!   read: `Error::Invalid`, naming the section and the rule.
+//! - What is not written yet is `Error::Refused`, naming the section. No
+//!   picture handed out is wrong.
+//! - Where the printed text is wrong, the code follows what it means and
+//!   says so where it does.
 
 #![no_std]
 
