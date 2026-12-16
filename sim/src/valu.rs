@@ -250,10 +250,10 @@ pub(crate) fn float_sources(op: Op) -> bool {
         || op == Op::VCvtF64F32
 }
 
-/// The result is a half, written to the low half of the destination,
-/// which keeps its high half (true16).
-pub(crate) fn low_half_result(op: Op) -> bool {
-    op == Op::VCvtF16F32
+/// The bits of the destination a result leaves: its high half under a
+/// half, written to the low half (true16).
+pub(crate) fn kept(op: Op) -> u32 {
+    if op == Op::VCvtF16F32 { 0xffff_0000 } else { 0 }
 }
 
 /// Results are f32, so VOP3 omod and clamp apply.

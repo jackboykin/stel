@@ -783,14 +783,8 @@ impl Wave {
         Ok(x)
     }
 
-    fn source(
-        &self,
-        i: &Inst,
-        k: usize,
-        double: bool,
-        exec: u64,
-        v: &mut [u64],
-    ) -> Result<(), SimError> {
+    fn source(&self, i: &Inst, k: usize, exec: u64, v: &mut [u64]) -> Result<(), SimError> {
+        let double = i.op.valu_dwords().1[k] == 2;
         let sign = if double { 1 << 63 } else { u64::from(SIGN) };
         let abs = if i.abs >> k & 1 != 0 { sign } else { 0 };
         let neg = if i.neg >> k & 1 != 0 { sign } else { 0 };
@@ -1038,7 +1032,6 @@ impl Wave {
         if decode::is_trans(i.op) && exec != 0 && !env.approx.contains(&i.op.name()) {
             env.approx.push(i.op.name());
         }
-        let (result, dwords) = i.op.valu_dwords();
         let picks = match i.op.takes_mask() {
             true => Some(self.mask(i.src[2])?),
             false => None,
@@ -1049,14 +1042,10 @@ impl Wave {
         }
         let n = self.lanes();
         let [a, b, c, wide] = &mut env.rows;
-        for (k, (&dwords, s)) in dwords.iter().zip([&mut *a, b, c]).enumerate() {
-            let s = &mut s[..n];
+        for (k, s) in [&mut *a, b, c].into_iter().enumerate() {
             match (k, picks) {
-                (2, Some(picks)) => s
-                    .iter_mut()
-                    .enumerate()
-                    .for_each(|(l, s)| *s = picks >> l & 1),
-                _ => self.source(i, k, dwords == 2, exec, s)?,
+                (2, Some(picks)) => *s = core::array::from_fn(|l| picks >> l & 1),
+                _ => self.source(i, k, exec, &mut s[..n])?,
             }
         }
         let mask = valu::eval(i.op, [a, b, c], n, fp, wide)?;
@@ -1067,13 +1056,8 @@ impl Wave {
         }
         if let Dst::Vgpr(d) = i.dst {
             let d = usize::from(d);
-            let keep = if valu::low_half_result(i.op) {
-                0xffff_0000
-            } else {
-                0
-            };
-            self.put_row(d, exec, keep, |lane| wide[lane] as u32)?;
-            if result == 2 {
+            self.put_row(d, exec, valu::kept(i.op), |lane| wide[lane] as u32)?;
+            if i.op.valu_dwords().0 == 2 {
                 self.put_row(d + 1, exec, 0, |lane| (wide[lane] >> 32) as u32)?;
             }
         }
