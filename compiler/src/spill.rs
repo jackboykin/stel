@@ -1,7 +1,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ir::{Bank, Block, BlockId, Function, Inst, Lane, Op, Part, Term, Val, ValInfo};
+use crate::ir::{
+    Bank, Block, BlockId, Function, Inst, Lane, Op, Part, PhysLoc, Term, Val, ValInfo,
+};
 use crate::record::CompileError;
 use crate::regalloc::Flow;
 
@@ -222,11 +224,13 @@ fn collect_stats(func: &Function, flow: &Flow<'_>, unspillable: &[bool]) -> Stat
     }
     let eligible = (0..n)
         .map(|v| {
+            let kept_fixed = matches!(flow.fixed[v], Some(PhysLoc::Sgpr(r)) if r < 32 && (func.kept_sgprs >> r) & 1 != 0);
             let leaves = match func.values[v].bank {
-                Bank::Vgpr | Bank::Sgpr => !is_undef[v],
+                Bank::Vgpr => !is_undef[v] && flow.fixed[v].is_none(),
+                Bank::Sgpr => !is_undef[v] && !kept_fixed,
                 Bank::Vcc | Bank::Scc => false,
             };
-            leaves && !unspillable[v] && flow.fixed[v].is_none()
+            leaves && !unspillable[v]
         })
         .collect();
     Stats {
@@ -248,11 +252,16 @@ fn pick_victims(func: &Function, vector: bool, target: u32, unspillable: &[bool]
     let mut over_hits = vec![0u32; n];
     let mut sites: Vec<(u32, Vec<u32>)> = Vec::new();
     for bi in 0..func.blocks.len() {
-        flow.walk(bi, |_, live, at_inst| {
+        flow.walk(bi, |d, live, at_inst| {
             if !at_inst {
                 return;
             }
-            let mut total = 0u32;
+            let d_idx = d.0 as usize;
+            let mut total = if held(d_idx) {
+                u32::from(func.values[d_idx].width)
+            } else {
+                0
+            };
             for v in live.ones().filter(|&v| held(v)) {
                 total += u32::from(func.values[v].width);
                 if stats.eligible[v] {
@@ -343,6 +352,7 @@ impl Spiller {
             return Ok(());
         }
         if func.info(v).bank != Bank::Vgpr {
+            self.unspillable[v.0 as usize] = true;
             let first = self.slots(func, width)?;
             self.reread(func, v, &Home::Slots(first));
             let mut stores = Vec::new();
@@ -424,7 +434,11 @@ impl Spiller {
     /// itself leave again as later values spill.
     fn reread(&mut self, func: &mut Function, v: Val, home: &Home) {
         let info = func.info(v);
-        let settled = matches!(home, Home::Recipe(Op::Const(_)));
+        let settled = matches!(home, Home::Recipe(_));
+        if let Home::Recipe(op) = home {
+            // Remaking `op` at distant uses can stretch its operands' live ranges.
+            op.visit_uses(|u| self.unspillable[u.0 as usize] = false);
+        }
         if let Home::Recipe(Op::Const(c)) = *home {
             self.resource(v, Src::Const(c));
         }
@@ -911,6 +925,52 @@ mod tests {
 
         let ra = regalloc::allocate_or_spill(&mut func).expect("spilling must succeed");
         assert!(func.scratch_bytes > 0);
+        assert_eq!(regcheck::check(&func, &ra), Ok(()));
+    }
+
+    #[test]
+    fn fixed_scalar_spills_to_row_slot_under_tight_cap() {
+        let mut func = Function::new(0, 0, 1);
+        func.regs.sgprs = 16;
+        let b0 = func.new_block();
+        let u0 = func.emit(b0, ValInfo::S2, Op::UserSgpr { idx: 0, width: 2 });
+        let u1 = func.emit(b0, ValInfo::S2, Op::UserSgpr { idx: 2, width: 2 });
+        let u2 = func.emit(b0, ValInfo::S2, Op::UserSgpr { idx: 4, width: 2 });
+        let samp = func.emit(
+            b0,
+            ValInfo::sgpr(4),
+            Op::SLoad {
+                base: u2,
+                soffset: None,
+                offset: 0,
+                width: 4,
+                part: Part::Dwords,
+                coherent: false,
+            },
+        );
+        let img = func.emit(
+            b0,
+            ValInfo::sgpr(8),
+            Op::SLoad {
+                base: u2,
+                soffset: None,
+                offset: 16,
+                width: 8,
+                part: Part::Dwords,
+                coherent: false,
+            },
+        );
+        let i0 = func.emit(b0, ValInfo::S1, Op::Extract(img, 0));
+        let s0 = func.emit(b0, ValInfo::S1, Op::Extract(samp, 0));
+        let a = func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Add, i0, s0));
+        let u0_lo = func.emit(b0, ValInfo::S1, Op::Extract(u0, 0));
+        let u1_lo = func.emit(b0, ValInfo::S1, Op::Extract(u1, 0));
+        let b = func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Add, a, u0_lo));
+        func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Add, b, u1_lo));
+        func.blocks[b0.0].term = Term::EndPgm;
+
+        let ra = regalloc::allocate_or_spill(&mut func).expect("fixed scalars spill to rows");
+        assert!(func.rows > 0);
         assert_eq!(regcheck::check(&func, &ra), Ok(()));
     }
 }
