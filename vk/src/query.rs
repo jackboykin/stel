@@ -245,18 +245,18 @@ fn read_query(
     if avail || !wait {
         return Ok((val, avail));
     }
+    // Whether the work is done is asked before the slot is read: asked
+    // after, work that ended between the two would leave a stale read
+    // standing as the answer.
     sync::until(dev, None, || {
-        let (val, avail) = read_once(pool, query);
-        if avail {
-            return Look::Found((val, true));
-        }
         let slot = pool.track.state(query);
-        if slot.pending > 0 {
-            return Look::Wait(Vec::new(), true);
-        }
-        match slot.last {
-            Some(point) if !point.done() => Look::Wait(vec![point], false),
-            _ => Look::Found((val, false)),
+        let running = slot.last.filter(|point| !point.done());
+        let (val, avail) = read_once(pool, query);
+        match running {
+            _ if avail => Look::Found((val, true)),
+            _ if slot.pending > 0 => Look::Wait(Vec::new(), true),
+            Some(point) => Look::Wait(vec![point], false),
+            None => Look::Found((val, false)),
         }
     })
 }
