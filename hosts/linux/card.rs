@@ -955,18 +955,41 @@ extern "C" fn stel_open_new(p: *mut Card) -> *mut Open {
 
 /// Tell the open's queues `elapsed_ms` passed since they were last watched
 /// (`Device::watch`): whether any still has work outstanding. A queue that
-/// hung ends the device, and the reset is scheduled as for any end.
+/// hung is taken off the card and destroyed here, the card's other queues
+/// left running. Where the card does not give it up the device has ended,
+/// and the reset is scheduled as for any end.
 #[unsafe(no_mangle)]
-extern "C" fn stel_open_watch(p: *mut Card, o: *mut Open, elapsed_ms: u32) -> bool {
-    let watched = card(p).with_open(open(o), |dev, _, _, OpenParts { queues, .. }| {
+extern "C" fn stel_open_watch(
+    p: *mut Card,
+    o: *mut Open,
+    file: *mut DrmFile,
+    elapsed_ms: u32,
+) -> bool {
+    let mut hung: [Option<*mut c_void>; MAX_QUEUES] = [None; MAX_QUEUES];
+    let watched = card(p).with_open(open(o), |dev, slots, _, parts| {
+        let OpenParts { space, queues, .. } = parts;
         let mut busy = false;
-        for lq in queues.iter_mut().flatten() {
-            if let Work::Graphics(ring) = &mut lq.work {
-                busy |= dev.watch(ring, elapsed_ms)?;
+        for (slot, bo) in queues.iter_mut().zip(&mut hung) {
+            let Some(Work::Graphics(ring)) = slot.as_mut().map(|lq| &mut lq.work) else {
+                continue;
+            };
+            match dev.watch(ring, elapsed_ms) {
+                Ok(outstanding) => busy |= outstanding,
+                Err(e) if e.kind == ErrorKind::QueueTimeout => {
+                    pr_err!("queue hung, and is taken off the card: {}\n", Show(e));
+                    let lq = slot.take().ok_or(e)?;
+                    *bo = Some(lq.fence_bo);
+                    lq.end(dev, slots, space)?;
+                }
+                Err(e) => return Err(e),
             }
         }
         Ok(busy)
     });
+    for bo in hung.into_iter().flatten() {
+        // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
+        unsafe { stel_glue_fence_bo_release(file, bo) };
+    }
     watched.unwrap_or(false)
 }
 

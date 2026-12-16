@@ -791,7 +791,7 @@ static void stel_watch_work_fn(struct work_struct *work)
 	busy = stel_card_watch(sd->card, elapsed);
 	mutex_lock(&sd->drm.filelist_mutex);
 	list_for_each_entry(file, &sd->drm.filelist, lhead) busy |=
-		stel_open_watch(sd->card, file->driver_priv, elapsed);
+		stel_open_watch(sd->card, file->driver_priv, file, elapsed);
 	mutex_unlock(&sd->drm.filelist_mutex);
 	drm_dev_exit(idx);
 	if (busy)

@@ -162,9 +162,12 @@ void stel_open_free(struct stel_card *card, struct stel_open *open, struct drm_f
 /*
  * Tell the open's queues elapsed_ms passed since they were last watched:
  * whether any still has work outstanding. A queue whose fence stands still
- * with work behind it too long ends the card, which schedules its reset.
+ * with work behind it too long is taken off the card and destroyed, as its
+ * file destroying it would. A card that does not give it up has ended, which
+ * schedules its reset.
  */
-bool stel_open_watch(struct stel_card *card, struct stel_open *open, u32 elapsed_ms);
+bool stel_open_watch(struct stel_card *card, struct stel_open *open, struct drm_file *file,
+		     u32 elapsed_ms);
 /*
  * Tell the card's own ring, the video ring, elapsed_ms passed since it was
  * last watched: whether it still has work. A free ring is handed its next
