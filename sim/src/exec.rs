@@ -882,7 +882,7 @@ impl Wave {
     /// Halves are summed in order onto the accumulator, each rounded; the
     /// card's order and rounding are not known, so its last bits may differ.
     fn wmma(&mut self, i: &Inst) -> Result<(), SimError> {
-        let bytes = i.op == Op::VWmmaI32Iu8;
+        let bytes = i.op == Op::VWmmaI3216x16x16Iu8;
         let signs = if bytes { 0b11 } else { 0 };
         let whole = self.exec() == u64::MAX >> (64 - self.lanes());
         let whole = whole && i.abs == 0 && i.neg & !signs == 0 && i.omod == 0 && !i.clamp;
@@ -968,7 +968,7 @@ impl Wave {
         if let Op::VDot4I32Iu8 | Op::VDot4U32U8 = i.op {
             return self.dot4(i);
         }
-        if let Op::VWmmaF32F16 | Op::VWmmaI32Iu8 = i.op {
+        if let Op::VWmmaF3216x16x16F16 | Op::VWmmaI3216x16x16Iu8 = i.op {
             return self.wmma(i);
         }
         if i.op == Op::VFmaMixF32 {

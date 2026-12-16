@@ -13,6 +13,11 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::isa_defs as d;
+pub use super::isa_defs::Op;
+use super::isa_defs::{
+    SMEM, SOP1, SOP2, SOPC, SOPK, SOPP, VBUFFER, VDS, VDSDIR, VGLOBAL, VIMAGE, VINTERP, VOP1, VOP2,
+    VOP3, VOP3_SDST, VOP3P, VOPC, VSAMPLE, VSCRATCH,
+};
 use crate::WaveSize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,193 +30,6 @@ impl core::fmt::Display for DecodeError {
 }
 
 impl core::error::Error for DecodeError {}
-
-macro_rules! ops {
-    ($($v:ident $n:literal,)*) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Op { $($v,)* }
-        impl Op {
-            pub fn name(self) -> &'static str {
-                match self { $(Op::$v => $n,)* }
-            }
-        }
-    };
-}
-
-ops! {
-    SMovB32 "s_mov_b32", SMovB64 "s_mov_b64", SNotB32 "s_not_b32", SNotB64 "s_not_b64",
-    SAbsI32 "s_abs_i32", SWqmB32 "s_wqm_b32",
-    SAndSaveexecB32 "s_and_saveexec_b32", SOrSaveexecB32 "s_or_saveexec_b32",
-    SXorSaveexecB32 "s_xor_saveexec_b32", SAndNot1SaveexecB32 "s_and_not1_saveexec_b32",
-    SAndNot1WrexecB32 "s_and_not1_wrexec_b32", SGetpcB64 "s_getpc_b64", SSetpcB64 "s_setpc_b64",
-    SCtzI32B32 "s_ctz_i32_b32", SClzI32U32 "s_clz_i32_u32", SBcnt1I32B32 "s_bcnt1_i32_b32",
-    SSextI32I16 "s_sext_i32_i16",
-    SWqmB64 "s_wqm_b64", SAndSaveexecB64 "s_and_saveexec_b64",
-    SOrSaveexecB64 "s_or_saveexec_b64", SXorSaveexecB64 "s_xor_saveexec_b64",
-    SAndNot1SaveexecB64 "s_and_not1_saveexec_b64", SAndNot1WrexecB64 "s_and_not1_wrexec_b64",
-    SCtzI32B64 "s_ctz_i32_b64", SClzI32U64 "s_clz_i32_u64", SBcnt1I32B64 "s_bcnt1_i32_b64",
-    SBarrierSignal "s_barrier_signal",
-    SAddCoU32 "s_add_co_u32", SSubCoU32 "s_sub_co_u32", SAddCoI32 "s_add_co_i32",
-    SSubCoI32 "s_sub_co_i32", SAddCoCiU32 "s_add_co_ci_u32", SSubCoCiU32 "s_sub_co_ci_u32",
-    SMinI32 "s_min_i32", SMinU32 "s_min_u32", SMaxI32 "s_max_i32", SMaxU32 "s_max_u32",
-    SCselectB32 "s_cselect_b32", SAndB32 "s_and_b32", SOrB32 "s_or_b32", SXorB32 "s_xor_b32",
-    SAndNot1B32 "s_and_not1_b32", SOrNot1B32 "s_or_not1_b32", SLshlB32 "s_lshl_b32",
-    SLshrB32 "s_lshr_b32", SAshrI32 "s_ashr_i32", SBfeU32 "s_bfe_u32", SBfeI32 "s_bfe_i32",
-    SMulI32 "s_mul_i32", SMulHiU32 "s_mul_hi_u32", SMulHiI32 "s_mul_hi_i32",
-    SCselectB64 "s_cselect_b64", SAndB64 "s_and_b64", SOrB64 "s_or_b64", SXorB64 "s_xor_b64",
-    SAndNot1B64 "s_and_not1_b64", SOrNot1B64 "s_or_not1_b64", SLshlB64 "s_lshl_b64",
-    SLshrB64 "s_lshr_b64", SBfmB64 "s_bfm_b64",
-    SMovkI32 "s_movk_i32", SAddkCoI32 "s_addk_co_i32", SMulkI32 "s_mulk_i32",
-    SGetregB32 "s_getreg_b32",
-    SCmpEqI32 "s_cmp_eq_i32", SCmpLgI32 "s_cmp_lg_i32", SCmpGtI32 "s_cmp_gt_i32",
-    SCmpGeI32 "s_cmp_ge_i32", SCmpLtI32 "s_cmp_lt_i32", SCmpLeI32 "s_cmp_le_i32",
-    SCmpEqU32 "s_cmp_eq_u32", SCmpLgU32 "s_cmp_lg_u32", SCmpGtU32 "s_cmp_gt_u32",
-    SCmpGeU32 "s_cmp_ge_u32", SCmpLtU32 "s_cmp_lt_u32", SCmpLeU32 "s_cmp_le_u32",
-    SCmpEqU64 "s_cmp_eq_u64", SCmpLgU64 "s_cmp_lg_u64",
-    SNop "s_nop", SClause "s_clause", SDelayAlu "s_delay_alu", SWaitAlu "s_wait_alu",
-    SWaitIdle "s_wait_idle", SWaitLoadcnt "s_wait_loadcnt", SWaitStorecnt "s_wait_storecnt",
-    SWaitSamplecnt "s_wait_samplecnt", SWaitBvhcnt "s_wait_bvhcnt",
-    SWaitExpcnt "s_wait_expcnt", SWaitDscnt "s_wait_dscnt", SWaitKmcnt "s_wait_kmcnt",
-    SWaitLoadcntDscnt "s_wait_loadcnt_dscnt", SWaitStorecntDscnt "s_wait_storecnt_dscnt",
-    SBarrierWait "s_barrier_wait", SCodeEnd "s_code_end", SBranch "s_branch",
-    SCbranchScc0 "s_cbranch_scc0", SCbranchScc1 "s_cbranch_scc1",
-    SCbranchVccz "s_cbranch_vccz", SCbranchVccnz "s_cbranch_vccnz",
-    SCbranchExecz "s_cbranch_execz", SCbranchExecnz "s_cbranch_execnz", SEndpgm "s_endpgm",
-    SSendmsg "s_sendmsg",
-    SLoadB32 "s_load_b32", SLoadB64 "s_load_b64", SLoadB96 "s_load_b96",
-    SLoadB128 "s_load_b128", SLoadB256 "s_load_b256", SLoadB512 "s_load_b512",
-    SLoadU8 "s_load_u8", SLoadU16 "s_load_u16",
-    SBufferLoadB32 "s_buffer_load_b32", SBufferLoadB64 "s_buffer_load_b64",
-    SBufferLoadB96 "s_buffer_load_b96", SBufferLoadB128 "s_buffer_load_b128",
-    SBufferLoadB256 "s_buffer_load_b256", SBufferLoadB512 "s_buffer_load_b512",
-    SBufferLoadU8 "s_buffer_load_u8", SBufferLoadU16 "s_buffer_load_u16",
-    VNop "v_nop", VMovB32 "v_mov_b32", VSwapB32 "v_swap_b32", VReadfirstlaneB32 "v_readfirstlane_b32",
-    VCvtF32I32 "v_cvt_f32_i32", VCvtF32U32 "v_cvt_f32_u32", VCvtU32F32 "v_cvt_u32_f32",
-    VCvtI32F32 "v_cvt_i32_f32", VCvtF16F32 "v_cvt_f16_f32", VCvtF32F16 "v_cvt_f32_f16",
-    VTruncF32 "v_trunc_f32", VCeilF32 "v_ceil_f32",
-    VRndneF32 "v_rndne_f32", VFloorF32 "v_floor_f32", VExpF32 "v_exp_f32", VLogF32 "v_log_f32",
-    VRcpF32 "v_rcp_f32", VRsqF32 "v_rsq_f32", VSqrtF32 "v_sqrt_f32", VSinF32 "v_sin_f32",
-    VCosF32 "v_cos_f32", VNotB32 "v_not_b32", VClzI32U32 "v_clz_i32_u32",
-    VCtzI32B32 "v_ctz_i32_b32",
-    VCvtI32F64 "v_cvt_i32_f64", VCvtF64I32 "v_cvt_f64_i32", VCvtF32F64 "v_cvt_f32_f64",
-    VCvtF64F32 "v_cvt_f64_f32", VCvtU32F64 "v_cvt_u32_f64", VCvtF64U32 "v_cvt_f64_u32",
-    VTruncF64 "v_trunc_f64", VCeilF64 "v_ceil_f64", VRndneF64 "v_rndne_f64",
-    VFloorF64 "v_floor_f64", VFrexpExpI32F64 "v_frexp_exp_i32_f64",
-    VFrexpMantF64 "v_frexp_mant_f64", VFrexpExpI32F32 "v_frexp_exp_i32_f32",
-    VFrexpMantF32 "v_frexp_mant_f32",
-    VCndmaskB32 "v_cndmask_b32", VAddF32 "v_add_f32", VSubF32 "v_sub_f32",
-    VSubrevF32 "v_subrev_f32", VMulF32 "v_mul_f32", VFmacF32 "v_fmac_f32",
-    VMinNumF32 "v_min_num_f32", VMaxNumF32 "v_max_num_f32", VMinI32 "v_min_i32",
-    VMaxI32 "v_max_i32", VMinU32 "v_min_u32", VMaxU32 "v_max_u32",
-    VLshlrevB32 "v_lshlrev_b32", VLshrrevB32 "v_lshrrev_b32", VAshrrevI32 "v_ashrrev_i32",
-    VAndB32 "v_and_b32", VOrB32 "v_or_b32", VXorB32 "v_xor_b32", VAddNcU32 "v_add_nc_u32",
-    VSubNcU32 "v_sub_nc_u32", VSubrevNcU32 "v_subrev_nc_u32", VAddCoCiU32 "v_add_co_ci_u32",
-    VMulU32U24 "v_mul_u32_u24", VCvtPkrtzF16F32 "v_cvt_pk_rtz_f16_f32",
-    VAddF64 "v_add_f64", VMulF64 "v_mul_f64", VMinNumF64 "v_min_num_f64",
-    VMaxNumF64 "v_max_num_f64", VFmaF64 "v_fma_f64", VLdexpF32 "v_ldexp_f32",
-    VLdexpF64 "v_ldexp_f64",
-    VFmaF32 "v_fma_f32", VBfeU32 "v_bfe_u32", VBfeI32 "v_bfe_i32", VBfiB32 "v_bfi_b32",
-    VMulLoU32 "v_mul_lo_u32", VMulHiU32 "v_mul_hi_u32", VMulHiI32 "v_mul_hi_i32",
-    VDot4I32Iu8 "v_dot4_i32_iu8", VDot4U32U8 "v_dot4_u32_u8",
-    VFmaMixF32 "v_fma_mix_f32",
-    VWmmaF32F16 "v_wmma_f32_16x16x16_f16", VWmmaI32Iu8 "v_wmma_i32_16x16x16_iu8",
-    VLshlAddU32 "v_lshl_add_u32", VAdd3U32 "v_add3_u32", VLshlOrB32 "v_lshl_or_b32",
-    VAndOrB32 "v_and_or_b32", VOr3B32 "v_or3_b32", VAddLshlU32 "v_add_lshl_u32",
-    VMadU32U24 "v_mad_u32_u24", VBcntU32B32 "v_bcnt_u32_b32", VMbcntLoU32B32 "v_mbcnt_lo_u32_b32",
-    VMbcntHiU32B32 "v_mbcnt_hi_u32_b32",
-    VCvtPknormU16F32 "v_cvt_pk_norm_u16_f32", VCvtPknormI16F32 "v_cvt_pk_norm_i16_f32",
-    VCvtPkU16U32 "v_cvt_pk_u16_u32", VCvtPkI16I32 "v_cvt_pk_i16_i32", VReadlaneB32 "v_readlane_b32",
-    VWritelaneB32 "v_writelane_b32",
-    VAddCoU32 "v_add_co_u32", VSubCoU32 "v_sub_co_u32",
-    VCmpEqI32 "v_cmp_eq_i32", VCmpNeI32 "v_cmp_ne_i32", VCmpLtI32 "v_cmp_lt_i32",
-    VCmpLeI32 "v_cmp_le_i32", VCmpGtI32 "v_cmp_gt_i32", VCmpGeI32 "v_cmp_ge_i32",
-    VCmpEqU32 "v_cmp_eq_u32", VCmpNeU32 "v_cmp_ne_u32", VCmpLtU32 "v_cmp_lt_u32",
-    VCmpLeU32 "v_cmp_le_u32", VCmpGtU32 "v_cmp_gt_u32", VCmpGeU32 "v_cmp_ge_u32",
-    VCmpEqF32 "v_cmp_eq_f32", VCmpLgF32 "v_cmp_lg_f32", VCmpLtF32 "v_cmp_lt_f32",
-    VCmpLeF32 "v_cmp_le_f32", VCmpGtF32 "v_cmp_gt_f32", VCmpGeF32 "v_cmp_ge_f32",
-    VCmpOF32 "v_cmp_o_f32", VCmpUF32 "v_cmp_u_f32", VCmpNgeF32 "v_cmp_nge_f32",
-    VCmpNlgF32 "v_cmp_nlg_f32", VCmpNgtF32 "v_cmp_ngt_f32", VCmpNleF32 "v_cmp_nle_f32",
-    VCmpNeqF32 "v_cmp_neq_f32", VCmpNltF32 "v_cmp_nlt_f32",
-    VCmpEqF64 "v_cmp_eq_f64", VCmpLgF64 "v_cmp_lg_f64", VCmpLtF64 "v_cmp_lt_f64",
-    VCmpLeF64 "v_cmp_le_f64", VCmpGtF64 "v_cmp_gt_f64", VCmpGeF64 "v_cmp_ge_f64",
-    VCmpNeqF64 "v_cmp_neq_f64",
-    VInterpP10F32 "v_interp_p10_f32", VInterpP2F32 "v_interp_p2_f32",
-    BufferLoadB32 "buffer_load_b32", BufferLoadB64 "buffer_load_b64",
-    BufferLoadB96 "buffer_load_b96", BufferLoadB128 "buffer_load_b128",
-    BufferStoreB32 "buffer_store_b32", BufferStoreB64 "buffer_store_b64",
-    BufferStoreB96 "buffer_store_b96", BufferStoreB128 "buffer_store_b128",
-    BufferLoadU8 "buffer_load_u8", BufferStoreB8 "buffer_store_b8",
-    BufferLoadU16 "buffer_load_u16", BufferStoreB16 "buffer_store_b16",
-    BufferLoadFormatX "buffer_load_format_x", BufferLoadFormatXy "buffer_load_format_xy",
-    BufferLoadFormatXyz "buffer_load_format_xyz", BufferLoadFormatXyzw "buffer_load_format_xyzw",
-    BufferStoreFormatXyzw "buffer_store_format_xyzw",
-    BufferAtomicSwapB32 "buffer_atomic_swap_b32",
-    BufferAtomicCmpswapB32 "buffer_atomic_cmpswap_b32",
-    BufferAtomicAddU32 "buffer_atomic_add_u32",
-    BufferAtomicSubU32 "buffer_atomic_sub_u32",
-    BufferAtomicMinI32 "buffer_atomic_min_i32",
-    BufferAtomicMaxI32 "buffer_atomic_max_i32",
-    BufferAtomicMinU32 "buffer_atomic_min_u32",
-    BufferAtomicMaxU32 "buffer_atomic_max_u32",
-    BufferAtomicAndB32 "buffer_atomic_and_b32",
-    BufferAtomicOrB32 "buffer_atomic_or_b32",
-    BufferAtomicXorB32 "buffer_atomic_xor_b32",
-    GlobalLoadB32 "global_load_b32", GlobalLoadB64 "global_load_b64",
-    GlobalLoadB96 "global_load_b96", GlobalLoadB128 "global_load_b128",
-    GlobalStoreB32 "global_store_b32", GlobalStoreB64 "global_store_b64",
-    GlobalStoreB96 "global_store_b96", GlobalStoreB128 "global_store_b128",
-    GlobalLoadU8 "global_load_u8", GlobalStoreB8 "global_store_b8",
-    GlobalLoadU16 "global_load_u16", GlobalStoreB16 "global_store_b16",
-    GlobalAtomicSwapB32 "global_atomic_swap_b32",
-    GlobalAtomicCmpswapB32 "global_atomic_cmpswap_b32",
-    GlobalAtomicAddU32 "global_atomic_add_u32",
-    GlobalAtomicSubU32 "global_atomic_sub_u32",
-    GlobalAtomicMinI32 "global_atomic_min_i32",
-    GlobalAtomicMaxI32 "global_atomic_max_i32",
-    GlobalAtomicMinU32 "global_atomic_min_u32",
-    GlobalAtomicMaxU32 "global_atomic_max_u32",
-    GlobalAtomicAndB32 "global_atomic_and_b32",
-    GlobalAtomicOrB32 "global_atomic_or_b32",
-    GlobalAtomicXorB32 "global_atomic_xor_b32",
-    GlobalAtomicOrderedAddB64 "global_atomic_ordered_add_b64",
-    ScratchLoadB32 "scratch_load_b32", ScratchLoadB64 "scratch_load_b64",
-    ScratchLoadB96 "scratch_load_b96", ScratchLoadB128 "scratch_load_b128",
-    ScratchStoreB32 "scratch_store_b32", ScratchStoreB64 "scratch_store_b64",
-    ScratchStoreB96 "scratch_store_b96", ScratchStoreB128 "scratch_store_b128",
-    ScratchLoadU8 "scratch_load_u8", ScratchStoreB8 "scratch_store_b8",
-    ScratchLoadU16 "scratch_load_u16", ScratchStoreB16 "scratch_store_b16",
-    DsLoadB32 "ds_load_b32", DsLoadB64 "ds_load_b64", DsLoadB96 "ds_load_b96",
-    DsLoadB128 "ds_load_b128", DsStoreB32 "ds_store_b32", DsStoreB64 "ds_store_b64",
-    DsStoreB96 "ds_store_b96", DsStoreB128 "ds_store_b128",
-    DsLoadU8 "ds_load_u8", DsLoadU16 "ds_load_u16",
-    DsStoreB8 "ds_store_b8", DsStoreB16 "ds_store_b16",
-    DsBpermuteB32 "ds_bpermute_b32",
-    DsAddRtnU32 "ds_add_rtn_u32",
-    DsSubRtnU32 "ds_sub_rtn_u32",
-    DsMinRtnI32 "ds_min_rtn_i32",
-    DsMaxRtnI32 "ds_max_rtn_i32",
-    DsMinRtnU32 "ds_min_rtn_u32",
-    DsMaxRtnU32 "ds_max_rtn_u32",
-    DsAndRtnB32 "ds_and_rtn_b32",
-    DsOrRtnB32 "ds_or_rtn_b32",
-    DsXorRtnB32 "ds_xor_rtn_b32",
-    DsStorexchgRtnB32 "ds_storexchg_rtn_b32",
-    DsCmpstoreRtnB32 "ds_cmpstore_rtn_b32",
-    ImageLoad "image_load", ImageLoadMip "image_load_mip", ImageStore "image_store",
-    ImageGetResinfo "image_get_resinfo",
-    ImageAtomicSwap "image_atomic_swap", ImageAtomicCmpswap "image_atomic_cmpswap",
-    ImageAtomicAddUint "image_atomic_add_uint", ImageAtomicSubUint "image_atomic_sub_uint",
-    ImageAtomicMinInt "image_atomic_min_int", ImageAtomicMaxInt "image_atomic_max_int",
-    ImageAtomicMinUint "image_atomic_min_uint", ImageAtomicMaxUint "image_atomic_max_uint",
-    ImageAtomicAnd "image_atomic_and", ImageAtomicOr "image_atomic_or",
-    ImageAtomicXor "image_atomic_xor",
-    ImageSample "image_sample", ImageSampleL "image_sample_l",
-    ImageSampleLz "image_sample_lz", ImageSampleD "image_sample_d",
-    ImageSampleB "image_sample_b", ImageGetLod "image_get_lod",
-    ImageGather4Lz "image_gather4_lz",
-    LdsParamLoad "ds_param_load", LdsDirectLoad "ds_direct_load",
-    Exp "export",
-}
 
 impl Op {
     #[inline]
@@ -259,8 +77,8 @@ impl Op {
     pub fn valu_dwords_in(self, wave: WaveSize) -> (u8, [u8; 3]) {
         let whole = wave.matrix_elems() as u8;
         match self {
-            Op::VWmmaF32F16 => (whole, [whole / 2, whole / 2, whole]),
-            Op::VWmmaI32Iu8 => (whole, [whole / 4, whole / 4, whole]),
+            Op::VWmmaF3216x16x16F16 => (whole, [whole / 2, whole / 2, whole]),
+            Op::VWmmaI3216x16x16Iu8 => (whole, [whole / 4, whole / 4, whole]),
             _ if self.takes_mask() => (1, [1, 1, wave.mask_dwords()]),
             _ => self.valu_dwords(),
         }
@@ -297,434 +115,6 @@ impl Op {
         (result, [source; 3])
     }
 }
-
-const SOP1: &[(u32, Op)] = &[
-    (d::OP_S_MOV_B32, Op::SMovB32),
-    (d::OP_S_MOV_B64, Op::SMovB64),
-    (d::OP_S_NOT_B32, Op::SNotB32),
-    (d::OP_S_NOT_B64, Op::SNotB64),
-    (d::OP_S_ABS_I32, Op::SAbsI32),
-    (d::OP_S_WQM_B32, Op::SWqmB32),
-    (d::OP_S_AND_SAVEEXEC_B32, Op::SAndSaveexecB32),
-    (d::OP_S_OR_SAVEEXEC_B32, Op::SOrSaveexecB32),
-    (d::OP_S_XOR_SAVEEXEC_B32, Op::SXorSaveexecB32),
-    (d::OP_S_AND_NOT1_SAVEEXEC_B32, Op::SAndNot1SaveexecB32),
-    (d::OP_S_AND_NOT1_WREXEC_B32, Op::SAndNot1WrexecB32),
-    (d::OP_S_GETPC_B64, Op::SGetpcB64),
-    (d::OP_S_SETPC_B64, Op::SSetpcB64),
-    (d::OP_S_CTZ_I32_B32, Op::SCtzI32B32),
-    (d::OP_S_CLZ_I32_U32, Op::SClzI32U32),
-    (d::OP_S_BCNT1_I32_B32, Op::SBcnt1I32B32),
-    (d::OP_S_SEXT_I32_I16, Op::SSextI32I16),
-    (d::OP_S_WQM_B64, Op::SWqmB64),
-    (d::OP_S_AND_SAVEEXEC_B64, Op::SAndSaveexecB64),
-    (d::OP_S_OR_SAVEEXEC_B64, Op::SOrSaveexecB64),
-    (d::OP_S_XOR_SAVEEXEC_B64, Op::SXorSaveexecB64),
-    (d::OP_S_AND_NOT1_SAVEEXEC_B64, Op::SAndNot1SaveexecB64),
-    (d::OP_S_AND_NOT1_WREXEC_B64, Op::SAndNot1WrexecB64),
-    (d::OP_S_CTZ_I32_B64, Op::SCtzI32B64),
-    (d::OP_S_CLZ_I32_U64, Op::SClzI32U64),
-    (d::OP_S_BCNT1_I32_B64, Op::SBcnt1I32B64),
-    (d::OP_S_BARRIER_SIGNAL, Op::SBarrierSignal),
-];
-
-const SOP2: &[(u32, Op)] = &[
-    (d::OP_S_ADD_CO_U32, Op::SAddCoU32),
-    (d::OP_S_SUB_CO_U32, Op::SSubCoU32),
-    (d::OP_S_ADD_CO_I32, Op::SAddCoI32),
-    (d::OP_S_SUB_CO_I32, Op::SSubCoI32),
-    (d::OP_S_ADD_CO_CI_U32, Op::SAddCoCiU32),
-    (d::OP_S_SUB_CO_CI_U32, Op::SSubCoCiU32),
-    (d::OP_S_MIN_I32, Op::SMinI32),
-    (d::OP_S_MIN_U32, Op::SMinU32),
-    (d::OP_S_MAX_I32, Op::SMaxI32),
-    (d::OP_S_MAX_U32, Op::SMaxU32),
-    (d::OP_S_CSELECT_B32, Op::SCselectB32),
-    (d::OP_S_AND_B32, Op::SAndB32),
-    (d::OP_S_OR_B32, Op::SOrB32),
-    (d::OP_S_XOR_B32, Op::SXorB32),
-    (d::OP_S_AND_NOT1_B32, Op::SAndNot1B32),
-    (d::OP_S_OR_NOT1_B32, Op::SOrNot1B32),
-    (d::OP_S_LSHL_B32, Op::SLshlB32),
-    (d::OP_S_LSHR_B32, Op::SLshrB32),
-    (d::OP_S_ASHR_I32, Op::SAshrI32),
-    (d::OP_S_BFE_U32, Op::SBfeU32),
-    (d::OP_S_BFE_I32, Op::SBfeI32),
-    (d::OP_S_MUL_I32, Op::SMulI32),
-    (d::OP_S_MUL_HI_U32, Op::SMulHiU32),
-    (d::OP_S_MUL_HI_I32, Op::SMulHiI32),
-    (d::OP_S_CSELECT_B64, Op::SCselectB64),
-    (d::OP_S_AND_B64, Op::SAndB64),
-    (d::OP_S_OR_B64, Op::SOrB64),
-    (d::OP_S_XOR_B64, Op::SXorB64),
-    (d::OP_S_AND_NOT1_B64, Op::SAndNot1B64),
-    (d::OP_S_OR_NOT1_B64, Op::SOrNot1B64),
-    (d::OP_S_LSHL_B64, Op::SLshlB64),
-    (d::OP_S_LSHR_B64, Op::SLshrB64),
-    (d::OP_S_BFM_B64, Op::SBfmB64),
-];
-
-const SOPK: &[(u32, Op)] = &[
-    (d::OP_S_MOVK_I32, Op::SMovkI32),
-    (d::OP_S_ADDK_CO_I32, Op::SAddkCoI32),
-    (d::OP_S_MULK_I32, Op::SMulkI32),
-    (d::OP_S_GETREG_B32, Op::SGetregB32),
-];
-
-const SOPC: &[(u32, Op)] = &[
-    (d::OP_S_CMP_EQ_I32, Op::SCmpEqI32),
-    (d::OP_S_CMP_LG_I32, Op::SCmpLgI32),
-    (d::OP_S_CMP_GT_I32, Op::SCmpGtI32),
-    (d::OP_S_CMP_GE_I32, Op::SCmpGeI32),
-    (d::OP_S_CMP_LT_I32, Op::SCmpLtI32),
-    (d::OP_S_CMP_LE_I32, Op::SCmpLeI32),
-    (d::OP_S_CMP_EQ_U32, Op::SCmpEqU32),
-    (d::OP_S_CMP_LG_U32, Op::SCmpLgU32),
-    (d::OP_S_CMP_GT_U32, Op::SCmpGtU32),
-    (d::OP_S_CMP_GE_U32, Op::SCmpGeU32),
-    (d::OP_S_CMP_LT_U32, Op::SCmpLtU32),
-    (d::OP_S_CMP_LE_U32, Op::SCmpLeU32),
-    (d::OP_S_CMP_EQ_U64, Op::SCmpEqU64),
-    (d::OP_S_CMP_LG_U64, Op::SCmpLgU64),
-];
-
-const SOPP: &[(u32, Op)] = &[
-    (d::OP_S_NOP, Op::SNop),
-    (d::OP_S_CLAUSE, Op::SClause),
-    (d::OP_S_DELAY_ALU, Op::SDelayAlu),
-    (d::OP_S_WAIT_ALU, Op::SWaitAlu),
-    (d::OP_S_WAIT_IDLE, Op::SWaitIdle),
-    (d::OP_S_WAIT_LOADCNT, Op::SWaitLoadcnt),
-    (d::OP_S_WAIT_STORECNT, Op::SWaitStorecnt),
-    (d::OP_S_WAIT_SAMPLECNT, Op::SWaitSamplecnt),
-    (d::OP_S_WAIT_BVHCNT, Op::SWaitBvhcnt),
-    (d::OP_S_WAIT_EXPCNT, Op::SWaitExpcnt),
-    (d::OP_S_WAIT_DSCNT, Op::SWaitDscnt),
-    (d::OP_S_WAIT_KMCNT, Op::SWaitKmcnt),
-    (d::OP_S_WAIT_LOADCNT_DSCNT, Op::SWaitLoadcntDscnt),
-    (d::OP_S_WAIT_STORECNT_DSCNT, Op::SWaitStorecntDscnt),
-    (d::OP_S_BARRIER_WAIT, Op::SBarrierWait),
-    (d::OP_S_CODE_END, Op::SCodeEnd),
-    (d::OP_S_BRANCH, Op::SBranch),
-    (d::OP_S_CBRANCH_SCC0, Op::SCbranchScc0),
-    (d::OP_S_CBRANCH_SCC1, Op::SCbranchScc1),
-    (d::OP_S_CBRANCH_VCCZ, Op::SCbranchVccz),
-    (d::OP_S_CBRANCH_VCCNZ, Op::SCbranchVccnz),
-    (d::OP_S_CBRANCH_EXECZ, Op::SCbranchExecz),
-    (d::OP_S_CBRANCH_EXECNZ, Op::SCbranchExecnz),
-    (d::OP_S_ENDPGM, Op::SEndpgm),
-    (d::OP_S_SENDMSG, Op::SSendmsg),
-];
-
-const SMEM: &[(u32, Op)] = &[
-    (d::OP_S_LOAD_B32, Op::SLoadB32),
-    (d::OP_S_LOAD_B64, Op::SLoadB64),
-    (d::OP_S_LOAD_B128, Op::SLoadB128),
-    (d::OP_S_LOAD_B256, Op::SLoadB256),
-    (d::OP_S_LOAD_B512, Op::SLoadB512),
-    (d::OP_S_LOAD_B96, Op::SLoadB96),
-    (d::OP_S_LOAD_U8, Op::SLoadU8),
-    (d::OP_S_LOAD_U16, Op::SLoadU16),
-    (d::OP_S_BUFFER_LOAD_B32, Op::SBufferLoadB32),
-    (d::OP_S_BUFFER_LOAD_B64, Op::SBufferLoadB64),
-    (d::OP_S_BUFFER_LOAD_B128, Op::SBufferLoadB128),
-    (d::OP_S_BUFFER_LOAD_B256, Op::SBufferLoadB256),
-    (d::OP_S_BUFFER_LOAD_B512, Op::SBufferLoadB512),
-    (d::OP_S_BUFFER_LOAD_B96, Op::SBufferLoadB96),
-    (d::OP_S_BUFFER_LOAD_U8, Op::SBufferLoadU8),
-    (d::OP_S_BUFFER_LOAD_U16, Op::SBufferLoadU16),
-];
-
-const VOP1: &[(u32, Op)] = &[
-    (d::OP_V_NOP, Op::VNop),
-    (d::OP_V_MOV_B32, Op::VMovB32),
-    (d::OP_V_SWAP_B32, Op::VSwapB32),
-    (d::OP_V_READFIRSTLANE_B32, Op::VReadfirstlaneB32),
-    (d::OP_V_CVT_F32_I32, Op::VCvtF32I32),
-    (d::OP_V_CVT_F32_U32, Op::VCvtF32U32),
-    (d::OP_V_CVT_U32_F32, Op::VCvtU32F32),
-    (d::OP_V_CVT_I32_F32, Op::VCvtI32F32),
-    (d::OP_V_CVT_F16_F32, Op::VCvtF16F32),
-    (d::OP_V_CVT_F32_F16, Op::VCvtF32F16),
-    (d::OP_V_TRUNC_F32, Op::VTruncF32),
-    (d::OP_V_CEIL_F32, Op::VCeilF32),
-    (d::OP_V_RNDNE_F32, Op::VRndneF32),
-    (d::OP_V_FLOOR_F32, Op::VFloorF32),
-    (d::OP_V_EXP_F32, Op::VExpF32),
-    (d::OP_V_LOG_F32, Op::VLogF32),
-    (d::OP_V_RCP_F32, Op::VRcpF32),
-    (d::OP_V_RSQ_F32, Op::VRsqF32),
-    (d::OP_V_SQRT_F32, Op::VSqrtF32),
-    (d::OP_V_SIN_F32, Op::VSinF32),
-    (d::OP_V_COS_F32, Op::VCosF32),
-    (d::OP_V_NOT_B32, Op::VNotB32),
-    (d::OP_V_CLZ_I32_U32, Op::VClzI32U32),
-    (d::OP_V_CTZ_I32_B32, Op::VCtzI32B32),
-    (d::OP_V_CVT_I32_F64, Op::VCvtI32F64),
-    (d::OP_V_CVT_F64_I32, Op::VCvtF64I32),
-    (d::OP_V_CVT_F32_F64, Op::VCvtF32F64),
-    (d::OP_V_CVT_F64_F32, Op::VCvtF64F32),
-    (d::OP_V_CVT_U32_F64, Op::VCvtU32F64),
-    (d::OP_V_CVT_F64_U32, Op::VCvtF64U32),
-    (d::OP_V_TRUNC_F64, Op::VTruncF64),
-    (d::OP_V_CEIL_F64, Op::VCeilF64),
-    (d::OP_V_RNDNE_F64, Op::VRndneF64),
-    (d::OP_V_FLOOR_F64, Op::VFloorF64),
-    (d::OP_V_FREXP_EXP_I32_F64, Op::VFrexpExpI32F64),
-    (d::OP_V_FREXP_MANT_F64, Op::VFrexpMantF64),
-    (d::OP_V_FREXP_EXP_I32_F32, Op::VFrexpExpI32F32),
-    (d::OP_V_FREXP_MANT_F32, Op::VFrexpMantF32),
-];
-
-const VOP2: &[(u32, Op)] = &[
-    (d::OP_V_CNDMASK_B32, Op::VCndmaskB32),
-    (d::OP_V_ADD_F32, Op::VAddF32),
-    (d::OP_V_SUB_F32, Op::VSubF32),
-    (d::OP_V_SUBREV_F32, Op::VSubrevF32),
-    (d::OP_V_MUL_F32, Op::VMulF32),
-    (d::OP_V_FMAC_F32, Op::VFmacF32),
-    (d::OP_V_MIN_NUM_F32, Op::VMinNumF32),
-    (d::OP_V_MAX_NUM_F32, Op::VMaxNumF32),
-    (d::OP_V_MIN_I32, Op::VMinI32),
-    (d::OP_V_MAX_I32, Op::VMaxI32),
-    (d::OP_V_MIN_U32, Op::VMinU32),
-    (d::OP_V_MAX_U32, Op::VMaxU32),
-    (d::OP_V_LSHLREV_B32, Op::VLshlrevB32),
-    (d::OP_V_LSHRREV_B32, Op::VLshrrevB32),
-    (d::OP_V_ASHRREV_I32, Op::VAshrrevI32),
-    (d::OP_V_AND_B32, Op::VAndB32),
-    (d::OP_V_OR_B32, Op::VOrB32),
-    (d::OP_V_XOR_B32, Op::VXorB32),
-    (d::OP_V_ADD_NC_U32, Op::VAddNcU32),
-    (d::OP_V_SUB_NC_U32, Op::VSubNcU32),
-    (d::OP_V_SUBREV_NC_U32, Op::VSubrevNcU32),
-    (d::OP_V_ADD_CO_CI_U32, Op::VAddCoCiU32),
-    (d::OP_V_MUL_U32_U24, Op::VMulU32U24),
-    (d::OP_V_CVT_PK_RTZ_F16_F32, Op::VCvtPkrtzF16F32),
-    (d::OP_V_ADD_F64, Op::VAddF64),
-    (d::OP_V_MUL_F64, Op::VMulF64),
-    (d::OP_V_MIN_NUM_F64, Op::VMinNumF64),
-    (d::OP_V_MAX_NUM_F64, Op::VMaxNumF64),
-];
-
-const VOP3: &[(u32, Op)] = &[
-    (d::OP_V_FMA_F32, Op::VFmaF32),
-    (d::OP_V_BFE_U32, Op::VBfeU32),
-    (d::OP_V_BFE_I32, Op::VBfeI32),
-    (d::OP_V_BFI_B32, Op::VBfiB32),
-    (d::OP_V_MUL_LO_U32, Op::VMulLoU32),
-    (d::OP_V_MUL_HI_U32, Op::VMulHiU32),
-    (d::OP_V_MUL_HI_I32, Op::VMulHiI32),
-    (d::OP_V_LSHL_ADD_U32, Op::VLshlAddU32),
-    (d::OP_V_ADD3_U32, Op::VAdd3U32),
-    (d::OP_V_LSHL_OR_B32, Op::VLshlOrB32),
-    (d::OP_V_AND_OR_B32, Op::VAndOrB32),
-    (d::OP_V_OR3_B32, Op::VOr3B32),
-    (d::OP_V_ADD_LSHL_U32, Op::VAddLshlU32),
-    (d::OP_V_MAD_U32_U24, Op::VMadU32U24),
-    (d::OP_V_BCNT_U32_B32, Op::VBcntU32B32),
-    (d::OP_V_MBCNT_LO_U32_B32, Op::VMbcntLoU32B32),
-    (d::OP_V_MBCNT_HI_U32_B32, Op::VMbcntHiU32B32),
-    (d::OP_V_CVT_PK_NORM_U16_F32, Op::VCvtPknormU16F32),
-    (d::OP_V_CVT_PK_NORM_I16_F32, Op::VCvtPknormI16F32),
-    (d::OP_V_CVT_PK_U16_U32, Op::VCvtPkU16U32),
-    (d::OP_V_CVT_PK_I16_I32, Op::VCvtPkI16I32),
-    (d::OP_V_READLANE_B32, Op::VReadlaneB32),
-    (d::OP_V_WRITELANE_B32, Op::VWritelaneB32),
-    (d::OP_V_FMA_F64, Op::VFmaF64),
-    (d::OP_V_LDEXP_F32, Op::VLdexpF32),
-    (d::OP_V_LDEXP_F64, Op::VLdexpF64),
-];
-
-const VOP3SD: &[(u32, Op)] = &[
-    (d::OP_V_ADD_CO_U32, Op::VAddCoU32),
-    (d::OP_V_SUB_CO_U32, Op::VSubCoU32),
-];
-
-const VOPC: &[(u32, Op)] = &[
-    (d::OP_V_CMP_EQ_I32, Op::VCmpEqI32),
-    (d::OP_V_CMP_NE_I32, Op::VCmpNeI32),
-    (d::OP_V_CMP_LT_I32, Op::VCmpLtI32),
-    (d::OP_V_CMP_LE_I32, Op::VCmpLeI32),
-    (d::OP_V_CMP_GT_I32, Op::VCmpGtI32),
-    (d::OP_V_CMP_GE_I32, Op::VCmpGeI32),
-    (d::OP_V_CMP_EQ_U32, Op::VCmpEqU32),
-    (d::OP_V_CMP_NE_U32, Op::VCmpNeU32),
-    (d::OP_V_CMP_LT_U32, Op::VCmpLtU32),
-    (d::OP_V_CMP_LE_U32, Op::VCmpLeU32),
-    (d::OP_V_CMP_GT_U32, Op::VCmpGtU32),
-    (d::OP_V_CMP_GE_U32, Op::VCmpGeU32),
-    (d::OP_V_CMP_EQ_F32, Op::VCmpEqF32),
-    (d::OP_V_CMP_LG_F32, Op::VCmpLgF32),
-    (d::OP_V_CMP_LT_F32, Op::VCmpLtF32),
-    (d::OP_V_CMP_LE_F32, Op::VCmpLeF32),
-    (d::OP_V_CMP_GT_F32, Op::VCmpGtF32),
-    (d::OP_V_CMP_GE_F32, Op::VCmpGeF32),
-    (d::OP_V_CMP_O_F32, Op::VCmpOF32),
-    (d::OP_V_CMP_U_F32, Op::VCmpUF32),
-    (d::OP_V_CMP_NGE_F32, Op::VCmpNgeF32),
-    (d::OP_V_CMP_NLG_F32, Op::VCmpNlgF32),
-    (d::OP_V_CMP_NGT_F32, Op::VCmpNgtF32),
-    (d::OP_V_CMP_NLE_F32, Op::VCmpNleF32),
-    (d::OP_V_CMP_NEQ_F32, Op::VCmpNeqF32),
-    (d::OP_V_CMP_NLT_F32, Op::VCmpNltF32),
-    (d::OP_V_CMP_EQ_F64, Op::VCmpEqF64),
-    (d::OP_V_CMP_LG_F64, Op::VCmpLgF64),
-    (d::OP_V_CMP_LT_F64, Op::VCmpLtF64),
-    (d::OP_V_CMP_LE_F64, Op::VCmpLeF64),
-    (d::OP_V_CMP_GT_F64, Op::VCmpGtF64),
-    (d::OP_V_CMP_GE_F64, Op::VCmpGeF64),
-    (d::OP_V_CMP_NEQ_F64, Op::VCmpNeqF64),
-];
-
-const VOP3P: &[(u32, Op)] = &[
-    (d::OP_V_DOT4_I32_IU8, Op::VDot4I32Iu8),
-    (d::OP_V_DOT4_U32_U8, Op::VDot4U32U8),
-    (d::OP_V_FMA_MIX_F32, Op::VFmaMixF32),
-    (d::OP_V_WMMA_F32_16X16X16_F16, Op::VWmmaF32F16),
-    (d::OP_V_WMMA_I32_16X16X16_IU8, Op::VWmmaI32Iu8),
-];
-
-const VINTERP: &[(u32, Op)] = &[
-    (d::OP_V_INTERP_P10_F32, Op::VInterpP10F32),
-    (d::OP_V_INTERP_P2_F32, Op::VInterpP2F32),
-];
-
-const VBUFFER: &[(u32, Op)] = &[
-    (d::OP_BUFFER_LOAD_B32, Op::BufferLoadB32),
-    (d::OP_BUFFER_LOAD_B64, Op::BufferLoadB64),
-    (d::OP_BUFFER_LOAD_B96, Op::BufferLoadB96),
-    (d::OP_BUFFER_LOAD_B128, Op::BufferLoadB128),
-    (d::OP_BUFFER_STORE_B32, Op::BufferStoreB32),
-    (d::OP_BUFFER_STORE_B64, Op::BufferStoreB64),
-    (d::OP_BUFFER_STORE_B96, Op::BufferStoreB96),
-    (d::OP_BUFFER_STORE_B128, Op::BufferStoreB128),
-    (d::OP_BUFFER_LOAD_U8, Op::BufferLoadU8),
-    (d::OP_BUFFER_STORE_B8, Op::BufferStoreB8),
-    (d::OP_BUFFER_LOAD_U16, Op::BufferLoadU16),
-    (d::OP_BUFFER_STORE_B16, Op::BufferStoreB16),
-    (d::OP_BUFFER_LOAD_FORMAT_X, Op::BufferLoadFormatX),
-    (d::OP_BUFFER_LOAD_FORMAT_XY, Op::BufferLoadFormatXy),
-    (d::OP_BUFFER_LOAD_FORMAT_XYZ, Op::BufferLoadFormatXyz),
-    (d::OP_BUFFER_LOAD_FORMAT_XYZW, Op::BufferLoadFormatXyzw),
-    (d::OP_BUFFER_STORE_FORMAT_XYZW, Op::BufferStoreFormatXyzw),
-    (d::OP_BUFFER_ATOMIC_SWAP_B32, Op::BufferAtomicSwapB32),
-    (d::OP_BUFFER_ATOMIC_CMPSWAP_B32, Op::BufferAtomicCmpswapB32),
-    (d::OP_BUFFER_ATOMIC_ADD_U32, Op::BufferAtomicAddU32),
-    (d::OP_BUFFER_ATOMIC_SUB_U32, Op::BufferAtomicSubU32),
-    (d::OP_BUFFER_ATOMIC_MIN_I32, Op::BufferAtomicMinI32),
-    (d::OP_BUFFER_ATOMIC_MAX_I32, Op::BufferAtomicMaxI32),
-    (d::OP_BUFFER_ATOMIC_MIN_U32, Op::BufferAtomicMinU32),
-    (d::OP_BUFFER_ATOMIC_MAX_U32, Op::BufferAtomicMaxU32),
-    (d::OP_BUFFER_ATOMIC_AND_B32, Op::BufferAtomicAndB32),
-    (d::OP_BUFFER_ATOMIC_OR_B32, Op::BufferAtomicOrB32),
-    (d::OP_BUFFER_ATOMIC_XOR_B32, Op::BufferAtomicXorB32),
-];
-
-const VGLOBAL: &[(u32, Op)] = &[
-    (d::OP_GLOBAL_LOAD_B32, Op::GlobalLoadB32),
-    (d::OP_GLOBAL_LOAD_B64, Op::GlobalLoadB64),
-    (d::OP_GLOBAL_LOAD_B96, Op::GlobalLoadB96),
-    (d::OP_GLOBAL_LOAD_B128, Op::GlobalLoadB128),
-    (d::OP_GLOBAL_STORE_B32, Op::GlobalStoreB32),
-    (d::OP_GLOBAL_STORE_B64, Op::GlobalStoreB64),
-    (d::OP_GLOBAL_STORE_B96, Op::GlobalStoreB96),
-    (d::OP_GLOBAL_STORE_B128, Op::GlobalStoreB128),
-    (d::OP_GLOBAL_LOAD_U8, Op::GlobalLoadU8),
-    (d::OP_GLOBAL_STORE_B8, Op::GlobalStoreB8),
-    (d::OP_GLOBAL_LOAD_U16, Op::GlobalLoadU16),
-    (d::OP_GLOBAL_STORE_B16, Op::GlobalStoreB16),
-    (d::OP_GLOBAL_ATOMIC_SWAP_B32, Op::GlobalAtomicSwapB32),
-    (d::OP_GLOBAL_ATOMIC_CMPSWAP_B32, Op::GlobalAtomicCmpswapB32),
-    (d::OP_GLOBAL_ATOMIC_ADD_U32, Op::GlobalAtomicAddU32),
-    (d::OP_GLOBAL_ATOMIC_SUB_U32, Op::GlobalAtomicSubU32),
-    (d::OP_GLOBAL_ATOMIC_MIN_I32, Op::GlobalAtomicMinI32),
-    (d::OP_GLOBAL_ATOMIC_MAX_I32, Op::GlobalAtomicMaxI32),
-    (d::OP_GLOBAL_ATOMIC_MIN_U32, Op::GlobalAtomicMinU32),
-    (d::OP_GLOBAL_ATOMIC_MAX_U32, Op::GlobalAtomicMaxU32),
-    (d::OP_GLOBAL_ATOMIC_AND_B32, Op::GlobalAtomicAndB32),
-    (d::OP_GLOBAL_ATOMIC_OR_B32, Op::GlobalAtomicOrB32),
-    (d::OP_GLOBAL_ATOMIC_XOR_B32, Op::GlobalAtomicXorB32),
-    (
-        d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
-        Op::GlobalAtomicOrderedAddB64,
-    ),
-];
-
-const VSCRATCH: &[(u32, Op)] = &[
-    (d::OP_SCRATCH_LOAD_B32, Op::ScratchLoadB32),
-    (d::OP_SCRATCH_LOAD_B64, Op::ScratchLoadB64),
-    (d::OP_SCRATCH_LOAD_B96, Op::ScratchLoadB96),
-    (d::OP_SCRATCH_LOAD_B128, Op::ScratchLoadB128),
-    (d::OP_SCRATCH_STORE_B32, Op::ScratchStoreB32),
-    (d::OP_SCRATCH_STORE_B64, Op::ScratchStoreB64),
-    (d::OP_SCRATCH_STORE_B96, Op::ScratchStoreB96),
-    (d::OP_SCRATCH_STORE_B128, Op::ScratchStoreB128),
-    (d::OP_SCRATCH_LOAD_U8, Op::ScratchLoadU8),
-    (d::OP_SCRATCH_STORE_B8, Op::ScratchStoreB8),
-    (d::OP_SCRATCH_LOAD_U16, Op::ScratchLoadU16),
-    (d::OP_SCRATCH_STORE_B16, Op::ScratchStoreB16),
-];
-
-const DS: &[(u32, Op)] = &[
-    (d::OP_DS_LOAD_B32, Op::DsLoadB32),
-    (d::OP_DS_LOAD_B64, Op::DsLoadB64),
-    (d::OP_DS_LOAD_B96, Op::DsLoadB96),
-    (d::OP_DS_LOAD_B128, Op::DsLoadB128),
-    (d::OP_DS_STORE_B32, Op::DsStoreB32),
-    (d::OP_DS_LOAD_U8, Op::DsLoadU8),
-    (d::OP_DS_LOAD_U16, Op::DsLoadU16),
-    (d::OP_DS_STORE_B8, Op::DsStoreB8),
-    (d::OP_DS_STORE_B16, Op::DsStoreB16),
-    (d::OP_DS_BPERMUTE_B32, Op::DsBpermuteB32),
-    (d::OP_DS_STORE_B64, Op::DsStoreB64),
-    (d::OP_DS_STORE_B96, Op::DsStoreB96),
-    (d::OP_DS_STORE_B128, Op::DsStoreB128),
-    (d::OP_DS_ADD_RTN_U32, Op::DsAddRtnU32),
-    (d::OP_DS_SUB_RTN_U32, Op::DsSubRtnU32),
-    (d::OP_DS_MIN_RTN_I32, Op::DsMinRtnI32),
-    (d::OP_DS_MAX_RTN_I32, Op::DsMaxRtnI32),
-    (d::OP_DS_MIN_RTN_U32, Op::DsMinRtnU32),
-    (d::OP_DS_MAX_RTN_U32, Op::DsMaxRtnU32),
-    (d::OP_DS_AND_RTN_B32, Op::DsAndRtnB32),
-    (d::OP_DS_OR_RTN_B32, Op::DsOrRtnB32),
-    (d::OP_DS_XOR_RTN_B32, Op::DsXorRtnB32),
-    (d::OP_DS_STOREXCHG_RTN_B32, Op::DsStorexchgRtnB32),
-    (d::OP_DS_CMPSTORE_RTN_B32, Op::DsCmpstoreRtnB32),
-];
-
-const VIMAGE: &[(u32, Op)] = &[
-    (d::OP_IMAGE_LOAD, Op::ImageLoad),
-    (d::OP_IMAGE_LOAD_MIP, Op::ImageLoadMip),
-    (d::OP_IMAGE_STORE, Op::ImageStore),
-    (d::OP_IMAGE_GET_RESINFO, Op::ImageGetResinfo),
-    (d::OP_IMAGE_ATOMIC_SWAP, Op::ImageAtomicSwap),
-    (d::OP_IMAGE_ATOMIC_CMPSWAP, Op::ImageAtomicCmpswap),
-    (d::OP_IMAGE_ATOMIC_ADD_UINT, Op::ImageAtomicAddUint),
-    (d::OP_IMAGE_ATOMIC_SUB_UINT, Op::ImageAtomicSubUint),
-    (d::OP_IMAGE_ATOMIC_MIN_INT, Op::ImageAtomicMinInt),
-    (d::OP_IMAGE_ATOMIC_MAX_INT, Op::ImageAtomicMaxInt),
-    (d::OP_IMAGE_ATOMIC_MIN_UINT, Op::ImageAtomicMinUint),
-    (d::OP_IMAGE_ATOMIC_MAX_UINT, Op::ImageAtomicMaxUint),
-    (d::OP_IMAGE_ATOMIC_AND, Op::ImageAtomicAnd),
-    (d::OP_IMAGE_ATOMIC_OR, Op::ImageAtomicOr),
-    (d::OP_IMAGE_ATOMIC_XOR, Op::ImageAtomicXor),
-];
-
-const VSAMPLE: &[(u32, Op)] = &[
-    (d::OP_IMAGE_SAMPLE, Op::ImageSample),
-    (d::OP_IMAGE_SAMPLE_L, Op::ImageSampleL),
-    (d::OP_IMAGE_SAMPLE_LZ, Op::ImageSampleLz),
-    (d::OP_IMAGE_SAMPLE_D, Op::ImageSampleD),
-    (d::OP_IMAGE_SAMPLE_B, Op::ImageSampleB),
-    (d::OP_IMAGE_GET_LOD, Op::ImageGetLod),
-    (d::OP_IMAGE_GATHER4_LZ, Op::ImageGather4Lz),
-];
-
-const LDSDIR: &[(u32, Op)] = &[
-    (d::OP_DS_PARAM_LOAD, Op::LdsParamLoad),
-    (d::OP_DS_DIRECT_LOAD, Op::LdsDirectLoad),
-];
 
 /// An image instruction's DIM field (llvm's `dim:SQ_RSRC_IMG_*`).
 pub const DIM_2D: u8 = 1;
@@ -1156,7 +546,7 @@ fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
             let op = find(VOP1, code - d::VOP3_FROM_VOP1, "VOP3 (VOP1)", pc)?;
             return Ok((op, usize::from(op != Op::VNop)));
         }
-        _ => match VOP3SD.iter().find(|(c, _)| *c == code) {
+        _ => match VOP3_SDST.iter().find(|(c, _)| *c == code) {
             Some(&(_, op)) => op,
             None => find(VOP3, code, "VOP3", pc)?,
         },
@@ -1179,7 +569,7 @@ fn vop3(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     i.omod = bits(w1, 28, 27) as u8;
     i.clamp = bits(w0, 15, 15) != 0;
     let vdst = bits(w0, 7, 0);
-    let sd = op == Op::VAddCoCiU32 || VOP3SD.iter().any(|(_, o)| *o == op);
+    let sd = op == Op::VAddCoCiU32 || VOP3_SDST.iter().any(|(_, o)| *o == op);
     if sd {
         i.sdst = w.sdst(bits(w0, 14, 8))?;
     } else {
@@ -1241,7 +631,7 @@ fn vinterp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
 }
 
 fn ldsdir(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(LDSDIR, bits(w0, 21, 20), "LDSDIR", w.pc)?;
+    let op = find(VDSDIR, bits(w0, 21, 20), "LDSDIR", w.pc)?;
     let mut i = Inst::new(op, Unit::LdsDir, 1);
     i.dst = Dst::Vgpr(bits(w0, 7, 0) as u8);
     i.ldsdir = LdsDir {
@@ -1255,7 +645,7 @@ fn ldsdir(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
 
 fn exp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     let w1 = w.at(1)?;
-    let mut i = Inst::new(Op::Exp, Unit::Export, 2);
+    let mut i = Inst::new(Op::Export, Unit::Export, 2);
     i.exp = self::Exp {
         target: bits(w0, 9, 4) as u8,
         vsrc: [
@@ -1623,7 +1013,7 @@ fn vscratch(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
 }
 
 fn ds(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(DS, bits(w0, 25, 18), "DS", w.pc)?;
+    let op = find(VDS, bits(w0, 25, 18), "DS", w.pc)?;
     let w1 = w.at(1)?;
     let mut i = Inst::new(op, Unit::Lds, 2);
     i.mem = Mem {
@@ -1964,8 +1354,8 @@ mod tests {
             | Op::VBcntU32B32
             | Op::VMbcntLoU32B32
             | Op::VMbcntHiU32B32
-            | Op::VCvtPknormU16F32
-            | Op::VCvtPknormI16F32
+            | Op::VCvtPkNormU16F32
+            | Op::VCvtPkNormI16F32
             | Op::VCvtPkU16U32
             | Op::VCvtPkI16I32 => {
                 vec![format!("{n} v5, v7, s9")]
@@ -1980,8 +1370,8 @@ mod tests {
             Op::VFmaMixF32 => vec![format!(
                 "{n} v5, v7, v9, v11 op_sel:[1,0,0] op_sel_hi:[1,1,0]"
             )],
-            Op::VWmmaF32F16 => vec![format!("{n} {v5}, {v7}, {v9}, {v11}")],
-            Op::VWmmaI32Iu8 => vec![format!("{n} {v5}, {v7}, {v9}, {v11} neg_lo:[1,0,0]")],
+            Op::VWmmaF3216x16x16F16 => vec![format!("{n} {v5}, {v7}, {v9}, {v11}")],
+            Op::VWmmaI3216x16x16Iu8 => vec![format!("{n} {v5}, {v7}, {v9}, {v11} neg_lo:[1,0,0]")],
             _ if VOP1.iter().any(|t| t.1 == op) => {
                 vec![
                     format!("{n}_e32 {v5}, {v7}"),
@@ -2058,11 +1448,11 @@ mod tests {
             Op::ImageSampleD => one(format!(
                 "{n} v[4:7], [v1, v2, v3, v[10:12]], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
             )),
-            Op::LdsParamLoad => {
+            Op::DsParamLoad => {
                 one("ds_param_load v5, attr2.y wait_va_vdst:3 wait_vm_vsrc:0".into())
             }
-            Op::LdsDirectLoad => one("ds_direct_load v5 wait_va_vdst:1 wait_vm_vsrc:0".into()),
-            Op::Exp => one("export mrt0, v1, v2, v3, v4 done".into()),
+            Op::DsDirectLoad => one("ds_direct_load v5 wait_va_vdst:1 wait_vm_vsrc:0".into()),
+            Op::Export => one("export mrt0, v1, v2, v3, v4 done".into()),
             _ if SOP1.iter().any(|t| t.1 == op) => one(format!("{n} {s4}, {s6}")),
             _ if SOP2.iter().any(|t| t.1 == op) => one(format!("{n} {s4}, {s6}, 0x12345")),
             _ if SOPK.iter().any(|t| t.1 == op) => one(format!("{n} s5, 0x1234")),
@@ -2112,13 +1502,13 @@ mod tests {
 
     fn samples() -> Vec<(Op, String)> {
         [
-            SOP1, SOP2, SOPK, SOPC, SOPP, SMEM, VOP1, VOP2, VOP3, VOP3SD, VOPC, VINTERP, VBUFFER,
-            VGLOBAL, DS, VIMAGE, VSAMPLE, LDSDIR,
+            SOP1, SOP2, SOPK, SOPC, SOPP, SMEM, VOP1, VOP2, VOP3, VOP3_SDST, VOPC, VINTERP,
+            VBUFFER, VGLOBAL, VDS, VIMAGE, VSAMPLE, VDSDIR,
         ]
         .iter()
         .flat_map(|t| t.iter())
         .flat_map(|&(_, op)| sample(op).into_iter().map(move |s| (op, s)))
-        .chain(sample(Op::Exp).into_iter().map(|s| (Op::Exp, s)))
+        .chain(sample(Op::Export).into_iter().map(|s| (Op::Export, s)))
         .collect()
     }
 
@@ -2408,14 +1798,14 @@ mod tests {
     fn a_matrix_product_is_the_same_words_at_either_wave_size() {
         const PRODUCTS: &[(Op, [&str; 2])] = &[
             (
-                Op::VWmmaF32F16,
+                Op::VWmmaF3216x16x16F16,
                 [
                     "v_wmma_f32_16x16x16_f16 v[16:23], v[4:7], v[8:11], v[16:23]",
                     "v_wmma_f32_16x16x16_f16 v[16:19], v[4:5], v[8:9], v[16:19]",
                 ],
             ),
             (
-                Op::VWmmaI32Iu8,
+                Op::VWmmaI3216x16x16Iu8,
                 [
                     "v_wmma_i32_16x16x16_iu8 v[16:23], v[4:5], v[8:9], v[16:23] neg_lo:[0,1,0]",
                     "v_wmma_i32_16x16x16_iu8 v[16:19], v4, v8, v[16:19] neg_lo:[0,1,0]",

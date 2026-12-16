@@ -162,8 +162,8 @@ fn cost(i: &Inst) -> Result<Alu, i8> {
             | Op::VSinF32
             | Op::VCosF32 => Ok(TRANS),
             Op::VMulLoU32 | Op::VMulHiU32 | Op::VMulHiI32 => Ok(VALU_QUARTER),
-            Op::VWmmaF32F16 => Ok(WMMA_HALF),
-            Op::VWmmaI32Iu8 => Ok(WMMA_BYTE),
+            Op::VWmmaF3216x16x16F16 => Ok(WMMA_HALF),
+            Op::VWmmaI3216x16x16Iu8 => Ok(WMMA_BYTE),
             op if op.valu_dwords() != (1, [1; 3]) => Ok(VALU_WIDE),
             _ => Ok(VALU),
         },

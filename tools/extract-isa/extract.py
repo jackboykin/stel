@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Extract gfx12 opcodes from AMD's machine-readable RDNA4 ISA into plain
-Rust, for the instructions manifest.json names under the encoding each is
-emitted in, by AMD's own names.
+"""Extract gfx12 instructions from AMD's machine-readable RDNA4 ISA into Rust,
+for those manifest.json names under the encoding each is emitted in: each
+one's opcode, the decoder's name for it and its encoding's table, by AMD's
+own names.
 
 An instruction's opcode is the same in an encoding and its literal and DPP
 forms, and a VOP1, VOP2 or VOPC instruction's VOP3 opcode is its own plus an
@@ -19,6 +20,28 @@ import zipfile
 
 FORMS = ("_INST_LITERAL", "_VOP_DPP8", "_VOP_DPP16")
 PROMOTED = ("VOP1", "VOP2", "VOPC")
+
+
+# One row an instruction: the constant the encoder writes, the variant the
+# decoder answers with, and AMD's name in lower case.
+MACRO = """\
+macro_rules! isa {
+    ($($enc:ident { $($code:ident = $value:literal, $op:ident, $name:literal;)* })*) => {
+        $($(pub const $code: u32 = $value;)*)*
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Op { $($($op,)*)* }
+
+        impl Op {
+            pub fn name(self) -> &'static str {
+                match self { $($(Op::$op => $name,)*)* }
+            }
+        }
+
+        $(pub const $enc: &[(u32, Op)] = &[$(($code, Op::$op),)*];)*
+    };
+}
+""".splitlines()
 
 
 def base(enc):
@@ -68,18 +91,21 @@ def generate(archive, pin, manifest):
         root = ET.fromstring(z.read(manifest["xml"]))
     ops = opcodes(root)
     out = [
-        "//! GFX12 ISA opcodes, under the encoding each is emitted in, and where VOP3",
-        "//! places a VOP1, VOP2 or VOPC opcode.",
+        "//! GFX12 ISA instructions: each one's opcode under the encoding it is emitted",
+        "//! in, its name, and the table of its encoding; and where VOP3 places a VOP1,",
+        "//! VOP2 or VOPC opcode.",
         "//!",
         f"//! Generated mechanically from AMD's machine-readable GPU ISA, release {pin['release']}",
         f"//! (`{pin['url']}`), `{manifest['xml']}`, by `tools/extract-isa/extract.py`.",
         "//!",
         "//! Upstream's copyright and license notice is in `NOTICE`.",
         "",
+        *MACRO,
+        "isa! {",
     ]
     seen = set()
     for enc, names in manifest["opcodes"].items():
-        out.append(f"// {enc}")
+        out.append(f"{enc.removeprefix('ENC_').removesuffix('_ENC')} {{")
         for name in names:
             if name in seen:
                 raise SystemExit(f"{name} is named twice")
@@ -88,8 +114,10 @@ def generate(archive, pin, manifest):
                 raise SystemExit(f"{name} is not an RDNA4 instruction")
             if enc not in ops[name]:
                 raise SystemExit(f"{name} has no {enc} encoding")
-            out.append(f"pub const OP_{name}: u32 = 0x{ops[name][enc]:03x};")
-    out.append("")
+            variant = "".join(part.capitalize() for part in name.split("_"))
+            out.append(f'    OP_{name} = 0x{ops[name][enc]:03x}, {variant}, "{name.lower()}";')
+        out.append("}")
+    out += ["}", ""]
     for enc, off in vop3_offsets(ops).items():
         out.append(f"pub const VOP3_FROM_{enc}: u32 = 0x{off:03x};")
     return "\n".join(out) + "\n"
