@@ -308,6 +308,12 @@ impl Factors {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Lane {
+    Imm(u8),
+    Val(Val),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Op {
     Const(u32),
@@ -337,14 +343,14 @@ pub enum Op {
         lane: Val,
     },
     /// The dword of row `row` that `lane` names. A row is a register a wave
-    /// holds as 32 dwords of its own, whichever lanes run.
+    /// holds as one dword per lane of its own, whichever lanes run.
     RowLoad {
         row: u8,
-        lane: Val,
+        lane: Lane,
     },
     RowStore {
         row: u8,
-        lane: Val,
+        lane: Lane,
         data: Val,
     },
     Combine(Vec<Val>),
@@ -640,8 +646,18 @@ macro_rules! each_use {
             | Op::ExecSaveAnd(a)
             | Op::ExecOr(a)
             | Op::ExecSet(a)
-            | Op::ExecMaskOff(a)
-            | Op::RowLoad { lane: a, .. } => f(a),
+            | Op::ExecMaskOff(a) => f(a),
+            Op::RowLoad { lane, .. } => {
+                if let Lane::Val(a) = lane {
+                    f(a);
+                }
+            }
+            Op::RowStore { lane, data, .. } => {
+                if let Lane::Val(a) = lane {
+                    f(a);
+                }
+                f(data);
+            }
             Op::Combine(vs) => vs.$iter().for_each(f),
             Op::AddU64(a, b) => a.$iter().chain(b.$iter()).for_each(f),
             Op::Bin(_, a, b)
@@ -655,9 +671,6 @@ macro_rules! each_use {
             }
             | Op::Bpermute { addr: a, data: b }
             | Op::ReadLane { src: a, lane: b }
-            | Op::RowStore {
-                lane: a, data: b, ..
-            }
             | Op::BufferLoadFormat {
                 rsrc: a, vindex: b, ..
             }

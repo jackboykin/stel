@@ -14,7 +14,8 @@ use crate::gfx12::encode::{
 };
 use crate::gfx12::isa_defs as d;
 use crate::ir::{
-    Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Factors, Function, Op, Part, Term, UnOp, Val,
+    Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Factors, Function, Lane, Op, Part, Term, UnOp,
+    Val,
 };
 use crate::lower::{LoweredCompute, LoweredPixel, LoweredVertex};
 use crate::record::{CompileError, ComputeShader, PixelShader, VertexShader};
@@ -414,8 +415,23 @@ impl<'a> Emitter<'a> {
         Ok(self.inline_consts[v.0 as usize].is_none() && self.ra.get(v)? == at)
     }
 
-    fn read_lane(&mut self, v: u8, lane: Val, dst: Option<Val>) -> Result<(), CompileError> {
-        let (v, l) = (Src::Vgpr(v), self.src_of(lane)?);
+    fn lane_src(&mut self, lane: Lane) -> Result<Src, CompileError> {
+        match lane {
+            Lane::Imm(l) => {
+                if u32::from(l) >= self.func.wave.lanes() {
+                    return Err(CompileError::new(format!(
+                        "gfx12 emit: row lane {l} out of range for wave of {}",
+                        self.func.wave.lanes()
+                    )));
+                }
+                Ok(Src::imm_u32(u32::from(l)))
+            }
+            Lane::Val(v) => self.src_of(v),
+        }
+    }
+
+    fn read_lane(&mut self, v: u8, l: Src, dst: Option<Val>) -> Result<(), CompileError> {
+        let v = Src::Vgpr(v);
         let sd = self.sdst_of(Self::need_dst(dst, "a lane read")?)?;
         self.haz.before_alu(&mut self.asm, true, &[v, l]);
         let (op, unread) = (d::OP_V_READLANE_B32, Src::Sgpr(0));
@@ -915,12 +931,15 @@ impl<'a> Emitter<'a> {
                 self.haz.after_valu_sdst(sd, 1);
             }
             Op::ReadLane { src, lane } => {
-                let v = self.vgpr_num(src)?;
-                self.read_lane(v, lane, dst)?;
+                let (v, l) = (self.vgpr_num(src)?, self.src_of(lane)?);
+                self.read_lane(v, l, dst)?;
             }
-            Op::RowLoad { row, lane } => self.read_lane(regalloc::row_vgpr(row), lane, dst)?,
+            Op::RowLoad { row, lane } => {
+                let l = self.lane_src(lane)?;
+                self.read_lane(regalloc::row_vgpr(row), l, dst)?;
+            }
             Op::RowStore { row, lane, data } => {
-                let (x, l) = (self.src_of(data)?, self.src_of(lane)?);
+                let (x, l) = (self.src_of(data)?, self.lane_src(lane)?);
                 self.haz.before_alu(&mut self.asm, true, &[x, l]);
                 let (op, unread) = (d::OP_V_WRITELANE_B32, Src::Sgpr(0));
                 let mods = Vop3Mods::default();

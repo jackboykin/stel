@@ -2,7 +2,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::{IncompletePhi, LocalVarInfo, LowerCtx, LoweredVal, Ptr, Rows, VarDefKey, insts};
-use crate::ir::{Bank, BlockId, Op, Phi, Val, ValInfo};
+use crate::ir::{Bank, BlockId, Lane, Op, Phi, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::{SpvFunc, SpvType};
 use crate::spirv_defs as spv;
@@ -238,10 +238,12 @@ impl LowerCtx<'_> {
         self.register_function_vars(init_blk, self.spv_fn)
     }
 
-    fn row_of(&mut self, blk: BlockId, rows: Rows, comp: usize) -> (u8, Val) {
+    fn row_of(&self, rows: Rows, comp: usize) -> (u8, Lane) {
         let (elem, lanes) = (comp / rows.parts, self.func.wave.lanes() as usize);
-        let lane = self.emit_const_s(blk, (elem % lanes) as u32);
-        (rows.row(comp % rows.parts, elem / lanes), lane)
+        (
+            rows.row(comp % rows.parts, elem / lanes),
+            Lane::Imm((elem % lanes) as u8),
+        )
     }
 
     pub(super) fn write_var(&mut self, blk: BlockId, slot: usize, comp: usize, val: Val) {
@@ -264,7 +266,7 @@ impl LowerCtx<'_> {
                 },
             );
         } else if let Some(rows) = rows {
-            let (row, lane) = self.row_of(blk, rows, comp);
+            let (row, lane) = self.row_of(rows, comp);
             self.func.emit_void(blk, Op::RowStore { row, lane, data });
         } else {
             self.var_defs.insert(
@@ -293,7 +295,7 @@ impl LowerCtx<'_> {
             );
         }
         if let Some(rows) = self.local_vars[slot].rows {
-            let (row, lane) = self.row_of(blk, rows, comp);
+            let (row, lane) = self.row_of(rows, comp);
             return self.func.emit(blk, ValInfo::S1, Op::RowLoad { row, lane });
         }
         if let Some(&v) = self.var_defs.get(&VarDefKey {

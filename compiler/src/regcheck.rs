@@ -5,7 +5,8 @@ use core::fmt;
 
 use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
 use crate::ir::{
-    Bank, BinOp, BlockId, EdgeCopy, Function, Inst, Op, Phi, PhysLoc, RegAlloc, Term, UnOp, Val,
+    Bank, BinOp, BlockId, EdgeCopy, Function, Inst, Lane, Op, Phi, PhysLoc, RegAlloc, Term, UnOp,
+    Val,
 };
 use crate::record::CompileError;
 
@@ -778,7 +779,20 @@ fn check_inst_constraints(
                     msg: "a row the program does not hold",
                 });
             }
-            require_sgpr(func, ra, block, site, *lane, 1)?;
+            match *lane {
+                Lane::Imm(l) => {
+                    if u32::from(l) >= func.wave.lanes() {
+                        return Err(CheckError::InvalidOperand {
+                            block,
+                            site,
+                            msg: "row lane out of wave",
+                        });
+                    }
+                }
+                Lane::Val(v) => {
+                    require_sgpr(func, ra, block, site, v, 1)?;
+                }
+            }
             let other = match inst.op {
                 Op::RowStore { data, .. } => Some(data),
                 _ => inst.dst,
@@ -2232,6 +2246,80 @@ mod tests {
                 ..
             }) if val == cmp
         ));
+    }
+
+    #[test]
+    fn row_ops_take_inline_lanes_within_the_wave() {
+        use crate::WaveSize;
+        use crate::gfx12::{decode, emit};
+        use crate::lower::LoweredCompute;
+        use crate::record::ComputeUserData;
+
+        let make = |wave: WaveSize, lane: u8| {
+            let mut func = Function::new(0, 1, 1);
+            func.wave = wave;
+            func.rows = 1;
+            let b0 = func.new_block();
+            let s0 = func.emit(b0, ValInfo::S1, Op::UserSgpr { idx: 0, width: 1 });
+            func.emit_void(
+                b0,
+                Op::RowStore {
+                    row: 0,
+                    lane: Lane::Imm(lane),
+                    data: s0,
+                },
+            );
+            let _ = func.emit(
+                b0,
+                ValInfo::S1,
+                Op::RowLoad {
+                    row: 0,
+                    lane: Lane::Imm(lane),
+                },
+            );
+            func.blocks[b0.0].term = Term::EndPgm;
+            func
+        };
+
+        for wave in [WaveSize::W32, WaveSize::W64] {
+            let bad_lane = wave.lanes() as u8;
+            let ok_lane = bad_lane - 1;
+            let func = make(wave, ok_lane);
+            let ra = regalloc::allocate(&func).unwrap();
+            assert_eq!(check(&func, &ra), Ok(()));
+            let sh = emit::emit_compute(
+                &LoweredCompute {
+                    func,
+                    user_data: ComputeUserData::default(),
+                },
+                &ra,
+            )
+            .unwrap();
+            let insts: Vec<_> = decode::insts(&sh.code[..sh.exec_size / 4])
+                .map(|r| r.unwrap().1)
+                .collect();
+            let want = decode::Src::Inline(0x80 + ok_lane);
+            assert!(
+                insts
+                    .iter()
+                    .any(|i| { i.op == decode::Op::VWritelaneB32 && i.src[1] == want })
+            );
+            assert!(
+                insts
+                    .iter()
+                    .any(|i| { i.op == decode::Op::VReadlaneB32 && i.src[1] == want })
+            );
+
+            let bad = make(wave, bad_lane);
+            let ra = regalloc::allocate(&bad).unwrap();
+            assert!(matches!(
+                check(&bad, &ra),
+                Err(CheckError::InvalidOperand {
+                    msg: "row lane out of wave",
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Passed, Ptr, Rows, Slot, need_op, need_result};
-use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Op, Part, Val, ValInfo};
+use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Lane, Op, Part, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{Lay, SpvInst, SpvType};
 use crate::spirv_defs as spv;
@@ -1059,6 +1059,7 @@ impl LowerCtx<'_> {
                 ..
             } if let Some(rows) = self.rows_stepped(slot, stride, idx) => {
                 let (lane, group) = self.row_elem(blk, rows, base, idx);
+                let lane = Lane::Val(lane);
                 let mut vs = Vec::with_capacity(width);
                 for part in base % stride..base % stride + width {
                     let row = rows.row(part, 0);
@@ -1433,6 +1434,7 @@ impl LowerCtx<'_> {
                 ..
             } if let Some(rows) = self.rows_stepped(slot, stride, idx) => {
                 let (lane, group) = self.row_elem(blk, rows, base, idx);
+                let lane = Lane::Val(lane);
                 for (part, v) in (base % stride..).zip(comps) {
                     let v = self.ensure_bank(blk, v, Bank::Sgpr);
                     for g in 0..rows.groups {
