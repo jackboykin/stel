@@ -19,6 +19,8 @@ pub mod regcheck;
 mod sched;
 pub mod spec;
 mod spill;
+#[cfg(debug_assertions)]
+mod spillcheck;
 pub mod spirv;
 #[rustfmt::skip]
 pub mod spirv_defs;
@@ -91,7 +93,11 @@ pub fn placed<L>(
     let mut l_rows = lower(rows)?;
     func(&mut l_rows).regs = regs;
     opt::optimize(func(&mut l_rows));
+    #[cfg(debug_assertions)]
+    let before = func(&mut l_rows).clone();
     let ra = regalloc::allocate_or_spill(func(&mut l_rows))?;
+    #[cfg(debug_assertions)]
+    spillcheck::check(&before, func(&mut l_rows))?;
     Ok((l_rows, ra))
 }
 
