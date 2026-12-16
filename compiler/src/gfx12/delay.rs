@@ -4,7 +4,10 @@
 //! on an ALU result: the wave stalls and the ALU idles, unless an
 //! `s_delay_alu` before the dependent instruction says what it waits on, in
 //! which case the SIMD runs other waves meanwhile. The hint changes no
-//! result; only how long the code takes.
+//! result; only how long the code takes. Alone, a hint costs half a cycle
+//! before a VALU instruction; in a crowd it is the whole difference: at
+//! 4096 waves a hinted chain of adds moves 4.9 times the work of one
+//! without, and multiplies 1.9 times (`stel-clock` on Navi 48, `5ecd5e9a`).
 //! This follows the bookkeeping of `aco_insert_delay_alu.cpp`: for each
 //! register an ALU instruction wrote, how many VALU or transcendental
 //! instructions ago and how many cycles until it is there.
@@ -115,6 +118,11 @@ const fn alu(kind: Kind, latency: i8, issue: i8) -> Alu {
     }
 }
 
+// Latency and issue, as `stel-clock` reads them on Navi 48 (`5f03844e`):
+// VALU, the quarter-rate multiplies (8 and 3.9), TRANS (10 and 3.9), SALU
+// and `s_mul_i32` (3 and 2, where ACO has 2 and 1), and the branch, which
+// waits 9 on the SCC it reads. The wide and WMMA rows are not measured, and
+// wave64 takes wave32's.
 const SALU: Alu = alu(Kind::Salu, 2, 1);
 const SALU_MUL: Alu = alu(Kind::Salu, 3, 2);
 const VALU: Alu = alu(Kind::Valu, 5, 1);
