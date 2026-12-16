@@ -21,29 +21,29 @@ struct Place {
 }
 
 /// Where each component of `f` lies. A packed format lists its components
-/// from the word's most significant bits down; any other lists them in
-/// memory order, each a whole number of bytes.
+/// from the word's most significant bits down, or, when they overflow one
+/// word (`2PACK16` and on), each at the top of a word of its own; any other
+/// lists them in memory order, each a whole number of bytes.
 fn places(f: &FormatDesc) -> Vec<Place> {
-    let mut at = f.packed.map_or(0, u32::from);
-    f.components
-        .iter()
-        .map(|c| {
-            let bits = u32::from(c.bits.unwrap_or(0));
-            let start = if f.packed.is_some() {
-                at -= bits;
-                at
-            } else {
-                at += bits;
-                at - bits
-            };
-            Place {
-                channel: c.name as usize,
-                number: c.numeric_format,
-                at: start,
-                bits,
-            }
-        })
-        .collect()
+    let bits = |c: &stel_vk_defs::Component| u32::from(c.bits.unwrap_or(0));
+    let total: u32 = f.components.iter().map(bits).sum();
+    let mut at = 0;
+    let place = |(k, c): (usize, &stel_vk_defs::Component)| {
+        let width = bits(c);
+        at += width;
+        let start = match f.packed.map(u32::from) {
+            Some(word) if total > word => k as u32 * word + word - width,
+            Some(word) => word - at,
+            None => at - width,
+        };
+        Place {
+            channel: c.name as usize,
+            number: c.numeric_format,
+            at: start,
+            bits: width,
+        }
+    };
+    f.components.iter().enumerate().map(place).collect()
 }
 
 fn clearable(f: &FormatDesc) -> bool {
@@ -598,6 +598,11 @@ mod tests {
         let p = places(format_desc(VK_FORMAT_A2B10G10R10_UNORM_PACK32).unwrap());
         assert_eq!(p[0].channel, 3);
         assert_eq!((p[0].at, p[3].at), (30, 0));
+        let two = FORMATS
+            .iter()
+            .find(|f| f.name == "VK_FORMAT_R10X6G10X6_UNORM_2PACK16");
+        let p = places(two.unwrap());
+        assert_eq!((p[0].at, p[1].at), (6, 22));
     }
 
     #[test]
