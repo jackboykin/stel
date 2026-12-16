@@ -4,8 +4,7 @@
 #   scripts/cool.sh
 #
 # Timings of one driver against the other should each start from the same
-# card, so what runs one after another rests here between the two, and
-# before the card is lent.
+# card, so what runs one after another rests here between the two.
 #
 # No reading says the cooler has shed its heat: the junction and the fan
 # are at rest ten seconds after a run. So the rest is COOL_REST_SECS (60),

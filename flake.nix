@@ -154,9 +154,6 @@
       STEL_H264_VECTORS = "${h264Vectors (name: builtins.elem name h264Pin.gate)}";
     };
 
-    # The unit scripts/vfio-run.sh starts.
-    nixosModules.vfio-lend = ./scripts/vfio-lend.nix;
-
     packages.${system} = {
       module = pkgs.callPackage ./hosts/linux {
         inherit kernel;

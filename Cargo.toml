@@ -12,7 +12,6 @@ members = [
     "hosts/describe",
     "hosts/drm",
     "hosts/mock",
-    "hosts/vfio",
     "vk",
     "vk/defs",
     "diff",

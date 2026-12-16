@@ -2,11 +2,9 @@
 # Moves the card at PCI_ADDR (by default 0000:03:00.0, an RX 9070 XT) from
 # whatever driver holds it to another, as root:
 #
-#   card.sh bind amdgpu | stel | vfio-pci | none [--warm]
+#   card.sh bind amdgpu | stel | none [--warm]
 #
-# It refuses while any process holds the card's /dev/dri nodes, and before
-# vfio-pci, unless the sibling audio function (0000:03:00.1) stays on a
-# driver of its own, since vfio-pci would reset the bus on close. It detaches
+# It refuses while any process holds the card's /dev/dri nodes. It detaches
 # the VT consoles from the card before unbinding and gives them back once a
 # framebuffer is up again. It checks the LIVE PCI vendor ID before binding,
 # and leaves a card that reads as 0xffff alone.
@@ -78,36 +76,6 @@ check_drm_holders() {
   exit 1
 }
 
-# In vfio_pci_core.c:2430-2452, vfio_pci_dev_set_try_reset triggers a
-# secondary bus reset on close whenever every function on the slot belongs to
-# vfio's device set; `reset_method` does NOT block that path. A sibling bound
-# to a driver of its own (snd_hda_intel) keeps it out of the set.
-check_sibling_bus_reset_guard() {
-  local sib driver found=0
-  for sib in /sys/bus/pci/devices/"${PCI_ADDR%.*}".*; do
-    [[ "$(basename "$sib")" == "$PCI_ADDR" ]] && continue
-    found=1
-    driver=""
-    [[ -L "${sib}/driver" ]] && driver="$(basename "$(readlink -f "${sib}/driver")")"
-    if [[ -z "$driver" || "$driver" == "vfio-pci" ]]; then
-      die "sibling $(basename "$sib") has driver '${driver:-none}', so vfio-pci would reset the bus on close"
-    fi
-  done
-  [[ "$found" -eq 1 ]] || die "no sibling function keeps vfio-pci from resetting the bus on close"
-}
-
-# vfio-pci must never runtime-suspend the card to D3hot while it idles.
-ensure_vfio_disable_idle_d3() {
-  [[ -d /sys/module/vfio_pci ]] || modprobe vfio-pci disable_idle_d3=1
-  local param=/sys/module/vfio_pci/parameters/disable_idle_d3
-  [[ -w "$param" ]] || die "${param} missing; cannot keep vfio-pci from idling the card into D3hot"
-  echo 1 > "$param"
-  case "$(tr -d '[:space:]' < "$param")" in
-  Y | 1) ;;
-  *) die "vfio-pci's disable_idle_d3 would not stay on" ;;
-  esac
-}
-
 framebuffer_consoles() {
   local vt
   for vt in /sys/class/vtconsole/vtcon*; do
@@ -158,15 +126,6 @@ bind() {
     [[ "$from" == "stel" ]] || die "only stel hands the card off; it is on '${from:-none}'"
     [[ -w "$handoff" ]] || die "this stel cannot hand the card off"
   fi
-  if [[ "$target" == "vfio-pci" ]]; then
-    check_sibling_bus_reset_guard
-    ensure_vfio_disable_idle_d3
-    # Cleared so vfio-pci does not reset the card on open, and not put back:
-    # navi 48 offers only a bus reset, which its sibling function rules out,
-    # so the `bus` it reads at boot cannot be written again.
-    [[ -w "${DEV_SYS}/reset_method" ]] && echo "" > "${DEV_SYS}/reset_method"
-  fi
-
   detach_consoles
   if [[ -n "$from" ]]; then
     log "unbinding ${from}${warm:+, handing the card off}"
@@ -185,7 +144,7 @@ bind() {
 }
 
 usage() {
-  echo "Usage: $0 bind amdgpu | stel | vfio-pci | none [--warm]" >&2
+  echo "Usage: $0 bind amdgpu | stel | none [--warm]" >&2
   exit 2
 }
 
@@ -195,6 +154,6 @@ case "${3:-}" in
 *) usage ;;
 esac
 case "${2:-}" in
-amdgpu | stel | vfio-pci | none) bind "$2" "${3:-}" ;;
+amdgpu | stel | none) bind "$2" "${3:-}" ;;
 *) usage ;;
 esac

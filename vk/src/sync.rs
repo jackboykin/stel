@@ -509,7 +509,7 @@ pub(crate) const SYNC_FD: VkExternalSemaphoreHandleTypeFlagBits =
 /// still to come goes out as a sync file of work the queue has finished,
 /// which reads signalled: the spec allows `-1` for it (Vulkan 1.4.363,
 /// `synchronization.adoc:5233-5238`, a note), but EGL hands `-1` on as a
-/// failure. A host with no sync files (vfio) has the signal waited out
+/// failure. A host with no sync files (the mock) has the signal waited out
 /// here and gives `-1`.
 pub(crate) unsafe extern "system" fn get_semaphore_fd(
     h: VkDevice,
