@@ -216,7 +216,12 @@ impl RegMap {
     }
 
     /// Exec is written: the lanes that run from here are taken to be the
-    /// ones that were away.
+    /// ones that were away. A write that keeps the copying lanes running (an
+    /// `if` inside a uniform loop) would make that wrong. Keeping every copy
+    /// clear of all that is live after its block is sound whatever the
+    /// lowering does, and took
+    /// `more_values_than_fit_twice_carried_past_a_divergent_continue` from
+    /// 0.6 s to 7.2 s.
     fn lanes_change(&mut self) {
         for (r, held) in core::mem::take(&mut self.away) {
             self.copy_from_slice_kept(r, &held);
