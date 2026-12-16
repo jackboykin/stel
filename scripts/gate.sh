@@ -147,12 +147,14 @@ for each in $plan; do
   name=${each%%=*} argument=${each#*=}
   [ "$argument" != "$each" ] || argument=
   command=$(steps | grep "^$name|" | cut -d'|' -f3-)
+  tier=$(steps | grep "^$name|" | cut -d'|' -f2)
   rm -f "$O/$name.ok"
   if [ -z "$command" ]; then
     echo "FAIL  $name (no such step; --list names them)"
     continue
   fi
   (
+    [ "$tier" = gold ] || export STEL_OFFLINE=1
     start=$(date +%s%N)
     nice sh -c "$command" "$name" $argument > "$O/$name.log" 2>&1
     status=$?

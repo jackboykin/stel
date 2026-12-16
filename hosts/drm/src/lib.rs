@@ -121,13 +121,19 @@ fn candidate_nodes() -> Vec<PathBuf> {
     render.into_iter().chain(cards).collect()
 }
 
+fn open_node(path: &Path) -> Result<File, Error> {
+    if std::env::var_os("STEL_OFFLINE").is_some() {
+        let why = "STEL_OFFLINE: the gate's fast and push tiers never take the card; put the step in gold";
+        eprintln!("[stel-drm] {why}");
+        return Err(ErrorKind::PlatformIo.at(why, 0u8, 0u8));
+    }
+    let file = OpenOptions::new().read(true).write(true).open(path);
+    file.map_err(|e| os_err("open drm device", &e))
+}
+
 impl DrmCard {
     pub fn open_path(path: &Path) -> Result<Self, Error> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .map_err(|e| os_err("open drm device", &e))?;
+        let file = open_node(path)?;
         let fd = file.as_raw_fd();
         let Version { name, major, minor } = probe_version(fd)
             .map_err(|e| ErrorKind::PlatformIo.at("drm version", 0u8, e as u32))?;
@@ -658,7 +664,7 @@ pub fn find_stel_node() -> Option<PathBuf> {
         return Some(PathBuf::from(path));
     }
     for p in candidate_nodes() {
-        if let Ok(f) = OpenOptions::new().read(true).write(true).open(&p)
+        if let Ok(f) = open_node(&p)
             && let Ok(Version { name, .. }) = probe_version(f.as_raw_fd())
             && name == "stel"
         {
