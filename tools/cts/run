@@ -27,7 +27,7 @@
 # failure outside the list fails the run. With --wave64 a compute stage
 # that requires no subgroup size runs in waves of 64 lanes (`STEL_WAVE64`)
 # and the run is kept apart: the same cases are expected to pass at either
-# size.
+# size, so it leaves out the cases wave64-skips.txt names.
 #
 # With --census nothing is expected of the cases: they run into
 # target/cts/census, and every line the driver or its host said is counted,
@@ -44,14 +44,14 @@ cts=$STEL_VULKAN_CTS
 on=model profile=suite package=stel-mock lib=libstel_mock.so
 jobs=0 flakes=''
 cases='dEQP-VK\.((api\.)?info|compute\.pipeline|spirv_assembly\.instruction\.compute|ssbo\.layout\.single_basic_type|subgroups\.[a-z_]+\.compute|subgroups\.size_control\.generic)\.'
-wave='' unproven=STEL_UNPROVEN=1 every=1 census=''
+wave='' same='' unproven=STEL_UNPROVEN=1 every=1 census=''
 while [ $# -gt 0 ]; do
   case $1 in
   --card)
     on=card profile=release package=stel-drm lib=libstel_drm.so
     jobs=8 cases='' flakes="--flakes $here/card-flakes.txt"
     ;;
-  --wave64) wave=STEL_WAVE64=1 ;;
+  --wave64) wave=STEL_WAVE64=1 same=$here/wave64-skips.txt ;;
   --proven) unproven='' ;;
   --every)
     every=$2
@@ -113,7 +113,7 @@ fi
 
 into=$out/$on${wave:+64}
 status=0
-suite "$into" $all $include --fraction "$every" --baseline "$here/$on.csv" --skips "$here/$on-skips.txt" $flakes || status=$?
+suite "$into" $all $include --fraction "$every" --baseline "$here/$on.csv" --skips "$here/$on-skips.txt" $same $flakes || status=$?
 # Unproven entries off, a case the list expects to fail may skip instead.
 [ -n "$unproven" ] || ! grep -qsv ',UnexpectedImprovement' "$into/failures.csv" || exit 1
 [ -n "$unproven" ] && exit $status || exit 0
