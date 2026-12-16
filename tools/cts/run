@@ -17,10 +17,12 @@
 # process on it, and card-flakes.txt those that fail in some runs, which
 # are run and not judged.
 #
-# A case that fails must be in model.csv or card.csv, and a case there must
-# fail: the list only shrinks, and tools/cts/strike takes out of it what
-# the last run found passing. What failed, and each failure's log, is under
-# target/cts. A regex names the cases to run instead of the default.
+# A case that fails must be in model.csv or card.csv, and a case there that
+# runs must fail: the list only shrinks, and tools/cts/strike takes out of it
+# what the last run found passing. A line there is a case, or a group and
+# `.*` for every case under it (expect.py). What failed, and each failure's
+# log, is under target/cts. A regex names the cases to run instead of the
+# default.
 #
 # The unproven entries are on: the suite judges what is built. With
 # --proven they are off, and the cases that need them skip, so only a
@@ -105,7 +107,8 @@ suite() {
   nice deqp-runner run --deqp "$cts/bin/deqp-vk" --output "$into" --timeout 60 --jobs $jobs \
     --env VK_DRIVER_FILES="$into/icd.json" $unproven $wave "$@"
 }
-all="--caselist $(find "$cts/vk-default" -name '*.txt' | sort | tr '\n' ' ')"
+lists=$(find "$cts/vk-default" -name '*.txt' | sort | tr '\n' ' ')
+all="--caselist $lists"
 include=''
 for regex; do include="$include --include-tests $regex"; done
 
@@ -116,8 +119,11 @@ if [ -n "$census" ]; then
 fi
 
 into=$out/$on${wave:+64}
+python3 -I "$here/expect.py" expand "$here/$on.csv" $lists > "$into.csv"
 status=0
-suite "$into" $all $include --fraction "$every" --baseline "$here/$on.csv" --skips "$here/$on-skips.txt" $same $flakes || status=$?
-# Unproven entries off, a case the list expects to fail may skip instead.
-[ -n "$unproven" ] || ! grep -qsv ',UnexpectedImprovement' "$into/failures.csv" || exit 1
-[ -n "$unproven" ] && exit $status || exit 0
+suite "$into" $all $include --fraction "$every" --baseline "$into.csv" --skips "$here/$on-skips.txt" $same $flakes || status=$?
+[ $status != 0 ] || exit 0
+# A case under a group of the list may skip. Unproven entries off, any case
+# the list expects to fail may.
+[ -n "$unproven" ] && may=',UnexpectedImprovement(Skip)$' || may=',UnexpectedImprovement'
+[ -s "$into/failures.csv" ] && ! grep -qv "$may" "$into/failures.csv"
