@@ -98,7 +98,7 @@ case ${1:-} in
   exit
   ;;
 esac
-[ -n "${STEL_SHELL:-}" ] || exec nix develop . -c scripts/gate.sh "$@"
+[ -n "${STEL_SHELL:-}" ] || exec scripts/shell.sh scripts/gate.sh "$@"
 case ${1:-} in
 --list)
   steps | while IFS='|' read -r name tier command; do

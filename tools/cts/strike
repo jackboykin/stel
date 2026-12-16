@@ -5,7 +5,7 @@
 #   tools/cts/strike [model|card]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-[ -n "${STEL_SHELL:-}" ] || exec nix develop "$here/../.." -c "$0" "$@"
+[ -n "${STEL_SHELL:-}" ] || exec "$here/../../scripts/shell.sh" "$0" "$@"
 target=${1:-model}
 [ -f "$here/$target.csv" ] || {
   echo "usage: tools/cts/strike [model|card]" >&2
