@@ -36,6 +36,7 @@ pub struct RegAlloc {
     pub num_vgprs: u32,
     pub scratch_sgpr: u8,
     pub scratch_vgpr: u8,
+    pub row_base: u8,
 }
 
 impl RegAlloc {
@@ -44,6 +45,10 @@ impl RegAlloc {
             .get(v.0 as usize)
             .and_then(|&x| x)
             .ok_or_else(|| CompileError::new(format!("regalloc: unallocated SSA value {v:?}")))
+    }
+
+    pub fn row_vgpr(&self, row: u8) -> u8 {
+        self.row_base + row
     }
 }
 
@@ -947,8 +952,7 @@ pub struct Function {
     pub kept_sgprs: u32,
     /// Read-only dwords the program reads at `Op::DataAddr`.
     pub data: Vec<u32>,
-    /// How many rows the program holds, each a VGPR counted down from the
-    /// last.
+    /// How many rows the program holds, VGPRs placed above the allocated ones.
     pub rows: u8,
     /// Per-lane scratch memory in bytes.
     pub scratch_bytes: u32,

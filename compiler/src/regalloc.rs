@@ -8,10 +8,6 @@ use crate::ir::{Bank, BlockId, Function, Inst, Op, Val, ValInfo};
 pub use crate::ir::{EdgeCopy, PhysLoc, RegAlloc};
 use crate::record::CompileError;
 
-pub fn row_vgpr(row: u8) -> u8 {
-    (MAX_VGPRS - 1) as u8 - row
-}
-
 pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
     allocate_inner(func).map_err(|(_, e)| e)
 }
@@ -178,8 +174,8 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
     }
     let [max_sgpr, max_vgpr] = max;
 
-    // Place scratch registers immediately above the allocated high-water mark so
-    // small shaders keep minimal VGPR/SGPR footprint and maximal CU occupancy.
+    // Rows and scratch registers go just above the high-water mark, so small
+    // shaders keep their occupancy.
     let mut min_vgpr = func.min_vgprs.max(1);
     for blk in &func.blocks {
         if let crate::ir::Term::TailJump { outputs, .. } = &blk.term {
@@ -189,9 +185,10 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
         }
     }
     let scratch_sgpr_u32 = max_sgpr.max(func.min_sgprs);
-    let scratch_vgpr_u32 = max_vgpr.max(min_vgpr);
+    let row_base_u32 = max_vgpr.max(min_vgpr);
+    let scratch_vgpr_u32 = row_base_u32 + u32::from(func.rows);
     let max_scratch_sgpr = u32::from(sgprs + 1);
-    let max_scratch_vgpr = u32::from(vgprs.saturating_sub(1));
+    let max_scratch_vgpr = u32::from(func.regs.vgprs.saturating_sub(1));
     if scratch_sgpr_u32 >= max_scratch_sgpr {
         return Err((
             Some(Bank::Sgpr),
@@ -209,6 +206,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
         ));
     }
     let scratch_sgpr = scratch_sgpr_u32 as u8;
+    let row_base = row_base_u32 as u8;
     let scratch_vgpr = scratch_vgpr_u32 as u8;
 
     // An undefined value is whatever its phi's register holds: no copy.
@@ -268,12 +266,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
     }
 
     let num_sgprs = (max_sgpr.max(func.min_sgprs) + u32::from(used_scratch_s)).max(1);
-    let rows_end = if func.rows > 0 {
-        u32::from(MAX_VGPRS)
-    } else {
-        1
-    };
-    let num_vgprs = (max_vgpr.max(min_vgpr) + u32::from(used_scratch_v)).max(rows_end);
+    let num_vgprs = (scratch_vgpr_u32 + u32::from(used_scratch_v)).max(1);
 
     Ok(RegAlloc {
         loc,
@@ -282,6 +275,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
         num_vgprs,
         scratch_sgpr,
         scratch_vgpr,
+        row_base,
     })
 }
 

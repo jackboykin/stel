@@ -936,15 +936,14 @@ impl<'a> Emitter<'a> {
             }
             Op::RowLoad { row, lane } => {
                 let l = self.lane_src(lane)?;
-                self.read_lane(regalloc::row_vgpr(row), l, dst)?;
+                self.read_lane(self.ra.row_vgpr(row), l, dst)?;
             }
             Op::RowStore { row, lane, data } => {
                 let (x, l) = (self.src_of(data)?, self.lane_src(lane)?);
                 self.haz.before_alu(&mut self.asm, true, &[x, l]);
                 let (op, unread) = (d::OP_V_WRITELANE_B32, Src::Sgpr(0));
                 let mods = Vop3Mods::default();
-                self.asm
-                    .vop3(op, regalloc::row_vgpr(row), x, l, unread, mods);
+                self.asm.vop3(op, self.ra.row_vgpr(row), x, l, unread, mods);
             }
             Op::Combine(ref elems) => {
                 // The elements move into `base + i` in parallel: one may sit where

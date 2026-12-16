@@ -60,6 +60,10 @@ pub enum CheckError {
     ScratchOutOfRange {
         loc: PhysLoc,
     },
+    RowsOutOfRange {
+        base: u8,
+        count: u8,
+    },
     IllegalEdgeCopy {
         from: BlockId,
         to: BlockId,
@@ -121,6 +125,9 @@ impl fmt::Display for CheckError {
             }
             Self::ScratchOutOfRange { loc } => {
                 write!(f, "regcheck: scratch {loc:?} out of range")
+            }
+            Self::RowsOutOfRange { base, count } => {
+                write!(f, "regcheck: {count} rows at v{base} out of range")
             }
             Self::IllegalEdgeCopy { from, to, copy } => write!(
                 f,
@@ -447,6 +454,17 @@ pub fn check(func: &Function, ra: &RegAlloc) -> Result<(), CheckError> {
     ctx.verify_blocks(&states)
 }
 
+fn overlaps_rows(func: &Function, ra: &RegAlloc, start: u8, width: u8) -> bool {
+    if func.rows == 0 {
+        return false;
+    }
+    let r0 = u32::from(ra.row_base);
+    let r1 = r0 + u32::from(func.rows);
+    let s0 = u32::from(start);
+    let s1 = s0 + u32::from(width);
+    s0 < r1 && s1 > r0
+}
+
 fn check_val_loc(func: &Function, ra: &RegAlloc, val: Val) -> Result<PhysLoc, CheckError> {
     let idx = val.0 as usize;
     let loc = ra
@@ -474,7 +492,10 @@ fn check_val_loc(func: &Function, ra: &RegAlloc, val: Val) -> Result<PhysLoc, Ch
         }
         (Bank::Vgpr, PhysLoc::Vgpr(r)) => {
             let end = u32::from(r) + u32::from(info.width);
-            if end > u32::from(MAX_VGPRS) - u32::from(func.rows) || end > ra.num_vgprs {
+            if end > u32::from(MAX_VGPRS)
+                || end > ra.num_vgprs
+                || overlaps_rows(func, ra, r, info.width)
+            {
                 return Err(CheckError::OutOfRange {
                     val,
                     loc,
@@ -508,8 +529,17 @@ fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMa
             loc: PhysLoc::Sgpr(ra.scratch_sgpr),
         });
     }
-    let below_rows = MAX_VGPRS - u16::from(func.rows);
-    if u16::from(ra.scratch_vgpr) >= below_rows || ra.num_vgprs > u32::from(MAX_VGPRS) {
+    let rows_end = u32::from(ra.row_base) + u32::from(func.rows);
+    if func.rows > 0 && (rows_end > ra.num_vgprs || rows_end > u32::from(MAX_VGPRS)) {
+        return Err(CheckError::RowsOutOfRange {
+            base: ra.row_base,
+            count: func.rows,
+        });
+    }
+    if u16::from(ra.scratch_vgpr) >= MAX_VGPRS
+        || ra.num_vgprs > u32::from(MAX_VGPRS)
+        || overlaps_rows(func, ra, ra.scratch_vgpr, 1)
+    {
         return Err(CheckError::ScratchOutOfRange {
             loc: PhysLoc::Vgpr(ra.scratch_vgpr),
         });
@@ -1126,7 +1156,7 @@ fn validate_term_static(
         Term::TailJump { pc, outputs } => {
             require_sgpr(func, ra, block, site, *pc, 2)?;
             for &(dst_v, val) in outputs {
-                if u32::from(dst_v) >= ra.num_vgprs {
+                if u32::from(dst_v) >= ra.num_vgprs || overlaps_rows(func, ra, dst_v, 1) {
                     return Err(CheckError::OutOfRange {
                         val,
                         loc: PhysLoc::Vgpr(dst_v),
@@ -1171,10 +1201,13 @@ fn validate_edge_copies_static(func: &Function, ra: &RegAlloc) -> Result<(), Che
                     (PhysLoc::Vgpr(d), PhysLoc::Vgpr(s)) => {
                         u32::from(d) + u32::from(copy.width) <= ra.num_vgprs
                             && u32::from(s) + u32::from(copy.width) <= ra.num_vgprs
+                            && !overlaps_rows(func, ra, d, copy.width)
+                            && !overlaps_rows(func, ra, s, copy.width)
                     }
                     (PhysLoc::Vgpr(d), PhysLoc::Sgpr(s)) => {
                         u32::from(d) + u32::from(copy.width) <= ra.num_vgprs
                             && u32::from(s) + u32::from(copy.width) <= ra.num_sgprs
+                            && !overlaps_rows(func, ra, d, copy.width)
                     }
                     _ => false,
                 };
@@ -2299,16 +2332,18 @@ mod tests {
                 .map(|r| r.unwrap().1)
                 .collect();
             let want = decode::Src::Inline(0x80 + ok_lane);
-            assert!(
-                insts
-                    .iter()
-                    .any(|i| { i.op == decode::Op::VWritelaneB32 && i.src[1] == want })
-            );
-            assert!(
-                insts
-                    .iter()
-                    .any(|i| { i.op == decode::Op::VReadlaneB32 && i.src[1] == want })
-            );
+            let row_v = ra.row_vgpr(0);
+            assert!(sh.num_vgprs < 16, "one row must not inflate to 256 vgprs");
+            assert!(insts.iter().any(|i| {
+                i.op == decode::Op::VWritelaneB32
+                    && i.dst == decode::Dst::Vgpr(row_v)
+                    && i.src[1] == want
+            }));
+            assert!(insts.iter().any(|i| {
+                i.op == decode::Op::VReadlaneB32
+                    && i.src[0] == decode::Src::Vgpr(row_v)
+                    && i.src[1] == want
+            }));
 
             let bad = make(wave, bad_lane);
             let ra = regalloc::allocate(&bad).unwrap();
@@ -2323,29 +2358,53 @@ mod tests {
     }
 
     #[test]
-    fn values_and_scratch_stay_below_the_rows() {
+    fn rows_sit_above_values_and_stay_clear_of_scratch() {
         let AddFuncFixture { mut func, a, .. } = add_func();
+        func.rows = 1;
+        let ra_small = regalloc::allocate(&func).unwrap();
+        assert_eq!(check(&func, &ra_small), Ok(()));
+        assert_eq!(ra_small.num_vgprs, u32::from(ra_small.row_base) + 1);
+        assert!(ra_small.num_vgprs < 16);
+        assert_eq!(ra_small.scratch_vgpr, ra_small.row_base + 1);
+
         func.rows = 250;
         let mut ra = regalloc::allocate(&func).unwrap();
         assert_eq!(check(&func, &ra), Ok(()));
-        assert_eq!(ra.num_vgprs, u32::from(MAX_VGPRS));
+        assert_eq!(ra.num_vgprs, u32::from(ra.row_base) + 250);
+        assert!(ra.num_vgprs < u32::from(MAX_VGPRS));
 
-        let row = Some(PhysLoc::Vgpr(regalloc::row_vgpr(249)));
+        let row = Some(PhysLoc::Vgpr(ra.row_vgpr(249)));
         let below = core::mem::replace(&mut ra.loc[a.0 as usize], row);
         assert!(matches!(
             check(&func, &ra),
             Err(CheckError::OutOfRange { val, .. }) if val == a
         ));
         ra.loc[a.0 as usize] = below;
-        ra.scratch_vgpr = regalloc::row_vgpr(249);
+        let row0 = ra.row_vgpr(0);
+        let scratch = core::mem::replace(&mut ra.scratch_vgpr, row0);
         assert!(matches!(
             check(&func, &ra),
             Err(CheckError::ScratchOutOfRange { .. })
+        ));
+        ra.scratch_vgpr = scratch;
+        ra.num_vgprs -= 1;
+        assert!(matches!(
+            check(&func, &ra),
+            Err(CheckError::RowsOutOfRange { count: 250, .. })
         ));
 
         func.rows = 254;
         assert!(regalloc::allocate(&func).is_err());
         (func.rows, func.min_vgprs) = (250, 8);
+        assert!(regalloc::allocate(&func).is_err());
+
+        func.rows = 10;
+        func.min_vgprs = 1;
+        func.regs.vgprs = 16;
+        let ra_cap = regalloc::allocate(&func).unwrap();
+        assert_eq!(check(&func, &ra_cap), Ok(()));
+        assert!(ra_cap.num_vgprs < 16);
+        func.rows = 14;
         assert!(regalloc::allocate(&func).is_err());
     }
 
