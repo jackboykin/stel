@@ -17,10 +17,9 @@ use stel_compiler::gfx12::decode::{
 
 use crate::SimError;
 use crate::image::{self, Filter, Ssharp, Tsharp};
-use crate::valu::{self, Fp};
+use crate::valu::{self, Fp, Row};
 
 const LANES: usize = 64;
-type Row = [u64; LANES];
 const TTMP0: u8 = 108;
 const TTMP15: u8 = 123;
 const SIGN: u32 = 0x8000_0000;
@@ -1017,12 +1016,7 @@ impl Wave {
                 _ => self.source(i, k, n == 2, exec)?,
             };
         }
-        let (mut wide, mut mask) = ([0; LANES], 0);
-        for lane in on(exec) {
-            let (r, bit) = valu::eval(i.op, [0, 1, 2].map(|k| s[k][lane]), lane as u32, fp)?;
-            wide[lane] = r;
-            mask |= u64::from(bit) << lane;
-        }
+        let (mut wide, mask) = valu::eval(i.op, &s, self.lanes(), fp)?;
         // check_mods leaves omod and clamp to f32 results.
         if i.omod != 0 || i.clamp {
             let mods = |x: u64| u64::from(valu::out_mods(x as u32, i.omod, i.clamp));

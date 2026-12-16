@@ -6,6 +6,7 @@
 //! examples given for the transcendentals.
 
 use alloc::format;
+use core::cmp::Ordering;
 
 use stel_compiler::gfx12::decode::{self, Op};
 
@@ -188,97 +189,61 @@ fn turns(fp: Fp, a: u32, cos: bool) -> u32 {
     fp.output((v as f32).to_bits())
 }
 
-fn holds(op: Op, o: Option<core::cmp::Ordering>) -> bool {
-    use core::cmp::Ordering::{Equal, Greater, Less};
-    match op {
-        Op::VCmpEqF32 => o == Some(Equal),
-        Op::VCmpLgF32 => matches!(o, Some(Less | Greater)),
-        Op::VCmpLtF32 => o == Some(Less),
-        Op::VCmpLeF32 => matches!(o, Some(Less | Equal)),
-        Op::VCmpGtF32 => o == Some(Greater),
-        Op::VCmpGeF32 => matches!(o, Some(Greater | Equal)),
-        Op::VCmpOF32 => o.is_some(),
-        Op::VCmpUF32 => o.is_none(),
-        Op::VCmpNgeF32 => !matches!(o, Some(Greater | Equal)),
-        Op::VCmpNlgF32 => !matches!(o, Some(Less | Greater)),
-        Op::VCmpNgtF32 => o != Some(Greater),
-        Op::VCmpNleF32 => !matches!(o, Some(Less | Equal)),
-        Op::VCmpNeqF32 => o != Some(Equal),
-        _ => o != Some(Less),
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    F32,
+    F64,
+    I32,
+    U32,
 }
 
-fn single_compare(op: Op) -> Option<Op> {
+/// A compare's sources and the orderings it holds for, as bits: less,
+/// equal, greater, unordered.
+fn compare(op: Op) -> Option<(Lane, u8)> {
+    use Lane::{F32, F64, I32, U32};
+    let [lt, eq, gt, un] = [1, 2, 4, 8];
     Some(match op {
-        Op::VCmpEqF64 => Op::VCmpEqF32,
-        Op::VCmpLgF64 => Op::VCmpLgF32,
-        Op::VCmpLtF64 => Op::VCmpLtF32,
-        Op::VCmpLeF64 => Op::VCmpLeF32,
-        Op::VCmpGtF64 => Op::VCmpGtF32,
-        Op::VCmpGeF64 => Op::VCmpGeF32,
-        Op::VCmpNeqF64 => Op::VCmpNeqF32,
+        Op::VCmpEqF32 => (F32, eq),
+        Op::VCmpLgF32 => (F32, lt | gt),
+        Op::VCmpLtF32 => (F32, lt),
+        Op::VCmpLeF32 => (F32, lt | eq),
+        Op::VCmpGtF32 => (F32, gt),
+        Op::VCmpGeF32 => (F32, gt | eq),
+        Op::VCmpOF32 => (F32, lt | eq | gt),
+        Op::VCmpUF32 => (F32, un),
+        Op::VCmpNgeF32 => (F32, lt | un),
+        Op::VCmpNlgF32 => (F32, eq | un),
+        Op::VCmpNgtF32 => (F32, lt | eq | un),
+        Op::VCmpNleF32 => (F32, gt | un),
+        Op::VCmpNeqF32 => (F32, lt | gt | un),
+        Op::VCmpNltF32 => (F32, eq | gt | un),
+        Op::VCmpEqF64 => (F64, eq),
+        Op::VCmpLgF64 => (F64, lt | gt),
+        Op::VCmpLtF64 => (F64, lt),
+        Op::VCmpLeF64 => (F64, lt | eq),
+        Op::VCmpGtF64 => (F64, gt),
+        Op::VCmpGeF64 => (F64, gt | eq),
+        Op::VCmpNeqF64 => (F64, lt | gt | un),
+        Op::VCmpEqI32 => (I32, eq),
+        Op::VCmpNeI32 => (I32, lt | gt),
+        Op::VCmpLtI32 => (I32, lt),
+        Op::VCmpLeI32 => (I32, lt | eq),
+        Op::VCmpGtI32 => (I32, gt),
+        Op::VCmpGeI32 => (I32, gt | eq),
+        Op::VCmpEqU32 => (U32, eq),
+        Op::VCmpNeU32 => (U32, lt | gt),
+        Op::VCmpLtU32 => (U32, lt),
+        Op::VCmpLeU32 => (U32, lt | eq),
+        Op::VCmpGtU32 => (U32, gt),
+        Op::VCmpGeU32 => (U32, gt | eq),
         _ => return None,
     })
-}
-
-fn icmp(op: Op, a: u32, b: u32) -> bool {
-    let (i, j) = (a as i32, b as i32);
-    match op {
-        Op::VCmpEqI32 | Op::VCmpEqU32 => a == b,
-        Op::VCmpNeI32 | Op::VCmpNeU32 => a != b,
-        Op::VCmpLtI32 => i < j,
-        Op::VCmpLeI32 => i <= j,
-        Op::VCmpGtI32 => i > j,
-        Op::VCmpGeI32 => i >= j,
-        Op::VCmpLtU32 => a < b,
-        Op::VCmpLeU32 => a <= b,
-        Op::VCmpGtU32 => a > b,
-        _ => a >= b,
-    }
-}
-
-pub(crate) fn is_fcmp(op: Op) -> bool {
-    matches!(
-        op,
-        Op::VCmpEqF32
-            | Op::VCmpLgF32
-            | Op::VCmpLtF32
-            | Op::VCmpLeF32
-            | Op::VCmpGtF32
-            | Op::VCmpGeF32
-            | Op::VCmpOF32
-            | Op::VCmpUF32
-            | Op::VCmpNgeF32
-            | Op::VCmpNlgF32
-            | Op::VCmpNgtF32
-            | Op::VCmpNleF32
-            | Op::VCmpNeqF32
-            | Op::VCmpNltF32
-    )
-}
-
-pub(crate) fn is_icmp(op: Op) -> bool {
-    matches!(
-        op,
-        Op::VCmpEqI32
-            | Op::VCmpNeI32
-            | Op::VCmpLtI32
-            | Op::VCmpLeI32
-            | Op::VCmpGtI32
-            | Op::VCmpGeI32
-            | Op::VCmpEqU32
-            | Op::VCmpNeU32
-            | Op::VCmpLtU32
-            | Op::VCmpLeU32
-            | Op::VCmpGtU32
-            | Op::VCmpGeU32
-    )
 }
 
 /// Sources read as f32, so VOP3 abs and neg apply. v_cndmask takes them
 /// too, as sign-bit operations on its two data sources.
 pub(crate) fn float_sources(op: Op) -> bool {
-    is_fcmp(op)
+    matches!(compare(op), Some((Lane::F32, _)))
         || float_result(op)
         || matches!(op, Op::VCvtU32F32 | Op::VCvtI32F32 | Op::VCndmaskB32)
         || op.valu_dwords().1[0] == 2
@@ -366,99 +331,6 @@ fn bfe_mask(width: u32) -> u32 {
     }
 }
 
-fn float_op(op: Op, s: [u32; 3], fp: Fp) -> Option<u32> {
-    let [a, b, c] = s;
-    Some(match op {
-        Op::VAddF32 => arith(fp, [a, b], |[x, y]| x + y),
-        Op::VSubF32 => arith(fp, [a, b], |[x, y]| x - y),
-        Op::VSubrevF32 => arith(fp, [a, b], |[x, y]| y - x),
-        Op::VMulF32 => arith(fp, [a, b], |[x, y]| x * y),
-        Op::VFmacF32 | Op::VFmaF32 => arith(fp, [a, b, c], |[x, y, z]| math::fma_f32(x, y, z)),
-        Op::VMinNumF32 => min_max(fp, a, b, false),
-        Op::VMaxNumF32 => min_max(fp, a, b, true),
-        Op::VLdexpF32 => arith(fp, [a], |[x]| math::ldexp_f32(x, b as i32)),
-        Op::VCvtF32I32 => fp.output((a as i32 as f32).to_bits()),
-        Op::VCvtF32U32 => fp.output((a as f32).to_bits()),
-        // §13.3 quiets a NaN; a half's own denormals keep or flush by the
-        // half-precision mode, and every one of them is a normal f32.
-        Op::VCvtF16F32 => u32::from(fp.output16(math::f16_of_f32(f(fp.input(a))))),
-        Op::VCvtF32F16 => {
-            let r = math::f32_of_f16(fp.input16(a as u16)).to_bits();
-            if is_nan(r) { r | QUIET } else { r }
-        }
-        // §16.8: out of range saturates, NaN converts to 0; Rust's `as` is that.
-        Op::VCvtU32F32 => f(fp.input(a)) as u32,
-        Op::VCvtI32F32 => f(fp.input(a)) as i32 as u32,
-        Op::VTruncF32 => round(fp, a, math::trunc_f32),
-        Op::VCeilF32 => round(fp, a, math::ceil_f32),
-        Op::VRndneF32 => round(fp, a, math::round_ties_even_f32),
-        Op::VFloorF32 => round(fp, a, math::floor_f32),
-        Op::VFrexpMantF32 => arith(fp, [a], |[x]| math::frexp_f64(f64::from(x)).0 as f32),
-        Op::VFrexpExpI32F32 => math::frexp_f64(f64::from(f(fp.input(a)))).1 as u32,
-        Op::VExpF32 => approx(a, math::exp2_f64),
-        Op::VLogF32 => approx(a, math::log2_f64),
-        Op::VRcpF32 => approx(a, |x| 1.0 / x),
-        Op::VRsqF32 => approx(a, |x| 1.0 / math::sqrt_f64(x)),
-        Op::VSqrtF32 => approx(a, math::sqrt_f64),
-        Op::VSinF32 => turns(fp, a, false),
-        Op::VCosF32 => turns(fp, a, true),
-        _ => return None,
-    })
-}
-
-fn int_op(op: Op, s: [u32; 3], lane: u32) -> Option<u32> {
-    let [a, b, c] = s;
-    let below = (1u64 << lane) - 1;
-    Some(match op {
-        Op::VMovB32 => a,
-        Op::VNotB32 => !a,
-        Op::VClzI32U32 if a == 0 => u32::MAX,
-        Op::VClzI32U32 => a.leading_zeros(),
-        Op::VCtzI32B32 if a == 0 => u32::MAX,
-        Op::VCtzI32B32 => a.trailing_zeros(),
-        Op::VCndmaskB32 => [a, b][(c & 1) as usize],
-        Op::VMinI32 => (a as i32).min(b as i32) as u32,
-        Op::VMaxI32 => (a as i32).max(b as i32) as u32,
-        Op::VMinU32 => a.min(b),
-        Op::VMaxU32 => a.max(b),
-        Op::VLshlrevB32 => b << (a & 31),
-        Op::VLshrrevB32 => b >> (a & 31),
-        Op::VAshrrevI32 => ((b as i32) >> (a & 31)) as u32,
-        Op::VAndB32 => a & b,
-        Op::VOrB32 => a | b,
-        Op::VXorB32 => a ^ b,
-        Op::VAddNcU32 => a.wrapping_add(b),
-        Op::VSubNcU32 => a.wrapping_sub(b),
-        Op::VSubrevNcU32 => b.wrapping_sub(a),
-        Op::VBfeU32 => (a >> (b & 31)) & bfe_mask(c & 31),
-        Op::VBfeI32 => {
-            let w = c & 31;
-            let t = ((a as i32 >> (b & 31)) as u32) & bfe_mask(w);
-            if w == 0 {
-                0
-            } else {
-                ((t << (32 - w)) as i32 >> (32 - w)) as u32
-            }
-        }
-        Op::VBfiB32 => (a & b) | (!a & c),
-        Op::VMulLoU32 => a.wrapping_mul(b),
-        Op::VMulU32U24 => (a & 0xff_ffff).wrapping_mul(b & 0xff_ffff),
-        Op::VMulHiU32 => ((u64::from(a) * u64::from(b)) >> 32) as u32,
-        Op::VMulHiI32 => ((i64::from(a as i32) * i64::from(b as i32)) >> 32) as u32,
-        Op::VLshlAddU32 => (a << (b & 31)).wrapping_add(c),
-        Op::VAdd3U32 => a.wrapping_add(b).wrapping_add(c),
-        Op::VLshlOrB32 => (a << (b & 31)) | c,
-        Op::VAndOrB32 => (a & b) | c,
-        Op::VOr3B32 => a | b | c,
-        Op::VAddLshlU32 => a.wrapping_add(b) << (c & 31),
-        Op::VMadU32U24 => (a & 0xff_ffff).wrapping_mul(b & 0xff_ffff).wrapping_add(c),
-        Op::VBcntU32B32 => a.count_ones().wrapping_add(b),
-        Op::VMbcntLoU32B32 => (a & below as u32).count_ones().wrapping_add(b),
-        Op::VMbcntHiU32B32 => (a & (below >> 32) as u32).count_ones().wrapping_add(b),
-        _ => return None,
-    })
-}
-
 fn arith64<const N: usize>(fp: Fp, s: [u64; N], op: impl Fn([f64; N]) -> f64) -> u64 {
     let s = s.map(|x| fp.input64(x));
     if let Some(n) = s.iter().find(|x| d(**x).is_nan()) {
@@ -499,71 +371,203 @@ fn nan32_of(x: u64) -> u32 {
     (x >> 32) as u32 & SIGN | DEFAULT_NAN & !SIGN | (x >> 29) as u32 & 0x007f_ffff
 }
 
-fn double_op(op: Op, s: [u64; 3], fp: Fp) -> Option<(u64, bool)> {
-    let [a, b, c] = s;
-    if let Some(single) = single_compare(op) {
-        let o = d(fp.input64(a)).partial_cmp(&d(fp.input64(b)));
-        return Some((0, holds(single, o)));
+/// Every lane computes, on or not; the caller keeps the ones on.
+struct Lanes<'a> {
+    s: &'a [Row; 3],
+    n: usize,
+    wide: Row,
+    bits: u64,
+}
+
+pub(crate) type Row = [u64; 64];
+
+impl Lanes<'_> {
+    fn each(&mut self, f: impl Fn([u64; 3], u32) -> (u64, bool)) {
+        let [a, b, c] = self.s;
+        for lane in 0..self.n.min(64) {
+            let (x, bit) = f([a[lane], b[lane], c[lane]], lane as u32);
+            self.wide[lane] = x;
+            self.bits |= u64::from(bit) << lane;
+        }
     }
-    let r = match op {
-        Op::VAddF64 => arith64(fp, [a, b], |[x, y]| x + y),
-        Op::VMulF64 => arith64(fp, [a, b], |[x, y]| x * y),
-        Op::VFmaF64 => arith64(fp, [a, b, c], |[x, y, z]| math::fma_f64(x, y, z)),
-        Op::VMinNumF64 => min_max64(fp, a, b, false),
-        Op::VMaxNumF64 => min_max64(fp, a, b, true),
-        Op::VTruncF64 => arith64(fp, [a], |[x]| math::trunc_f64(x)),
-        Op::VCeilF64 => arith64(fp, [a], |[x]| math::ceil_f64(x)),
-        Op::VRndneF64 => arith64(fp, [a], |[x]| math::round_ties_even_f64(x)),
-        Op::VFloorF64 => arith64(fp, [a], |[x]| math::floor_f64(x)),
-        Op::VFrexpMantF64 => arith64(fp, [a], |[x]| math::frexp_f64(x).0),
-        Op::VFrexpExpI32F64 => u64::from(math::frexp_f64(d(fp.input64(a))).1 as u32),
-        Op::VLdexpF64 => arith64(fp, [a], |[x]| math::ldexp_f64(x, b as i32)),
-        Op::VCvtF64I32 => f64::from(a as i32).to_bits(),
-        Op::VCvtF64U32 => f64::from(a as u32).to_bits(),
-        Op::VCvtF64F32 => match fp.input(a as u32) {
-            x if is_nan(x) => nan64_of(x),
-            x => f64::from(f(x)).to_bits(),
-        },
-        Op::VCvtF32F64 => u64::from(match fp.input64(a) {
-            x if d(x).is_nan() => nan32_of(x),
-            x => fp.output((d(x) as f32).to_bits()),
-        }),
-        Op::VCvtU32F64 => u64::from(d(fp.input64(a)) as u32),
-        Op::VCvtI32F64 => u64::from(d(fp.input64(a)) as i32 as u32),
-        _ => return None,
+
+    fn lane(&mut self, f: impl Fn([u32; 3], u32) -> u32) {
+        self.each(|s, lane| (u64::from(f(s.map(|x| x as u32), lane)), false));
+    }
+
+    fn u32(&mut self, f: impl Fn([u32; 3]) -> u32) {
+        self.lane(|s, _| f(s));
+    }
+
+    fn u64(&mut self, f: impl Fn([u64; 3]) -> u64) {
+        self.each(|s, _| (f(s), false));
+    }
+
+    fn carry(&mut self, f: impl Fn([u32; 3]) -> (u32, bool)) {
+        self.each(|s, _| {
+            let (r, bit) = f(s.map(|x| x as u32));
+            (u64::from(r), bit)
+        });
+    }
+}
+
+/// What `op` computes in the first `n` lanes of sources `s`: the results,
+/// and a mask of the lanes whose compare holds or whose sum carries.
+pub(crate) fn eval(op: Op, s: &[Row; 3], n: usize, fp: Fp) -> Result<(Row, u64), SimError> {
+    let mut w = Lanes {
+        s,
+        n,
+        wide: [0; 64],
+        bits: 0,
     };
-    Some((r, false))
-}
-
-pub(crate) fn eval(op: Op, s: [u64; 3], lane: u32, fp: Fp) -> Result<(u64, bool), SimError> {
-    if let Some(out) = double_op(op, s, fp) {
-        return Ok(out);
-    }
-    let (r, bit) = eval_single(op, s.map(|x| x as u32), lane, fp)?;
-    Ok((u64::from(r), bit))
-}
-
-fn eval_single(op: Op, s: [u32; 3], lane: u32, fp: Fp) -> Result<(u32, bool), SimError> {
-    let [a, b, c] = s;
-    if is_fcmp(op) {
-        let o = f(fp.input(a)).partial_cmp(&f(fp.input(b)));
-        return Ok((0, holds(op, o)));
-    }
-    if is_icmp(op) {
-        return Ok((0, icmp(op, a, b)));
-    }
+    let below = |lane: u32| (1u64 << lane) - 1;
     match op {
-        Op::VAddCoU32 => return Ok((a.wrapping_add(b), a.checked_add(b).is_none())),
-        Op::VSubCoU32 => return Ok((a.wrapping_sub(b), b > a)),
-        Op::VAddCoCiU32 => {
+        op if let Some((lane, holds)) = compare(op) => {
+            let holds = |o: Option<Ordering>| holds >> o.map_or(3, |o| o as i8 + 1) & 1 != 0;
+            match lane {
+                Lane::F32 => {
+                    w.carry(|[a, b, _]| (0, holds(f(fp.input(a)).partial_cmp(&f(fp.input(b))))))
+                }
+                Lane::F64 => w.each(|[a, b, _], _| {
+                    (0, holds(d(fp.input64(a)).partial_cmp(&d(fp.input64(b)))))
+                }),
+                Lane::I32 => w.carry(|[a, b, _]| (0, holds(Some((a as i32).cmp(&(b as i32)))))),
+                Lane::U32 => w.carry(|[a, b, _]| (0, holds(Some(a.cmp(&b))))),
+            }
+        }
+        Op::VAddCoU32 => w.carry(|[a, b, _]| (a.wrapping_add(b), a.checked_add(b).is_none())),
+        Op::VSubCoU32 => w.carry(|[a, b, _]| (a.wrapping_sub(b), b > a)),
+        Op::VAddCoCiU32 => w.carry(|[a, b, c]| {
             let (sum, over) = a.overflowing_add(b);
             let (sum, more) = sum.overflowing_add(c & 1);
-            return Ok((sum, over | more));
+            (sum, over | more)
+        }),
+        Op::VAddF32 => w.u32(|[a, b, _]| arith(fp, [a, b], |[x, y]| x + y)),
+        Op::VSubF32 => w.u32(|[a, b, _]| arith(fp, [a, b], |[x, y]| x - y)),
+        Op::VSubrevF32 => w.u32(|[a, b, _]| arith(fp, [a, b], |[x, y]| y - x)),
+        Op::VMulF32 => w.u32(|[a, b, _]| arith(fp, [a, b], |[x, y]| x * y)),
+        Op::VFmacF32 | Op::VFmaF32 => {
+            w.u32(|[a, b, c]| arith(fp, [a, b, c], |[x, y, z]| math::fma_f32(x, y, z)))
         }
-        _ => {}
+        Op::VMinNumF32 => w.u32(|[a, b, _]| min_max(fp, a, b, false)),
+        Op::VMaxNumF32 => w.u32(|[a, b, _]| min_max(fp, a, b, true)),
+        Op::VLdexpF32 => w.u32(|[a, b, _]| arith(fp, [a], |[x]| math::ldexp_f32(x, b as i32))),
+        Op::VCvtF32I32 => w.u32(|[a, _, _]| fp.output((a as i32 as f32).to_bits())),
+        Op::VCvtF32U32 => w.u32(|[a, _, _]| fp.output((a as f32).to_bits())),
+        // §13.3 quiets a NaN; a half's own denormals keep or flush by the
+        // half-precision mode, and every one of them is a normal f32.
+        Op::VCvtF16F32 => {
+            w.u32(|[a, _, _]| u32::from(fp.output16(math::f16_of_f32(f(fp.input(a))))))
+        }
+        Op::VCvtF32F16 => w.u32(|[a, _, _]| {
+            let r = math::f32_of_f16(fp.input16(a as u16)).to_bits();
+            if is_nan(r) { r | QUIET } else { r }
+        }),
+        // §16.8: out of range saturates, NaN converts to 0; Rust's `as` is that.
+        Op::VCvtU32F32 => w.u32(|[a, _, _]| f(fp.input(a)) as u32),
+        Op::VCvtI32F32 => w.u32(|[a, _, _]| f(fp.input(a)) as i32 as u32),
+        Op::VTruncF32 => w.u32(|[a, _, _]| round(fp, a, math::trunc_f32)),
+        Op::VCeilF32 => w.u32(|[a, _, _]| round(fp, a, math::ceil_f32)),
+        Op::VRndneF32 => w.u32(|[a, _, _]| round(fp, a, math::round_ties_even_f32)),
+        Op::VFloorF32 => w.u32(|[a, _, _]| round(fp, a, math::floor_f32)),
+        Op::VFrexpMantF32 => {
+            w.u32(|[a, _, _]| arith(fp, [a], |[x]| math::frexp_f64(f64::from(x)).0 as f32))
+        }
+        Op::VFrexpExpI32F32 => {
+            w.u32(|[a, _, _]| math::frexp_f64(f64::from(f(fp.input(a)))).1 as u32)
+        }
+        Op::VExpF32 => w.u32(|[a, _, _]| approx(a, math::exp2_f64)),
+        Op::VLogF32 => w.u32(|[a, _, _]| approx(a, math::log2_f64)),
+        Op::VRcpF32 => w.u32(|[a, _, _]| approx(a, |x| 1.0 / x)),
+        Op::VRsqF32 => w.u32(|[a, _, _]| approx(a, |x| 1.0 / math::sqrt_f64(x))),
+        Op::VSqrtF32 => w.u32(|[a, _, _]| approx(a, math::sqrt_f64)),
+        Op::VSinF32 => w.u32(|[a, _, _]| turns(fp, a, false)),
+        Op::VCosF32 => w.u32(|[a, _, _]| turns(fp, a, true)),
+        Op::VMovB32 => w.u32(|[a, _, _]| a),
+        Op::VNotB32 => w.u32(|[a, _, _]| !a),
+        Op::VClzI32U32 => w.u32(|[a, _, _]| if a == 0 { u32::MAX } else { a.leading_zeros() }),
+        Op::VCtzI32B32 => w.u32(|[a, _, _]| if a == 0 { u32::MAX } else { a.trailing_zeros() }),
+        Op::VCndmaskB32 => w.u32(|[a, b, c]| [a, b][(c & 1) as usize]),
+        Op::VMinI32 => w.u32(|[a, b, _]| (a as i32).min(b as i32) as u32),
+        Op::VMaxI32 => w.u32(|[a, b, _]| (a as i32).max(b as i32) as u32),
+        Op::VMinU32 => w.u32(|[a, b, _]| a.min(b)),
+        Op::VMaxU32 => w.u32(|[a, b, _]| a.max(b)),
+        Op::VLshlrevB32 => w.u32(|[a, b, _]| b << (a & 31)),
+        Op::VLshrrevB32 => w.u32(|[a, b, _]| b >> (a & 31)),
+        Op::VAshrrevI32 => w.u32(|[a, b, _]| ((b as i32) >> (a & 31)) as u32),
+        Op::VAndB32 => w.u32(|[a, b, _]| a & b),
+        Op::VOrB32 => w.u32(|[a, b, _]| a | b),
+        Op::VXorB32 => w.u32(|[a, b, _]| a ^ b),
+        Op::VAddNcU32 => w.u32(|[a, b, _]| a.wrapping_add(b)),
+        Op::VSubNcU32 => w.u32(|[a, b, _]| a.wrapping_sub(b)),
+        Op::VSubrevNcU32 => w.u32(|[a, b, _]| b.wrapping_sub(a)),
+        Op::VBfeU32 => w.u32(|[a, b, c]| (a >> (b & 31)) & bfe_mask(c & 31)),
+        Op::VBfeI32 => w.u32(|[a, b, c]| {
+            let w = c & 31;
+            let t = ((a as i32 >> (b & 31)) as u32) & bfe_mask(w);
+            if w == 0 {
+                0
+            } else {
+                ((t << (32 - w)) as i32 >> (32 - w)) as u32
+            }
+        }),
+        Op::VBfiB32 => w.u32(|[a, b, c]| (a & b) | (!a & c)),
+        Op::VMulLoU32 => w.u32(|[a, b, _]| a.wrapping_mul(b)),
+        Op::VMulU32U24 => w.u32(|[a, b, _]| (a & 0xff_ffff).wrapping_mul(b & 0xff_ffff)),
+        Op::VMulHiU32 => w.u32(|[a, b, _]| ((u64::from(a) * u64::from(b)) >> 32) as u32),
+        Op::VMulHiI32 => {
+            w.u32(|[a, b, _]| ((i64::from(a as i32) * i64::from(b as i32)) >> 32) as u32)
+        }
+        Op::VLshlAddU32 => w.u32(|[a, b, c]| (a << (b & 31)).wrapping_add(c)),
+        Op::VAdd3U32 => w.u32(|[a, b, c]| a.wrapping_add(b).wrapping_add(c)),
+        Op::VLshlOrB32 => w.u32(|[a, b, c]| (a << (b & 31)) | c),
+        Op::VAndOrB32 => w.u32(|[a, b, c]| (a & b) | c),
+        Op::VOr3B32 => w.u32(|[a, b, c]| a | b | c),
+        Op::VAddLshlU32 => w.u32(|[a, b, c]| a.wrapping_add(b) << (c & 31)),
+        Op::VMadU32U24 => {
+            w.u32(|[a, b, c]| (a & 0xff_ffff).wrapping_mul(b & 0xff_ffff).wrapping_add(c))
+        }
+        Op::VBcntU32B32 => w.u32(|[a, b, _]| a.count_ones().wrapping_add(b)),
+        Op::VMbcntLoU32B32 | Op::VMbcntHiU32B32 => {
+            let half = 32 * u32::from(op == Op::VMbcntHiU32B32);
+            w.lane(|[a, b, _], l| (a & (below(l) >> half) as u32).count_ones().wrapping_add(b))
+        }
+        Op::VAddF64 => w.u64(|[a, b, _]| arith64(fp, [a, b], |[x, y]| x + y)),
+        Op::VMulF64 => w.u64(|[a, b, _]| arith64(fp, [a, b], |[x, y]| x * y)),
+        Op::VFmaF64 => {
+            w.u64(|[a, b, c]| arith64(fp, [a, b, c], |[x, y, z]| math::fma_f64(x, y, z)))
+        }
+        Op::VMinNumF64 => w.u64(|[a, b, _]| min_max64(fp, a, b, false)),
+        Op::VMaxNumF64 => w.u64(|[a, b, _]| min_max64(fp, a, b, true)),
+        Op::VTruncF64 => w.u64(|[a, _, _]| arith64(fp, [a], |[x]| math::trunc_f64(x))),
+        Op::VCeilF64 => w.u64(|[a, _, _]| arith64(fp, [a], |[x]| math::ceil_f64(x))),
+        Op::VRndneF64 => w.u64(|[a, _, _]| arith64(fp, [a], |[x]| math::round_ties_even_f64(x))),
+        Op::VFloorF64 => w.u64(|[a, _, _]| arith64(fp, [a], |[x]| math::floor_f64(x))),
+        Op::VFrexpMantF64 => w.u64(|[a, _, _]| arith64(fp, [a], |[x]| math::frexp_f64(x).0)),
+        Op::VFrexpExpI32F64 => {
+            w.u64(|[a, _, _]| u64::from(math::frexp_f64(d(fp.input64(a))).1 as u32))
+        }
+        Op::VLdexpF64 => w.u64(|[a, b, _]| arith64(fp, [a], |[x]| math::ldexp_f64(x, b as i32))),
+        Op::VCvtF64I32 => w.u64(|[a, _, _]| f64::from(a as i32).to_bits()),
+        Op::VCvtF64U32 => w.u64(|[a, _, _]| f64::from(a as u32).to_bits()),
+        Op::VCvtF64F32 => w.u64(|[a, _, _]| match fp.input(a as u32) {
+            x if is_nan(x) => nan64_of(x),
+            x => f64::from(f(x)).to_bits(),
+        }),
+        Op::VCvtF32F64 => w.u64(|[a, _, _]| {
+            u64::from(match fp.input64(a) {
+                x if d(x).is_nan() => nan32_of(x),
+                x => fp.output((d(x) as f32).to_bits()),
+            })
+        }),
+        Op::VCvtU32F64 => w.u64(|[a, _, _]| u64::from(d(fp.input64(a)) as u32)),
+        Op::VCvtI32F64 => w.u64(|[a, _, _]| u64::from(d(fp.input64(a)) as i32 as u32)),
+        op => {
+            return Err(SimError::Unsupported(format!(
+                "{} is not a lane operation",
+                op.name()
+            )));
+        }
     }
-    float_op(op, s, fp)
-        .or_else(|| int_op(op, s, lane))
-        .map(|r| (r, false))
-        .ok_or_else(|| SimError::Unsupported(format!("{} is not a lane operation", op.name())))
+    Ok((w.wide, w.bits))
 }
