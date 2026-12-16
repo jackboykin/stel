@@ -14,14 +14,16 @@ pub fn allocate(func: &Function) -> Result<RegAlloc, CompileError> {
 
 pub fn allocate_or_spill(func: &mut Function) -> Result<RegAlloc, CompileError> {
     let mut spiller = crate::spill::Spiller::default();
-    let mut target = [sgpr_limit(func).into(), crate::spill::vgpr_limit(func)];
+    let limit = [sgpr_limit(func).into(), crate::spill::vgpr_limit(func)];
+    let mut target = limit;
     for _ in 0..32 {
         match allocate_inner(func) {
             Ok(ra) => return Ok(ra),
             Err((None, e)) => return Err(e),
             Err((Some(bank), e)) => {
-                let target = &mut target[usize::from(bank == Bank::Vgpr)];
-                *target = target.saturating_sub(8).max(32);
+                let file = usize::from(bank == Bank::Vgpr);
+                let (target, limit) = (&mut target[file], limit[file]);
+                *target = target.saturating_sub(8).max(limit.min(64) / 2);
                 if !spiller.spill(func, bank, *target)? {
                     return Err(e);
                 }
