@@ -287,8 +287,7 @@ pub(crate) struct Wave {
     vgpr: Vec<u32>,
     sdef: u128,
     vdef: Vec<u64>,
-    scratch_en: bool,
-    scratch: [Vec<u8>; LANES],
+    scratch: Vec<Vec<u8>>,
     scc: bool,
     pc: usize,
     pub steps: u64,
@@ -345,8 +344,7 @@ impl Wave {
             vgpr: vec![0; vgprs * size.lanes() as usize],
             sdef: 1 << NULL,
             vdef: vec![0; vgprs],
-            scratch_en,
-            scratch: core::array::from_fn(|_| Vec::new()),
+            scratch: vec![Vec::new(); if scratch_en { size.lanes() as usize } else { 0 }],
             scc: false,
             pc: 0,
             steps: 0,
@@ -1246,7 +1244,7 @@ impl Wave {
 
     fn scratch(&mut self, i: &Inst) -> Result<(), SimError> {
         const MAX_SCRATCH_PER_LANE: usize = 16 * 1024 * 1024;
-        if !self.scratch_en {
+        if self.scratch.is_empty() {
             return Err(SimError::Unsupported(format!(
                 "{} without SCRATCH_EN at byte {:#x}",
                 i.op.name(),
