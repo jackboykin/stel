@@ -231,6 +231,12 @@ impl Pending {
                 need.join(read);
             }
         }
+        if i.op == Op::VSwapB32
+            && let Dst::Vgpr(r) = i.dst
+            && let Some(w) = self.of(VGPR0 + u16::from(r))
+        {
+            need.join(w);
+        }
         need
     }
 
@@ -264,6 +270,11 @@ impl Pending {
             for k in 0..u16::from(result) {
                 self.wrote(VGPR0 + u16::from(r) + k, w);
             }
+        }
+        if i.op == Op::VSwapB32
+            && let Src::Vgpr(r) = i.src[0]
+        {
+            self.wrote(VGPR0 + u16::from(r), w);
         }
         let mask = Wait {
             forwarded: kind != Kind::Salu

@@ -300,6 +300,10 @@ pub(super) fn collect_reads_writes(
                 }
                 push_dst(writes, inst.dst, result);
                 push_dst(writes, inst.sdst, lanes);
+                if inst.op == Op::VSwapB32 {
+                    push_dst(reads, inst.dst, 1);
+                    push_src(writes, inst.src[0], 1);
+                }
             }
         }
         Unit::Buffer => collect_buffer_rw(inst, reads, writes),

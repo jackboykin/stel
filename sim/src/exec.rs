@@ -945,6 +945,19 @@ impl Wave {
             let lane = self.read(i.src[1], 0)? as usize % self.lanes();
             return self.put_v(usize::from(d), lane, self.read(i.src[0], 0)?);
         }
+        if i.op == Op::VSwapB32
+            && let (Dst::Vgpr(d), Src::Vgpr(s)) = (i.dst, i.src[0])
+        {
+            for l in 0..self.lanes() {
+                if (exec >> l) & 1 != 0 {
+                    let a = self.read(Src::Vgpr(d), l)?;
+                    let b = self.read(Src::Vgpr(s), l)?;
+                    self.put_v(usize::from(d), l, b)?;
+                    self.put_v(usize::from(s), l, a)?;
+                }
+            }
+            return Ok(());
+        }
         // Lane reads ignore `exec` but for which lane comes first.
         let one = match i.op {
             Op::VReadfirstlaneB32 if exec == 0 => Some(0),

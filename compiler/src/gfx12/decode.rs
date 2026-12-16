@@ -85,7 +85,7 @@ ops! {
     SBufferLoadB96 "s_buffer_load_b96", SBufferLoadB128 "s_buffer_load_b128",
     SBufferLoadB256 "s_buffer_load_b256", SBufferLoadB512 "s_buffer_load_b512",
     SBufferLoadU8 "s_buffer_load_u8", SBufferLoadU16 "s_buffer_load_u16",
-    VNop "v_nop", VMovB32 "v_mov_b32", VReadfirstlaneB32 "v_readfirstlane_b32",
+    VNop "v_nop", VMovB32 "v_mov_b32", VSwapB32 "v_swap_b32", VReadfirstlaneB32 "v_readfirstlane_b32",
     VCvtF32I32 "v_cvt_f32_i32", VCvtF32U32 "v_cvt_f32_u32", VCvtU32F32 "v_cvt_u32_f32",
     VCvtI32F32 "v_cvt_i32_f32", VCvtF16F32 "v_cvt_f16_f32", VCvtF32F16 "v_cvt_f32_f16",
     VTruncF32 "v_trunc_f32", VCeilF32 "v_ceil_f32",
@@ -438,6 +438,7 @@ const SMEM: &[(u32, Op)] = &[
 const VOP1: &[(u32, Op)] = &[
     (d::OP_V_NOP, Op::VNop),
     (d::OP_V_MOV_B32, Op::VMovB32),
+    (d::OP_V_SWAP_B32, Op::VSwapB32),
     (d::OP_V_READFIRSTLANE_B32, Op::VReadfirstlaneB32),
     (d::OP_V_CVT_F32_I32, Op::VCvtF32I32),
     (d::OP_V_CVT_F32_U32, Op::VCvtF32U32),
@@ -1945,6 +1946,7 @@ mod tests {
         let v11 = v(11, source[2]);
         match op {
             Op::VNop => vec!["v_nop".into()],
+            Op::VSwapB32 => vec![format!("{n} v5, v7")],
             Op::VReadfirstlaneB32 => vec![format!("{n} s5, v7")],
             Op::VReadlaneB32 => vec![format!("{n} s5, v7, s9"), format!("{n} s5, v7, 3")],
             Op::VWritelaneB32 => vec![format!("{n} v5, s7, s9"), format!("{n} v5, 0xaf123456, 3")],

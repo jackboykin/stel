@@ -134,6 +134,7 @@ pub const OP_S_BUFFER_LOAD_U16: u32 = 0x01b;
 // ENC_VOP1
 pub const OP_V_NOP: u32 = 0x000;
 pub const OP_V_MOV_B32: u32 = 0x001;
+pub const OP_V_SWAP_B32: u32 = 0x065;
 pub const OP_V_READFIRSTLANE_B32: u32 = 0x002;
 pub const OP_V_CVT_F32_I32: u32 = 0x005;
 pub const OP_V_CVT_F32_U32: u32 = 0x006;
