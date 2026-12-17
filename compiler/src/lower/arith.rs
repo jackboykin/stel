@@ -334,7 +334,7 @@ impl LowerCtx<'_> {
                     out.push(match op {
                         spv::OPSNEGATE => self.un(blk, int, UnOp::Neg, x),
                         spv::OPNOT => self.un(blk, int, UnOp::Not, x),
-                        spv::OPBITCOUNT => self.un(blk, V, UnOp::BitCount, x),
+                        spv::OPBITCOUNT => self.un(blk, int, UnOp::BitCount, x),
                         spv::OPBITREVERSE => {
                             let r = self.un(blk, int, UnOp::BitReverse, x);
                             match narrow {

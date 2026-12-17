@@ -449,6 +449,7 @@ fn bit_fields_at_running_offsets() {
                     .wrapping_mul(19),
             )
             .wrapping_add(x.reverse_bits().wrapping_mul(23) ^ w.reverse_bits().wrapping_mul(29))
+            .wrapping_add(x.count_ones() * 31 + w.count_ones() * 37)
     });
     let ops = ops(&compiled("bits_o.spv"));
     let bytes = ops.iter().filter(|op| {
@@ -461,6 +462,10 @@ fn bit_fields_at_running_offsets() {
     assert!(
         ops.contains(&Op::SBrevB32),
         "a uniform word reversed on the scalar unit"
+    );
+    assert!(
+        ops.contains(&Op::SBcnt1I32B32),
+        "a uniform word's bits counted on the scalar unit"
     );
 }
 

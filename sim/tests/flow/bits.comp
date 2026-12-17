@@ -14,5 +14,6 @@ void main() {
   uint all = bitfieldExtract(x, 0, 32);
   uint b = floatBitsToUint(float(x & 0xffu) * 0.5 + float(x >> 24)) * 19u;
   uint r = (bitfieldReverse(x) * 23u) ^ (bitfieldReverse(p.pu0) * 29u);
-  ou[i] = u + uint(s) * 7u + su * 13u + uint(ss) * 17u + all * 3u + b + r;
+  uint n = uint(bitCount(x)) * 31u + uint(bitCount(p.pu0)) * 37u;
+  ou[i] = u + uint(s) * 7u + su * 13u + uint(ss) * 17u + all * 3u + b + r + n;
 }
