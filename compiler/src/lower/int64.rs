@@ -68,6 +68,13 @@ impl LowerCtx<'_> {
                     out.extend(self.sub_u64_pair(blk, [zero; 2], x));
                 }
             }
+            (spv::OPBITREVERSE, _) => {
+                for &[low, high] in a {
+                    for x in [high, low] {
+                        out.push(self.un(blk, self.like(&[x]), UnOp::BitReverse, x));
+                    }
+                }
+            }
             (spv::OPNOT, _) => {
                 for x in a.iter().flatten() {
                     out.push(self.un(blk, self.like(&[*x]), UnOp::Not, *x));

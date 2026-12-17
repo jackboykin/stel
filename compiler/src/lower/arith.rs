@@ -318,9 +318,15 @@ impl LowerCtx<'_> {
                 }
                 Ok(LoweredVal::from_components(out))
             }
-            spv::OPSNEGATE | spv::OPFNEGATE | spv::OPNOT | spv::OPBITCOUNT | spv::OPLOGICALNOT => {
+            spv::OPSNEGATE
+            | spv::OPFNEGATE
+            | spv::OPNOT
+            | spv::OPBITCOUNT
+            | spv::OPBITREVERSE
+            | spv::OPLOGICALNOT => {
                 let x_id = need_op(operands, 0, "unary ALU")?;
                 let xs = self.get_val(blk, x_id)?.as_components()?;
+                let narrow = 32 - self.int_bits(self.ty_of(x_id)?).unwrap_or(32);
                 let mut out = Vec::with_capacity(xs.len());
                 for x in xs {
                     let bank = self.func.info(x).bank;
@@ -329,6 +335,16 @@ impl LowerCtx<'_> {
                         spv::OPSNEGATE => self.un(blk, int, UnOp::Neg, x),
                         spv::OPNOT => self.un(blk, int, UnOp::Not, x),
                         spv::OPBITCOUNT => self.un(blk, V, UnOp::BitCount, x),
+                        spv::OPBITREVERSE => {
+                            let r = self.un(blk, int, UnOp::BitReverse, x);
+                            match narrow {
+                                0 => r,
+                                _ => {
+                                    let by = self.emit_const_s(blk, narrow);
+                                    self.bin(blk, int, BinOp::Lshr, r, by)
+                                }
+                            }
+                        }
                         spv::OPFNEGATE => self.un(blk, V, UnOp::NegF, x),
                         _ => self.opposite(blk, x),
                     });

@@ -24,7 +24,7 @@
     "OpFUnordGreaterThan", "OpFOrdLessThanEqual", "OpFUnordLessThanEqual",
     "OpFOrdGreaterThanEqual", "OpFUnordGreaterThanEqual", "OpShiftRightLogical",
     "OpShiftRightArithmetic", "OpShiftLeftLogical", "OpBitwiseOr", "OpBitwiseXor",
-    "OpBitwiseAnd", "OpNot", "OpBitCount", "OpBitFieldInsert", "OpBitFieldSExtract", "OpBitFieldUExtract",
+    "OpBitwiseAnd", "OpNot", "OpBitCount", "OpBitReverse", "OpBitFieldInsert", "OpBitFieldSExtract", "OpBitFieldUExtract",
     "OpControlBarrier", "OpMemoryBarrier", "OpPhi", "OpLoopMerge", "OpSelectionMerge",
     "OpLabel", "OpBranch", "OpBranchConditional", "OpSwitch", "OpReturn", "OpReturnValue",
     "OpUnreachable", "OpTypeImage", "OpImageRead", "OpImageWrite", "OpImageTexelPointer", "OpKill",

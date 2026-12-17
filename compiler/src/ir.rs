@@ -199,6 +199,7 @@ pub enum UnOp {
     /// Reads the f16 in the low half of its source.
     CvtF32F16,
     BitCount,
+    BitReverse,
     /// The lowest set bit's index, -1 for none.
     Ctz,
     /// The count of zeros above the highest set bit, -1 for none.

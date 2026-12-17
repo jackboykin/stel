@@ -133,6 +133,7 @@ fn also_computes(op: u16) -> bool {
             | spv::OPBITFIELDSEXTRACT
             | spv::OPBITFIELDUEXTRACT
             | spv::OPBITCOUNT
+            | spv::OPBITREVERSE
             | spv::OPFORDEQUAL
             | spv::OPFORDNOTEQUAL
             | spv::OPFORDLESSTHAN

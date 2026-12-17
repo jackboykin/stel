@@ -504,6 +504,7 @@ pub(crate) fn eval(
         Op::VCosF32 => w.u32(|[a, _, _]| turns(fp, a, true)),
         Op::VMovB32 => w.u32(|[a, _, _]| a),
         Op::VNotB32 => w.u32(|[a, _, _]| !a),
+        Op::VBfrevB32 => w.u32(|[a, _, _]| a.reverse_bits()),
         Op::VClzI32U32 => w.u32(|[a, _, _]| if a == 0 { u32::MAX } else { a.leading_zeros() }),
         Op::VCtzI32B32 => w.u32(|[a, _, _]| if a == 0 { u32::MAX } else { a.trailing_zeros() }),
         Op::VCndmaskB32 => w.u32(|[a, b, c]| [a, b][(c & 1) as usize]),

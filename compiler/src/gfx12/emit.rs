@@ -1106,6 +1106,7 @@ impl<'a> Emitter<'a> {
                             );
                             return Ok(());
                         }
+                        UnOp::BitReverse => d::OP_V_BFREV_B32,
                         UnOp::Ctz => d::OP_V_CTZ_I32_B32,
                         UnOp::Clz => d::OP_V_CLZ_I32_U32,
                         UnOp::Not => d::OP_V_NOT_B32,
@@ -1144,6 +1145,7 @@ impl<'a> Emitter<'a> {
                         UnOp::Ctz => d::OP_S_CTZ_I32_B32,
                         UnOp::Clz => d::OP_S_CLZ_I32_U32,
                         UnOp::BitCount => d::OP_S_BCNT1_I32_B32,
+                        UnOp::BitReverse => d::OP_S_BREV_B32,
                         UnOp::Neg if self.func.info(a).width == 1 => {
                             self.emit_sop2(d::OP_S_SUB_CO_I32, sd, Src::imm_u32(0), sa);
                             return Ok(());

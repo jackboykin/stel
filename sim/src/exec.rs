@@ -582,6 +582,7 @@ impl Wave {
             Op::SMovB32 | Op::SMovB64 => (Some(a), scc),
             Op::SCselectB32 | Op::SCselectB64 => (Some(if scc { a } else { b }), scc),
             Op::SNotB32 | Op::SNotB64 => nz(!a),
+            Op::SBrevB32 => (Some(u64::from((a as u32).reverse_bits())), scc),
             Op::SWqmB32 | Op::SWqmB64 => nz(wqm(a)),
             Op::SAndB32 | Op::SAndB64 => nz(a & b),
             Op::SOrB32 | Op::SOrB64 => nz(a | b),

@@ -117,6 +117,7 @@ pub const OPBITWISEXOR: u16 = 198;
 pub const OPBITWISEAND: u16 = 199;
 pub const OPNOT: u16 = 200;
 pub const OPBITCOUNT: u16 = 205;
+pub const OPBITREVERSE: u16 = 204;
 pub const OPBITFIELDINSERT: u16 = 201;
 pub const OPBITFIELDSEXTRACT: u16 = 202;
 pub const OPBITFIELDUEXTRACT: u16 = 203;

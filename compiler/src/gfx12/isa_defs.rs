@@ -90,6 +90,7 @@ SOP1 {
     OP_S_CTZ_I32_B32 = 0x008, SCtzI32B32, "s_ctz_i32_b32", 1 [1 0 0 0] 1 0 0 0;
     OP_S_CLZ_I32_U32 = 0x00a, SClzI32U32, "s_clz_i32_u32", 1 [1 0 0 0] 1 0 0 0;
     OP_S_BCNT1_I32_B32 = 0x018, SBcnt1I32B32, "s_bcnt1_i32_b32", 1 [1 0 0 0] 1 0 0 0;
+    OP_S_BREV_B32 = 0x004, SBrevB32, "s_brev_b32", 1 [1 0 0 0] 1 0 0 0;
     OP_S_SEXT_I32_I16 = 0x00f, SSextI32I16, "s_sext_i32_i16", 1 [1 0 0 0] 1 0 0 0;
     OP_S_WQM_B64 = 0x01d, SWqmB64, "s_wqm_b64", 2 [2 0 0 0] 1 0 0 0;
     OP_S_AND_SAVEEXEC_B64 = 0x021, SAndSaveexecB64, "s_and_saveexec_b64", 2 [2 0 0 0] 1 0 0 EXEC;
@@ -206,6 +207,7 @@ SMEM {
 VOP1 {
     OP_V_NOP = 0x000, VNop, "v_nop", 0 [0 0 0 0] 0 0 0 0;
     OP_V_MOV_B32 = 0x001, VMovB32, "v_mov_b32", 1 [1 0 0 0] 1 0 0 0;
+    OP_V_BFREV_B32 = 0x038, VBfrevB32, "v_bfrev_b32", 1 [1 0 0 0] 1 0 0 0;
     OP_V_SWAP_B32 = 0x065, VSwapB32, "v_swap_b32", 1 [0 0 0 0] 1 0 0 0;
     OP_V_READFIRSTLANE_B32 = 0x002, VReadfirstlaneB32, "v_readfirstlane_b32", 1 [1 0 0 0] 1 0 0 0;
     OP_V_CVT_F32_I32 = 0x005, VCvtF32I32, "v_cvt_f32_i32", 1 [1 0 0 0] 1 0 0 0;
