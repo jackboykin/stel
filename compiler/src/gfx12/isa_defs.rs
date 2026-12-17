@@ -212,6 +212,10 @@ VOP1 {
     OP_V_CVT_F32_U32 = 0x006, VCvtF32U32, "v_cvt_f32_u32", 1 [1 0 0 0] 1 0 0 0;
     OP_V_CVT_U32_F32 = 0x007, VCvtU32F32, "v_cvt_u32_f32", 1 [1 0 0 0] 1 0 0 0;
     OP_V_CVT_I32_F32 = 0x008, VCvtI32F32, "v_cvt_i32_f32", 1 [1 0 0 0] 1 0 0 0;
+    OP_V_CVT_F32_UBYTE0 = 0x011, VCvtF32Ubyte0, "v_cvt_f32_ubyte0", 1 [1 0 0 0] 1 0 0 0;
+    OP_V_CVT_F32_UBYTE1 = 0x012, VCvtF32Ubyte1, "v_cvt_f32_ubyte1", 1 [1 0 0 0] 1 0 0 0;
+    OP_V_CVT_F32_UBYTE2 = 0x013, VCvtF32Ubyte2, "v_cvt_f32_ubyte2", 1 [1 0 0 0] 1 0 0 0;
+    OP_V_CVT_F32_UBYTE3 = 0x014, VCvtF32Ubyte3, "v_cvt_f32_ubyte3", 1 [1 0 0 0] 1 0 0 0;
     OP_V_CVT_F16_F32 = 0x00a, VCvtF16F32, "v_cvt_f16_f32", 1 [1 0 0 0] 1 0 0 0;
     OP_V_CVT_F32_F16 = 0x00b, VCvtF32F16, "v_cvt_f32_f16", 1 [1 0 0 0] 1 0 0 0;
     OP_V_TRUNC_F32 = 0x021, VTruncF32, "v_trunc_f32", 1 [1 0 0 0] 1 0 0 0;

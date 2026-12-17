@@ -1125,6 +1125,7 @@ impl<'a> Emitter<'a> {
                         UnOp::FrexpExp => d::OP_V_FREXP_EXP_I32_F32,
                         UnOp::CvtF32I32 => d::OP_V_CVT_F32_I32,
                         UnOp::CvtF32U32 => d::OP_V_CVT_F32_U32,
+                        UnOp::CvtF32Ubyte(k) => d::OP_V_CVT_F32_UBYTE0 + u32::from(k),
                         UnOp::CvtI32F32 => d::OP_V_CVT_I32_F32,
                         UnOp::CvtU32F32 => d::OP_V_CVT_U32_F32,
                         UnOp::CvtI32F64 => d::OP_V_CVT_I32_F64,

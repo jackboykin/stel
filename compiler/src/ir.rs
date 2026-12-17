@@ -185,6 +185,7 @@ pub enum UnOp {
     /// Conversions are named as the instruction is: result type, then source type.
     CvtF32I32,
     CvtF32U32,
+    CvtF32Ubyte(u8),
     CvtI32F32,
     CvtU32F32,
     CvtF64I32,

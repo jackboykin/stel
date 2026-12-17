@@ -443,7 +443,20 @@ fn bit_fields_at_running_offsets() {
             .wrapping_add(((w >> at) & 31) * 13)
             .wrapping_add(sext(w >> (at + 2), 6).wrapping_mul(17))
             .wrapping_add(x.wrapping_mul(3))
+            .wrapping_add(
+                ((x & 0xff) as f32 * 0.5 + (x >> 24) as f32)
+                    .to_bits()
+                    .wrapping_mul(19),
+            )
     });
+    let ops = ops(&compiled("bits_o.spv"));
+    let bytes = ops.iter().filter(|op| {
+        matches!(
+            op,
+            Op::VCvtF32Ubyte0 | Op::VCvtF32Ubyte1 | Op::VCvtF32Ubyte2 | Op::VCvtF32Ubyte3
+        )
+    });
+    assert_eq!(bytes.count(), 2, "a byte converted where it lies");
 }
 
 #[test]

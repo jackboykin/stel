@@ -1951,6 +1951,7 @@ struct ValuInfo {
     konst: Vec<Option<u32>>,
     most: Vec<u32>,
     bin: Vec<Option<BinDef>>,
+    byte: Vec<Option<(Val, u8)>>,
 }
 
 impl ValuInfo {
@@ -1961,6 +1962,7 @@ impl ValuInfo {
             konst: vec![None; n],
             most: vec![u32::MAX; n],
             bin: vec![None; n],
+            byte: vec![None; n],
         };
         for blk in &func.blocks {
             for phi in &blk.phis {
@@ -1983,6 +1985,19 @@ impl ValuInfo {
                 if let Op::Bin(op, lhs, rhs) = inst.op {
                     info.bin[d.0 as usize] = Some(BinDef { op, lhs, rhs });
                 }
+                let k = |v: Val| info.konst[v.0 as usize];
+                info.byte[d.0 as usize] = match inst.op {
+                    Op::BfeU32 {
+                        src,
+                        offset,
+                        width: 8,
+                    } if offset % 8 == 0 => Some((src, offset / 8)),
+                    Op::Bin(BinOp::And, s, m) if k(m) == Some(0xff) => Some((s, 0)),
+                    Op::Bin(BinOp::And, m, s) if k(m) == Some(0xff) => Some((s, 0)),
+                    Op::Bin(BinOp::Lshr, s, by) if k(by) == Some(24) => Some((s, 3)),
+                    _ => None,
+                }
+                .filter(|&(s, _)| func.values[s.0 as usize].width == 1);
             }
             blk.term.visit_uses(|u| info.uses[u.0 as usize] += 1);
         }
@@ -2058,6 +2073,15 @@ fn fuse_valu_ops(func: &mut Function) {
         for inst in &mut blk.insts {
             let Some(d) = inst.dst else { continue };
             if func.values[d.0 as usize] != ValInfo::V1 {
+                continue;
+            }
+            if let Op::Un(UnOp::CvtF32U32, x) = inst.op
+                && info.uses[x.0 as usize] == 1
+                && let Some((src, k)) = info.byte[x.0 as usize]
+            {
+                inst.op = Op::Un(UnOp::CvtF32Ubyte(k), src);
+                info.uses[x.0 as usize] -= 1;
+                info.uses[src.0 as usize] += 1;
                 continue;
             }
             let Op::Bin(op, x, y) = inst.op else {

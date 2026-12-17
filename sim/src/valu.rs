@@ -270,6 +270,10 @@ pub(crate) fn float_result(op: Op) -> bool {
             | Op::VMaxNumF32
             | Op::VCvtF32I32
             | Op::VCvtF32U32
+            | Op::VCvtF32Ubyte0
+            | Op::VCvtF32Ubyte1
+            | Op::VCvtF32Ubyte2
+            | Op::VCvtF32Ubyte3
             | Op::VTruncF32
             | Op::VCeilF32
             | Op::VRndneF32
@@ -460,6 +464,15 @@ pub(crate) fn eval(
         Op::VLdexpF32 => w.u32(|[a, b, _]| arith(fp, [a], |[x]| math::ldexp_f32(x, b as i32))),
         Op::VCvtF32I32 => w.u32(|[a, _, _]| fp.output((a as i32 as f32).to_bits())),
         Op::VCvtF32U32 => w.u32(|[a, _, _]| fp.output((a as f32).to_bits())),
+        Op::VCvtF32Ubyte0 | Op::VCvtF32Ubyte1 | Op::VCvtF32Ubyte2 | Op::VCvtF32Ubyte3 => {
+            let at = match op {
+                Op::VCvtF32Ubyte0 => 0,
+                Op::VCvtF32Ubyte1 => 8,
+                Op::VCvtF32Ubyte2 => 16,
+                _ => 24,
+            };
+            w.u32(|[a, _, _]| fp.output(f32::from((a >> at) as u8).to_bits()))
+        }
         // §13.3 quiets a NaN; a half's own denormals keep or flush by the
         // half-precision mode, and every one of them is a normal f32.
         Op::VCvtF16F32 => {
