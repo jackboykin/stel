@@ -1,0 +1,15 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint x = ia[i];
+  vec4 f = (vec4((uvec4(x) >> uvec4(0, 8, 16, 24)) & 0xffu) - 100.0) * 0.0078125;
+  uint packs = packUnorm4x8(f) ^ packSnorm4x8(f) * 3u ^ packUnorm2x16(f.xy) * 5u
+      ^ packSnorm2x16(f.zw) * 7u;
+  uint s8 = (x & 0xffffff00u) | 0x80u, s16 = (x & 0xffff0000u) | 0x8000u;
+  uint trips = packUnorm4x8(unpackUnorm4x8(x).wzyx) ^ packSnorm4x8(unpackSnorm4x8(s8)) * 11u
+      ^ packUnorm2x16(unpackUnorm2x16(x)) * 13u ^ packSnorm2x16(unpackSnorm2x16(s16).yx) * 17u;
+  ou[i] = packs ^ trips * 19u;
+}

@@ -8,6 +8,69 @@ use crate::spirv_defs as spv;
 
 const V: ValInfo = ValInfo::V1;
 
+#[derive(Clone, Copy)]
+struct Field {
+    bits: u32,
+    signed: bool,
+}
+
+const fn unorm(bits: u32) -> Field {
+    Field {
+        bits,
+        signed: false,
+    }
+}
+
+const fn snorm(bits: u32) -> Field {
+    Field { bits, signed: true }
+}
+
+impl Field {
+    fn top(self) -> f32 {
+        ((1u32 << (self.bits - u32::from(self.signed))) - 1) as f32
+    }
+
+    /// `1 / top` in two parts: `fma(f, high, f * low)` is `f / top`
+    /// correctly rounded for every field, where `f * high` alone is not.
+    fn reciprocal(self) -> [f32; 2] {
+        let high = 1.0 / self.top();
+        [high, (1.0 / f64::from(self.top()) - f64::from(high)) as f32]
+    }
+}
+
+struct Norm {
+    op: u32,
+    pack: bool,
+    field: Field,
+}
+
+const fn pack(op: u32, field: Field) -> Norm {
+    Norm {
+        op,
+        pack: true,
+        field,
+    }
+}
+
+const fn unpack(op: u32, field: Field) -> Norm {
+    Norm {
+        op,
+        pack: false,
+        field,
+    }
+}
+
+const NORMS: [Norm; 8] = [
+    pack(spv::GLSL_STD_450_PACKUNORM4X8, unorm(8)),
+    pack(spv::GLSL_STD_450_PACKSNORM4X8, snorm(8)),
+    pack(spv::GLSL_STD_450_PACKUNORM2X16, unorm(16)),
+    pack(spv::GLSL_STD_450_PACKSNORM2X16, snorm(16)),
+    unpack(spv::GLSL_STD_450_UNPACKUNORM4X8, unorm(8)),
+    unpack(spv::GLSL_STD_450_UNPACKSNORM4X8, snorm(8)),
+    unpack(spv::GLSL_STD_450_UNPACKUNORM2X16, unorm(16)),
+    unpack(spv::GLSL_STD_450_UNPACKSNORM2X16, snorm(16)),
+];
+
 /// atan(t) over t for t in [0, 1], as a polynomial in t squared, lowest
 /// power first: the fit of least relative error, 4.4e-6. The whole of
 /// `atan2` built on it stays within 76 units in the last place.
@@ -223,6 +286,13 @@ impl LowerCtx<'_> {
         };
         let a = arg(self, 0)?;
         let at = |v: &[Val], k: usize| v[k.min(v.len().saturating_sub(1))];
+        if let Some(&Norm { pack, field, .. }) = NORMS.iter().find(|n| n.op == op) {
+            let out = match pack {
+                true => Vec::from([self.pack_norm(blk, field, &a)?]),
+                false => self.unpack_norm(blk, field, at(&a, 0)),
+            };
+            return Ok(Some(LoweredVal::from_components(out)));
+        }
         let out: Vec<Val> = match op {
             spv::GLSL_STD_450_RADIANS
             | spv::GLSL_STD_450_DEGREES
@@ -254,12 +324,8 @@ impl LowerCtx<'_> {
             }
             spv::GLSL_STD_450_PACKHALF2X16 => match a[..] {
                 [low, high] => {
-                    let [low, high] = [low, high].map(|x| self.un(blk, V, UnOp::CvtF16F32, x));
-                    let (mask, sixteen) =
-                        (self.emit_const_s(blk, 0xffff), self.emit_const_s(blk, 16));
-                    let low = self.bin(blk, V, BinOp::And, low, mask);
-                    let high = self.bin(blk, V, BinOp::Shl, high, sixteen);
-                    Vec::from([self.bin(blk, V, BinOp::Or, low, high)])
+                    let halves = [low, high].map(|x| self.un(blk, V, UnOp::CvtF16F32, x));
+                    Vec::from([self.laid(blk, &halves, 16, true)])
                 }
                 _ => return Err(CompileError::new("a word packed from no two halves")),
             },
@@ -463,6 +529,75 @@ impl LowerCtx<'_> {
         Ok(Some(LoweredVal::from_components(out)))
     }
 
+    fn unpack_norm(&mut self, blk: BlockId, field: Field, word: Val) -> Vec<Val> {
+        let Field { bits, signed } = field;
+        let [high, low] = field.reciprocal().map(|k| self.float(blk, k));
+        let minus_one = self.float(blk, -1.0);
+        let cvt = if signed {
+            UnOp::CvtF32I32
+        } else {
+            UnOp::CvtF32U32
+        };
+        (0..32 / bits)
+            .map(|k| {
+                let f = self.field(blk, word, k * bits, bits, signed);
+                let f = self.un(blk, V, cvt, f);
+                let small = self.mulf(blk, f, low);
+                let q = self.fma(blk, f, high, small);
+                match signed {
+                    true => self.bin(blk, V, BinOp::MaxF, q, minus_one),
+                    false => q,
+                }
+            })
+            .collect()
+    }
+
+    fn pack_norm(&mut self, blk: BlockId, field: Field, a: &[Val]) -> Result<Val, CompileError> {
+        let Field { bits, signed } = field;
+        if a.len() as u32 != 32 / bits {
+            return Err(CompileError::new("a pack of the wrong count of fields"));
+        }
+        let [one, minus_one, top] = [1.0, -1.0, field.top()].map(|k| self.float(blk, k));
+        // The unsigned conversion saturates, so a negative unorm needs no clamp.
+        let cvt = if signed {
+            UnOp::CvtI32F32
+        } else {
+            UnOp::CvtU32F32
+        };
+        let mut fields = Vec::with_capacity(a.len());
+        for &c in a {
+            let c = self.bin(blk, V, BinOp::MinF, c, one);
+            let c = match signed {
+                true => self.bin(blk, V, BinOp::MaxF, c, minus_one),
+                false => c,
+            };
+            let c = self.mulf(blk, c, top);
+            let c = self.un(blk, V, UnOp::Rndne, c);
+            fields.push(self.un(blk, V, cvt, c));
+        }
+        Ok(self.laid(blk, &fields, bits, signed))
+    }
+
+    fn laid(&mut self, blk: BlockId, fields: &[Val], bits: u32, dirty: bool) -> Val {
+        let mask = self.emit_const_s(blk, (1 << bits) - 1);
+        let mut word = self.emit_const_s(blk, 0);
+        for (k, &c) in (0..).zip(fields) {
+            let c = match dirty && k + 1 < fields.len() {
+                true => self.bin(blk, V, BinOp::And, c, mask),
+                false => c,
+            };
+            word = match k {
+                0 => c,
+                _ => {
+                    let at = self.emit_const_s(blk, k as u32 * bits);
+                    let c = self.bin(blk, V, BinOp::Shl, c, at);
+                    self.bin(blk, V, BinOp::Or, word, c)
+                }
+            };
+        }
+        word
+    }
+
     fn each2(&mut self, blk: BlockId, op: BinOp, a: &[Val], b: &[Val]) -> Vec<Val> {
         let pairs = a.iter().zip(b);
         pairs.map(|(&x, &y)| self.bin(blk, V, op, x, y)).collect()
@@ -518,5 +653,24 @@ impl LowerCtx<'_> {
         }
         low.extend(high);
         Ok(LoweredVal::from_components(low))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NORMS;
+
+    #[test]
+    fn a_field_divides_exactly() {
+        for field in NORMS.iter().filter(|n| !n.pack).map(|n| n.field) {
+            let [high, low] = field.reciprocal();
+            let span = 1i32 << field.bits;
+            let least = if field.signed { -span / 2 } else { 0 };
+            for f in (least..least + span).map(|f| f as f32) {
+                let want = f / field.top();
+                let got = f.mul_add(high, f * low);
+                assert_eq!(got.to_bits(), want.to_bits(), "{f} / {}", field.top());
+            }
+        }
     }
 }

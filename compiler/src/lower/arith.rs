@@ -907,7 +907,14 @@ impl LowerCtx<'_> {
         self.field(blk, x, 0, bits, signed)
     }
 
-    fn field(&mut self, blk: BlockId, x: Val, offset: u32, bits: u32, signed: bool) -> Val {
+    pub(super) fn field(
+        &mut self,
+        blk: BlockId,
+        x: Val,
+        offset: u32,
+        bits: u32,
+        signed: bool,
+    ) -> Val {
         if bits == 32 {
             return x;
         }

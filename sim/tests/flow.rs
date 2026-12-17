@@ -509,6 +509,64 @@ fn two_floats_pack_into_a_word_of_halves() {
 }
 
 #[test]
+fn norms_packed_and_unpacked() {
+    let field = |v: f32, lo: f32, top: f32, bits: u32| {
+        let n = (v.clamp(lo, 1.0) * top).round_ties_even() as i32 as u32;
+        n & ((1 << bits) - 1)
+    };
+    let pack = |f: &[f32], lo: f32, top: f32, bits: u32| {
+        (0..)
+            .zip(f)
+            .fold(0, |w, (k, &v)| w | field(v, lo, top, bits) << (k * bits))
+    };
+    let raise_lowest = |w: u32, bits: u32| {
+        let low = 1 << (bits - 1);
+        (0..32).step_by(bits as usize).fold(w, |w, at| {
+            if w >> at & ((1 << bits) - 1) == low {
+                w + (1 << at)
+            } else {
+                w
+            }
+        })
+    };
+    check("norm", [0, 0], |x| {
+        let f = [0, 8, 16, 24].map(|s| ((x >> s & 0xff) as f32 - 100.0) * 0.0078125);
+        let packs = pack(&f, 0.0, 255.0, 8)
+            ^ pack(&f, -1.0, 127.0, 8).wrapping_mul(3)
+            ^ pack(&f[..2], 0.0, 65535.0, 16).wrapping_mul(5)
+            ^ pack(&f[2..], -1.0, 32767.0, 16).wrapping_mul(7);
+        let (s8, s16) = ((x & !0xff) | 0x80, (x & !0xffff) | 0x8000);
+        let trips = x.swap_bytes()
+            ^ raise_lowest(s8, 8).wrapping_mul(11)
+            ^ x.wrapping_mul(13)
+            ^ raise_lowest(s16, 16).rotate_left(16).wrapping_mul(17);
+        packs ^ trips.wrapping_mul(19)
+    });
+}
+
+#[test]
+fn unpacked_fields_are_their_quotients_correctly_rounded() {
+    let over = |f: f64, top: f64| ((f / top) as f32).max(-1.0).to_bits();
+    let fields = |x: u32, bits: u32| (0..32 / bits).map(move |k| x >> (k * bits) << (32 - bits));
+    check("exact", [0, 0], |x| {
+        let u8 = fields(x, 8).map(|f| over(f64::from(f >> 24), 255.0));
+        let s8 = fields(x, 8).map(|f| over(f64::from(f as i32 >> 24), 127.0));
+        let u16 = fields(x, 16).map(|f| over(f64::from(f >> 16), 65535.0));
+        let s16 = fields(x, 16).map(|f| over(f64::from(f as i32 >> 16), 32767.0));
+        let words = u8.chain(s8).chain(u16).chain(s16);
+        let primes = [1, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+        words.zip(primes).fold(0, |h, (w, p)| h ^ w.wrapping_mul(p))
+    });
+    let bytes = ops(&compiled("exact_o.spv")).into_iter().filter(|op| {
+        matches!(
+            op,
+            Op::VCvtF32Ubyte0 | Op::VCvtF32Ubyte1 | Op::VCvtF32Ubyte2 | Op::VCvtF32Ubyte3
+        )
+    });
+    assert_eq!(bytes.count(), 4, "each unorm field converted where it lies");
+}
+
+#[test]
 fn local_array_written_and_read_by_running_indices() {
     check("localarr", [0, 0], |x| {
         let mut a = [[0u32; 2]; 6];

@@ -1,0 +1,14 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint x = ia[i];
+  uvec4 u8 = floatBitsToUint(unpackUnorm4x8(x));
+  uvec4 s8 = floatBitsToUint(unpackSnorm4x8(x));
+  uvec2 u16 = floatBitsToUint(unpackUnorm2x16(x));
+  uvec2 s16 = floatBitsToUint(unpackSnorm2x16(x));
+  ou[i] = u8.x ^ u8.y * 3u ^ u8.z * 5u ^ u8.w * 7u ^ s8.x * 11u ^ s8.y * 13u ^ s8.z * 17u
+      ^ s8.w * 19u ^ u16.x * 23u ^ u16.y * 29u ^ s16.x * 31u ^ s16.y * 37u;
+}
