@@ -1254,10 +1254,9 @@ static int stel_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_commi
 {
 	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(state, crtc);
 
+	/* drm checks the mode itself through .mode_valid, only as it changes. */
 	if (!cs->enable)
 		return 0;
-	if (stel_crtc_mode_valid(crtc, &cs->mode) != MODE_OK)
-		return -EINVAL;
 	/* The pipe shows a surface whenever it is lit: nothing else is there to scan. */
 	return drm_atomic_helper_check_crtc_primary_plane(cs);
 }

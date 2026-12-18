@@ -29,7 +29,7 @@ use pin_init::PinInit;
 use super::platform::{Bars, Kp, Show};
 use super::stel::bits::Bits;
 use super::stel::dcn::v4_1_0::{Scan, Seen};
-use super::stel::device::{CURSOR_SIDE, CursorAt, Device, Plug, Plugs, Work};
+use super::stel::device::{CURSOR_SIDE, CursorAt, Device, Pipe, Plug, Plugs, Work};
 use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::{Engine, MAX_QUEUES};
 use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
@@ -37,7 +37,7 @@ use super::stel::mem::{BLOCK_SIZE, VramBlock};
 use super::stel::platform::Bar;
 use super::stel::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, OFF_FENCE, Ring};
 use super::stel::edid::Mode;
-use super::stel::props::{Axis, DeviceProps, Scanout, Timing};
+use super::stel::props::{Axis, DeviceProps, IpTable, Scanout, Timing};
 use super::stel::vm::{AddressSpace, BusRun, MemType, PagePerms, VA_WINDOW_BYTES};
 use super::stel::ledger::{Event, Holder, Ledger, Op};
 
@@ -208,6 +208,9 @@ impl Drop for Inner {
 pub(crate) struct Card {
     #[pin]
     inner: Lock<Inner>,
+    /// Take before the card lock. Withdraw the pipe before modeset or reset.
+    #[pin]
+    display: Lock<Option<Pipe>>,
     live_gen: AtomicU64,
     fault_pending: AtomicBool,
     /// Populated once during initial bring-up before `Card` is published; immutable
@@ -316,6 +319,28 @@ impl Card {
 
     fn lock(&self, op: Op) -> Held<'_, Inner> {
         self.inner.take(&self.ledger, op)
+    }
+
+    fn kp(&self) -> Kp {
+        Kp {
+            pdev: self.pdev,
+            bars: self.bars,
+            ledger: &raw const self.ledger,
+        }
+    }
+
+    fn pipe(&self, op: Op) -> Held<'_, Option<Pipe>> {
+        self.display.take(&self.ledger, op)
+    }
+
+    fn on_pipe<R>(
+        &self,
+        op: Op,
+        f: impl FnOnce(&Pipe, &Kp, &IpTable) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        let shown = self.pipe(op);
+        let pipe = (*shown).ok_or(ErrorKind::Unsupported.at("a lit pipe", 0u8, 0u8))?;
+        f(&pipe, &self.kp(), &props_ref(self).ips)
     }
 
     fn with<R>(
@@ -434,6 +459,7 @@ fn open<'a>(p: *mut Open) -> &'a Open {
 struct BroughtUp {
     irq: IrqHandler,
     scan: Option<Scan>,
+    pipe: Option<Pipe>,
     plugs: Plugs,
 }
 
@@ -454,6 +480,7 @@ fn bring_up_into(
     Ok(BroughtUp {
         irq: dev.irq_handler(),
         scan: dev.scan(),
+        pipe: dev.pipe().ok(),
         plugs: dev.plugs(),
     })
 }
@@ -476,6 +503,7 @@ extern "C" fn stel_card_bring_up(
         }
     };
     let init = pin_init!(Card {
+        display <- Lock::new(kernel::new_mutex!(None)),
         inner <- Lock::new(kernel::new_mutex!(Inner {
             dev: MaybeUninit::uninit(),
             state: CardState::Down,
@@ -504,13 +532,15 @@ extern "C" fn stel_card_bring_up(
     let c = card(p);
     // SAFETY: `props` is exclusive before `Card` is published.
     let props_ptr = unsafe { (*c.props.get()).as_mut_ptr() };
-    let up = bring_up_into(&mut c.lock(Op::BringUp), Some(props_ptr), Kp {
-            pdev,
-            bars,
-            ledger: &raw const c.ledger,
-        });
+    let up = bring_up_into(&mut c.lock(Op::BringUp), Some(props_ptr), c.kp());
     match up {
-        Ok(BroughtUp { irq, scan, plugs }) => {
+        Ok(BroughtUp {
+            irq,
+            scan,
+            pipe,
+            plugs,
+        }) => {
+            *c.pipe(Op::Publish) = pipe;
             // SAFETY: the interrupt is not requested until this returns, and
             // the card is not yet published.
             unsafe {
@@ -541,11 +571,14 @@ extern "C" fn stel_card_faulting(p: *mut Card) -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_begin_reset(p: *mut Card) -> u64 {
     let c = card(p);
+    let mut pipe = c.pipe(Op::Empty);
     let mut g = c.lock(Op::Reset);
     let faulted = c.fault_pending.load(Ordering::Acquire);
     if !g.state.has_dev() || (g.state != CardState::Dead && !faulted) {
         return 0;
     }
+    // Refuse flips now: reset removes the blank that would signal completion.
+    *pipe = None;
     let Inner {
         dev,
         state: card_state,
@@ -592,12 +625,7 @@ extern "C" fn stel_card_finish_reset(p: *mut Card, reset_ok: *mut bool) -> c_int
     // SAFETY: glue.c passes a writable `reset_ok`.
     unsafe { reset_ok.write(ok) };
     g.queue_slots = Slots::clear_below(MAX_GFX_QUEUE_SLOTS);
-    let kp = Kp {
-        pdev: c.pdev,
-        bars: c.bars,
-        ledger: &raw const c.ledger,
-    };
-    match bring_up_into(&mut g, None, kp) {
+    match bring_up_into(&mut g, None, c.kp()) {
         Ok(BroughtUp { irq, plugs, .. }) => {
             // SAFETY: caller disabled the card's IRQ line across reset.
             unsafe { (*c.irq.get(), *c.plugs.get()) = (Some(irq), Some(plugs)) };
@@ -616,6 +644,7 @@ extern "C" fn stel_card_finish_reset(p: *mut Card, reset_ok: *mut bool) -> c_int
 extern "C" fn stel_card_shut_down(p: *mut Card) -> bool {
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
+    *c.pipe(Op::Empty) = None;
     c.lock(Op::ShutDown).shut_down()
 }
 
@@ -623,6 +652,7 @@ extern "C" fn stel_card_shut_down(p: *mut Card) -> bool {
 extern "C" fn stel_card_hand_off(p: *mut Card) -> bool {
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
+    *c.pipe(Op::Empty) = None;
     c.lock(Op::ShutDown).hand_off()
 }
 
@@ -630,6 +660,7 @@ extern "C" fn stel_card_hand_off(p: *mut Card) -> bool {
 extern "C" fn stel_card_halt(p: *mut Card) {
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
+    *c.pipe(Op::Empty) = None;
     c.lock(Op::ShutDown).halt();
 }
 
@@ -852,6 +883,8 @@ extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
         },
     };
     let c = card(p);
+    let mut shown_pipe = c.pipe(Op::Publish);
+    *shown_pipe = None;
     c.scanning.store(false, Ordering::Release);
     let r = c.with(Op::Settle, |dev, _, _| {
         let shown = want.as_ref().map(|w| {
@@ -861,7 +894,9 @@ extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
             };
             (&w.mode, scanout)
         });
-        Ok((dev.settle_display(shown).map(|_| ()), dev.scan()))
+        let done = dev.settle_display(shown).map(|_| ());
+        *shown_pipe = dev.pipe().ok();
+        Ok((done, dev.scan()))
     });
     let (done, scan) = match r {
         Ok(pair) => pair,
@@ -882,7 +917,11 @@ extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_flip(p: *mut Card, vram_offset: u64, pitch_bytes: u32) -> c_int {
-    match card(p).with(Op::Flip, |dev, _, _| dev.flip(vram_offset, pitch_bytes)) {
+    let c = card(p);
+    let r = c.on_pipe(Op::Flip, |pipe, kp, ips| {
+        pipe.flip(kp, ips, vram_offset, pitch_bytes)
+    });
+    match r {
         Ok(()) => 0,
         Err(e) => errno(&e),
     }
@@ -905,16 +944,8 @@ extern "C" fn stel_card_cursor(
     y: i32,
 ) -> c_int {
     let at = shown.then_some(CursorAt { vram_offset, x, y });
-    match card(p).with(Op::Cursor, |dev, _, _| dev.cursor(at)) {
+    match card(p).on_pipe(Op::Cursor, |pipe, kp, ips| pipe.cursor(kp, ips, at)) {
         Ok(()) => 0,
-        Err(e) => errno(&e),
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn stel_card_shows(p: *mut Card, vram_offset: u64) -> c_int {
-    match card(p).with(Op::Shows, |dev, _, _| dev.shows(vram_offset)) {
-        Ok(shows) => c_int::from(shows),
         Err(e) => errno(&e),
     }
 }

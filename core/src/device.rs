@@ -224,6 +224,110 @@ pub enum Found {
     HandedOff,
 }
 
+/// Stop using this pipe before the next modeset or reset. An ended device
+/// still flips through it until the reset begins.
+#[derive(Clone, Copy, Debug)]
+pub struct Pipe {
+    lit: Display,
+    route: Option<Route>,
+    vram: ScanVram,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScanVram {
+    bytes: u64,
+    hdp: Hdp,
+    gmc: GmcConfig,
+}
+
+impl ScanVram {
+    fn surface_at<P: Platform>(
+        &self,
+        p: &P,
+        [width, height]: [u16; 2],
+        scanout: Scanout,
+    ) -> Result<u64, Error> {
+        let Scanout {
+            vram_offset,
+            pitch_bytes,
+        } = scanout;
+        let row = u32::from(width) * dcn4::PIXEL_BYTES;
+        if pitch_bytes < row || !pitch_bytes.is_multiple_of(256) {
+            return Err(ErrorKind::InvalidArgument
+                .at("a pitch the pipe scans", width, pitch_bytes)
+                .want(row));
+        }
+        let bytes = u64::from(pitch_bytes) * u64::from(height);
+        self.scanned(p, "a surface in vram", vram_offset, 256, bytes)
+    }
+
+    fn scanned<P: Platform>(
+        &self,
+        p: &P,
+        what: &'static str,
+        vram_offset: u64,
+        align: u64,
+        bytes: u64,
+    ) -> Result<u64, Error> {
+        let end = vram_offset.checked_add(bytes);
+        if !vram_offset.is_multiple_of(align) || end.is_none_or(|end| end > self.bytes) {
+            return Err(ErrorKind::InvalidArgument.at(what, 0u8, vram_offset));
+        }
+        self.hdp.flush(p);
+        Ok(self.gmc.vram_to_mc(vram_offset))
+    }
+}
+
+impl Pipe {
+    /// Flip at the next vertical blank. Linear surfaces start on a 256-byte
+    /// boundary (`amdgpu_display_verify_plane`).
+    pub fn flip<P: Platform>(
+        &self,
+        p: &P,
+        ips: &IpTable,
+        vram_offset: u64,
+        pitch_bytes: u32,
+    ) -> Result<(), Error> {
+        let lit = self.lit;
+        let size = [lit.surface.width, lit.surface.height];
+        let scanout = Scanout {
+            vram_offset,
+            pitch_bytes,
+        };
+        let mc_addr = self.vram.surface_at(p, size, scanout)?;
+        dcn4::flip(p, ips, lit.pipe, mc_addr, pitch_bytes)
+    }
+
+    pub fn cursor<P: Platform>(
+        &self,
+        p: &P,
+        ips: &IpTable,
+        at: Option<CursorAt>,
+    ) -> Result<(), Error> {
+        let route = self
+            .route
+            .ok_or(ErrorKind::Unsupported.at("a display route", 0u8, 0u8))?;
+        let Some(CursorAt { vram_offset, x, y }) = at else {
+            return dcn4::cursor(p, ips, route, None);
+        };
+        let side = u64::from(CURSOR_SIDE);
+        let mc_addr =
+            (self.vram).scanned(p, "a cursor in vram", vram_offset, 4096, side * side * 4)?;
+        let active = [self.lit.timing.h.active, self.lit.timing.v.active];
+        let shown = dcn4::place(x, y, active).map(|(at, hot)| CursorImage { mc_addr, at, hot });
+        dcn4::cursor(p, ips, route, shown)
+    }
+
+    pub fn shows<P: Platform>(
+        &self,
+        p: &P,
+        ips: &IpTable,
+        vram_offset: u64,
+    ) -> Result<bool, Error> {
+        dcn4::shows(p, ips, self.lit.pipe, self.vram.gmc.vram_to_mc(vram_offset))
+    }
+}
+
 /// Live control-half GPU device state.
 ///
 /// Constructed in place in caller storage by `Device::bring_up_in_place` (or
@@ -493,90 +597,38 @@ impl<P: Platform> Device<P> {
         self.core.hdp.flush(&self.core.platform);
     }
 
-    /// Have the lit pipe show the surface at `vram_offset` from its next
-    /// vertical blank on: one the size of that it shows, its rows
-    /// `pitch_bytes` apart, starting on 256 bytes as a linear one must
-    /// (`amdgpu_display_verify_plane`), and ending in vram. What the cpu
-    /// wrote to it reaches vram first.
-    pub fn flip(&mut self, vram_offset: u64, pitch_bytes: u32) -> Result<(), Error> {
+    pub fn pipe(&self) -> Result<Pipe, Error> {
         self.live()?;
-        let lit = self.lit()?;
-        let size = [lit.surface.width, lit.surface.height];
-        let mc_addr = self.surface_at(
-            size,
-            Scanout {
-                vram_offset,
-                pitch_bytes,
-            },
-        )?;
-        dcn4::flip(
+        Ok(Pipe {
+            lit: self.lit()?,
+            route: self.core.route,
+            vram: self.scan_vram(),
+        })
+    }
+
+    fn scan_vram(&self) -> ScanVram {
+        ScanVram {
+            bytes: self.core.props.vram_size_bytes,
+            hdp: self.core.hdp,
+            gmc: self.core.gmc,
+        }
+    }
+
+    pub fn flip(&mut self, vram_offset: u64, pitch_bytes: u32) -> Result<(), Error> {
+        (self.pipe()?).flip(
             &self.core.platform,
             &self.core.props.ips,
-            lit.pipe,
-            mc_addr,
-            pitch_bytes,
-        )
-    }
-
-    /// Where the pipe finds `scanout`, a surface `width` by `height`.
-    fn surface_at(&self, [width, height]: [u16; 2], scanout: Scanout) -> Result<u64, Error> {
-        let Scanout {
             vram_offset,
             pitch_bytes,
-        } = scanout;
-        let row = u32::from(width) * dcn4::PIXEL_BYTES;
-        if pitch_bytes < row || !pitch_bytes.is_multiple_of(256) {
-            return Err(ErrorKind::InvalidArgument
-                .at("a pitch the pipe scans", width, pitch_bytes)
-                .want(row));
-        }
-        let bytes = u64::from(pitch_bytes) * u64::from(height);
-        self.scanned("a surface in vram", vram_offset, 256, bytes)
-    }
-
-    fn scanned(
-        &self,
-        what: &'static str,
-        vram_offset: u64,
-        align: u64,
-        bytes: u64,
-    ) -> Result<u64, Error> {
-        let end = vram_offset.checked_add(bytes);
-        if !vram_offset.is_multiple_of(align)
-            || end.is_none_or(|end| end > self.core.props.vram_size_bytes)
-        {
-            return Err(ErrorKind::InvalidArgument.at(what, 0u8, vram_offset));
-        }
-        self.core.hdp.flush(&self.core.platform);
-        Ok(self.core.gmc.vram_to_mc(vram_offset))
+        )
     }
 
     pub fn cursor(&mut self, at: Option<CursorAt>) -> Result<(), Error> {
-        self.live()?;
-        let lit = self.lit()?;
-        let route = self.core.route()?;
-        let Some(CursorAt { vram_offset, x, y }) = at else {
-            return dcn4::cursor(&self.core.platform, &self.core.props.ips, route, None);
-        };
-        let side = u64::from(CURSOR_SIDE);
-        // Page aligned, as amdgpu's cursor buffers always are.
-        let mc_addr = self.scanned("a cursor in vram", vram_offset, 4096, side * side * 4)?;
-        let active = [lit.timing.h.active, lit.timing.v.active];
-        let shown = dcn4::place(x, y, active).map(|(at, hot)| CursorImage { mc_addr, at, hot });
-        dcn4::cursor(&self.core.platform, &self.core.props.ips, route, shown)
+        (self.pipe()?).cursor(&self.core.platform, &self.core.props.ips, at)
     }
 
-    /// Whether the lit pipe shows the surface at `vram_offset`, with no flip
-    /// on its way (`flip`).
     pub fn shows(&self, vram_offset: u64) -> Result<bool, Error> {
-        self.live()?;
-        let lit = self.lit()?;
-        dcn4::shows(
-            &self.core.platform,
-            &self.core.props.ips,
-            lit.pipe,
-            self.core.gmc.vram_to_mc(vram_offset),
-        )
+        (self.pipe()?).shows(&self.core.platform, &self.core.props.ips, vram_offset)
     }
 
     /// The sink's edid. A probe begins here, so the sink is read anew after.
@@ -691,7 +743,7 @@ impl<P: Platform> Device<P> {
         let standing = self.standing()?;
         let links = self.links_for(mode, caps, standing)?;
         let t = mode.timing;
-        self.surface_at([t.h.active, t.v.active], scanout)?;
+        (self.scan_vram()).surface_at(&self.core.platform, [t.h.active, t.v.active], scanout)?;
 
         let was = if self.core.props.display.lit {
             dcn4::display_clock_mhz(self.core.props.display.timing.pixel_clock_hz)

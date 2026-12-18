@@ -46,7 +46,6 @@ named! {
         Settle: "settle display",
         Flip: "flip",
         Cursor: "cursor",
-        Shows: "shows",
         Open: "open",
         Close: "close",
         Watch: "watch",
@@ -62,6 +61,8 @@ named! {
         FlushHdp: "flush hdp",
         Look: "look up",
         Show: "show",
+        Publish: "publish the pipe",
+        Empty: "empty the pipe",
     }
 }
 

@@ -152,8 +152,6 @@ int stel_card_flush_hdp(struct stel_card *card);
  * stel_cursor_side premultiplied argb pixels, in rows as wide, on a page.
  */
 int stel_card_cursor(struct stel_card *card, bool shown, u64 vram_offset, s32 x, s32 y);
-/* 1 once the lit pipe shows the surface at vram_offset with no flip on its way, else 0. */
-int stel_card_shows(struct stel_card *card, u64 vram_offset);
 
 struct stel_open *stel_open_new(struct stel_card *card);
 /* Destroys the open's queues, so closing its handles suspends nothing. */
