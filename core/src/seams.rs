@@ -7,10 +7,10 @@
 //! none.
 
 use std::collections::BTreeMap;
+use std::format;
 use std::panic::{self, AssertUnwindSafe};
 use std::string::String;
 use std::sync::Mutex;
-use std::{format, println};
 
 use super::mock::{What, Which};
 use super::schedule;
@@ -50,11 +50,6 @@ const UNNOTICED: &[(&str, &str)] = &[
         "a closing client's entries are cleared and its space destroyed next, \
          so no queue walks them again",
     ),
-    (
-        "vram_write64 in touch",
-        "the card faults at the touch and the host resets it, so nothing reads \
-         that queue's write pointer again",
-    ),
 ];
 
 #[test]
@@ -89,18 +84,18 @@ fn each_kind_of_write_dropped_is_noticed() {
         }
         Ok(())
     });
-    let mut new = String::new();
+    let mut wrong = String::new();
     for (key, example) in kinds.into_inner().expect("no thread panics") {
         let listed = UNNOTICED.iter().any(|&(kind, _)| kind == key);
         match example {
-            Some(example) if !listed => new += &format!("\n{key}: {example}"),
-            None if listed => println!("{key} is noticed; take it off the list"),
+            Some(example) if !listed => wrong += &format!("\n{key}: none noticed; {example}"),
+            None if listed => wrong += &format!("\n{key}: listed, and noticed"),
             _ => {}
         }
     }
     assert!(
-        new.is_empty(),
-        "a kind of write nothing notices dropped: model what it does, or delete it if \
-         the card does not need it{new}"
+        wrong.is_empty(),
+        "model what a write nothing notices dropped does, or delete it if the card \
+         does not need it; take one noticed off the list{wrong}"
     );
 }
