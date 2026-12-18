@@ -154,7 +154,7 @@ impl Client {
 
     fn refresh(&mut self) {
         let space = Rc::get_mut(&mut self.open)
-            .expect("one task per open")
+            .expect("queue changes have the open to themselves")
             .space();
         self.video = space.video_context().map(|v| v.number());
     }
@@ -991,13 +991,19 @@ impl World {
             .map(|cl| [cl.mems.len(), cl.host_mems.len(), cl.queues.len()])
     }
 
-    async fn step(&self, c: usize, step: u64) {
+    async fn step(&self, c: usize, step: u64, kinds: &[u64]) {
         let pick = |site, n: usize| self.pick(site, step, n.max(1) as u64) as usize;
-        let kind = pick("step", 36);
+        let kind = kinds[c];
         let Some([mems, host_mems, queues]) = self.sizes(c) else {
             return self.open(c, step).await;
         };
         match kind {
+            0..=2 => {
+                let other = pick("alongside", kinds.len());
+                if matches!(kinds[other], 4..=16) && self.sizes(other).is_some() {
+                    self.alloc(other, step, 1, false).await;
+                }
+            }
             3 => self.close(c, step).await,
             4..=8 => {
                 let most = if pick("much", 8) == 0 {
@@ -1601,7 +1607,14 @@ pub(super) fn run_until_closed(seed: u64, other: Option<(Which, u64)>) -> Result
             break;
         }
         let count = MAX_CLIENTS.min((steps - base) as usize);
-        world.round(seed, base, count, async |c, step| world.step(c, step).await)?;
+        let mut kinds = [0; MAX_CLIENTS];
+        let kinds = &mut kinds[..count];
+        for (i, kind) in kinds.iter_mut().enumerate() {
+            *kind = world.pick("step", base + i as u64, 36);
+        }
+        world.round(seed, base, count, async |c, step| {
+            world.step(c, step, kinds).await
+        })?;
         if !world.book.borrow().dead && world.pick("watch", base, 9) == 0 {
             let watch = steps + base;
             world
