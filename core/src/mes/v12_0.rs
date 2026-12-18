@@ -581,7 +581,7 @@ impl MesContext {
 
         // A status is where to answer, then the value to answer with.
         frame.put(api_status, status_mc.to_le_bytes());
-        frame.put(api_status + 8, 1u64.to_le_bytes());
+        frame.put(api_status.saturating_add(8), 1u64.to_le_bytes());
         let mut query = Frame::new(MES_SCH_API_QUERY_SCHEDULER_STATUS);
         query.put(MES_QUERY_STATUS_API_STATUS, fence_mc.to_le_bytes());
         query.put(MES_QUERY_STATUS_API_STATUS + 8, seq.to_le_bytes());

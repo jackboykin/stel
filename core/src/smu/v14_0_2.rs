@@ -825,8 +825,12 @@ pub(crate) fn display_clock_at_least<P: Platform>(
 
 fn wait_nonzero<P: Platform>(p: &P, reg: RegAt, timeout_ms: u32) -> u32 {
     let read = || rreg32(p, reg);
-    until(p, Wait::SmuMessage, (100, timeout_ms * 1000), read, |v| {
-        v != 0
-    })
+    until(
+        p,
+        Wait::SmuMessage,
+        (100, timeout_ms.saturating_mul(1000)),
+        read,
+        |v| v != 0,
+    )
     .unwrap_or(0)
 }

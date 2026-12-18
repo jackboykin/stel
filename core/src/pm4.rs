@@ -997,11 +997,11 @@ fn register_queue<P: Platform>(
 fn init_gfx_mqd<P: Platform>(p: &P, gmc: &GmcConfig, q: &GfxQueue) {
     let m = q.mqd;
     let mqd_mc = gmc.vram_to_mc(q.mqd.offset());
-    let ring_va = (q.base_va + OFF_RING) >> 8;
-    let rptr_va = q.base_va + OFF_RPTR;
-    let wptr_va = q.base_va + OFF_WPTR;
-    let shadow_va = q.base_va + OFF_SHADOW;
-    let csa_va = q.base_va + OFF_CSA;
+    let ring_va = q.base_va.wrapping_add(OFF_RING) >> 8;
+    let rptr_va = q.base_va.wrapping_add(OFF_RPTR);
+    let wptr_va = q.base_va.wrapping_add(OFF_WPTR);
+    let shadow_va = q.base_va.wrapping_add(OFF_SHADOW);
+    let csa_va = q.base_va.wrapping_add(OFF_CSA);
     let fence_va = q.fence_va();
 
     let mut mqd_cntl = CP_GFX_MQD_CONTROL_DEFAULT;
