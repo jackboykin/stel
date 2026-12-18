@@ -290,6 +290,10 @@ pub trait Platform {
 
     /// Where a task that gives way leaves the time to come back (`step.rs`).
     fn resume(&self) -> &Resume;
+
+    /// Have every task that rests until a change look again: a turn has
+    /// moved on (`sync.rs`).
+    fn changed(&self);
 }
 
 /// Proof that `write_barrier` has just run.

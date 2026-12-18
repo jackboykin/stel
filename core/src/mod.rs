@@ -25,6 +25,7 @@ pub mod props;
 pub mod reg;
 pub mod state;
 pub mod step;
+pub mod sync;
 pub(crate) mod vbios;
 #[rustfmt::skip]
 pub(crate) mod vbios_defs;

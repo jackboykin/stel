@@ -1,0 +1,9 @@
+id: root
+valid:
+  - "fn f(held: &mut Token<Free>) { lock.with(held, |v, _| *v) }"
+  - "let root = tree.root();"
+  - "let t = Other::root();"
+invalid:
+  - "let mut free = Token::root();"
+  - "lock.with(&mut Token::root(), |v, _| *v);"
+  - "let mut free = sync::Token::root();"

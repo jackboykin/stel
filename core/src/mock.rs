@@ -1761,6 +1761,8 @@ impl Platform for MockPlatform {
         &self.resume
     }
 
+    fn changed(&self) {}
+
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {
         if level == LogLevel::Error {
             self.state.borrow_mut().errors.push(format!("{args}"));

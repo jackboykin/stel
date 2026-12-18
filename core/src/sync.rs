@@ -1,0 +1,407 @@
+//! Who may touch a part of the card, and in what order parts are taken.
+//!
+//! Two things keep a part to one task at a time, and they differ in what
+//! the holder may do. A `Lock` keeps memory: it is held for the closure it
+//! runs, which is not `async` and so cannot wait (`step.rs`). A `Turn`
+//! keeps a conversation with the card, which is nothing but waits: it is
+//! held across them, and those behind are served in the order they came.
+//! So what a task can be kept from by a lock is a few instructions of
+//! another's, and by a turn the card's own answer.
+//!
+//! Each has a level, and the levels have one order (`order!`). A task
+//! holds a `Token` of the last level it took; taking a part asks for the
+//! token of an earlier level and lends it out for as long as the part is
+//! held, handing back the part's own. Two tasks that each hold what the
+//! other wants would have taken them in opposite orders, and one of the
+//! two does not compile.
+//!
+//! Whoever has the whole (`&mut`) needs neither: `get_mut`.
+//!
+//! Out of order:
+//!
+//! ```compile_fail,E0277
+//! # use stel_core::sync::{Before, Free, Level, Lock, RawLock, Token};
+//! # struct A; struct B;
+//! # impl Level for A {} impl Level for B {}
+//! # impl Before<A> for Free {} impl Before<B> for Free {} impl Before<B> for A {}
+//! fn f<R: RawLock>(a: &Lock<A, u8, R>, b: &Lock<B, u8, R>, free: &mut Token<Free>) {
+//!     b.with(free, |_, held| a.with(held, |_, _| ()));
+//! }
+//! ```
+//!
+//! With the token lent out:
+//!
+//! ```compile_fail,E0500,E0501
+//! # use stel_core::sync::{Before, Free, Level, Lock, RawLock, Token};
+//! # struct A; struct B;
+//! # impl Level for A {} impl Level for B {}
+//! # impl Before<A> for Free {} impl Before<B> for Free {} impl Before<B> for A {}
+//! fn f<R: RawLock>(a: &Lock<A, u8, R>, b: &Lock<B, u8, R>, free: &mut Token<Free>) {
+//!     a.with(free, |_, _| b.with(free, |_, _| ()));
+//! }
+//! ```
+//!
+//! Waiting under a lock:
+//!
+//! ```compile_fail,E0728
+//! # use stel_core::sync::{Before, Free, Level, Lock, RawLock, Token};
+//! # use stel_core::{platform::Platform, step};
+//! # struct A;
+//! # impl Level for A {}
+//! # impl Before<A> for Free {}
+//! async fn f<P: Platform, R: RawLock>(p: &P, a: &Lock<A, u8, R>, free: &mut Token<Free>) {
+//!     a.with(free, |_, _| step::pause_us(p, 1).await);
+//! }
+//! ```
+//!
+//! Sharing a held turn whose value cannot be shared:
+//!
+//! ```compile_fail,E0277
+//! # use core::cell::Cell;
+//! # use stel_core::sync::{Before, Free, Held, Level};
+//! # use stel_core::platform::Platform;
+//! # struct A;
+//! # impl Level for A {}
+//! # impl Before<A> for Free {}
+//! fn shared<T: Sync>(_: &T) {}
+//! fn f<P: Platform + Sync>(held: &Held<'_, P, A, Cell<u8>>) {
+//!     shared(held);
+//! }
+//! ```
+//!
+//! And in order, which compiles:
+//!
+//! ```
+//! # use stel_core::sync::{Before, Free, Level, Lock, RawLock, Token, Turn};
+//! # use stel_core::{platform::Platform, step};
+//! # struct A; struct B;
+//! # impl Level for A {} impl Level for B {}
+//! # impl Before<A> for Free {} impl Before<B> for Free {} impl Before<B> for A {}
+//! async fn f<P: Platform, R: RawLock>(
+//!     p: &P,
+//!     a: &Turn<A, u8>,
+//!     b: &Lock<B, u8, R>,
+//!     free: &mut Token<Free>,
+//! ) {
+//!     let mut a = a.take(p, free).await;
+//!     let (said, held) = a.parts();
+//!     step::pause_us(p, 1).await;
+//!     b.with(held, |heard, _| *heard = *said);
+//! }
+//! ```
+
+use core::cell::{Cell, UnsafeCell};
+use core::marker::PhantomData;
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use super::platform::Platform;
+use super::step::{self, Resume};
+
+/// A place in the order.
+pub trait Level {}
+
+/// `Self` comes before `L`: a task whose last-taken level is `Self` may
+/// take `L`.
+pub trait Before<L: Level>: Level {}
+
+/// Before every level: what a task holds that has taken nothing.
+pub struct Free;
+
+impl Level for Free {}
+
+/// Name the levels, first to last: each is a type, and each is `Before`
+/// every one after it and after `Free`. `Level`, `Before` and `Free` are
+/// in scope where it is written.
+#[macro_export]
+macro_rules! order {
+    ($first:ident $(, $rest:ident)* $(,)?) => {
+        pub struct $first;
+        impl Level for $first {}
+        impl Before<$first> for Free {}
+        order!(@after $first $(, $rest)*);
+        order!($($rest),*);
+    };
+    (@after $first:ident $(, $rest:ident)*) => {
+        $(impl Before<$rest> for $first {})*
+    };
+    () => {};
+}
+pub use order;
+
+/// That its task's last-taken level is `L`.
+pub struct Token<L: Level>(PhantomData<fn() -> L>);
+
+impl<L: Level> Token<L> {
+    const fn made() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl Token<Free> {
+    /// The token of a task that holds nothing: one for each task, made
+    /// where a host begins one (the `root` rule keeps it there).
+    pub const fn root() -> Self {
+        Self::made()
+    }
+}
+
+/// A host's lock, for a few instructions.
+///
+/// # Safety
+/// `locked` runs one closure at a time on a value: none begins on it until
+/// the one before has returned.
+pub unsafe trait RawLock {
+    /// Make a lock at `at`.
+    ///
+    /// # Safety
+    /// `at` is valid for writes, and the lock is used only there: what
+    /// holds it does not move while it is shared.
+    unsafe fn make(at: *mut Self);
+
+    fn locked<U>(&self, f: impl FnOnce() -> U) -> U;
+}
+
+/// The lock of a host with one thread, which finds it free every time: a
+/// task that takes a lock twice has broken the order, and stops here.
+#[derive(Default)]
+pub struct Solo(Cell<bool>);
+
+// SAFETY: a second closure before the first returns is not begun.
+unsafe impl RawLock for Solo {
+    unsafe fn make(at: *mut Self) {
+        // SAFETY: the caller's.
+        unsafe { at.write(Self::default()) };
+    }
+
+    fn locked<U>(&self, f: impl FnOnce() -> U) -> U {
+        assert!(!self.0.replace(true), "a lock taken while it is held");
+        let out = f();
+        self.0.set(false);
+        out
+    }
+}
+
+/// `T`, to one task at a time for as long as a closure runs.
+pub struct Lock<L: Level, T, R: RawLock> {
+    raw: R,
+    value: UnsafeCell<T>,
+    level: PhantomData<fn() -> L>,
+}
+
+// SAFETY: `with` gives `T` out only under the raw lock, so sharing the lock
+// shares `T` no more than sending it from holder to holder does.
+unsafe impl<L: Level, T: Send, R: RawLock + Sync> Sync for Lock<L, T, R> {}
+
+impl<L: Level, T, R: RawLock> Lock<L, T, R> {
+    /// Make a lock at `at`, and give the place of what it keeps, for the
+    /// caller to fill there.
+    ///
+    /// # Safety
+    /// As `RawLock::make`, and the place given is filled before the lock
+    /// is used.
+    pub unsafe fn make(at: *mut Self) -> *mut T {
+        // SAFETY: the caller's; `level` has no bytes to write.
+        unsafe {
+            R::make(&raw mut (*at).raw);
+            UnsafeCell::raw_get(&raw const (*at).value)
+        }
+    }
+
+    /// Run `f` on what the lock keeps. It is handed the lock's own token,
+    /// for what comes after.
+    pub fn with<K: Before<L>, U>(
+        &self,
+        _held: &mut Token<K>,
+        f: impl FnOnce(&mut T, &mut Token<L>) -> U,
+    ) -> U {
+        // SAFETY: the raw lock runs this closure alone, and `T` is reached
+        // nowhere else while the lock is shared.
+        (self.raw).locked(|| f(unsafe { &mut *self.value.get() }, &mut Token::made()))
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+
+    pub fn into_inner(self) -> T {
+        self.value.into_inner()
+    }
+}
+
+impl<L: Level, T> Lock<L, T, Solo> {
+    pub fn new(value: T) -> Self {
+        Self {
+            raw: Solo::default(),
+            value: UnsafeCell::new(value),
+            level: PhantomData,
+        }
+    }
+}
+
+/// `T`, to one task at a time for as long as it keeps the turn, waits
+/// included. Tasks are served in the order they asked. A task that asked
+/// is driven on until it has had its turn (`step::drive` runs every task to
+/// its end), so the turn always moves on.
+pub struct Turn<L: Level, T> {
+    next: AtomicU32,
+    serving: AtomicU32,
+    value: UnsafeCell<T>,
+    level: PhantomData<fn() -> L>,
+}
+
+// SAFETY: `T` is reached only through a `Held`, and one is made only for
+// the number being served, which moves on only as that one drops.
+unsafe impl<L: Level, T: Send> Sync for Turn<L, T> {}
+
+impl<L: Level, T> Turn<L, T> {
+    pub const fn new(value: T) -> Self {
+        Self {
+            next: AtomicU32::new(0),
+            serving: AtomicU32::new(0),
+            value: UnsafeCell::new(value),
+            level: PhantomData,
+        }
+    }
+
+    /// Make a turn at `at`, and give the place of what it keeps, for the
+    /// caller to fill there: a value too large to pass through a stack.
+    ///
+    /// # Safety
+    /// `at` is valid for writes, and the place given is filled before the
+    /// turn is used.
+    pub const unsafe fn make(at: *mut Self) -> *mut T {
+        // SAFETY: the caller's; `level` has no bytes to write.
+        unsafe {
+            (&raw mut (*at).next).write(AtomicU32::new(0));
+            (&raw mut (*at).serving).write(AtomicU32::new(0));
+            UnsafeCell::raw_get(&raw const (*at).value)
+        }
+    }
+
+    pub async fn take<'a, P: Platform, K: Before<L>>(
+        &'a self,
+        p: &'a P,
+        _held: &'a mut Token<K>,
+    ) -> Held<'a, P, L, T> {
+        let mine = self.next.fetch_add(1, Ordering::Relaxed);
+        while self.serving.load(Ordering::Acquire) != mine {
+            step::rest(p, Resume::CHANGE).await;
+        }
+        Held {
+            turn: self,
+            p,
+            token: Token::made(),
+            value: PhantomData,
+        }
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+
+    pub fn into_inner(self) -> T {
+        self.value.into_inner()
+    }
+}
+
+pub struct Held<'a, P: Platform, L: Level, T> {
+    turn: &'a Turn<L, T>,
+    p: &'a P,
+    token: Token<L>,
+    /// It lends `T` out as `&mut T` does, and is sent and shared as one.
+    value: PhantomData<&'a mut T>,
+}
+
+impl<P: Platform, L: Level, T> Held<'_, P, L, T> {
+    pub fn parts(&mut self) -> (&mut T, &mut Token<L>) {
+        // SAFETY: as `deref_mut`.
+        (unsafe { &mut *self.turn.value.get() }, &mut self.token)
+    }
+}
+
+impl<P: Platform, L: Level, T> Deref for Held<'_, P, L, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: this `Held` is the turn being served, and the only one.
+        unsafe { &*self.turn.value.get() }
+    }
+}
+
+impl<P: Platform, L: Level, T> DerefMut for Held<'_, P, L, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as `deref`, and `self` is borrowed whole.
+        unsafe { &mut *self.turn.value.get() }
+    }
+}
+
+impl<P: Platform, L: Level, T> Drop for Held<'_, P, L, T> {
+    fn drop(&mut self) {
+        self.turn.serving.fetch_add(1, Ordering::Release);
+        self.p.changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::vec::Vec;
+
+    use super::super::mock::MockPlatform;
+    use super::*;
+
+    order!(Outer, Inner);
+
+    #[test]
+    fn a_lock_hands_its_value_to_one_closure_and_its_token_to_the_next() {
+        let outer = Lock::<Outer, _, Solo>::new(1u32);
+        let inner = Lock::<Inner, _, Solo>::new(2u32);
+        let mut free = Token::root();
+        let sum = outer.with(&mut free, |a, held| {
+            *a += 10;
+            inner.with(held, |b, _| *a + *b)
+        });
+        assert_eq!(sum, 13);
+        assert_eq!(outer.into_inner(), 11);
+    }
+
+    #[test]
+    #[should_panic(expected = "a lock taken while it is held")]
+    fn the_solo_lock_stops_a_task_that_takes_it_twice() {
+        let lock = Lock::<Outer, _, Solo>::new(());
+        lock.with(&mut Token::root(), |(), _| {
+            lock.with(&mut Token::root(), |(), _| ())
+        });
+    }
+
+    #[test]
+    fn a_turn_is_kept_across_waits_and_served_in_the_order_asked() {
+        for seed in 0..64u64 {
+            let p = MockPlatform::new(false, false);
+            let turn = Turn::<Outer, u32>::new(0);
+            let served = RefCell::new(Vec::new());
+            let asked = RefCell::new(Vec::new());
+            let task = async |id: u32| {
+                let mut free = Token::root();
+                step::rest(&p, 0).await;
+                asked.borrow_mut().push(id);
+                let mut held = turn.take(&p, &mut free).await;
+                served.borrow_mut().push(id);
+                *held = id;
+                for _ in 0..3 {
+                    step::rest(&p, 0).await;
+                    assert_eq!(*held, id, "another task wrote during the turn");
+                }
+            };
+            let tasks = [task(1), task(2), task(3), task(4)];
+            let mut step = 0;
+            step::interleave(tasks, |_| {
+                step += 1;
+                super::super::mock::draw(seed, "turn", step) as usize
+            });
+            assert_eq!(*served.borrow(), *asked.borrow(), "seed {seed}");
+            assert_eq!(served.borrow().len(), 4);
+        }
+    }
+}

@@ -33,6 +33,7 @@ pub(crate) const UNSAFE_FILES: &[&str] = &[
     "core/src/iface.rs",
     "core/src/mock.rs",
     "core/src/platform.rs",
+    "core/src/sync.rs",
     "core/src/tests.rs",
     "core/src/vm.rs",
     "diff/src/runner.rs",

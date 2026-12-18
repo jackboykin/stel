@@ -321,6 +321,10 @@ impl Platform for Kp {
         &self.resume
     }
 
+    // No task waits for a turn here yet: each call still runs to its end
+    // under the card's mutex.
+    fn changed(&self) {}
+
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {
         match level {
             LogLevel::Error => kernel::pr_err!("{}\n", args),
