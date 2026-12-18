@@ -59,13 +59,7 @@ const UNNOTICED: &[(&str, &str)] = &[
 
 #[test]
 fn each_kind_of_write_dropped_is_noticed() {
-    #[derive(Default)]
-    struct KindStats {
-        seen: u64,
-        unseen: u64,
-        example: String,
-    }
-    let kinds = Mutex::new(BTreeMap::<String, KindStats>::new());
+    let kinds = Mutex::new(BTreeMap::<String, Option<String>>::new());
     schedule::over_seeds(0, |seed, _| {
         let sound = schedule::run_until_closed(seed, None)?;
         let log = sound.log();
@@ -73,45 +67,35 @@ fn each_kind_of_write_dropped_is_noticed() {
             let What::Write(call, at, val) = pc.choice.what else {
                 continue;
             };
+            let prefix = format!("{}:", pc.step);
             let line = (log.lines())
-                .find(|line| line.starts_with(&format!("{}:", pc.step)))
+                .find(|line| line.starts_with(&prefix))
                 .unwrap_or("closing");
             let key = kind(call, at, line.split(' ').nth(1).unwrap_or("closing"));
+            if kinds.lock().expect("no thread panics").get(&key) == Some(&None) {
+                continue;
+            }
             let seen = noticed(seed, pc.number, &log);
             let mut kinds = kinds.lock().expect("no thread panics");
-            let entry = kinds.entry(key).or_default();
             if seen {
-                entry.seen += 1;
+                kinds.insert(key, None);
             } else {
-                entry.unseen += 1;
-                if entry.example.is_empty() {
-                    entry.example = format!(
-                        "seed {seed} write {}, {at:x} = {val:x} in {line}",
-                        pc.number
-                    );
-                }
+                let example = format!(
+                    "seed {seed} write {}, {at:x} = {val:x} in {line}",
+                    pc.number
+                );
+                kinds.entry(key).or_insert(Some(example));
             }
         }
         Ok(())
     });
     let mut new = String::new();
-    for (
-        key,
-        KindStats {
-            seen,
-            unseen,
-            example,
-        },
-    ) in kinds.into_inner().expect("no thread panics")
-    {
+    for (key, example) in kinds.into_inner().expect("no thread panics") {
         let listed = UNNOTICED.iter().any(|&(kind, _)| kind == key);
-        if seen == 0 && !listed {
-            new += &format!("\n{key}: none of {unseen} noticed; {example}");
-        } else if seen > 0 && listed {
-            println!(
-                "{key} is noticed {seen} times in {}; take it off the list",
-                seen + unseen
-            );
+        match example {
+            Some(example) if !listed => new += &format!("\n{key}: {example}"),
+            None if listed => println!("{key} is noticed; take it off the list"),
+            _ => {}
         }
     }
     assert!(
