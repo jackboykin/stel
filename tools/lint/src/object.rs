@@ -27,13 +27,13 @@ pub(crate) fn check(dir: &str) -> Result<Vec<String>, String> {
 
     let mut frames = BTreeMap::new();
     for line in tool("llvm-readelf", &["--stack-sizes", &module])?.lines() {
-        let mut words = line.split_whitespace();
-        if let Some(size) = words.next()
-            && let Some(function) = words.next()
-            && words.next().is_none()
+        // Functions the compiler made one share a line, their names set apart by commas.
+        if let Some((size, functions)) = line.trim_start().split_once(char::is_whitespace)
             && let Ok(size) = size.parse::<u64>()
         {
-            frames.insert(function.to_owned(), size);
+            for function in functions.split(',') {
+                frames.insert(function.trim().to_owned(), size);
+            }
         }
     }
     let su = format!("{dir}/glue.su");
