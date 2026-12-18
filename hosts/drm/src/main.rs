@@ -1254,6 +1254,12 @@ fn stage_video() -> Result<(), String> {
 
     c.destroy_queue(qc).map_err(|e| format!("destroy c: {e}"))?;
     b.destroy_queue(qb).map_err(|e| format!("destroy b: {e}"))?;
+    // The video block keeps a block of its own until it has stood idle
+    // and is powered down.
+    let idle = Instant::now();
+    while a.free_vram() != free0 && idle.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(100));
+    }
     check(a.free_vram() == free0, "vram leaked by video queues")?;
     drop(a);
     drop(b);
