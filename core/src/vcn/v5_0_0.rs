@@ -7,7 +7,7 @@ use super::super::mem::{PAGE_SIZE, VramBlock};
 use super::super::mes::v12_0::MES_VMIDS;
 use super::super::nbif::v6_3_1::{VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
 use super::super::platform::{
-    Platform, field_get, field_set, flush_mmio_read, ring_doorbell32, rreg32, until, wreg32,
+    Platform, field_get, field_set, flush_mmio_read, ring_doorbell32, rreg32, wreg32,
 };
 use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE, Stood};
 use super::super::props::IpTable;
@@ -17,6 +17,7 @@ use super::super::reg::Reg;
 use super::super::smu::v14_0_2::SmuState;
 use super::super::smu::v14_0_2_defs::{PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN};
 use super::super::state::{At, Block, Shown, shown};
+use super::super::step;
 use super::v5_0_0_regs::{
     AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE, AMDGPU_VCN_CONTEXT_SIZE,
     AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG, AMDGPU_VCN_STACK_SIZE, FW_QUEUE_DPG_HOLD_OFF,
@@ -191,7 +192,7 @@ pub(crate) struct VcnPowered {
 }
 
 impl VcnPowered {
-    pub(crate) fn power_up<P: Platform>(
+    pub(crate) async fn power_up<P: Platform>(
         p: &P,
         ips: &IpTable,
         smu: &mut SmuState,
@@ -204,7 +205,10 @@ impl VcnPowered {
         );
         p.vram_write_bytes(block.at(SHARED_AT + FW_SHARED_SQ_IS_ENABLED), &[1]);
         let powered = Self { block };
-        match smu.send_told(p, ips, PPSMC_MSG_POWERUPVCN, Some(0), Event::VideoUp) {
+        match smu
+            .send_told(p, ips, PPSMC_MSG_POWERUPVCN, Some(0), Event::VideoUp)
+            .await
+        {
             Ok(_) => Ok(powered),
             Err(e) => Err((powered, e)),
         }
@@ -236,13 +240,13 @@ impl VcnPowered {
         }
     }
 
-    pub(crate) fn power_down<P: Platform>(
+    pub(crate) async fn power_down<P: Platform>(
         self,
         p: &P,
         ips: &IpTable,
         smu: &mut SmuState,
     ) -> Result<VramBlock, Error> {
-        power_down_vcn(p, ips, smu)?;
+        power_down_vcn(p, ips, smu).await?;
         Ok(self.block)
     }
 }
@@ -257,7 +261,11 @@ fn write_queue_mode<P: Platform>(
     flush_hdp(p, ips)
 }
 
-fn power_down_vcn<P: Platform>(p: &P, ips: &IpTable, smu: &mut SmuState) -> Result<(), Error> {
+async fn power_down_vcn<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    smu: &mut SmuState,
+) -> Result<(), Error> {
     let power = ips.reg_offset(UVD_HWID, UVD_POWER_STATUS)?;
     wreg32(
         p,
@@ -266,11 +274,12 @@ fn power_down_vcn<P: Platform>(p: &P, ips: &IpTable, smu: &mut SmuState) -> Resu
     );
     flush_mmio_read(p, ips.reg_offset(UVD_HWID, UVD_STATUS)?);
     smu.send_told(p, ips, PPSMC_MSG_POWERDOWNVCN, Some(0), Event::VideoDown)
+        .await
         .map(|_| ())
 }
 
 impl Vcn {
-    pub(crate) fn stop<P: Platform>(
+    pub(crate) async fn stop<P: Platform>(
         self,
         p: &P,
         ips: &IpTable,
@@ -284,13 +293,15 @@ impl Vcn {
                 && field_get(got, UVD_POWER_STATUS_UVD_POWER_STATUS)
                     == UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF
         };
-        if let Err(got) = until(
+        if let Err(got) = step::until(
             p,
             Wait::VideoPower,
             (100, HANG_MS * 1000),
             || rreg32(p, power),
             tiles_off,
-        ) {
+        )
+        .await
+        {
             return Err(ErrorKind::QueueTimeout
                 .at("video block power status", power, got)
                 .want(UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF));
@@ -299,8 +310,8 @@ impl Vcn {
         if wptr == u32::MAX {
             return Err(ErrorKind::Lost.at("video ring write pointer", self.wptr, wptr));
         }
-        drain_to(p, ips, wptr)?;
-        power_down_vcn(p, ips, smu)?;
+        drain_to(p, ips, wptr).await?;
+        power_down_vcn(p, ips, smu).await?;
         Ok(self.block)
     }
 }
@@ -443,14 +454,14 @@ impl Vcn {
         self.free |= context.mask();
     }
 
-    pub(crate) fn pump<P: Platform>(
+    pub(crate) async fn pump<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
         waiting: &mut Waiting,
     ) -> Result<bool, Error> {
-        if !self.free(p, ips)? {
+        if !self.free(p, ips).await? {
             return Ok(true);
         }
         self.hand_next(p, ips, gmc, waiting)
@@ -519,7 +530,7 @@ impl Vcn {
     }
 
     /// The card passes over a job handed to the ring while it runs.
-    fn free<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<bool, Error> {
+    async fn free<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<bool, Error> {
         if self.idle(p, ips)? {
             return Ok(true);
         }
@@ -527,11 +538,11 @@ impl Vcn {
         if !self.ran.is_some_and(done) {
             return Ok(false);
         }
-        self.drain(p, ips)?;
+        self.drain(p, ips).await?;
         Ok(true)
     }
 
-    pub(crate) fn watch<P: Platform>(
+    pub(crate) async fn watch<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -539,7 +550,7 @@ impl Vcn {
         waiting: &mut Waiting,
         elapsed_ms: u32,
     ) -> Result<bool, Error> {
-        if self.free(p, ips)? {
+        if self.free(p, ips).await? {
             return self.hand_next(p, ips, gmc, waiting);
         }
         let stood = self.stood.watched(self.wptr, elapsed_ms);
@@ -551,17 +562,19 @@ impl Vcn {
             .want(HANG_MS))
     }
 
-    pub(crate) fn drain<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<(), Error> {
-        drain_to(p, ips, self.wptr)
+    pub(crate) async fn drain<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<(), Error> {
+        drain_to(p, ips, self.wptr).await
     }
 }
 
-fn drain_to<P: Platform>(p: &P, ips: &IpTable, want: u32) -> Result<(), Error> {
+async fn drain_to<P: Platform>(p: &P, ips: &IpTable, want: u32) -> Result<(), Error> {
     let rptr = ips.reg_offset(UVD_HWID, UVD_RB_RPTR)?;
     let read = || rreg32(p, rptr);
-    match until(p, Wait::VideoRing, (20_000, HANG_MS * 1000), read, |read| {
+    match step::until(p, Wait::VideoRing, (20_000, HANG_MS * 1000), read, |read| {
         read == want
-    }) {
+    })
+    .await
+    {
         Ok(_) => Ok(()),
         Err(read) => Err(ErrorKind::QueueTimeout
             .at("video ring read to", want, read)

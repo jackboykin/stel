@@ -859,11 +859,14 @@ impl<P: Platform> Device<P> {
 
     fn display_clocks(&self, mhz: u16) -> Result<(), Error> {
         for clock in [DisplayClock::Disp, DisplayClock::Dpp] {
-            let runs = smu14::display_clock_at_least(
+            let runs = block(
                 &self.core.platform,
-                &self.core.props.ips,
-                clock,
-                mhz,
+                smu14::display_clock_at_least(
+                    &self.core.platform,
+                    &self.core.props.ips,
+                    clock,
+                    mhz,
+                ),
             )?;
             let name = match clock {
                 DisplayClock::Disp => "display",
@@ -915,8 +918,11 @@ impl<P: Platform> Device<P> {
     }
 
     pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
-        self.smu
-            .read_metrics(&self.core.platform, &self.core.props.ips)
+        block(
+            &self.core.platform,
+            self.smu
+                .read_metrics(&self.core.platform, &self.core.props.ips),
+        )
     }
 
     pub fn ensure_video(&mut self) -> Result<VideoStep, Error> {
@@ -989,7 +995,8 @@ impl<P: Platform> Device<P> {
             }
         };
         let (p, ips) = (&self.core.platform, &self.core.props.ips);
-        let powered = match VcnPowered::power_up(p, ips, &mut self.smu, block) {
+        let up = VcnPowered::power_up(p, ips, &mut self.smu, block);
+        let powered = match super::platform::block(p, up) {
             Ok(powered) => powered,
             Err((powered, e)) => return Err(self.rollback_video(psp, powered, e)),
         };
@@ -1007,7 +1014,10 @@ impl<P: Platform> Device<P> {
     }
 
     fn rollback_video(&mut self, psp: PspContext, powered: VcnPowered, e: Error) -> Error {
-        let res = powered.power_down(&self.core.platform, &self.core.props.ips, &mut self.smu);
+        let res = block(
+            &self.core.platform,
+            powered.power_down(&self.core.platform, &self.core.props.ips, &mut self.smu),
+        );
         if let Err(stop) = self.finish_video_stop(res) {
             return stop;
         }
@@ -1041,7 +1051,10 @@ impl<P: Platform> Device<P> {
     fn stop_video(&mut self) -> Result<(), Error> {
         match core::mem::replace(&mut self.video, Video::Lost) {
             Video::On(psp, vcn) => {
-                let res = vcn.stop(&self.core.platform, &self.core.props.ips, &mut self.smu);
+                let res = block(
+                    &self.core.platform,
+                    vcn.stop(&self.core.platform, &self.core.props.ips, &mut self.smu),
+                );
                 self.finish_video_stop(res)?;
                 self.video = Video::Off(psp);
             }
@@ -1244,8 +1257,7 @@ impl<P: Platform> Device<P> {
             return Ok(false);
         };
         let (p, ips) = (&self.core.platform, &self.core.props.ips);
-        vcn.pump(p, ips, &self.core.gmc, &mut self.video_jobs)
-            .map_err(|e| self.end(e))
+        block(p, vcn.pump(p, ips, &self.core.gmc, &mut self.video_jobs)).map_err(|e| self.end(e))
     }
 
     /// Keep watching while this returns true, even after the last queue closes.
@@ -1265,8 +1277,11 @@ impl<P: Platform> Device<P> {
             return Ok(false);
         };
         let (p, ips) = (&self.core.platform, &self.core.props.ips);
-        vcn.watch(p, ips, &self.core.gmc, &mut self.video_jobs, elapsed_ms)
-            .map_err(|e| self.end(e))
+        block(
+            p,
+            vcn.watch(p, ips, &self.core.gmc, &mut self.video_jobs, elapsed_ms),
+        )
+        .map_err(|e| self.end(e))
     }
 
     /// Wait for the video ring's job, which may be reading through any
@@ -1276,8 +1291,11 @@ impl<P: Platform> Device<P> {
         let Video::On(_, vcn) = &self.video else {
             return Ok(());
         };
-        vcn.drain(&self.core.platform, &self.core.props.ips)
-            .map_err(|e| self.end(e))
+        block(
+            &self.core.platform,
+            vcn.drain(&self.core.platform, &self.core.props.ips),
+        )
+        .map_err(|e| self.end(e))
     }
 
     pub fn destroy_video_queue(
@@ -2193,7 +2211,10 @@ impl<P: Platform> Core<P> {
         self.darken();
         self.route = None;
         let reset = if needs_reset {
-            smu14::mode1_reset(&self.platform, &self.props.ips)
+            block(
+                &self.platform,
+                smu14::mode1_reset(&self.platform, &self.props.ips),
+            )
         } else {
             Ok(())
         };
@@ -2401,7 +2422,10 @@ impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
             format_args!("psp sOS already alive (MPASP C2PMSG_81 != 0); issuing mode1 reset"),
         );
         let reset = self.advance::<Discovery>();
-        if let Err(e) = smu14::mode1_reset(&reset.core.platform, &reset.core.props.ips) {
+        if let Err(e) = block(
+            &reset.core.platform,
+            smu14::mode1_reset(&reset.core.platform, &reset.core.props.ips),
+        ) {
             return Err(reset.fail(e));
         }
         reset.core.found = Found::Running;
@@ -2504,7 +2528,10 @@ impl<P: Platform> Core<P> {
 
         gmc12::set_dummy_page(&self.platform, &self.props.ips, self.dummy_dma.device_addr)?;
 
-        let smu_init = smu14::adopt(&self.platform, &self.props.ips, arena.smu_table())?;
+        let smu_init = block(
+            &self.platform,
+            smu14::adopt(&self.platform, &self.props.ips, arena.smu_table()),
+        )?;
         subs.smu.write(smu_init.smu);
         self.props.smu_version = smu_init.version;
         self.props.clocks = smu_init.clocks;
@@ -2582,8 +2609,10 @@ impl<P: Platform> Core<P> {
         )?;
         video_slot.write(Video::Cold(psp));
 
-        let smu_init =
-            smu14::init_and_enable_dpm(&self.platform, &self.props.ips, &self.gmc, own.smu_table)?;
+        let smu_init = block(
+            &self.platform,
+            smu14::init_and_enable_dpm(&self.platform, &self.props.ips, &self.gmc, own.smu_table),
+        )?;
         smu_slot.write(smu_init.smu);
         self.props.smu_version = smu_init.version;
         self.props.clocks = smu_init.clocks;

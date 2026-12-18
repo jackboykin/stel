@@ -1712,7 +1712,9 @@ impl Platform for MockPlatform {
     }
 
     fn delay_us(&self, us: u32) {
-        self.state.borrow_mut().wait(u64::from(us));
+        let mut st = self.state.borrow_mut();
+        st.wait(u64::from(us));
+        st.reset_sleep_remaining_ms = st.reset_sleep_remaining_ms.saturating_sub(us / 1000);
     }
 
     fn now_us(&self) -> u64 {
