@@ -54,6 +54,20 @@
 //! }
 //! ```
 //!
+//! Running a task to its end under a lock, which would wait where the
+//! task does: an operation is handed a `Platform`, and only a `Host` waits.
+//!
+//! ```compile_fail,E0277
+//! # use stel_core::sync::{Before, Free, Level, Lock, RawLock, Token};
+//! # use stel_core::{platform::{Platform, block}, step};
+//! # struct A;
+//! # impl Level for A {}
+//! # impl Before<A> for Free {}
+//! fn f<P: Platform, R: RawLock>(p: &P, a: &Lock<A, u8, R>, free: &mut Token<Free>) {
+//!     a.with(free, |_, _| block(p, step::pause_us(p, 1)));
+//! }
+//! ```
+//!
 //! Sharing a held turn whose value cannot be shared:
 //!
 //! ```compile_fail,E0277

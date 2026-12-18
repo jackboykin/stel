@@ -34,7 +34,7 @@ use super::mem::{
 use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
-use super::platform::{DmaBuf, LogLevel, Platform, ScratchBuf, Step, block};
+use super::platform::{DmaBuf, Host, LogLevel, Platform, ScratchBuf, Step, block};
 use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring, Stood};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
@@ -430,7 +430,7 @@ pub struct Whole {
 /// The card owned whole by one thread: its state beside the platform it is
 /// reached through. Each method runs `Whole`'s to its end on the caller's
 /// thread, pausing where that gives way.
-pub struct Device<P: Platform> {
+pub struct Device<P: Host> {
     platform: P,
     whole: Whole,
     video: VideoRing,
@@ -2230,7 +2230,7 @@ impl Whole {
     }
 }
 
-impl<P: Platform> Device<P> {
+impl<P: Host> Device<P> {
     pub fn bring_up(platform: P) -> Result<Self, Error> {
         let mut slot = MaybeUninit::uninit();
         Self::bring_up_in_place(&mut slot, platform)?;

@@ -1,10 +1,11 @@
 use super::device::{Device, Work};
 use super::error::{Error, ErrorKind};
 use super::mem::{BLOCK_SIZE, PAGES_PER_BLOCK, VramBlock};
-use super::platform::{DmaBuf, LogLevel, Platform};
+use super::platform::{DmaBuf, Host, LogLevel, block};
 pub use super::pm4::IndirectBuffer;
 use super::pm4::{GFX_RING_BYTES, OFF_FENCE, Ring};
 use super::props::DeviceProps;
+use super::step;
 pub use super::vm::MemType;
 use super::vm::{AddressSpace, BusRun, PagePerms};
 
@@ -203,13 +204,13 @@ pub enum Engine {
     Video,
 }
 
-pub struct Local<P: Platform> {
+pub struct Local<P: Host> {
     dev: Device<P>,
     space: AddressSpace,
     queues: [Option<(Work, *mut u8)>; MAX_QUEUES],
 }
 
-impl<P: Platform> Local<P> {
+impl<P: Host> Local<P> {
     pub fn open(platform: P) -> Result<Self, Error> {
         Self::from_device(Device::bring_up(platform)?)
     }
@@ -280,7 +281,7 @@ impl<P: Platform> Local<P> {
     }
 }
 
-impl<P: Platform> Local<P> {
+impl<P: Host> Local<P> {
     fn view(&self, va: u64, blocks: usize) -> Result<*mut u8, Error> {
         let p = self.dev.platform();
         let view = p.vram_view(blocks)?;
@@ -300,7 +301,7 @@ impl<P: Platform> Local<P> {
     }
 }
 
-impl<P: Platform> Interface for Local<P> {
+impl<P: Host> Interface for Local<P> {
     fn props(&self) -> &DeviceProps {
         self.dev.props()
     }
@@ -484,7 +485,8 @@ impl<P: Platform> Interface for Local<P> {
                 if let Work::Video(_) = work {
                     self.dev.pump_video()?;
                 }
-                self.dev.platform().delay_us(20);
+                let p = self.dev.platform();
+                block(p, step::pause_us(p, 20));
             }
             match work {
                 Work::Graphics(ring) => self.dev.watch(ring, 1)?,

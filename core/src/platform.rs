@@ -274,10 +274,12 @@ pub trait Platform {
     fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error>;
     fn scratch_free(&self, buf: ScratchBuf);
 
-    fn delay_us(&self, us: u32);
-    fn sleep_ms(&self, ms: u32);
     /// A clock that never goes back, in µs.
     fn now_us(&self) -> u64;
+    /// The same clock in ns, where the host reads it that finely.
+    fn now_ns(&self) -> u64 {
+        self.now_us().saturating_mul(1000)
+    }
 
     /// Read firmware `name` into `dst`, giving its length. A file longer
     /// than `dst` is malformed ("firmware fits staging"): the staging holds
@@ -294,6 +296,10 @@ pub trait Platform {
     /// Have every task that rests until a change look again: a turn has
     /// moved on (`sync.rs`).
     fn changed(&self);
+
+    /// The card has ended and is asked nothing more: have it reset
+    /// (`card.rs`).
+    fn ended(&self);
 }
 
 /// Proof that `write_barrier` has just run.
@@ -349,36 +355,30 @@ impl Backoff {
     }
 }
 
-pub fn pause_until(p: &impl Platform, at: u64) {
-    let left = at.saturating_sub(p.now_us());
-    if left != 0 {
-        p.delay_us(u32::try_from(left).unwrap_or(u32::MAX));
-    }
+/// A platform that can wait: what runs a task has it, and the task does
+/// not. The core's operations ask for a `Platform`, so none of them, and
+/// no closure a lock runs in them, can wait or run a task that does.
+pub trait Host: Platform {
+    /// Wait, for a task that gave way: until the clock reads `at`, or,
+    /// where `at` is `Resume::CHANGE`, until `changes` no longer reads
+    /// `seen`. Sooner is no harm: the task looks again.
+    fn wait(&self, at: u64, seen: u64);
+
+    /// How many times `changed` has been called.
+    fn changes(&self) -> u64;
 }
 
-pub fn drive<T>(p: &impl Platform, mut step: impl FnMut() -> Step<T>) -> T {
-    loop {
-        match step() {
-            Step::Ready(result) => return result,
-            Step::RetryAt(at) => pause_until(p, at),
-        }
-    }
-}
-
-/// Run `task` to its end on this thread, pausing where it gives way.
-pub fn block<P: Platform, T>(p: &P, task: impl Future<Output = T>) -> T {
-    step::drive(task, || pause_until(p, p.resume().take()))
-}
-
-pub fn until<P: Platform, T: Copy>(
-    p: &P,
-    wait: Wait,
-    (every_us, budget_us): (u32, u32),
-    mut read: impl FnMut() -> T,
-    done: impl Fn(T) -> bool,
-) -> Result<T, T> {
-    let mut poll = Backoff::new(p, wait, (every_us, budget_us));
-    drive(p, || poll.probe(p, &mut read, &done))
+/// Run `task` to its end on this thread, waiting where it gives way.
+///
+/// The changes are counted before each step: a turn that moves on after
+/// the task looked, and before the thread sleeps, has moved the count, and
+/// the wait ends at once.
+pub fn block<P: Host, T>(p: &P, task: impl Future<Output = T>) -> T {
+    let mut seen = p.changes();
+    step::drive(task, || {
+        p.wait(p.resume().take(), seen);
+        seen = p.changes();
+    })
 }
 
 /// Ring a doorbell. The gpu acts on the ring as soon as it sees the write, so

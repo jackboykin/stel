@@ -14,7 +14,7 @@ use super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 use super::ledger::{Event, Ledger};
 use super::mem::{BLOCK_SIZE, VramAt, VramBlock};
 use super::nbif::v6_3_1_regs as nbif;
-use super::platform::{Barrier, DmaBuf, LogLevel, Platform, ScratchBuf};
+use super::platform::{Barrier, DmaBuf, Host, LogLevel, Platform, ScratchBuf};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
 use super::reg::{Reg, RegAt};
@@ -207,6 +207,8 @@ struct OracleState {
 
     psp_ring_vram: u64,
     psp_delay_us: u64,
+    /// How many times the core has asked for a reset (`Platform::ended`).
+    ended_told: u32,
     psp_fence: Option<PspFence>,
     psp_bl_cmds: Vec<u32>,
     psp_loaded_fw: Vec<u32>,
@@ -389,6 +391,7 @@ impl Default for OracleState {
             gfxhub_fb_overwritten: false,
             psp_ring_vram: 0,
             psp_delay_us: 0,
+            ended_told: 0,
             psp_fence: None,
             psp_bl_cmds: Vec::new(),
             psp_loaded_fw: Vec::new(),
@@ -488,6 +491,23 @@ pub fn vram_at(offset: u64) -> VramAt {
 }
 
 impl MockPlatform {
+    /// Let `us` pass on the card's clock.
+    pub fn delay_us(&self, us: u32) {
+        let mut st = self.state.borrow_mut();
+        st.wait(u64::from(us));
+        st.reset_sleep_remaining_ms = st.reset_sleep_remaining_ms.saturating_sub(us / 1000);
+    }
+
+    pub fn sleep_ms(&self, ms: u32) {
+        let mut st = self.state.borrow_mut();
+        st.wait(u64::from(ms) * 1000);
+        st.reset_sleep_remaining_ms = st.reset_sleep_remaining_ms.saturating_sub(ms);
+    }
+
+    pub fn ended_told(&self) -> u32 {
+        self.state.borrow().ended_told
+    }
+
     fn note(&self, space: char, at: u64, val: u64) {
         let mut st = self.state.borrow_mut();
         assert!(st.trace.len() < CALLS_BOUND, "{ENDLESS}");
@@ -1711,20 +1731,8 @@ impl Platform for MockPlatform {
         }
     }
 
-    fn delay_us(&self, us: u32) {
-        let mut st = self.state.borrow_mut();
-        st.wait(u64::from(us));
-        st.reset_sleep_remaining_ms = st.reset_sleep_remaining_ms.saturating_sub(us / 1000);
-    }
-
     fn now_us(&self) -> u64 {
         self.state.borrow().now_us
-    }
-
-    fn sleep_ms(&self, ms: u32) {
-        let mut st = self.state.borrow_mut();
-        st.wait(u64::from(ms) * 1000);
-        st.reset_sleep_remaining_ms = st.reset_sleep_remaining_ms.saturating_sub(ms);
     }
 
     fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
@@ -1763,9 +1771,28 @@ impl Platform for MockPlatform {
 
     fn changed(&self) {}
 
+    fn ended(&self) {
+        self.state.borrow_mut().ended_told += 1;
+    }
+
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {
         if level == LogLevel::Error {
             self.state.borrow_mut().errors.push(format!("{args}"));
         }
+    }
+}
+
+impl Host for MockPlatform {
+    fn wait(&self, at: u64, _seen: u64) {
+        assert!(
+            at != Resume::CHANGE,
+            "a task waits for a turn no other task is there to give up"
+        );
+        let left = at.saturating_sub(self.now_us());
+        self.delay_us(u32::try_from(left).unwrap_or(u32::MAX));
+    }
+
+    fn changes(&self) -> u64 {
+        0
     }
 }
