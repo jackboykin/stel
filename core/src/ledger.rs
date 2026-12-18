@@ -1,5 +1,5 @@
 //! Counts are independent: a read during an update is not a snapshot.
-//! Hardware waits are in microseconds; lock times are in nanoseconds.
+//! Hardware waits are in microseconds; a call's times are in nanoseconds.
 
 use core::fmt;
 use core::sync::atomic::Ordering::Relaxed;
@@ -63,17 +63,8 @@ named! {
         QueueCreate: "queue create",
         QueueDestroy: "queue destroy",
         Submit: "submit",
-        Fence: "fence",
-        FlushHdp: "flush hdp",
         Look: "look up",
         Show: "show",
-        Publish: "publish the pipe",
-        Empty: "empty the pipe",
-        AdmitMap: "admit map",
-        AdmitUnmap: "admit unmap",
-        AdmitCreate: "admit queue create",
-        AdmitDestroy: "admit queue destroy",
-        AdmitClose: "admit close",
     }
 }
 
@@ -129,8 +120,8 @@ struct Locked {
     behind: [AtomicU64; Op::NAMES.len()],
 }
 
-/// Sampled before locking. A wait is attributed to the holder seen then,
-/// not necessarily the one that eventually released the lock.
+/// Which call has the card's turn, as one that asks for it finds: its wait
+/// is put to that call, though another may have the turn before it does.
 #[derive(Default)]
 pub struct Holder(AtomicU8);
 
@@ -224,7 +215,10 @@ impl Ledger {
         self.missed[wait as usize].fetch_add(u64::from(!came), Relaxed);
     }
 
-    pub fn locked(&self, op: Op, holder: Option<Op>, waited_ns: u64, held_ns: u64) {
+    /// A call of `op`: how long it stood for the card's turn, behind
+    /// which call, and how long it then took. A call that takes no turn
+    /// stood for none.
+    pub fn called(&self, op: Op, holder: Option<Op>, waited_ns: u64, held_ns: u64) {
         let l = &self.ops[op as usize];
         l.waited.note(waited_ns);
         l.held.note(held_ns);
@@ -280,7 +274,7 @@ impl fmt::Display for Ledger {
                 let us = |ns: u64| ns / 1000;
                 writeln!(
                     f,
-                    "{name}: {} under the lock, waited {} us mean {} us most, held {} us mean {} us most",
+                    "{name}: {} calls, stood {} us mean {} us most, took {} us mean {} us most",
                     waited.n,
                     us(waited.mean),
                     us(waited.most),
@@ -333,9 +327,9 @@ mod tests {
     fn a_wait_goes_down_to_its_holder() {
         let (l, h) = (Ledger::default(), Holder::default());
         assert_eq!(h.get(), None);
-        l.locked(Op::Submit, h.get(), 0, 5);
+        l.called(Op::Submit, h.get(), 0, 5);
         h.set(Some(Op::QueueCreate));
-        l.locked(Op::Submit, h.get(), 7, 1);
+        l.called(Op::Submit, h.get(), 7, 1);
         h.set(None);
         let behind = &l.ops[Op::Submit as usize].behind;
         assert_eq!(behind[Op::QueueCreate as usize].load(Relaxed), 7);
