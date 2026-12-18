@@ -407,7 +407,7 @@ const SETTLE_TRIES: u32 = 4;
 
 pub(crate) fn plugs(ips: &IpTable, connectors: &[Connector]) -> Result<Plugs, Error> {
     let mut detectors = [None; HPD.instances as usize];
-    for (index, connector) in (0..).zip(connectors) {
+    for (index, connector) in (0..=u8::MAX).zip(connectors) {
         let hpd = detector(connector)?;
         let at = |reg| ips.reg_offset(DMU_HWID, HPD.nth(reg, hpd));
         let slot = &mut detectors[usize::from(hpd)];
