@@ -9,7 +9,7 @@ use super::super::nbif::v6_3_1::{VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
 use super::super::platform::{
     Platform, field_get, field_set, flush_mmio_read, ring_doorbell32, rreg32, until, wreg32,
 };
-use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE};
+use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE, Stood};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_VCN0_RAM;
 use super::super::psp::v14_0::PspContext;
@@ -65,6 +65,9 @@ pub(crate) const MAX_IBS: usize = 8;
 const JOB_WORDS: usize = 5 * MAX_IBS + 2 * 4 + 2;
 
 pub(crate) const MAX_VIDEO_QUEUES: u32 = 16;
+
+/// Match `VCN_IDLE_TIMEOUT` in amdgpu to avoid cycling power between streams.
+pub(crate) const VIDEO_IDLE_MS: u32 = 1000;
 pub(crate) const WAITING_PER_QUEUE: usize = 2;
 const WAITING: usize = MAX_VIDEO_QUEUES as usize * WAITING_PER_QUEUE;
 
@@ -164,9 +167,7 @@ pub(crate) struct Vcn {
     block: VramBlock,
     free: u16,
     wptr: u32,
-    /// From the first watch that finds the job, so it is never judged to
-    /// have stood longer than it has.
-    stood_ms: Option<u32>,
+    stood: Stood<u32>,
     ran: Option<(VramBlock, u64)>,
 }
 
@@ -394,7 +395,7 @@ impl Vcn {
             block,
             free: CONTEXTS,
             wptr,
-            stood_ms: None,
+            stood: Stood::UNSEEN,
             ran: None,
         })
     }
@@ -485,7 +486,6 @@ impl Vcn {
         }
         flush_hdp(p, ips)?;
         self.wptr = self.wptr.wrapping_add(need) % RING_WORDS;
-        self.stood_ms = None;
         self.ran = Some((job.queue, job.seq));
         ring_doorbell32(p, DOORBELL, self.wptr);
         Ok(())
@@ -519,8 +519,7 @@ impl Vcn {
         if self.free(p, ips)? {
             return self.hand_next(p, ips, gmc, waiting);
         }
-        let stood = self.stood_ms.map_or(0, |ms| ms.saturating_add(elapsed_ms));
-        self.stood_ms = Some(stood);
+        let stood = self.stood.watched(self.wptr, elapsed_ms);
         if stood < HANG_MS {
             return Ok(true);
         }

@@ -28,7 +28,7 @@ use super::platform::{DmaBuf, Platform, field_set, ring_doorbell, rreg32, wreg32
 use super::pm4::{HANG_MS, MAX_GFX_QUEUE_SLOTS, Pm4Builder, RING_UNITS, Ring};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
 use super::vcn::messages::{WRITE_MEMORY_WORDS, write_memory};
-use super::vcn::v5_0_0::WAITING_PER_QUEUE;
+use super::vcn::v5_0_0::{VIDEO_IDLE_MS, WAITING_PER_QUEUE};
 use super::vm::{AddressSpace, BusRun, MemType, PagePerms};
 
 const MAX_CLIENTS: usize = 4;
@@ -1383,6 +1383,11 @@ impl World {
         for c in self.live() {
             self.noting(steps, |world| world.close(c, steps));
             self.check()?;
+        }
+        for ms in [0, VIDEO_IDLE_MS] {
+            if let Err(e) = self.dev.watch_video(ms) {
+                self.dead |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
+            }
         }
         let free = self.dev.free_vram_bytes();
         if free != self.baseline && self.clients.iter().all(Option::is_none) && !self.dead {

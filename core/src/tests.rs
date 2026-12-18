@@ -50,6 +50,7 @@ use super::smu::v14_0_2_defs::{
 };
 use super::vcn::messages::{framed, write_memory};
 use super::vcn::messages_defs as msg;
+use super::vcn::v5_0_0::VIDEO_IDLE_MS;
 use super::vm::{AddressSpace, BusRun, MemType, PagePerms, USER_VA_BASE};
 use super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID,
@@ -1876,6 +1877,13 @@ fn video_power_cycles_cleanly_back_to_back() {
         assert!(card.wait(&queue, seq, 1_000_000_000).unwrap());
         assert_eq!(video_written(&mem), value);
         card.destroy_queue(queue).unwrap();
+        let dev = card.device();
+        assert!(
+            dev.watch_video(10 * VIDEO_IDLE_MS).unwrap(),
+            "held powered: the time before the first watch was not idle"
+        );
+        assert!(dev.watch_video(VIDEO_IDLE_MS - 1).unwrap(), "held powered");
+        assert!(!dev.watch_video(1).unwrap(), "powered down once idle");
     }
     card.free(mem).unwrap();
     mock.assert_never_violated();
@@ -1897,6 +1905,10 @@ fn state_shows_vcn_only_while_powered() {
     let queue = dev.create_video_queue(&mut space).unwrap();
     assert!(has_vcn(&dev));
     dev.destroy_video_queue(queue, &mut space).unwrap();
+    assert!(has_vcn(&dev), "held powered a while after its last queue");
+    for ms in [0, VIDEO_IDLE_MS] {
+        dev.watch_video(ms).unwrap();
+    }
     assert!(!has_vcn(&dev));
     dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();

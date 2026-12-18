@@ -63,6 +63,7 @@ pub(crate) struct DrmFile {
 }
 
 unsafe extern "C" {
+    fn stel_glue_watch(dev: *mut DrmDevice);
     fn stel_glue_schedule_reset(dev: *mut DrmDevice);
     fn stel_glue_fence_bo_create(
         file: *mut DrmFile,
@@ -331,6 +332,11 @@ impl Card {
 
     fn pipe(&self, op: Op) -> Held<'_, Option<Pipe>> {
         self.display.take(&self.ledger, op)
+    }
+
+    fn watch_soon(&self) {
+        // SAFETY: `self.drm` outlives `Card`.
+        unsafe { stel_glue_watch(self.drm) };
     }
 
     fn on_pipe<R>(
@@ -1082,6 +1088,7 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) 
         // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
         unsafe { stel_glue_fence_bo_release(file, bo) };
     }
+    card(p).watch_soon();
 }
 
 #[unsafe(no_mangle)]
@@ -1337,6 +1344,7 @@ pub(crate) fn queue_destroy(
     let (bo, err) = outcome;
     // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
     unsafe { stel_glue_fence_bo_release(file, bo) };
+    card.watch_soon();
     match err {
         Some(e) => Err(e),
         None => Ok(()),

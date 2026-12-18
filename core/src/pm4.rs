@@ -612,6 +612,27 @@ const fn unit(a: [u32; 4], b: [u32; 4], c: [u32; 8]) -> [u32; UNIT_DWORDS as usi
 /// (`amdgpu_device_get_job_timeout_settings`, amdgpu_device.c:3581-3583).
 pub const HANG_MS: u32 = 2000;
 
+/// The first observation starts the clock. Time before it does not count.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stood<K = ()>(Option<(K, u32)>);
+
+impl<K: Copy + PartialEq> Stood<K> {
+    pub(crate) const UNSEEN: Self = Self(None);
+
+    pub(crate) fn watched(&mut self, at: K, elapsed_ms: u32) -> u32 {
+        let ms = match self.0 {
+            Some((was, ms)) if was == at => ms.saturating_add(elapsed_ms),
+            _ => 0,
+        };
+        self.0 = Some((at, ms));
+        ms
+    }
+
+    pub(crate) fn ms(&self) -> Option<u32> {
+        self.0.map(|(_, ms)| ms)
+    }
+}
+
 /// Fixed ring unit size in dwords: `[IB|NOP4, IB|NOP4, RELEASE_MEM|ACQUIRE_MEM|NOP8]`.
 /// A submission is a unit of two `NOP4`s and the `ACQUIRE_MEM` that drops the
 /// caches, then units of its buffers, the last ending in the fence.
@@ -664,8 +685,8 @@ pub struct Ring {
     /// read.
     units: u64,
     /// The fence value the last watch found with work behind it, and how
-    /// long it has stood there since the first watch that found it.
-    still: Option<(u64, u32)>,
+    /// long it has stood there.
+    still: Stood<u64>,
     /// A watch found the queue hung. It is handed nothing more.
     hung: bool,
 }
@@ -675,7 +696,7 @@ impl Ring {
         Self {
             queue,
             units: 0,
-            still: None,
+            still: Stood::UNSEEN,
             hung: false,
         }
     }
@@ -692,11 +713,8 @@ impl Ring {
         self.units
     }
 
-    pub const fn stood_ms(&self) -> Option<u32> {
-        match self.still {
-            Some((_, ms)) => Some(ms),
-            None => None,
-        }
+    pub fn stood_ms(&self) -> Option<u32> {
+        self.still.ms()
     }
 
     /// The highest sequence number written to this queue's fence word.
@@ -709,21 +727,15 @@ impl Ring {
 
     /// Note that `elapsed_ms` passed since the last watch: whether work is
     /// outstanding, or the error of a queue whose fence has stood still with
-    /// work behind it for `HANG_MS`. The time is counted from the first
-    /// watch that finds the fence where it stands, so work is never judged
-    /// to have stood longer than it has.
+    /// work behind it for `HANG_MS`.
     pub(crate) fn watch<P: Platform>(&mut self, p: &P, elapsed_ms: u32) -> Result<bool, Error> {
         self.sound()?;
         let done = self.completed(p).min(self.units);
         if done == self.units {
-            self.still = None;
+            self.still = Stood::UNSEEN;
             return Ok(false);
         }
-        let stood = match self.still {
-            Some((at, ms)) if at == done => ms.saturating_add(elapsed_ms),
-            _ => 0,
-        };
-        self.still = Some((done, stood));
+        let stood = self.still.watched(done, elapsed_ms);
         if stood >= HANG_MS {
             self.hung = true;
             return Err(ErrorKind::QueueTimeout

@@ -35,7 +35,7 @@ use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, LogLevel, Platform, ScratchBuf};
-use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring};
+use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring, Stood};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
@@ -50,7 +50,7 @@ use super::psp::v14_0::{self as psp14, FwReserveRegion, PspBacking, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::state::{self, QueueState, State};
 use super::vbios::{self, Vbios};
-use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, Vcn, VcnPowered, Waiting};
+use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, VIDEO_IDLE_MS, Vcn, VcnPowered, Waiting};
 use super::vm::{
     AddressSpace, BusCursor, BusRun, Frame, MemType, PagePerms, PasidMap, check_block_span,
     validate_bus_runs,
@@ -344,6 +344,7 @@ pub struct Device<P: Platform> {
     micro: Option<Micro>,
     video_jobs: Waiting,
     video_queues: u32,
+    video_idle: Stood,
     /// The display's sink as last read (`sink`).
     sink: Option<Caps>,
     pasids: PasidMap,
@@ -566,6 +567,7 @@ impl<P: Platform> Device<P> {
             (&raw mut (*ptr).vcn).write(None);
             (&raw mut (*ptr).micro).write(None);
             (&raw mut (*ptr).video_queues).write(0);
+            (&raw mut (*ptr).video_idle).write(Stood::UNSEEN);
             (&raw mut (*ptr).sink).write(None);
             (&raw mut (*ptr).pasids).write(PasidMap::new());
         }
@@ -1064,12 +1066,15 @@ impl<P: Platform> Device<P> {
             .map_err(|e| self.end(e))
     }
 
-    /// Tell the core `elapsed_ms` passed since the video ring was last
-    /// watched: whether a job is on it or waiting for it. A ring found free
-    /// is handed the next job. A job that hangs ends the device, as a hung
-    /// queue does.
+    /// Keep watching while this returns true, even after the last queue closes.
     pub fn watch_video(&mut self, elapsed_ms: u32) -> Result<bool, Error> {
         self.live()?;
+        if self.vcn.is_some() && self.video_queues == 0 {
+            if self.video_idle.watched((), elapsed_ms) < VIDEO_IDLE_MS {
+                return Ok(true);
+            }
+            self.stop_video()?;
+        }
         let Some(vcn) = &mut self.vcn else {
             return Ok(false);
         };
@@ -1120,9 +1125,7 @@ impl<P: Platform> Device<P> {
             vcn.release(context);
         }
         self.video_queues = self.video_queues.saturating_sub(1);
-        if self.video_queues == 0 && !self.ended() {
-            self.stop_video()?;
-        }
+        self.video_idle = Stood::UNSEEN;
         Ok(queue.block)
     }
 

@@ -18,6 +18,7 @@ use super::mock::{MockPlatform, What, Which};
 use super::pm4::HANG_MS;
 use super::schedule;
 use super::tests::{video_write, video_written};
+use super::vcn::v5_0_0::VIDEO_IDLE_MS;
 
 /// Failures bring-up goes on past, and why that is right.
 const TOLERATED: &[(What, &str)] = &[(
@@ -143,6 +144,9 @@ fn the_video_block_ends_at_each_failure() {
                 }
             }
             card.destroy_queue(queue)?;
+            for ms in [0, VIDEO_IDLE_MS] {
+                card.device().watch_video(ms)?;
+            }
         }
         card.free(mem)
     };
