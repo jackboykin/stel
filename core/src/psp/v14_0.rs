@@ -257,18 +257,20 @@ impl PspContext<Allocated> {
         wreg32(p, c35, PSP_BL__LOAD_SOSDRV);
         p.sleep_ms(20);
 
-        for _ in 0..5000 {
-            let bl = rreg32(p, c35);
-            if (bl & MBOX_READY_FLAG) != 0 && (bl & MBOX_STATUS_MASK) != 0 {
-                return Err(ErrorKind::PspFailed.at("psp sos load status (C2PMSG_35)", c35, bl));
+        let read = || (rreg32(p, c35), rreg32(p, c81));
+        let failed = |bl: u32| (bl & MBOX_READY_FLAG) != 0 && (bl & MBOX_STATUS_MASK) != 0;
+        let alive = |now: u32| now != before && now != 0;
+        match until(p, Wait::PspBoot, (1000, 5_000_000), read, |(bl, now)| {
+            failed(bl) || alive(now)
+        }) {
+            Ok((bl, _)) if failed(bl) => {
+                Err(ErrorKind::PspFailed.at("psp sos load status (C2PMSG_35)", c35, bl))
             }
-            let now = rreg32(p, c81);
-            if now != before && now != 0 {
-                return Ok(());
+            Ok(_) => Ok(()),
+            Err((_, now)) => {
+                Err(ErrorKind::PspTimeout.at("psp sOS alive after load (C2PMSG_81)", c81, now))
             }
-            p.sleep_ms(1);
         }
-        Err(ErrorKind::PspTimeout.at("psp sOS alive after load (C2PMSG_81)", c81, rreg32(p, c81)))
     }
 }
 
@@ -596,17 +598,12 @@ fn wait_mbox_ok<P: Platform>(
     mask: u32,
 ) -> Result<(), Error> {
     let status_mask = mask & !ready_flag;
-    let mut val = 0;
-    for _ in 0..5000 {
-        val = rreg32(p, reg);
-        if (val & ready_flag) == ready_flag {
-            return if val & status_mask == 0 {
-                Ok(())
-            } else {
-                Err(ErrorKind::PspFailed.at(what, reg, val))
-            };
-        }
-        p.sleep_ms(1);
+    let read = || rreg32(p, reg);
+    match until(p, Wait::PspBoot, (1000, 5_000_000), read, |val| {
+        (val & ready_flag) == ready_flag
+    }) {
+        Ok(val) if val & status_mask == 0 => Ok(()),
+        Ok(val) => Err(ErrorKind::PspFailed.at(what, reg, val)),
+        Err(val) => Err(ErrorKind::PspTimeout.at(what, reg, val).want(ready_flag)),
     }
-    Err(ErrorKind::PspTimeout.at(what, reg, val).want(ready_flag))
 }

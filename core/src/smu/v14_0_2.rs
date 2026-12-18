@@ -4,10 +4,10 @@ use super::super::discovery_defs::{MMRCC_CONFIG_MEMSIZE, MP0_HWID, MP1_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::le::Le;
-use super::super::ledger::Event;
+use super::super::ledger::{Event, Wait};
 use super::super::mem::Page;
 use super::super::nbif::v6_3_1::{rreg32_smn, set_bus_master};
-use super::super::platform::{LogLevel, Platform, field_get, rreg32, wreg32};
+use super::super::platform::{LogLevel, Platform, field_get, rreg32, until, wreg32};
 use super::super::props::{ClockCaps, ClockRange, IpTable};
 use super::super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::super::psp::v14_0_regs::{
@@ -371,30 +371,20 @@ pub(crate) fn mode1_reset<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error
     verify_vram_bar_spans(p, saved.rebar_bar0, vram_bytes)?;
 
     // Prove the reset actually cleared PSP sOS (`C2PMSG_81 == 0`).
-    let mut sos = 0;
-    for _ in 0..1000 {
-        sos = rreg32(p, c81);
-        if sos == 0 {
-            break;
-        }
-        p.sleep_ms(1);
-    }
-    if sos != 0 {
+    let read = || rreg32(p, c81);
+    if let Err(sos) = until(p, Wait::Recovery, (1000, 1_000_000), read, |sos| sos == 0) {
         return Err(ErrorKind::ResetFailed
             .at("psp sOS cleared by mode1 (MPASP C2PMSG_81)", c81, sos)
             .want(0u8));
     }
 
     // Wait for PSP bootloader ready (`C2PMSG_35` bit 31).
-    let mut bl = 0;
-    for _ in 0..5000 {
-        bl = rreg32(p, c35);
-        if bl & MBOX_READY_FLAG != 0 {
-            return Ok(());
-        }
-        p.sleep_ms(1);
-    }
-    Err(ErrorKind::ResetFailed.at("psp bootloader ready (MPASP C2PMSG_35)", c35, bl))
+    let read = || rreg32(p, c35);
+    until(p, Wait::Recovery, (1000, 5_000_000), read, |bl| {
+        bl & MBOX_READY_FLAG != 0
+    })
+    .map(|_| ())
+    .map_err(|bl| ErrorKind::ResetFailed.at("psp bootloader ready (MPASP C2PMSG_35)", c35, bl))
 }
 
 fn save_pci_state<P: Platform>(p: &P) -> Result<SavedPciState, Error> {
@@ -551,30 +541,25 @@ fn wait_pci_config_ready<P: Platform>(p: &P) -> Result<(), Error> {
     // Dword 0x08 (revision + class code) is NOT virtualized by vfio-pci
     // (`vfio_pci_config.c:661-705`), so it performs a real PCIe config read
     // that returns 0xffff_ffff fast on a wedged card without stalling MMIO.
-    let mut class_rev = u32::MAX;
-    for _ in 0..100 {
-        class_rev = p.pci_read_u32(PCI_CLASS_REVISION_OFF)?;
-        if class_rev != u32::MAX && class_rev != 0 {
-            return Ok(());
-        }
-        p.sleep_ms(20);
+    let read = || p.pci_read_u32(PCI_CLASS_REVISION_OFF);
+    let back = |r: Result<u32, Error>| r.map_or(true, |v| v != u32::MAX && v != 0);
+    match until(p, Wait::Recovery, (20_000, 2_000_000), read, back) {
+        Ok(read) => read.map(|_| ()),
+        Err(read) => Err(ErrorKind::ResetFailed.at(
+            "card back in config space after mode1 (class/revision)",
+            PCI_CLASS_REVISION_OFF,
+            read.unwrap_or(u32::MAX),
+        )),
     }
-    Err(ErrorKind::ResetFailed.at(
-        "card back in config space after mode1 (class/revision)",
-        PCI_CLASS_REVISION_OFF,
-        class_rev,
-    ))
 }
 
 fn wait_valid_memsize<P: Platform>(p: &P) -> Result<u64, Error> {
-    let mut mem_mb = 0;
-    for _ in 0..2000 {
-        mem_mb = rreg32(p, MMRCC_CONFIG_MEMSIZE);
-        if mem_mb != 0 && mem_mb != u32::MAX {
-            return Ok((mem_mb as u64) << 20);
-        }
-        p.sleep_ms(1);
-    }
+    let read = || rreg32(p, MMRCC_CONFIG_MEMSIZE);
+    let valid = |mb: u32| mb != 0 && mb != u32::MAX;
+    let mem_mb = match until(p, Wait::Recovery, (1000, 2_000_000), read, valid) {
+        Ok(mb) => return Ok(u64::from(mb) << 20),
+        Err(mb) => mb,
+    };
     Err(ErrorKind::ResetFailed.at(
         "mmio back after mode1 (RCC_CONFIG_MEMSIZE)",
         MMRCC_CONFIG_MEMSIZE,
@@ -726,15 +711,20 @@ fn query_smu_init<P: Platform>(
 fn wait_fw_interrupts_enabled<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     // Matches `smu_v14_0_check_fw_status` (`smu_v14_0.c:213-230`).
     let smn_addr = MP1_PUBLIC | SMNMP1_FIRMWARE_FLAGS;
-    let mut flags = 0;
-    for _ in 0..2000 {
-        flags = rreg32_smn(p, ips, smn_addr)?;
-        if field_get(flags, MP1_CRU1_MP1_FIRMWARE_FLAGS_INTERRUPTS_ENABLED) != 0 {
-            return Ok(());
-        }
-        p.sleep_ms(1);
+    let read = || rreg32_smn(p, ips, smn_addr);
+    let on = |r: Result<u32, Error>| {
+        r.map_or(true, |flags| {
+            field_get(flags, MP1_CRU1_MP1_FIRMWARE_FLAGS_INTERRUPTS_ENABLED) != 0
+        })
+    };
+    match until(p, Wait::SmuBoot, (1000, 2_000_000), read, on) {
+        Ok(read) => read.map(|_| ()),
+        Err(read) => Err(ErrorKind::SmuTimeout.at(
+            "smu firmware interrupts enabled (smn)",
+            smn_addr,
+            read.unwrap_or(0),
+        )),
     }
-    Err(ErrorKind::SmuTimeout.at("smu firmware interrupts enabled (smn)", smn_addr, flags))
 }
 
 fn query_and_unclamp_clock<P: Platform>(
@@ -825,22 +815,18 @@ pub(crate) fn display_clock_at_least<P: Platform>(
     };
     let arg = clk << 16 | u32::from(mhz);
     let runs = dal_send(p, ips, DALSMC_MSG_SET_HARD_MIN_BY_FREQ, arg)?;
-    for _ in 0..HARD_MIN_MS {
-        if dal_send(p, ips, DALSMC_MSG_RETURN_HARD_MIN_STATUS, 0)? & done != 0 {
-            return Ok(runs);
-        }
-        p.sleep_ms(1);
+    let read = || dal_send(p, ips, DALSMC_MSG_RETURN_HARD_MIN_STATUS, 0);
+    let held = |r: Result<u32, Error>| r.map_or(true, |status| status & done != 0);
+    match until(p, Wait::ClockFloor, (1000, HARD_MIN_MS * 1000), read, held) {
+        Ok(read) => read.map(|_| runs),
+        Err(_) => Err(ErrorKind::SmuTimeout.at("a display clock's hard floor", clk, mhz)),
     }
-    Err(ErrorKind::SmuTimeout.at("a display clock's hard floor", clk, mhz))
 }
 
 fn wait_nonzero<P: Platform>(p: &P, reg: RegAt, timeout_ms: u32) -> u32 {
-    for _ in 0..timeout_ms {
-        let v = rreg32(p, reg);
-        if v != 0 {
-            return v;
-        }
-        p.sleep_ms(1);
-    }
-    0
+    let read = || rreg32(p, reg);
+    until(p, Wait::SmuMessage, (100, timeout_ms * 1000), read, |v| {
+        v != 0
+    })
+    .unwrap_or(0)
 }

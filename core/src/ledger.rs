@@ -32,6 +32,12 @@ named! {
         Aux: "aux",
         Display: "display",
         Micro: "display microcontroller",
+        SmuMessage: "smu message",
+        ClockFloor: "display clock floor",
+        SmuBoot: "smu boot",
+        PspBoot: "psp boot",
+        Recovery: "mode1 recovery",
+        Ifwi: "ifwi",
     }
 }
 

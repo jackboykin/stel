@@ -18,8 +18,9 @@ use super::discovery_defs::{
 };
 use super::error::{Error, ErrorKind};
 use super::le::Le;
+use super::ledger::Wait;
 use super::mem::VramBlock;
-use super::platform::{LogLevel, Platform, rreg32};
+use super::platform::{LogLevel, Platform, rreg32, until};
 use super::props::{
     DeviceProps, GcTopology, IpEntry, IpTable, IpVersion, IsaCaps, MAX_BASE_SEGMENTS,
 };
@@ -47,15 +48,10 @@ pub fn discover_device<P: Platform>(
 
     // IFWI init normally finishes long before us; amdgpu waits up to 2 s and
     // reads on regardless (`amdgpu_discovery_get_tmr_info`).
-    let mut ifwi = 0;
-    for _ in 0..2000 {
-        ifwi = rreg32(p, MMMP0_SMN_C2PMSG_33);
-        if ifwi & 0x8000_0000 != 0 {
-            break;
-        }
-        p.sleep_ms(1);
-    }
-    if ifwi & 0x8000_0000 == 0 {
+    let read = || rreg32(p, MMMP0_SMN_C2PMSG_33);
+    if let Err(ifwi) = until(p, Wait::Ifwi, (1000, 2_000_000), read, |ifwi| {
+        ifwi & 0x8000_0000 != 0
+    }) {
         p.log(
             LogLevel::Warn,
             format_args!("discovery: ifwi not ready, MP0 C2PMSG_33 reads {ifwi:#x}"),
