@@ -4,7 +4,7 @@ use super::super::discovery_defs::{GC_HWID, MMHUB_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::ledger::Wait;
 use super::super::mem::Page;
-use super::super::platform::{Platform, block, field_get, field_set, rreg32, wreg32};
+use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::{Field, Reg, RegAt};
 use super::super::state::{At, Block, Shown, shown};
@@ -322,7 +322,7 @@ pub(crate) fn set_dummy_page<P: Platform>(
     Ok(())
 }
 
-pub(crate) fn init_mmhub<P: Platform>(
+pub(crate) async fn init_mmhub<P: Platform>(
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
@@ -339,10 +339,10 @@ pub(crate) fn init_mmhub<P: Platform>(
         vmid0_pt,
         dummy_page_dma_addr,
     )?;
-    flush_mmhub_tlb(p, ips, 1)
+    flush_mmhub_tlb(p, ips, 1).await
 }
 
-pub(crate) fn init_gfxhub<P: Platform>(
+pub(crate) async fn init_gfxhub<P: Platform>(
     p: &P,
     ips: &IpTable,
     cfg: &GmcConfig,
@@ -359,7 +359,7 @@ pub(crate) fn init_gfxhub<P: Platform>(
         vmid0_pt,
         dummy_page_dma_addr,
     )?;
-    flush_gfxhub_tlb(p, ips, 0xffff)
+    flush_gfxhub_tlb(p, ips, 0xffff).await
 }
 
 fn init_hub<P: Platform>(
@@ -518,7 +518,7 @@ fn init_hub_contexts<P: Platform>(
 
 /// Invalidate TLBs for `vmid_mask` on GFXHUB 12.0 using engine 17 without semaphore
 /// (`gmc_v12_0_use_invalidate_semaphore` returns false for GFXHUB).
-pub(crate) fn flush_gfxhub_tlb<P: Platform>(
+pub(crate) async fn flush_gfxhub_tlb<P: Platform>(
     p: &P,
     ips: &IpTable,
     vmid_mask: u16,
@@ -532,13 +532,10 @@ pub(crate) fn flush_gfxhub_tlb<P: Platform>(
     let lo = eng(gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32, addr_dist)?;
     let hi = eng(gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32, addr_dist)?;
 
-    block(
-        p,
-        flush_hub_tlb(p, None, req, ack, Some((lo, hi)), vmid_mask),
-    )
+    flush_hub_tlb(p, None, req, ack, Some((lo, hi)), vmid_mask).await
 }
 
-pub(crate) fn point_mmhub_context<P: Platform>(
+pub(crate) async fn point_mmhub_context<P: Platform>(
     p: &P,
     ips: &IpTable,
     context: MmhubContext,
@@ -556,7 +553,7 @@ pub(crate) fn point_mmhub_context<P: Platform>(
         mm(mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)?.after(pair),
         (base >> 32) as u32,
     );
-    flush_mmhub_tlb(p, ips, context.mask())
+    flush_mmhub_tlb(p, ips, context.mask()).await
 }
 
 #[repr(transparent)]
@@ -580,7 +577,7 @@ impl MmhubContext {
     }
 }
 
-pub(crate) fn flush_mmhub_tlb<P: Platform>(
+pub(crate) async fn flush_mmhub_tlb<P: Platform>(
     p: &P,
     ips: &IpTable,
     vmid_mask: u16,
@@ -594,7 +591,7 @@ pub(crate) fn flush_mmhub_tlb<P: Platform>(
     let sem = eng(mh::MMVM_INVALIDATE_ENG0_SEM)?;
     let req = eng(mh::MMVM_INVALIDATE_ENG0_REQ)?;
     let ack = eng(mh::MMVM_INVALIDATE_ENG0_ACK)?;
-    block(p, flush_hub_tlb(p, Some(sem), req, ack, None, vmid_mask))
+    flush_hub_tlb(p, Some(sem), req, ack, None, vmid_mask).await
 }
 
 async fn flush_hub_tlb<P: Platform>(

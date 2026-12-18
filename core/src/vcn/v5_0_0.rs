@@ -423,7 +423,7 @@ impl Vcn {
         })
     }
 
-    pub(crate) fn hold<P: Platform>(
+    pub(crate) async fn hold<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -434,7 +434,7 @@ impl Vcn {
                 .at("video contexts on the card", 0u8, CONTEXTS.count_ones())
                 .want(CONTEXTS.count_ones()),
         )?;
-        point_mmhub_context(p, ips, context, root)?;
+        point_mmhub_context(p, ips, context, root).await?;
         self.free &= !context.mask();
         Ok(context)
     }

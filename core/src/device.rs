@@ -1177,10 +1177,13 @@ impl<P: Platform> Device<P> {
         };
         let held = match space.video_context() {
             Some(context) => Ok(context),
-            None => vcn.hold(
+            None => super::platform::block(
                 &self.core.platform,
-                &self.core.props.ips,
-                space.root_pd_addr(),
+                vcn.hold(
+                    &self.core.platform,
+                    &self.core.props.ips,
+                    space.root_pd_addr(),
+                ),
             ),
         };
         let context = match held {
@@ -1301,8 +1304,11 @@ impl<P: Platform> Device<P> {
             && !self.ended()
             && matches!(self.video, Video::On(..))
         {
-            gmc12::flush_mmhub_tlb(&self.core.platform, &self.core.props.ips, context.mask())
-                .map_err(|e| self.end(e))?;
+            block(
+                &self.core.platform,
+                gmc12::flush_mmhub_tlb(&self.core.platform, &self.core.props.ips, context.mask()),
+            )
+            .map_err(|e| self.end(e))?;
         }
         if let Some(context) = space.note_video_queue_removed()
             && let Video::On(_, vcn) = &mut self.video
@@ -1858,10 +1864,13 @@ impl<P: Platform> Device<P> {
             After::Release(range) => {
                 if let Some(context) = space.video_context() {
                     self.settle_video()?;
-                    gmc12::flush_mmhub_tlb(
+                    block(
                         &self.core.platform,
-                        &self.core.props.ips,
-                        context.mask(),
+                        gmc12::flush_mmhub_tlb(
+                            &self.core.platform,
+                            &self.core.props.ips,
+                            context.mask(),
+                        ),
                     )?;
                 }
                 for &ptb in self.retired.as_slice() {
@@ -2528,13 +2537,16 @@ impl<P: Platform> Core<P> {
 
         let own = OwnPages::init(&self.platform, arena);
 
-        gmc12::init_mmhub(
+        block(
             &self.platform,
-            &self.props.ips,
-            &self.gmc,
-            own.scratch,
-            own.vmid0_pt,
-            self.dummy_dma.device_addr,
+            gmc12::init_mmhub(
+                &self.platform,
+                &self.props.ips,
+                &self.gmc,
+                own.scratch,
+                own.vmid0_pt,
+                self.dummy_dma.device_addr,
+            ),
         )?;
 
         let mut hasher = HandoffHasher::for_layout(self.props.vram_size_bytes);
@@ -2602,13 +2614,16 @@ impl<P: Platform> Core<P> {
         gc12::init_golden_and_constants(p, &self.props.ips, rev_strap)?;
         gc12::init_csb(p, &self.props.ips, &self.gmc, own.csb)?;
         gc12::config_rs64(p, &self.props.ips, fw_out.rs64)?;
-        gmc12::init_gfxhub(
+        block(
             p,
-            &self.props.ips,
-            &self.gmc,
-            own.scratch,
-            own.vmid0_pt,
-            self.dummy_dma.device_addr,
+            gmc12::init_gfxhub(
+                p,
+                &self.props.ips,
+                &self.gmc,
+                own.scratch,
+                own.vmid0_pt,
+                self.dummy_dma.device_addr,
+            ),
         )?;
         block(p, gc12::finish_init(p, &self.props.ips))?;
         self.start_interrupts(arena, plugs, irq_slot)
