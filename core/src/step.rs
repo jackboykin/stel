@@ -130,29 +130,27 @@ pub fn drive<T>(task: impl Future<Output = T>, mut wait: impl FnMut()) -> T {
 }
 
 /// Run every task to its end, one step of one task at a time: `pick`, told
-/// how many are still running, says which of them steps next. This is how
+/// the indices still running, says which of them steps next. This is how
 /// the model plays several threads from a seed, since a task can only be
 /// overtaken where it gives way.
 #[cfg(any(test, feature = "mock"))]
 pub fn interleave<'a>(
     tasks: impl IntoIterator<Item = impl Future<Output = ()> + 'a>,
-    mut pick: impl FnMut(usize) -> usize,
+    mut pick: impl FnMut(&[usize]) -> usize,
 ) {
     use std::boxed::Box;
     use std::vec::Vec;
 
-    let mut running: Vec<Pin<Box<dyn Future<Output = ()> + 'a>>> = tasks
-        .into_iter()
-        .map(|task| Box::pin(task) as Pin<Box<dyn Future<Output = ()> + 'a>>)
-        .collect();
+    let mut tasks: Vec<_> = tasks.into_iter().map(Box::pin).collect();
+    let mut running: Vec<_> = (0..tasks.len()).collect();
     let mut cx = Context::from_waker(Waker::noop());
     // Far more steps than tasks that move ever take: tasks that each wait
     // for another stop here rather than turn for ever.
     let mut steps = running.len().saturating_mul(1 << 20);
     while !running.is_empty() {
-        let next = pick(running.len()) % running.len();
-        if running[next].as_mut().poll(&mut cx).is_ready() {
-            drop(running.swap_remove(next));
+        let next = pick(&running) % running.len();
+        if tasks[running[next]].as_mut().poll(&mut cx).is_ready() {
+            running.swap_remove(next);
         }
         assert!(steps != 0, "tasks that never end");
         steps -= 1;
