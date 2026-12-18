@@ -704,6 +704,15 @@ impl World {
         if let Ok(seq) = result {
             assert!(seq > queue.submitted);
             queue.submitted = seq;
+            // Polling and ringing must agree before either can hide a lost write.
+            if let Some(gfx) = &queue.graphics
+                && !self.p.gone()
+            {
+                assert!(
+                    self.p.pointers_agree(client.root, gfx.wptr),
+                    "client {c} queue {q}: polled and rung write pointers differ"
+                );
+            }
         }
         let at = self
             .card

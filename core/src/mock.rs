@@ -1067,6 +1067,20 @@ impl MockPlatform {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn pointers_agree(&self, root: u64, wptr: u64) -> bool {
+        let st = self.state.borrow();
+        st.user_queues.iter().any(|q| {
+            q.active
+                && q.root_pd_vram == root
+                && q.wptr_va == wptr
+                && st.staging.unobserved(|| {
+                    st.translate_va(root, wptr, AMDGPU_PTE_READABLE)
+                        .is_some_and(|at| st.read_u64_target(at) == q.wptr_dw)
+                })
+        })
+    }
+
     pub fn dma_freed_reachable(&self) -> Option<u64> {
         self.state.borrow().dma_freed_reachable
     }
