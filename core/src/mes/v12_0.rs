@@ -82,8 +82,13 @@ use super::v12_api_defs::{
 };
 
 pub(crate) const MES_VMIDS: u16 = 0xff00;
-const PIPE_SCHED: usize = 0;
-const PIPE_KIQ: usize = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pipe {
+    Sched = 0,
+    Kiq = 1,
+}
+
 const MES_RING_BYTES: usize = PAGE_SIZE as usize;
 const MES_EOP_BYTES: usize = PAGE_SIZE as usize;
 const MES_FRAME_BYTES: usize = (API_FRAME_SIZE_IN_DWORDS as usize) * 4;
@@ -233,7 +238,7 @@ impl MesContext {
         let mqd_mc = gmc.vram_to_mc(kiq.mqd_vram.offset());
         let mqd_lo = ips.reg_offset(GC_HWID, CP_MQD_BASE_ADDR)?;
         let mqd_hi = ips.reg_offset(GC_HWID, CP_MQD_BASE_ADDR_HI)?;
-        grbm_select(p, ips, 3, PIPE_KIQ as u32, 0, 0)?;
+        grbm_select(p, ips, 3, Pipe::Kiq as u32, 0, 0)?;
         let lo = rreg32(p, mqd_lo);
         let hi = rreg32(p, mqd_hi);
         grbm_select(p, ips, 0, 0, 0, 0)?;
@@ -241,8 +246,8 @@ impl MesContext {
             return Ok(None);
         }
         let mut ctx = Self::new(ips, [sched, kiq])?;
-        ctx.kiq_version = read_mes_version(p, ips, PIPE_KIQ as u32)?;
-        ctx.sched_version = read_mes_version(p, ips, PIPE_SCHED as u32)?;
+        ctx.kiq_version = read_mes_version(p, ips, Pipe::Kiq as u32)?;
+        ctx.sched_version = read_mes_version(p, ips, Pipe::Sched as u32)?;
         Ok(Some(ctx))
     }
 
@@ -281,22 +286,22 @@ impl MesContext {
 
         enable_mes_pipes(p, ips, true, ucode_start_addr)?;
 
-        init_pipe_mqd(p, gmc, &self.pipes[PIPE_KIQ]);
-        init_kiq_hqd_regs(p, ips, &self.pipes[PIPE_KIQ])?;
-        self.kiq_version = read_mes_version(p, ips, PIPE_KIQ as u32)?;
+        init_pipe_mqd(p, gmc, &self.pipes[Pipe::Kiq as usize]);
+        init_kiq_hqd_regs(p, ips, &self.pipes[Pipe::Kiq as usize])?;
+        self.kiq_version = read_mes_version(p, ips, Pipe::Kiq as u32)?;
 
-        self.set_hw_resources(p, ips, gmc, PIPE_KIQ)?;
-        self.set_hw_resources_1(p, gmc, PIPE_KIQ)?;
+        self.set_hw_resources(p, ips, gmc, Pipe::Kiq)?;
+        self.set_hw_resources_1(p, gmc, Pipe::Kiq)?;
         enable_unmapped_doorbell(p, ips, true)?;
 
-        init_pipe_mqd(p, gmc, &self.pipes[PIPE_SCHED]);
+        init_pipe_mqd(p, gmc, &self.pipes[Pipe::Sched as usize]);
         self.map_sched_pipe(p, gmc)?;
-        self.sched_version = read_mes_version(p, ips, PIPE_SCHED as u32)?;
+        self.sched_version = read_mes_version(p, ips, Pipe::Sched as u32)?;
 
-        self.set_hw_resources(p, ips, gmc, PIPE_SCHED)?;
-        self.set_hw_resources_1(p, gmc, PIPE_SCHED)?;
+        self.set_hw_resources(p, ips, gmc, Pipe::Sched)?;
+        self.set_hw_resources_1(p, gmc, Pipe::Sched)?;
         init_aggregated_doorbells(p, ips, &self.aggregated_doorbells)?;
-        self.query_scheduler_status(p, gmc, PIPE_SCHED)
+        self.query_scheduler_status(p, gmc, Pipe::Sched)
     }
 
     pub fn add_gfx_queue<P: Platform>(
@@ -342,7 +347,7 @@ impl MesContext {
             MES_ADD_QUEUE_VM_CONTEXT_CNTL,
             params.vm_context_cntl.to_le_bytes(),
         );
-        self.submit_and_poll(p, gmc, PIPE_SCHED, pkt, MES_ADD_QUEUE_API_STATUS)
+        self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_ADD_QUEUE_API_STATUS)
     }
 
     pub fn remove_gfx_queue<P: Platform>(
@@ -365,7 +370,7 @@ impl MesContext {
             MES_REMOVE_QUEUE_QUEUE_TYPE,
             MES_QUEUE_TYPE_GFX.to_le_bytes(),
         );
-        self.submit_and_poll(p, gmc, PIPE_SCHED, pkt, MES_REMOVE_QUEUE_API_STATUS)
+        self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_REMOVE_QUEUE_API_STATUS)
     }
 
     /// Take one graphics queue off the card whatever it is running, the
@@ -382,7 +387,7 @@ impl MesContext {
         pkt.put(MES_RESET_RESET_QUEUE_ONLY_WORD, only.to_le_bytes());
         pkt.put(MES_RESET_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
         pkt.put(MES_RESET_QUEUE_TYPE, MES_QUEUE_TYPE_GFX.to_le_bytes());
-        self.submit_and_poll(p, gmc, PIPE_SCHED, pkt, MES_RESET_API_STATUS)
+        self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_RESET_API_STATUS)
     }
 
     /// Suspend one gang (or all gangs when `gang_context_mc == 0`).
@@ -402,7 +407,7 @@ impl MesContext {
         pkt.put(MES_SUSPEND_SUSPEND_ALL_GANGS_WORD, all.to_le_bytes());
         pkt.put(MES_SUSPEND_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
         pkt.put(MES_SUSPEND_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
-        self.issue(p, gmc, PIPE_SCHED, pkt, MES_SUSPEND_API_STATUS)
+        self.issue(p, gmc, Pipe::Sched, pkt, MES_SUSPEND_API_STATUS)
     }
 
     /// Resume one gang (or all gangs when `gang_context_mc == 0`).
@@ -422,12 +427,12 @@ impl MesContext {
         pkt.put(MES_RESUME_RESUME_ALL_GANGS_WORD, all.to_le_bytes());
         pkt.put(MES_RESUME_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
         pkt.put(MES_RESUME_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
-        self.issue(p, gmc, PIPE_SCHED, pkt, MES_RESUME_API_STATUS)
+        self.issue(p, gmc, Pipe::Sched, pkt, MES_RESUME_API_STATUS)
     }
 
     /// Ask MES to invalidate TLBs for `pasid` on GFXHUB (`hub_id = 0`).
     ///
-    /// Submitted on `PIPE_KIQ` (pipe 1), matching `mes_v12_0.c:1204`.
+    /// Submitted on `Pipe::Kiq` (pipe 1), matching `mes_v12_0.c:1204`.
     pub(crate) fn begin_invalidate<P: Platform>(
         &mut self,
         p: &P,
@@ -439,11 +444,11 @@ impl MesContext {
         // heavyweight
         pkt.put(MES_INV_TLBS_FLUSH_TYPE, [2u8]);
         pkt.put(MES_INV_TLBS_INV_SEL_ID, pasid.to_le_bytes());
-        self.issue(p, gmc, PIPE_KIQ, pkt, MES_INV_TLBS_API_STATUS)
+        self.issue(p, gmc, Pipe::Kiq, pkt, MES_INV_TLBS_API_STATUS)
     }
 
     fn map_sched_pipe<P: Platform>(&mut self, p: &P, gmc: &GmcConfig) -> Result<(), Error> {
-        let sched = self.pipes[PIPE_SCHED];
+        let sched = self.pipes[Pipe::Sched as usize];
         // Pipe 0's queue 0, which a frame of zeros names.
         let mut pkt = Frame::new(MES_SCH_API_ADD_QUEUE);
         pkt.put(
@@ -457,7 +462,7 @@ impl MesContext {
         pkt.put(MES_ADD_QUEUE_QUEUE_TYPE, MES_QUEUE_TYPE_SCHQ.to_le_bytes());
         let legacy = field_set(0, MES_ADD_QUEUE_MAP_LEGACY_KQ, 1);
         pkt.put(MES_ADD_QUEUE_MAP_LEGACY_KQ_WORD, legacy.to_le_bytes());
-        self.submit_and_poll(p, gmc, PIPE_KIQ, pkt, MES_ADD_QUEUE_API_STATUS)
+        self.submit_and_poll(p, gmc, Pipe::Kiq, pkt, MES_ADD_QUEUE_API_STATUS)
     }
 
     fn set_hw_resources<P: Platform>(
@@ -465,12 +470,12 @@ impl MesContext {
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
-        pipe: usize,
+        pipe: Pipe,
     ) -> Result<(), Error> {
         let mut pkt = Frame::new(MES_SCH_API_SET_HW_RSRC);
 
         // The paging vmid is 0, as a frame of zeros says.
-        if pipe == PIPE_SCHED {
+        if pipe == Pipe::Sched {
             let vmids = u32::from(MES_VMIDS).to_le_bytes();
             pkt.put(MES_SET_HW_RSRC_VMID_MASK_MMHUB, vmids);
             pkt.put(MES_SET_HW_RSRC_VMID_MASK_GFXHUB, vmids);
@@ -484,9 +489,9 @@ impl MesContext {
             );
         }
 
-        let sch_ctx = gmc.vram_to_mc(self.pipes[pipe].sch_ctx_vram.offset());
+        let sch_ctx = gmc.vram_to_mc(self.pipes[pipe as usize].sch_ctx_vram.offset());
         pkt.put(MES_SET_HW_RSRC_G_SCH_CTX_GPU_MC_PTR, sch_ctx.to_le_bytes());
-        let fence = gmc.vram_to_mc(self.pipes[pipe].query_fence_vram.offset());
+        let fence = gmc.vram_to_mc(self.pipes[pipe as usize].query_fence_vram.offset());
         pkt.put(
             MES_SET_HW_RSRC_QUERY_STATUS_FENCE_GPU_MC_PTR,
             fence.to_le_bytes(),
@@ -519,14 +524,14 @@ impl MesContext {
         &mut self,
         p: &P,
         gmc: &GmcConfig,
-        pipe: usize,
+        pipe: Pipe,
     ) -> Result<(), Error> {
         let mut pkt = Frame::new(MES_SCH_API_SET_HW_RSRC_1);
         pkt.put(
             MES_SET_HW_RSRC_1_MES_KIQ_UNMAP_TIMEOUT,
             0x0au32.to_le_bytes(),
         );
-        let fence = gmc.vram_to_mc(self.pipes[pipe].cleaner_fence_vram.offset());
+        let fence = gmc.vram_to_mc(self.pipes[pipe as usize].cleaner_fence_vram.offset());
         pkt.put(
             MES_SET_HW_RSRC_1_CLEANER_SHADER_FENCE_MC_ADDR,
             fence.to_le_bytes(),
@@ -538,7 +543,7 @@ impl MesContext {
         &mut self,
         p: &P,
         gmc: &GmcConfig,
-        pipe: usize,
+        pipe: Pipe,
     ) -> Result<(), Error> {
         let pkt = Frame::new(MES_SCH_API_QUERY_SCHEDULER_STATUS);
         self.submit_and_poll(p, gmc, pipe, pkt, MES_QUERY_STATUS_API_STATUS)
@@ -548,7 +553,7 @@ impl MesContext {
         &mut self,
         p: &P,
         gmc: &GmcConfig,
-        pipe: usize,
+        pipe: Pipe,
         frame: Frame,
         api_status: usize,
     ) -> Result<(), Error> {
@@ -560,14 +565,14 @@ impl MesContext {
         &mut self,
         p: &P,
         gmc: &GmcConfig,
-        pipe: usize,
+        pipe: Pipe,
         mut frame: Frame,
         api_status: usize,
     ) -> Result<(), Error> {
         if !matches!(self.state, State::Idle) {
-            return Err(ErrorKind::Lost.at("idle scheduler", pipe, 0u8));
+            return Err(ErrorKind::Lost.at("idle scheduler", pipe as usize, 0u8));
         }
-        let ps = &mut self.pipes[pipe];
+        let ps = &mut self.pipes[pipe as usize];
         let status_mc = gmc.vram_to_mc(ps.status_vram.offset());
         let fence_mc = gmc.vram_to_mc(ps.fence_vram.offset());
 
@@ -839,7 +844,7 @@ fn init_pipe_mqd<P: Platform>(p: &P, gmc: &GmcConfig, ps: &MesPipeState) {
 
 fn init_kiq_hqd_regs<P: Platform>(p: &P, ips: &IpTable, ps: &MesPipeState) -> Result<(), Error> {
     let m = ps.mqd_vram;
-    grbm_select(p, ips, 3, PIPE_KIQ as u32, 0, 0)?;
+    grbm_select(p, ips, 3, Pipe::Kiq as u32, 0, 0)?;
 
     let vmid_reg = ips.reg_offset(GC_HWID, CP_HQD_VMID)?;
     wreg32(
