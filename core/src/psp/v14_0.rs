@@ -9,13 +9,13 @@ use super::super::fw_defs::{
     PSP_FW_TYPE_PSP_SOS, PSP_FW_TYPE_PSP_SPL, PSP_FW_TYPE_PSP_SYS_DRV, PSP_FW_TYPE_PSP_TOC,
 };
 use super::super::gmc::v12_0::GmcConfig;
+use super::super::ledger::Wait;
 use super::super::mem::{BLOCK_SIZE, PAGE_SIZE, Page, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::platform::{Platform, rreg32, until, wreg32};
 use super::super::props::{IpTable, IpVersion};
 use super::super::reg::RegAt;
 use super::super::state::{At, Block, Shown, shown};
-use super::super::waits::Wait;
 use super::gfx_if_defs::{
     GFX_CMD_ID_AUTOLOAD_RLC, GFX_CMD_ID_FB_FW_RESERV_ADDR, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR,
     GFX_CMD_ID_LOAD_IP_FW, GFX_CMD_ID_LOAD_TOC, GFX_CTRL_CMD_ID_DESTROY_RINGS,

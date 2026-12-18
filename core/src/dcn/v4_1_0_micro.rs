@@ -6,6 +6,7 @@ use super::super::error::{Error, ErrorKind};
 use super::super::fw::MicroImage;
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::le::Le;
+use super::super::ledger::Wait;
 use super::super::mem::{BLOCK_SIZE, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::platform::{LogLevel, Platform, field_get, field_set, rreg32, until};
@@ -13,7 +14,6 @@ use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_DMUB;
 use super::super::psp::v14_0::PspContext;
 use super::super::reg::Reg;
-use super::super::waits::Wait;
 use super::micro_defs::{
     CMD_HEADER_PAYLOAD_BYTES, CMD_HEADER_RET_STATUS, CMD_HEADER_SIZE, CMD_HEADER_TYPE,
     DMUB_CMD__QUERY_FEATURE_CAPS, DMUB_CW3_BASE, DMUB_CW4_BASE, DMUB_CW5_BASE, DMUB_CW6_BASE,

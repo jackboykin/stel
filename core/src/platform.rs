@@ -1,9 +1,9 @@
 use core::{fmt, ptr};
 
 use super::error::{Error, ErrorKind};
+use super::ledger::{Ledger, Wait};
 use super::mem::VramAt;
 use super::reg::{Field, RegAt};
-use super::waits::Wait;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -282,7 +282,7 @@ pub trait Platform {
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>);
 
-    fn waited(&self, _wait: Wait, _us: u32, _came: bool) {}
+    fn ledger(&self) -> &Ledger;
 }
 
 /// Proof that `write_barrier` has just run.
@@ -300,11 +300,11 @@ pub fn until<P: Platform, T: Copy>(
     loop {
         let got = read();
         if done(got) {
-            p.waited(wait, waited, true);
+            p.ledger().waited(wait, waited, true);
             return Ok(got);
         }
         if waited >= budget_us {
-            p.waited(wait, waited, false);
+            p.ledger().waited(wait, waited, false);
             return Err(got);
         }
         p.delay_us(pause);

@@ -141,6 +141,7 @@ pub(crate) const ASKS: &[&str] = &[
     "kernel::print::format_strings::ERR",
     "kernel::print::format_strings::INFO",
     "kernel::print::format_strings::WARNING",
+    "ktime_get_mono_fast_ns",
     "memcpy",
     "memset",
     "msleep",

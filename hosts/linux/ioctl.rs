@@ -13,9 +13,10 @@ use super::card::{self, Card, DrmDevice, DrmFile, Open, SubmitTry, errno, from_e
 use super::stel::error::{Error, ErrorKind};
 use super::stel::pm4::{IndirectBuffer, MAX_IBS};
 use super::stel::props::DeviceProps;
+use super::stel::ledger;
 use super::stel::wire::{
-    self, Alloc, FlushHdp, Info, Memory, Placement, QueueCreate, QueueDestroy, Record, Submit,
-    SyncFile, Wait, WireError, WireIb,
+    self, Alloc, FlushHdp, Info, Memory, Placement, QueueCreate, QueueDestroy, ReadLedger, Record,
+    Submit, SyncFile, Wait, WireError, WireIb,
 };
 
 const RING_FULL_WAIT_NS: u64 = 5_000_000_000;
@@ -111,6 +112,36 @@ fn info(c: &Card, dev: *mut DrmDevice, r: &mut Info) -> Result<(), Error> {
                 .at("props buffer", r.props, 0u8)
                 .want(want)
         })
+}
+
+fn read_ledger(c: &Card, r: &mut ReadLedger) -> Result<(), Error> {
+    let want = ledger::WORDS;
+    let asked = r.words != 0 || r.len != 0;
+    let room = r.len as usize;
+    r.len = want as u32;
+    if !asked {
+        return Ok(());
+    }
+    if room < want {
+        return Err(ErrorKind::InvalidArgument
+            .at("ledger words", 0u8, room)
+            .want(want));
+    }
+    let refused = |_| ErrorKind::InvalidArgument.at("ledger buffer", r.words, 0u8);
+    let mut to = UserSlice::new(UserPtr::from_addr(r.words as usize), want * 8).writer();
+    let mut words = card::ledger(c).words();
+    let mut buf = [0u8; 256];
+    loop {
+        let mut n = 0;
+        for (slot, w) in buf.chunks_exact_mut(8).zip(&mut words) {
+            slot.copy_from_slice(&w.to_ne_bytes());
+            n += 8;
+        }
+        match buf.get(..n) {
+            Some(part) if n > 0 => to.write_slice(part).map_err(refused)?,
+            _ => return Ok(()),
+        }
+    }
 }
 
 fn placement(
@@ -403,6 +434,7 @@ handler!(do_queue_destroy, QueueDestroy, |c, o, dev, file, r| {
 handler!(do_sync_file, SyncFile, |c, o, dev, file, r| sync_file(
     c, o, dev, r
 ));
+handler!(do_read_ledger, ReadLedger, |c, o, dev, file, r| read_ledger(c, r));
 handler!(do_flush_hdp, FlushHdp, |c, o, dev, file, r| {
     let _ = r;
     card::flush_hdp(c)
@@ -443,6 +475,7 @@ static stel_ioctls: Table = Table([
     desc::<Wait>(wire::WAIT, do_wait, c"STEL_WAIT"),
     desc::<FlushHdp>(wire::FLUSH_HDP, do_flush_hdp, c"STEL_FLUSH_HDP"),
     desc::<SyncFile>(wire::SYNC_FILE, do_sync_file, c"STEL_SYNC_FILE"),
+    desc::<ReadLedger>(wire::LEDGER, do_read_ledger, c"STEL_LEDGER"),
 ]);
 
 #[unsafe(no_mangle)]

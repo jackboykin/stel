@@ -2,6 +2,7 @@ use core::num::NonZeroU16;
 
 use super::super::discovery_defs::{GC_HWID, MMHUB_HWID};
 use super::super::error::{Error, ErrorKind};
+use super::super::ledger::Wait;
 use super::super::mem::Page;
 use super::super::platform::{Platform, field_get, field_set, rreg32, until, wreg32};
 use super::super::props::IpTable;
@@ -9,7 +10,6 @@ use super::super::reg::{Field, Reg, RegAt};
 use super::super::state::{At, Block, Shown, shown};
 use super::super::vm::MAX_VM_PFN;
 use super::super::vm_defs::{AMDGPU_PTE_VALID, MTYPE_UC};
-use super::super::waits::Wait;
 use super::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 
 /// 4-level page tables (`PDB2 -> PDB1 -> PDB0 -> PTB`) correspond to `PAGE_TABLE_DEPTH = 3`.

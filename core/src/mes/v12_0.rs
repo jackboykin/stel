@@ -35,6 +35,7 @@ use super::super::gc::v12_0_regs::{
     CP_UNMAPPED_DOORBELL_PROC_LSB, RLC_CP_SCHEDULERS,
 };
 use super::super::gmc::v12_0::GmcConfig;
+use super::super::ledger::Wait;
 use super::super::mem::{PAGE_SIZE, Page};
 use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
@@ -45,7 +46,6 @@ use super::super::props::IpTable;
 use super::super::reg::Reg;
 use super::super::state::{At, Block, Shown, shown};
 use super::super::vm::{AddressSpace, MAX_VM_PFN, check_block_span};
-use super::super::waits::Wait;
 use super::v12_api_defs::{
     AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_API_STATUS,
     MES_ADD_QUEUE_DOORBELL_OFFSET, MES_ADD_QUEUE_GANG_CONTEXT_ADDR,

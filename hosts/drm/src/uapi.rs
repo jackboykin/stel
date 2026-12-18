@@ -8,9 +8,10 @@ use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 use std::io;
 use std::os::fd::RawFd;
 
+use stel_core::ledger::{self, Ledger};
 use stel_core::wire::{
-    self, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit, SyncFile,
-    Wait,
+    self, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, ReadLedger,
+    Submit, SyncFile, Wait,
 };
 
 pub const PROT_READ: c_int = 1;
@@ -362,6 +363,7 @@ pub const STEL_IOCTL_SUBMIT: c_ulong = stel_iowr::<Submit>(wire::SUBMIT);
 pub const STEL_IOCTL_WAIT: c_ulong = stel_iowr::<Wait>(wire::WAIT);
 pub const STEL_IOCTL_FLUSH_HDP: c_ulong = stel_iowr::<FlushHdp>(wire::FLUSH_HDP);
 pub const STEL_IOCTL_SYNC_FILE: c_ulong = stel_iowr::<SyncFile>(wire::SYNC_FILE);
+pub const STEL_IOCTL_LEDGER: c_ulong = stel_iowr::<ReadLedger>(wire::LEDGER);
 
 unsafe extern "C" {
     pub fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
@@ -467,6 +469,18 @@ pub fn ioctl_call_retry<T: Ioctl>(fd: RawFd, arg: &mut T) -> Result<(), i32> {
 pub fn zeroed_info() -> Info {
     // SAFETY: `Info` is a `#[repr(C)]` record of integers where all-zero is valid.
     unsafe { std::mem::zeroed() }
+}
+
+pub fn ioctl_ledger(fd: RawFd) -> Result<Ledger, i32> {
+    let mut words = [0u64; ledger::WORDS];
+    // SAFETY: `ReadLedger` is a `#[repr(C)]` record of integers where all-zero is valid.
+    let mut r: ReadLedger = unsafe { std::mem::zeroed() };
+    r.words = words.as_mut_ptr() as u64;
+    r.len = ledger::WORDS as u32;
+    // SAFETY: `r.words` is room for `r.len` words, all the kernel writes.
+    unsafe { ioctl_retry(fd, STEL_IOCTL_LEDGER, &mut r) }?;
+    let ledger = Ledger::default();
+    ledger.fill(&words).then_some(ledger).ok_or(EINVAL)
 }
 
 pub fn ioctl_info_query(fd: RawFd, info: &mut Info) -> Result<(), i32> {

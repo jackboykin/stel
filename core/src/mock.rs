@@ -11,6 +11,7 @@ use super::discovery_defs::{DISCOVERY_TMR_OFFSET, MMMP0_SMN_C2PMSG_33, MMRCC_CON
 use super::error::{Error, ErrorKind};
 use super::gc::v12_0_regs as gc;
 use super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
+use super::ledger::{Event, Ledger};
 use super::mem::{BLOCK_SIZE, VramAt, VramBlock};
 use super::nbif::v6_3_1_regs as nbif;
 use super::platform::{Barrier, DmaBuf, LogLevel, Platform, ScratchBuf};
@@ -19,7 +20,6 @@ use super::psp::v14_0_regs as psp_r;
 use super::reg::{Reg, RegAt};
 use super::smuio::v14_0_2_regs as smuio;
 use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
-use super::waits::{Wait, Waits};
 
 /// A register's address on the mock's card, settled as the mock is built:
 /// a register whose base the mock does not list does not compile.
@@ -179,7 +179,6 @@ struct OracleState {
     rlc_autoloaded: bool,
     gc_touched_before_autoload: bool,
     errors: Vec<String>,
-    waits: Waits,
     sh_mem_bases_by_vmid: [Option<u32>; 16],
     rlc_sched_before_mes_enable: bool,
     smu_dpm_mask: u64,
@@ -362,7 +361,6 @@ impl Default for OracleState {
             rlc_autoloaded: false,
             gc_touched_before_autoload: false,
             errors: Vec::new(),
-            waits: Waits::default(),
             sh_mem_bases_by_vmid: [None; 16],
             rlc_sched_before_mes_enable: false,
             smu_dpm_mask: 0,
@@ -455,6 +453,7 @@ impl OracleState {
 #[derive(Clone)]
 pub struct MockPlatform {
     state: Rc<RefCell<OracleState>>,
+    ledger: Rc<Ledger>,
 }
 
 /// Where a card's config space begins: its vendor and device ids before it
@@ -725,6 +724,7 @@ impl MockPlatform {
 
         Self {
             state: Rc::new(RefCell::new(st)),
+            ledger: Rc::default(),
         }
     }
 
@@ -830,6 +830,12 @@ impl MockPlatform {
             0,
             "bus mastering on (PCI_COMMAND=0x{cmd:04x})"
         );
+        let l = &self.ledger;
+        assert_eq!(
+            l.count(Event::VideoUp),
+            l.count(Event::VideoDown) + l.count(Event::VideoReset),
+            "the ledger has the video block powered up more often than down"
+        );
     }
 
     pub fn set_shrink_rebar_on_mode1(&self, v: bool) {
@@ -883,7 +889,7 @@ impl MockPlatform {
     }
 
     pub fn waits(&self) -> (u64, u64) {
-        self.state.borrow().waits.counted()
+        self.ledger.waits()
     }
 
     pub fn gc_touched_before_autoload(&self) -> bool {
@@ -998,6 +1004,11 @@ impl MockPlatform {
             st.scratch_freed_dead, None,
             "host scratch memory freed that was not live"
         );
+        assert!(
+            self.ledger.video_on() <= 1,
+            "the ledger has the video block powered up twice over"
+        );
+
         assert_eq!(
             st.dma_freed_reachable, None,
             "dma memory freed while the card could still reach it"
@@ -1716,8 +1727,8 @@ impl Platform for MockPlatform {
         Ok(blob.len())
     }
 
-    fn waited(&self, wait: Wait, us: u32, came: bool) {
-        self.state.borrow().waits.note(wait, us, came);
+    fn ledger(&self) -> &Ledger {
+        &self.ledger
     }
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {

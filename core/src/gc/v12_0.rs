@@ -1,6 +1,7 @@
 use super::super::discovery_defs::GC_HWID;
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
+use super::super::ledger::Wait;
 use super::super::mem::{PAGE_SIZE, Page};
 use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::nbif::v6_3_1_regs::{
@@ -13,7 +14,6 @@ use super::super::platform::{
 use super::super::props::IpTable;
 use super::super::reg::{Reg, RegAt};
 use super::super::state::{At, Block, Shown, shown};
-use super::super::waits::Wait;
 use super::v12_0_regs as r;
 use super::v12_0_regs::{
     CP_GFX_ERROR, CP_ME_CNTL, CP_ME_CNTL_ME_HALT, CP_ME_CNTL_ME_PIPE0_RESET, CP_ME_CNTL_PFP_HALT,

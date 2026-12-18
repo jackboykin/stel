@@ -4,6 +4,7 @@ use super::super::discovery_defs::{MMRCC_CONFIG_MEMSIZE, MP0_HWID, MP1_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::le::Le;
+use super::super::ledger::Event;
 use super::super::mem::Page;
 use super::super::nbif::v6_3_1::{rreg32_smn, set_bus_master};
 use super::super::platform::{LogLevel, Platform, field_get, rreg32, wreg32};
@@ -94,11 +95,13 @@ pub(crate) struct SmuState<S = Ready> {
     _state: PhantomData<S>,
 }
 
+/// Count the message at issue: the SMU may act even if it never replies.
 fn send_mailbox<P: Platform, const POLL_IDLE: bool>(
     p: &P,
     ips: &IpTable,
     msg: u32,
     arg: Option<u32>,
+    told: Option<Event>,
 ) -> Result<u32, Error> {
     let r_msg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_66)?;
     let r_arg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_82)?;
@@ -111,6 +114,9 @@ fn send_mailbox<P: Platform, const POLL_IDLE: bool>(
     wreg32(p, r_resp, 0);
     wreg32(p, r_arg, arg.unwrap_or(0));
     wreg32(p, r_msg, msg);
+    if let Some(event) = told {
+        _ = p.ledger().befell(event);
+    }
 
     let resp = wait_nonzero(p, r_resp, 2000);
     if resp == 0 {
@@ -140,7 +146,7 @@ impl SmuState<Cold> {
         msg: u32,
         arg: Option<u32>,
     ) -> Result<(SmuState<Ready>, u32), Error> {
-        let resp = send_mailbox::<P, false>(p, ips, msg, arg)?;
+        let resp = send_mailbox::<P, false>(p, ips, msg, arg, None)?;
         Ok((
             SmuState {
                 driver_table: self.driver_table,
@@ -163,7 +169,18 @@ impl SmuState<Ready> {
         msg: u32,
         arg: Option<u32>,
     ) -> Result<u32, Error> {
-        send_mailbox::<P, true>(p, ips, msg, arg)
+        send_mailbox::<P, true>(p, ips, msg, arg, None)
+    }
+
+    pub(crate) fn send_told<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+        msg: u32,
+        arg: Option<u32>,
+        told: Event,
+    ) -> Result<u32, Error> {
+        send_mailbox::<P, true>(p, ips, msg, arg, Some(told))
     }
 
     fn send_msg_allow_prereq<P: Platform>(
@@ -336,6 +353,7 @@ pub(crate) fn mode1_reset<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error
     wreg32(p, r_arg, 0);
     wreg32(p, r_msg, DEBUGSMC_MSG_MODE1RESET);
     wreg32(p, r_resp, 0);
+    p.ledger().reset();
 
     // Do not touch MMIO for 1000 ms (`smu_v14_0_2_ppt.c:2115`).
     p.sleep_ms(1000);

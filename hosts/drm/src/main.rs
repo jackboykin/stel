@@ -27,6 +27,7 @@
 //!   `stel-drm decode <stream>...` - h.264 streams, and av1 ones in ivf, decoded
 //!                        on the card, every picture judged by the cpu's
 //!                        (`stel_codec_card`)
+//!   `stel-drm ledger`  - hardware waits, lock contention and events
 
 use std::io::Read;
 use std::mem::zeroed;
@@ -60,8 +61,8 @@ use stel_drm::uapi::{
     DrmModeObjGetProperties, DrmModeObjSetProperty, DrmSetClientCap, EBUSY, ECANCELED, EINVAL, EIO,
     ENODEV, ENOMEM, Ioctl, MAP_FAILED, MAP_SHARED, O_NONBLOCK, POLLIN, PROT_READ, PROT_WRITE,
     PollFd, SYNC_IOC_FILE_INFO, SyncFileInfo, Timespec, clock_gettime, close, ioctl_call,
-    ioctl_call_retry, ioctl_info_query, ioctl_raw, ioctl_retry, mmap, mprotect, munmap, poll, read,
-    zeroed_info,
+    ioctl_call_retry, ioctl_info_query, ioctl_ledger, ioctl_raw, ioctl_retry, mmap, mprotect,
+    munmap, poll, read, zeroed_info,
 };
 use stel_drm::{DrmCard, Version, find_stel_node, probe_version};
 
@@ -2352,6 +2353,14 @@ fn paint(cpu: *mut u8, f: &DrmModeFbCmd, turn: bool) {
     }
 }
 
+fn stage_ledger() -> Result<(), String> {
+    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
+    let card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
+    let ledger = ioctl_ledger(card.raw_fd()).map_err(|e| format!("ledger: errno {e}"))?;
+    print!("{ledger}");
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let res = match args.get(1).map(String::as_str) {
@@ -2375,10 +2384,11 @@ fn main() -> ExitCode {
         Some("video") => stage_video(),
         Some("video-spin") => stage_video_spin(),
         Some("decode") => stage_decode(args.get(2..).unwrap_or_default()),
+        Some("ledger") => stage_ledger(),
         _ => {
             eprintln!(
                 "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|cursor|dpms [cycles]|\
-                 video|decode stream...>"
+                 video|decode stream...|ledger>"
             );
             return ExitCode::FAILURE;
         }

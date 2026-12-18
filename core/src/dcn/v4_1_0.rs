@@ -27,6 +27,7 @@ use super::super::edid::Mode;
 use super::super::error::{Error, ErrorKind};
 use super::super::ih::v7_0::{IrqEvent, IrqIo};
 use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
+use super::super::ledger::Wait;
 use super::super::list::List;
 use super::super::platform::{Platform, field_get, field_set, rreg32, until, wreg32};
 use super::super::props::ConnectorKind::DisplayPort;
@@ -35,7 +36,6 @@ use super::super::props::{
 };
 use super::super::reg::{Field, Reg, RegAt};
 use super::super::vbios::{Path, Pin, Vbios};
-use super::super::waits::Wait;
 use super::v4_1_0_regs as r;
 
 #[derive(Clone, Copy)]

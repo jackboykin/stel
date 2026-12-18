@@ -1,6 +1,7 @@
 use super::super::discovery_defs::UVD_HWID;
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::{GmcConfig, MmhubContext, point_mmhub_context};
+use super::super::ledger::{Event, Wait};
 use super::super::list::List;
 use super::super::mem::{PAGE_SIZE, VramBlock};
 use super::super::mes::v12_0::MES_VMIDS;
@@ -16,7 +17,6 @@ use super::super::reg::Reg;
 use super::super::smu::v14_0_2::SmuState;
 use super::super::smu::v14_0_2_defs::{PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN};
 use super::super::state::{At, Block, Shown, shown};
-use super::super::waits::Wait;
 use super::v5_0_0_regs::{
     AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE, AMDGPU_VCN_CONTEXT_SIZE,
     AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG, AMDGPU_VCN_STACK_SIZE, FW_QUEUE_DPG_HOLD_OFF,
@@ -203,7 +203,7 @@ impl VcnPowered {
         );
         p.vram_write_bytes(block.at(SHARED_AT + FW_SHARED_SQ_IS_ENABLED), &[1]);
         let powered = Self { block };
-        match smu.send_msg(p, ips, PPSMC_MSG_POWERUPVCN, Some(0)) {
+        match smu.send_told(p, ips, PPSMC_MSG_POWERUPVCN, Some(0), Event::VideoUp) {
             Ok(_) => Ok(powered),
             Err(e) => Err((powered, e)),
         }
@@ -252,7 +252,7 @@ fn power_down_vcn<P: Platform>(p: &P, ips: &IpTable, smu: &mut SmuState) -> Resu
         rreg32(p, power) & !UVD_POWER_STATUS_UVD_PG_MODE.mask(),
     );
     flush_mmio_read(p, ips.reg_offset(UVD_HWID, UVD_STATUS)?);
-    smu.send_msg(p, ips, PPSMC_MSG_POWERDOWNVCN, Some(0))
+    smu.send_told(p, ips, PPSMC_MSG_POWERDOWNVCN, Some(0), Event::VideoDown)
         .map(|_| ())
 }
 

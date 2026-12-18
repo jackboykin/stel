@@ -2,7 +2,7 @@ use super::error::{Error, ErrorKind};
 use super::iface::Engine;
 
 pub const ABI_MAJOR: i32 = 3;
-pub const ABI_MINOR: i32 = 0;
+pub const ABI_MINOR: i32 = 1;
 
 pub const INFO: u32 = 0;
 pub const ALLOC: u32 = 1;
@@ -13,7 +13,8 @@ pub const SUBMIT: u32 = 5;
 pub const WAIT: u32 = 6;
 pub const FLUSH_HDP: u32 = 7;
 pub const SYNC_FILE: u32 = 8;
-pub const CALLS: u32 = 9;
+pub const LEDGER: u32 = 9;
+pub const CALLS: u32 = 10;
 
 pub const WHAT_BYTES: usize = 64;
 
@@ -154,6 +155,26 @@ impl Record for Info {
             ("info free vram", self.free_vram),
             ("info host bytes", self.host_bytes),
             ("info error", self.err.any()),
+        ]
+        .into_iter()
+    }
+}
+
+/// With a null buffer and zero length, return the required word count.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ReadLedger {
+    pub words: u64,
+    pub len: u32,
+    pub pad: u32,
+    pub err: WireError,
+}
+
+impl Record for ReadLedger {
+    fn unfilled(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        [
+            ("ledger pad", self.pad as u64),
+            ("ledger error", self.err.any()),
         ]
         .into_iter()
     }
@@ -391,6 +412,7 @@ pub const fn record_bytes(call: u32) -> usize {
         WAIT => size_of::<Wait>(),
         FLUSH_HDP => size_of::<FlushHdp>(),
         SYNC_FILE => size_of::<SyncFile>(),
+        LEDGER => size_of::<ReadLedger>(),
         _ => 0,
     }
 }
