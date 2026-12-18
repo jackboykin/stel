@@ -4,32 +4,39 @@
 //! against what the model's own page walk and memory say, and a seed run
 //! twice must write the same log.
 //!
-//! The runner plays the host's part, as the kernel host does: it owns the
-//! doorbell slots, and it counts who holds a shared block so a block is freed
-//! by its last holder.
+//! A task borrows the book only between waits. On return it records the
+//! result before another task can run. Checks take the whole's turn, so
+//! they never compare half an unmap with the last committed mapping.
 
+use std::boxed::Box;
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::string::String;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::vec::Vec;
 use std::{format, panic, vec};
 
-use super::device::{Device, Work};
+use super::card::{Card, Open};
+use super::device::Whole;
 use super::discovery_defs::OSSSYS_HWID;
 use super::error::{Error, ErrorKind};
-use super::iface::IndirectBuffer;
+use super::iface::{Engine, IndirectBuffer, MAX_QUEUES};
 use super::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::{IH_RB_CNTL, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR};
-use super::mem::{BLOCK_SIZE, PAGE_SIZE, PAGES_PER_BLOCK, VramBlock};
+use super::ledger::Op;
+use super::mem::{BLOCK_SIZE, PAGE_SIZE, PAGES_PER_BLOCK, VramAt, VramBlock};
 use super::mock::{Choice, MockPlatform, Reach, Target, Walker, What, Which, draw, vram_at};
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
-use super::platform::{DmaBuf, Platform, field_set, ring_doorbell, rreg32, wreg32};
-use super::pm4::{HANG_MS, MAX_GFX_QUEUE_SLOTS, Pm4Builder, RING_UNITS, Ring};
+use super::platform::{DmaBuf, Platform, block, field_set, ring_doorbell, rreg32, wreg32};
+use super::pm4::{HANG_MS, OFF_FENCE, Pm4Builder, RING_UNITS};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
+use super::shared;
+use super::sync::{Solo, Token};
 use super::vcn::messages::{WRITE_MEMORY_WORDS, write_memory};
 use super::vcn::v5_0_0::{VIDEO_IDLE_MS, WAITING_PER_QUEUE};
-use super::vm::{AddressSpace, BusRun, MemType, PagePerms};
+use super::vm::{BusRun, MemType, PagePerms};
 
 const MAX_CLIENTS: usize = 4;
 /// Where in a block a submission's indirect buffer is written: by where on
@@ -39,18 +46,17 @@ const MAX_CLIENTS: usize = 4;
 const IB_AT: u64 = 0;
 const IB_BYTES: u64 = 32;
 const IBS: u64 = RING_UNITS / 2 + 1;
-const VIDEO_LANES: u32 = 3;
-const LANES: u64 = (MAX_GFX_QUEUE_SLOTS + VIDEO_LANES) as u64;
+const LANES: u64 = (MAX_CLIENTS * MAX_QUEUES) as u64;
 /// Where the words a queue's submissions write land: apart from every
 /// buffer and from every other queue's words, so which of two queues the
 /// gpu runs first never decides what a word holds.
-const DATA_AT: u64 = IB_AT + MAX_GFX_QUEUE_SLOTS as u64 * IBS * IB_BYTES;
+const DATA_AT: u64 = IB_AT + LANES * IBS * IB_BYTES;
 const DATA_WORDS: u64 = 64;
 const MESSAGES_AT: u64 = DATA_AT + LANES * DATA_WORDS * 4;
 const MESSAGE_BYTES: u64 = 64;
 const MESSAGES: u64 = WAITING_PER_QUEUE as u64 + 2;
 const _: () = assert!(WRITE_MEMORY_WORDS as u64 * 4 <= MESSAGE_BYTES);
-const _: () = assert!(MESSAGES_AT + VIDEO_LANES as u64 * MESSAGES * MESSAGE_BYTES <= BLOCK_SIZE);
+const _: () = assert!(MESSAGES_AT + LANES * MESSAGES * MESSAGE_BYTES <= BLOCK_SIZE);
 
 struct Mem {
     va: u64,
@@ -85,9 +91,18 @@ impl HostMem {
     }
 }
 
+struct Graphics {
+    ring: u64,
+    wptr: u64,
+    fence: u64,
+}
+
 struct Queue {
-    work: Work,
-    slot: u32,
+    id: u32,
+    block: VramBlock,
+    graphics: Option<Graphics>,
+    submitted: u64,
+    lane: u32,
     /// The highest fence value seen, while the client has not forged it.
     seen: Option<u64>,
     /// Where the fence stood at the last time step, and how much of the
@@ -98,14 +113,17 @@ struct Queue {
 /// A word a submission writes, known only once its queue's fence says the
 /// submission is done.
 struct Pending {
-    slot: u32,
+    lane: u32,
     seq: u64,
     at: u64,
     value: u32,
 }
 
 struct Client {
-    space: AddressSpace,
+    open: Rc<Open<()>>,
+    root: u64,
+    pasid: u16,
+    video: Option<u32>,
     mems: Vec<Mem>,
     host_mems: Vec<HostMem>,
     queues: Vec<Queue>,
@@ -118,38 +136,38 @@ struct Client {
 }
 
 impl Queue {
-    fn ring(&self) -> Option<&Ring> {
-        match &self.work {
-            Work::Graphics(ring) => Some(ring),
-            Work::Video(_) => None,
-        }
+    fn fence(&self) -> VramAt {
+        self.block.at(OFF_FENCE)
     }
-
-    fn ring_mut(&mut self) -> Option<&mut Ring> {
-        match &mut self.work {
-            Work::Graphics(ring) => Some(ring),
-            Work::Video(_) => None,
-        }
+    fn completed(&self, p: &MockPlatform) -> u64 {
+        p.vram_read64(self.fence())
     }
 }
 
 impl Client {
-    fn root(&self) -> u64 {
-        self.space.root_pd_addr() & !0xfff
-    }
-
     fn walks(&self, by: Walker) -> bool {
         match by {
-            Walker::Process(pasid) => pasid == self.space.pasid,
-            Walker::Video(context) => {
-                (self.space.video_context()).is_some_and(|held| held.number() == context)
-            }
+            Walker::Process(pasid) => pasid == self.pasid,
+            Walker::Video(context) => self.video == Some(context),
         }
+    }
+
+    fn refresh(&mut self) {
+        let space = Rc::get_mut(&mut self.open)
+            .expect("one task per open")
+            .space();
+        self.video = space.video_context().map(|v| v.number());
     }
 }
 
 pub(super) struct World {
-    dev: Device<MockPlatform>,
+    card: Box<Card<Solo>>,
+    p: MockPlatform,
+    book: RefCell<Book>,
+}
+
+struct Book {
+    p: MockPlatform,
     clients: Vec<Option<Client>>,
     /// How many mappings hold each block, by its vram offset.
     held: BTreeMap<u64, u32>,
@@ -158,14 +176,12 @@ pub(super) struct World {
     written: BTreeMap<u64, u32>,
     /// Words submitted and not yet known to be written.
     pending: Vec<Pending>,
-    free_slots: Vec<u32>,
-    free_lanes: Vec<u32>,
     video_stood: u64,
     /// Free vram once bring-up is done, which the last close must restore.
     baseline: u64,
     /// An invariant a step saw broken as it happened.
     broken: Option<String>,
-    ended: bool,
+    ended: Option<Error>,
     /// The scheduler firmware timed out or failed, or the card reported a
     /// fault. The kernel host resets the card at that; the runner asks
     /// nothing more of it but to shut down.
@@ -190,33 +206,37 @@ pub(super) struct World {
     /// Where each part of the program began: how many choices the run had
     /// made, and the step.
     began: Vec<(u64, u64)>,
-    pub(super) log: String,
+    log: String,
 }
 
 impl World {
-    /// A card brought up, whose program is drawn from `seed`, with one
-    /// choice going another way if one is named.
-    pub(super) fn new(seed: u64, other: Option<(Which, u64)>) -> World {
-        let dev = Device::bring_up(MockPlatform::new(false, false)).expect("cold bring-up");
-        let baseline = dev.free_vram_bytes();
-        let irq = dev.irq_handler();
-        dev.platform().seeded(seed);
+    fn new(seed: u64, other: Option<(Which, u64)>) -> Self {
+        let p = MockPlatform::new(false, false);
+        let card = Card::boxed();
+        let mut up = None;
+        block(
+            &p,
+            card.bring_up(&p, &mut Token::root(), |whole| {
+                up = Some((whole.free_vram_bytes(), whole.irq_handler()));
+            }),
+        )
+        .expect("cold bring-up");
+        let (baseline, irq) = up.unwrap();
+        p.seeded(seed);
         if let Some((which, way)) = other {
-            dev.platform().otherwise(which, way);
+            p.otherwise(which, way);
         }
-        World {
-            dev,
+        let book = Book {
+            p: p.clone(),
             clients: (0..MAX_CLIENTS).map(|_| None).collect(),
             held: BTreeMap::new(),
             held_dma: BTreeMap::new(),
             written: BTreeMap::new(),
             pending: Vec::new(),
-            free_slots: (0..MAX_GFX_QUEUE_SLOTS).collect(),
-            free_lanes: (MAX_GFX_QUEUE_SLOTS..).take(VIDEO_LANES as usize).collect(),
             video_stood: 0,
             baseline,
             broken: None,
-            ended: false,
+            ended: None,
             dead: false,
             faulted: false,
             video_touched: false,
@@ -228,137 +248,799 @@ impl World {
             touches: Vec::new(),
             began: Vec::new(),
             log: String::new(),
+        };
+        Self {
+            p,
+            card,
+            book: RefCell::new(book),
         }
     }
 
-    /// The clients a step may act for.
-    fn live(&self) -> Vec<usize> {
-        (0..MAX_CLIENTS)
-            .filter(|&c| self.clients[c].as_ref().is_some_and(|client| !client.cut))
-            .collect()
+    pub(super) fn log(&self) -> Ref<'_, String> {
+        Ref::map(self.book.borrow(), |b| &b.log)
     }
 
-    /// One of `n`, drawn for the program at `site` about `about`.
     fn pick(&self, site: &'static str, about: u64, n: u64) -> u64 {
-        self.dev.platform().choose(What::Program(site, about), n)
+        self.p.choose(What::Program(site, about), n)
     }
 
-    /// Run part of the program, noting where its choices begin. A choice
-    /// that goes another way in it is logged, unless it is a write lost:
-    /// what notices that is the log changing.
-    fn noting(&mut self, step: u64, part: impl FnOnce(&mut World)) {
-        let p = self.dev.platform();
-        let went = p.went_otherwise();
-        self.began.push((p.choices_made(), step));
-        part(self);
-        if self.dev.ended() != self.ended {
-            self.broken.get_or_insert(format!(
-                "the device ended at step {step}, and no call was refused for it"
-            ));
-            self.ended = true;
-        }
-        match (went, self.dev.platform().went_otherwise()) {
-            (None, Some(Choice { what, .. })) if !matches!(what, What::Write(..)) => {
-                self.log += &format!("    {what:?} went another way in that\n");
-            }
-            _ => {}
-        }
-        if self.dev.platform().gone() && !self.gone {
-            self.card_went(step);
-        }
+    fn open_of(&self, c: usize) -> Rc<Open<()>> {
+        self.book.borrow().client(c).open.clone()
     }
 
-    /// The card has gone, which the host's bus tells it. No fence speaks
-    /// for work any more, and nothing the card's memory reads as is known.
-    fn card_went(&mut self, step: u64) {
-        (self.dead, self.gone) = (true, true);
-        self.pending.clear();
-        self.written.clear();
-        for queue in (self.clients.iter_mut().flatten()).flat_map(|client| &mut client.queues) {
-            queue.seen = None;
-        }
-        self.log += &format!("{step}: the card is gone\n");
-    }
-
-    /// Every choice the program's own steps made: its number, the step, and
-    /// what it decided.
-    pub(super) fn program(&self) -> Vec<ProgramChoice> {
-        let choices = self.dev.platform().choices();
-        let mut parts = self.began.iter().peekable();
-        let mut step = None;
-        let mut program = Vec::new();
-        for (number, &choice) in (0..).zip(&choices) {
-            while let Some(&&(_, next)) = parts.peek().filter(|part| part.0 <= number) {
-                step = Some(next);
-                parts.next();
-            }
-            if let Some(step) = step {
-                program.push(ProgramChoice {
-                    number,
-                    step,
-                    choice,
+    async fn open(&self, c: usize, step: u64) {
+        let result = self.card.open_boxed(&self.p, &mut Token::root(), ()).await;
+        let b = &mut *self.book.borrow_mut();
+        match result {
+            Ok(mut open) => {
+                let space = open.space();
+                b.clients[c] = Some(Client {
+                    root: space.root_pd_addr() & !0xfff,
+                    pasid: space.pasid,
+                    video: None,
+                    open: Rc::from(open),
+                    mems: vec![],
+                    host_mems: vec![],
+                    queues: vec![],
+                    stale: BTreeSet::new(),
+                    cut: false,
                 });
+                b.log += &format!("{step}: open {c}\n");
+            }
+            Err(e) => {
+                b.refused(None, e);
+                b.log += &format!("{step}: open {c} refused: {:?}\n", e.kind);
             }
         }
-        program
     }
 
-    /// One step of the program. What the core refuses is logged and is part
-    /// of what the seed must reproduce.
-    fn step(&mut self, step: u64) {
-        let live = self.live();
-        let p = self.dev.platform().clone();
-        let pick = |site, n: usize| p.choose(What::Program(site, step), n.max(1) as u64) as usize;
-        // Out of 36: opens outnumber closes so several clients are alive at
-        // once, and most steps are memory moving and work submitted, which
-        // the gpu runs when the cpu waits or here, a step of its own.
-        let kind = pick("step", 36);
-        if live.is_empty() || kind < 3 {
-            return self.open(step);
+    async fn alloc(&self, c: usize, step: u64, blocks: u32, adjacent: bool) {
+        let result = self
+            .card
+            .enter(
+                &self.p,
+                &mut Token::root(),
+                Op::Map,
+                &self.open_of(c),
+                async |whole, _, room| {
+                    whole
+                        .alloc_and_map(&self.p, &mut room.space, blocks, adjacent, MemType::Uc)
+                        .await
+                },
+            )
+            .await;
+        let b = &mut *self.book.borrow_mut();
+        match result {
+            Ok(va) => {
+                let client = b.clients[c].as_mut().unwrap();
+                let (root, p) = (client.root, &self.p);
+                let found: Vec<u64> = (0..u64::from(blocks))
+                    .map(|i| {
+                        p.gpu_sees(root, va + i * BLOCK_SIZE, false)
+                            .unwrap_or(u64::MAX)
+                    })
+                    .collect();
+                for &block in &found {
+                    // A block is handed out to one allocation at a time.
+                    if b.held.contains_key(&block) {
+                        b.broken.get_or_insert(format!(
+                            "client {c} was allocated block {block:x}, which is still held"
+                        ));
+                    }
+                    *b.held.entry(block).or_default() += 1;
+                }
+                for i in 0..u64::from(blocks) {
+                    client.stale.remove(&(va + i * BLOCK_SIZE));
+                }
+                b.log += &format!("{step}: alloc {c} {blocks} at {va:x}\n");
+                client.mems.push(Mem { va, blocks: found });
+            }
+            Err(e) => {
+                b.refused(Some(c), e);
+                b.log += &format!("{step}: alloc {c} {blocks} refused: {:?}\n", e.kind);
+            }
         }
-        let c = live[pick("client", live.len())];
-        let client = self.clients[c].as_ref().expect("live");
-        let [mems, host_mems, queues] = [
-            client.mems.len(),
-            client.host_mems.len(),
-            client.queues.len(),
+    }
+
+    async fn alloc_bus(&self, c: usize, step: u64, huge: bool, writable: bool) {
+        let mut bufs = Vec::new();
+        let (pages, size) = if huge {
+            (1, BLOCK_SIZE)
+        } else {
+            (1 + self.pick("bus_pages", step, 4), PAGE_SIZE)
+        };
+        for _ in 0..pages {
+            match self.p.dma_alloc(size as usize, size as usize) {
+                Ok(buf) => bufs.push(buf),
+                Err(e) => {
+                    for buf in bufs {
+                        self.p.dma_free(buf);
+                    }
+                    self.book.borrow_mut().log +=
+                        &format!("{step}: alloc_bus {c} dma refused: {:?}\n", e.kind);
+                    return;
+                }
+            }
+        }
+        let runs: Vec<BusRun> = bufs
+            .iter()
+            .map(|b| BusRun::new(b.device_addr, (b.size as u64 / PAGE_SIZE) as u32))
+            .collect();
+        let total_pages: u64 = runs.iter().map(|r| u64::from(r.pages)).sum();
+        let slots = total_pages.div_ceil(PAGES_PER_BLOCK as u64) as u32;
+        let perms = if writable {
+            PagePerms::Rwx
+        } else {
+            PagePerms::Ro
+        };
+        let result = self
+            .card
+            .enter(
+                &self.p,
+                &mut Token::root(),
+                Op::Map,
+                &self.open_of(c),
+                async |whole, _, room| {
+                    whole
+                        .map_bus(&self.p, &mut room.space, &runs, perms, MemType::Nc)
+                        .await
+                },
+            )
+            .await;
+        let b = &mut *self.book.borrow_mut();
+        if result.is_ok() || self.card.lost() {
+            for &buf in &bufs {
+                b.held_dma.entry(buf.device_addr).or_insert((buf, 0)).1 += 1;
+            }
+        }
+        match result {
+            Ok(va) => {
+                let client = b.client_mut(c);
+                for i in 0..u64::from(slots) {
+                    client.stale.remove(&(va + i * BLOCK_SIZE));
+                }
+                client.host_mems.push(HostMem {
+                    va,
+                    slots,
+                    bufs,
+                    writable,
+                });
+                b.log += &format!("{step}: alloc_bus {c} {total_pages}p at {va:x}\n");
+            }
+            Err(e) => {
+                if !b.refused(Some(c), e) {
+                    for buf in bufs {
+                        self.p.dma_free(buf);
+                    }
+                }
+                b.log += &format!("{step}: alloc_bus {c} refused: {:?}\n", e.kind);
+            }
+        }
+    }
+
+    async fn queue(&self, c: usize, step: u64, engine: Engine) {
+        let made = shared::queue(&self.p, &self.card, &self.open_of(c), engine).await;
+        let b = &mut *self.book.borrow_mut();
+        match made {
+            Ok((id, block)) => {
+                let client = b.client_mut(c);
+                client.refresh();
+                let graphics = self
+                    .card
+                    .graphics(&mut Token::root(), &client.open, id, |ring| {
+                        let q = ring.queue();
+                        Graphics {
+                            ring: q.ring_va(),
+                            wptr: q.wptr_va(),
+                            fence: q.fence_va(),
+                        }
+                    });
+                assert_eq!(graphics.is_some(), engine == Engine::Graphics);
+                if let Some(gfx) = &graphics {
+                    client.stale.remove(&(gfx.ring & !(BLOCK_SIZE - 1)));
+                }
+                let lane = (c * MAX_QUEUES) as u32 + id;
+                client.queues.push(Queue {
+                    id,
+                    block,
+                    graphics,
+                    submitted: 0,
+                    lane,
+                    seen: (!self.p.gone()).then_some(0),
+                    standing: (0, 0),
+                });
+                b.log += &format!("{step}: queue {c} {engine:?} on lane {lane}\n");
+            }
+            Err(e) => {
+                b.refused(Some(c), e);
+                b.log += &format!("{step}: queue {c} refused: {:?}\n", e.kind);
+            }
+        }
+    }
+
+    async fn unqueue(&self, c: usize, step: u64, q: usize) {
+        let id = {
+            let mut b = self.book.borrow_mut();
+            b.settle();
+            b.client(c).queues[q].id
+        };
+        let mut forgotten = false;
+        let result = self
+            .card
+            .destroy_queue(&self.p, &mut Token::root(), &self.open_of(c), id, |_| {
+                forgotten = true
+            })
+            .await;
+        if !forgotten {
+            self.book.borrow_mut().refused(Some(c), result.unwrap_err());
+            return;
+        }
+        self.retire(c, step, id, result).await;
+    }
+
+    async fn retire(&self, c: usize, step: u64, id: u32, result: Result<(), Error>) {
+        let block = {
+            let b = &mut *self.book.borrow_mut();
+            let client = b.client_mut(c);
+            let q = client.queues.iter().position(|q| q.id == id).unwrap();
+            let queue = client.queues.swap_remove(q);
+            client.refresh();
+            if let Some(gfx) = queue.graphics {
+                client.stale.insert(gfx.ring & !(BLOCK_SIZE - 1));
+            } else {
+                b.video_stood = 0;
+            }
+            let lane = queue.lane;
+            b.pending.retain(|pending| {
+                if pending.lane == lane {
+                    b.written.remove(&pending.at);
+                    false
+                } else {
+                    true
+                }
+            });
+            if let Err(e) = result {
+                b.refused(Some(c), e);
+                b.log += &format!("{step}: unqueue {c} lane {lane}: {:?}\n", e.kind);
+                return;
+            }
+            b.log += &format!("{step}: unqueue {c} lane {lane}\n");
+            queue.block
+        };
+        if let Err(e) = shared::give_back(&self.p, &self.card, block).await {
+            self.book.borrow_mut().refused(Some(c), e);
+        }
+    }
+
+    async fn free(&self, c: usize, step: u64, m: usize, together: bool) {
+        let (va, count) = {
+            let b = self.book.borrow();
+            let mem = &b.client(c).mems[m];
+            (mem.va, mem.blocks.len() as u32)
+        };
+        let result = self
+            .card
+            .enter(
+                &self.p,
+                &mut Token::root(),
+                Op::Unmap,
+                &self.open_of(c),
+                async |whole, v, room| {
+                    // Drain after taking the turn: another unmap can suspend all queues.
+                    self.p.run_gpu();
+                    for _ in 0..self.video_budget() {
+                        whole.pump_video(&self.p, v).await?;
+                        self.p.run_gpu();
+                    }
+                    let last: Vec<_> = {
+                        let b = &mut *self.book.borrow_mut();
+                        b.settle();
+                        let mem = &b.client(c).mems[m];
+                        let held = |at: u64| mem.blocks.contains(&(at & !(BLOCK_SIZE - 1)));
+                        if let Err(broken) = b.written_holds(held) {
+                            b.broken.get_or_insert(broken);
+                        }
+                        b.client(c).mems[m]
+                            .blocks
+                            .iter()
+                            .filter(|at| b.held[*at] == 1)
+                            .map(|&at| VramBlock::holding(at))
+                            .collect()
+                    };
+                    if together && last.len() == count as usize {
+                        whole
+                            .unmap_and_free(&self.p, v, &mut room.space, va, count)
+                            .await
+                    } else {
+                        whole.unmap(&self.p, v, &mut room.space, va, count).await?;
+                        whole.free_blocks(&last);
+                        Ok(())
+                    }
+                },
+            )
+            .await;
+        let b = &mut *self.book.borrow_mut();
+        if let Err(e) = result {
+            b.refused(Some(c), e);
+            b.log += &format!("{step}: free {c}: {:?}\n", e.kind);
+            return;
+        }
+        let client = b.clients[c].as_mut().unwrap();
+        let mem = client.mems.swap_remove(m);
+        for (i, block) in mem.blocks.iter().enumerate() {
+            client.stale.insert(mem.va + i as u64 * BLOCK_SIZE);
+            let holders = b.held.get_mut(block).expect("held");
+            *holders -= 1;
+            if *holders == 0 {
+                b.held.remove(block);
+                b.written
+                    .retain(|at, _| at / BLOCK_SIZE != block / BLOCK_SIZE);
+            }
+        }
+        b.log += &format!("{step}: free {c} {:x}\n", mem.va);
+    }
+
+    async fn free_bus(&self, c: usize, step: u64, m: usize) {
+        let (va, slots) = {
+            let b = self.book.borrow();
+            let h = &b.client(c).host_mems[m];
+            (h.va, h.slots)
+        };
+        let result = self
+            .card
+            .enter(
+                &self.p,
+                &mut Token::root(),
+                Op::Unmap,
+                &self.open_of(c),
+                async |whole, v, room| whole.unmap(&self.p, v, &mut room.space, va, slots).await,
+            )
+            .await;
+        let book = &mut *self.book.borrow_mut();
+        if let Err(e) = result {
+            book.refused(Some(c), e);
+            book.log += &format!("{step}: free_bus {c} {va:x}: {:?}\n", e.kind);
+            return;
+        }
+        let client = book.client_mut(c);
+        let host = client.host_mems.swap_remove(m);
+        for i in 0..u64::from(host.slots) {
+            client.stale.insert(host.va + i * BLOCK_SIZE);
+        }
+        for b in host.bufs {
+            let drop_now = {
+                let entry = book.held_dma.get_mut(&b.device_addr).expect("held dma");
+                entry.1 -= 1;
+                entry.1 == 0
+            };
+            if drop_now {
+                let (buf, _) = book.held_dma.remove(&b.device_addr).expect("held dma");
+                self.p.dma_free(buf);
+            }
+        }
+        book.log += &format!("{step}: free_bus {c} {:x}\n", host.va);
+    }
+
+    async fn share(&self, from: usize, to: usize, step: u64) {
+        // The source may have closed or given the memory back while we waited.
+        let result = self
+            .card
+            .enter(
+                &self.p,
+                &mut Token::root(),
+                Op::Map,
+                &self.open_of(to),
+                async |whole, _, room| {
+                    let blocks = {
+                        let b = self.book.borrow();
+                        let Some(src) = b.clients[from].as_ref().filter(|s| !s.mems.is_empty())
+                        else {
+                            return Ok(None);
+                        };
+                        let m = self.pick("mem", step, src.mems.len() as u64) as usize;
+                        src.mems[m].blocks.clone()
+                    };
+                    let named: Vec<_> = blocks.iter().copied().map(VramBlock::holding).collect();
+                    let va = whole
+                        .map(&self.p, &mut room.space, &named, MemType::Uc)
+                        .await?;
+                    Ok(Some(Mem { va, blocks }))
+                },
+            )
+            .await;
+        let b = &mut *self.book.borrow_mut();
+        match result {
+            Ok(Some(mem)) => {
+                let client = b.clients[to].as_mut().unwrap();
+                for (i, block) in mem.blocks.iter().enumerate() {
+                    *b.held.entry(*block).or_default() += 1;
+                    client.stale.remove(&(mem.va + i as u64 * BLOCK_SIZE));
+                }
+                b.log += &format!("{step}: share {from} to {to} at {:x}\n", mem.va);
+                client.mems.push(mem);
+            }
+            Ok(None) => (),
+            Err(e) => {
+                b.refused(Some(to), e);
+                b.log += &format!("{step}: share {from} to {to} refused: {:?}\n", e.kind);
+            }
+        }
+    }
+
+    async fn close(&self, c: usize, step: u64) {
+        loop {
+            if self.book.borrow().dead {
+                return;
+            }
+            let [mems, host_mems, queues] = self.sizes(c).expect("live");
+            if queues > 0 {
+                self.unqueue(c, step, 0).await;
+            } else if mems > 0 {
+                self.free(c, step, 0, false).await;
+            } else if host_mems > 0 {
+                self.free_bus(c, step, 0).await;
+            } else {
+                break;
+            }
+        }
+        self.card
+            .close(&self.p, &mut Token::root(), &self.open_of(c), |_, _| {
+                panic!("queue left")
+            })
+            .await;
+        let mut b = self.book.borrow_mut();
+        if !self.card.lost() {
+            b.clients[c] = None;
+        }
+        b.log += &format!("{step}: close {c}\n");
+    }
+
+    fn send(&self, c: usize, q: usize, ibs: &[IndirectBuffer]) -> Result<u64, ErrorKind> {
+        let mut b = self.book.borrow_mut();
+        let client = b.client_mut(c);
+        let queue = &mut client.queues[q];
+        let free = &mut Token::root();
+        let result = self.card.submit(&self.p, free, &client.open, queue.id, ibs);
+        if let Ok(seq) = result {
+            assert!(seq > queue.submitted);
+            queue.submitted = seq;
+        }
+        let at = self
+            .card
+            .queue(free, &client.open, queue.id)
+            .expect("live queue");
+        if at.submitted != queue.submitted
+            || at.fence != queue.fence()
+            || at.video != queue.graphics.is_none()
+        {
+            b.broken.get_or_insert(format!(
+                "client {c}'s queue {q} no longer matches what was submitted"
+            ));
+        }
+        result.map_err(|e| {
+            if !b.refused(None, e) && e.kind == ErrorKind::Lost {
+                b.broken
+                    .get_or_insert(format!("client {c}'s live queue {q} refused a submit: {e}"));
+            }
+            e.kind
+        })
+    }
+
+    fn empty(&self, c: usize, step: u64, q: usize) {
+        let result = self.send(c, q, &[]);
+        self.book.borrow_mut().log += &format!("{step}: submit {c} nothing: {result:?}\n");
+    }
+    /// Have the gpu write `words` at `to` in the client's space, from an
+    /// indirect buffer the cpu writes into the first block of `mem` and
+    /// submits `buffers` times over.
+    fn submit(
+        &self,
+        c: usize,
+        q: usize,
+        m: usize,
+        to: u64,
+        words: &[u32],
+        buffers: usize,
+    ) -> Result<u64, ErrorKind> {
+        let b = self.book.borrow();
+        let client = b.client(c);
+        let queue = &client.queues[q];
+        let (lane, submitted) = (u64::from(queue.lane), queue.submitted);
+        let mut buffer = [0u32; MESSAGE_BYTES as usize / 4];
+        let (ib, dwords) = match &queue.graphics {
+            Some(_) => {
+                let mut ib = Pm4Builder::new(&mut buffer[..IB_BYTES as usize / 4]);
+                ib.write_data(to, words, false).map_err(|e| e.kind)?;
+                let n = ib.dwords().len();
+                let at = IB_AT + (lane * IBS + submitted / 2 % IBS) * IB_BYTES;
+                (at, &buffer[..n])
+            }
+            None => {
+                let message = write_memory(to, words[0]);
+                buffer[..message.len()].copy_from_slice(&message);
+                let at = MESSAGES_AT + (lane * MESSAGES + submitted % MESSAGES) * MESSAGE_BYTES;
+                (at, &buffer[..message.len()])
+            }
+        };
+        let (ib_va, ib_at) = (client.mems[m].va + ib, client.mems[m].blocks[0] + ib);
+        let p = &self.p;
+        p.aside(|| p.vram_write_dwords(vram_at(ib_at), dwords));
+        let ibs = vec![
+            IndirectBuffer {
+                va: ib_va,
+                dwords: dwords.len() as u32,
+            };
+            buffers
         ];
+        drop(b);
+        self.send(c, q, &ibs)
+    }
+
+    /// A well-behaved submission: one word into the client's own memory,
+    /// which the cpu then reads back.
+    fn write(&self, c: usize, step: u64, q: usize, m: usize, word: u64, buffers: usize) {
+        let b = self.book.borrow();
+        let client = b.client(c);
+        let (lane, honest) = (client.queues[q].lane, client.queues[q].seen.is_some());
+        let mem = &client.mems[m];
+        let offset = DATA_AT + (u64::from(lane) * DATA_WORDS + (word >> 32) % DATA_WORDS) * 4;
+        let (va, at) = (mem.va + offset, mem.blocks[0] + offset);
+        let value = word as u32;
+        drop(b);
+        let result = self.submit(c, q, m, va, &[value], buffers);
+        let mut b = self.book.borrow_mut();
+        match result {
+            Ok(seq) if honest => b.pending.push(Pending {
+                lane,
+                seq,
+                at,
+                value,
+            }),
+            // No fence speaks for a forged queue's work, so what the word
+            // holds is not known from here.
+            Ok(_) => _ = b.written.remove(&at),
+            Err(_) => {}
+        }
+        b.log += &format!("{step}: submit {c} {value:x} to {va:x} in {buffers}: {result:?}\n");
+    }
+
+    /// A hostile submission: the client's own indirect buffer overwrites its
+    /// queue's fence word. From here that queue's fence says nothing.
+    fn forge(&self, c: usize, step: u64, q: usize, m: usize) {
+        let fence = self.book.borrow().client(c).queues[q]
+            .graphics
+            .as_ref()
+            .map(|g| g.fence);
+        let Some(fence) = fence else {
+            return self.empty(c, step, q);
+        };
+        let result = self.submit(c, q, m, fence, &[u32::MAX, u32::MAX], 1);
+        let mut b = self.book.borrow_mut();
+        b.client_mut(c).queues[q].seen = None;
+        b.log += &format!("{step}: forge {c} fence: {result:?}\n");
+    }
+    /// A hostile submission: the client's own buffer writes where the client
+    /// holds nothing, at an address it gave back if it has one.
+    fn touch(&self, c: usize, step: u64, q: usize, m: usize, pick: usize) {
+        let b = self.book.borrow();
+        let client = b.client(c);
+        let stale: Vec<u64> = client.stale.iter().copied().collect();
+        let va = stale
+            .get(pick % (stale.len() + 1))
+            .copied()
+            .unwrap_or(1 << 46);
+        let (pasid, video) = (client.pasid, client.queues[q].graphics.is_none());
+        drop(b);
+        let result = self.submit(c, q, m, va, &[0x0bad_0bad], 1);
+        let mut b = self.book.borrow_mut();
+        if result.is_ok() {
+            b.touches.push((pasid, va));
+            b.video_touched |= video;
+        }
+        b.log += &format!("{step}: touch {c} {va:x}: {result:?}\n");
+    }
+
+    async fn pump(&self, step: u64) {
+        if let Err(e) = self.card.pump(&self.p, &mut Token::root()).await {
+            let mut b = self.book.borrow_mut();
+            b.refused(None, e);
+            b.log += &format!("{step}: video pumped: {:?}\n", e.kind);
+        }
+    }
+    fn video_budget(&self) -> usize {
+        self.book
+            .borrow()
+            .clients
+            .iter()
+            .flatten()
+            .flat_map(|cl| &cl.queues)
+            .filter(|q| q.graphics.is_none())
+            .count()
+            * MESSAGES as usize
+    }
+
+    async fn run_all(&self, step: u64) {
+        self.p.run_gpu();
+        for _ in 0..self.video_budget() {
+            self.pump(step).await;
+            self.p.run_gpu();
+        }
+    }
+    async fn watch_video(&self, ms: u32) -> Result<bool, Error> {
+        self.card
+            .ask(
+                &self.p,
+                &mut Token::root(),
+                Op::Watch,
+                async |whole, v, _| whole.watch_video(&self.p, v, ms).await,
+            )
+            .await
+    }
+    async fn time(&self, step: u64, ms: u32) {
+        if !self.book.borrow().queues_held {
+            self.p.run_gpu();
+        }
+        for _ in 0..self.video_budget() {
+            self.pump(step).await;
+        }
+        self.book.borrow_mut().log += &format!("{step}: {ms} ms pass\n");
+        let (mut video_moved, mut video_outstanding) = (false, false);
+        let live = self.book.borrow().live();
+        for c in live {
+            if self.book.borrow().dead {
+                return;
+            }
+            {
+                let mut b = self.book.borrow_mut();
+                b.settle();
+                for queue in &mut b.client_mut(c).queues {
+                    let done = self.p.aside(|| queue.completed(&self.p));
+                    let outstanding = done < queue.submitted;
+                    if queue.graphics.is_none() {
+                        video_moved |= done != queue.standing.0;
+                        video_outstanding |= outstanding;
+                        queue.standing = (done, 0);
+                        continue;
+                    }
+                    queue.standing = match queue.standing {
+                        (at, stood) if outstanding && at == done => (at, stood + u64::from(ms)),
+                        _ if outstanding => (done, ms.into()),
+                        _ => (done, 0),
+                    };
+                }
+            }
+            let mut removed = Vec::new();
+            let watched = self
+                .card
+                .watch(
+                    &self.p,
+                    &mut Token::root(),
+                    &self.open_of(c),
+                    ms,
+                    |id, _| removed.push(id),
+                )
+                .await;
+            {
+                let b = &mut *self.book.borrow_mut();
+                let mut broken = None;
+                for q in &b.client(c).queues {
+                    if q.graphics.is_none() || q.seen.is_none() || self.p.gone() {
+                        continue;
+                    }
+                    let stood = q.standing.1;
+                    let what = format!("client {c}'s queue on lane {}", q.lane);
+                    if removed.contains(&q.id) && stood < u64::from(HANG_MS) {
+                        broken = Some(format!("{what} was judged hung after {stood} ms"));
+                    }
+                    if watched.is_ok()
+                        && !removed.contains(&q.id)
+                        && stood >= u64::from(3 * HANG_MS)
+                    {
+                        broken = Some(format!("{what} stood {stood} ms with work outstanding"));
+                    }
+                }
+                if let Some(why) = broken {
+                    b.broken.get_or_insert(why);
+                }
+            }
+            for id in removed {
+                self.retire(c, step, id, watched.map(drop)).await;
+            }
+            if let Err(e) = watched {
+                self.book.borrow_mut().refused(Some(c), e);
+                return;
+            }
+        }
+        if self.video_budget() != 0 {
+            let watched = self.watch_video(ms).await;
+            let b = &mut *self.book.borrow_mut();
+            b.video_stood = match (video_outstanding, video_moved) {
+                (true, false) => b.video_stood + u64::from(ms),
+                (true, true) => ms.into(),
+                (false, _) => 0,
+            };
+            let stood = b.video_stood;
+            if let Err(e) = watched {
+                b.refused(None, e);
+                b.hung |= b.dead && e.kind == ErrorKind::QueueTimeout;
+                if !self.p.gone() && stood < u64::from(HANG_MS) {
+                    b.broken
+                        .get_or_insert(format!("the video ring was judged hung after {stood} ms"));
+                }
+                b.log += &format!("{step}: the video ring hung: {:?}\n", e.kind);
+            } else if stood >= u64::from(3 * HANG_MS) {
+                b.broken.get_or_insert(format!(
+                    "the video ring stood {stood} ms with work outstanding"
+                ));
+            }
+        }
+    }
+
+    async fn check(&self) -> Result<(), String> {
+        self.card
+            .look(&self.p, &mut Token::root(), async |whole| {
+                self.p
+                    .aside(|| self.book.borrow_mut().invariants(whole.unwrap()))
+            })
+            .await
+    }
+
+    fn sizes(&self, c: usize) -> Option<[usize; 3]> {
+        self.book.borrow().clients[c]
+            .as_ref()
+            .map(|cl| [cl.mems.len(), cl.host_mems.len(), cl.queues.len()])
+    }
+
+    async fn step(&self, c: usize, step: u64) {
+        let pick = |site, n: usize| self.pick(site, step, n.max(1) as u64) as usize;
+        let kind = pick("step", 36);
+        let Some([mems, host_mems, queues]) = self.sizes(c) else {
+            return self.open(c, step).await;
+        };
         match kind {
-            3 => self.close(c, step),
+            3 => self.close(c, step).await,
             4..=8 => {
-                // Now and then up to all that is free and more, so that vram
-                // runs out and what follows is refused.
-                let most = match pick("much", 8) {
-                    0 => (self.dev.free_vram_bytes() / BLOCK_SIZE) as usize + 2,
-                    _ => 3,
+                let most = if pick("much", 8) == 0 {
+                    self.card
+                        .look(&self.p, &mut Token::root(), async |whole| {
+                            (whole.unwrap().free_vram_bytes() / BLOCK_SIZE) as usize + 2
+                        })
+                        .await
+                } else {
+                    3
                 };
                 self.alloc(
                     c,
                     step,
                     1 + pick("blocks", most) as u32,
                     pick("adjacent", 2) == 1,
-                );
+                )
+                .await;
             }
-            9 => self.alloc_bus(c, step, pick("huge", 2) == 1, pick("ro", 4) != 0),
-            10..=12 if mems > 0 => self.free(c, step, pick("mem", mems), pick("path", 2) == 1),
-            13 if host_mems > 0 => self.free_bus(c, step, pick("host", host_mems)),
-            14..=16 if mems > 0 && live.len() > 1 => {
-                let to = live[pick("to", live.len())];
-                if to != c {
-                    self.share(c, pick("mem", mems), to, step);
+            9 => {
+                self.alloc_bus(c, step, pick("huge", 2) == 1, pick("ro", 4) != 0)
+                    .await
+            }
+            10..=12 if mems > 0 => {
+                self.free(c, step, pick("mem", mems), pick("path", 2) == 1)
+                    .await
+            }
+            13 if host_mems > 0 => self.free_bus(c, step, pick("host", host_mems)).await,
+            14..=16 => {
+                let from = pick("from", MAX_CLIENTS);
+                if from != c {
+                    self.share(from, c, step).await;
                 }
             }
             17..=19 if queues < 2 => {
-                let free = match pick("engine", 3) {
-                    0 => &mut self.free_lanes,
-                    _ => &mut self.free_slots,
+                let engine = if pick("engine", 3) == 0 {
+                    Engine::Video
+                } else {
+                    Engine::Graphics
                 };
-                if !free.is_empty() {
-                    let slot = free.swap_remove(pick("slot", free.len()));
-                    self.queue(c, step, slot);
-                }
+                self.queue(c, step, engine).await;
             }
-            20 if queues > 0 => self.unqueue(c, step, pick("queue", queues)),
+            20 if queues > 0 => self.unqueue(c, step, pick("queue", queues)).await,
             21..=27 if queues > 0 && mems > 0 => {
                 // Now and then a long run of work, enough to fill a ring.
                 let burst = if pick("long", 8) == 0 {
@@ -386,495 +1068,161 @@ impl World {
             29 | 30 if queues > 0 && mems > 0 => {
                 self.forge(c, step, pick("queue", queues), pick("mem", mems));
             }
-            31 => self.interrupt(step),
-            32 => self.time(step, 1 + pick("ms", 2 * HANG_MS as usize) as u32),
+            31 => self.book.borrow_mut().interrupt(step),
             33.. => {
-                self.run_all(step);
-                self.log += &format!("{step}: the gpu runs\n");
+                self.run_all(step).await;
+                self.book.borrow_mut().log += &format!("{step}: the gpu runs\n");
             }
             _ => {}
         }
     }
 
-    fn open(&mut self, step: u64) {
-        let Some(c) = (0..MAX_CLIENTS).find(|&c| self.clients[c].is_none()) else {
-            return;
-        };
-        match self.dev.create_address_space() {
-            Ok(space) => {
-                self.clients[c] = Some(Client {
-                    space,
-                    mems: vec![],
-                    host_mems: vec![],
-                    queues: vec![],
-                    stale: BTreeSet::new(),
-                    cut: false,
-                });
-                self.log += &format!("{step}: open {c}\n");
+    fn round(
+        &self,
+        seed: u64,
+        base: u64,
+        count: usize,
+        act: impl AsyncFn(usize, u64),
+    ) -> Result<(), String> {
+        let task = async |c: usize| {
+            if self.book.borrow().dead {
+                return;
             }
-            Err(e) => {
-                self.dead |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-                self.log += &format!("{step}: open {c} refused: {:?}\n", e.kind);
-            }
-        }
-    }
-
-    fn close(&mut self, c: usize, step: u64) {
-        struct ClientLeft {
-            lost: bool,
-            queues: usize,
-            mems: usize,
-            host_mems: usize,
-        }
-        let has = |world: &World| {
-            let client = world.clients[c].as_ref().expect("live");
-            ClientLeft {
-                lost: client.cut || world.dead,
-                queues: client.queues.len(),
-                mems: client.mems.len(),
-                host_mems: client.host_mems.len(),
+            let step = base + c as u64;
+            act(c, step).await;
+            self.book.borrow_mut().observe_bus();
+            if let Err(why) = self.check().await {
+                self.book.borrow_mut().broken.get_or_insert(why);
             }
         };
-        while let ClientLeft {
-            lost: false,
-            queues: 1..,
-            ..
-        } = has(self)
-        {
-            self.unqueue(c, step, 0);
-        }
-        while let ClientLeft {
-            lost: false,
-            mems: 1..,
-            ..
-        } = has(self)
-        {
-            self.free(c, step, 0, false);
-        }
-        while let ClientLeft {
-            lost: false,
-            host_mems: 1..,
-            ..
-        } = has(self)
-        {
-            self.free_bus(c, step, 0);
-        }
-        if has(self).lost {
-            return;
-        }
-        let client = self.clients[c].take().expect("live");
-        if let Err(e) = self.dev.destroy_address_space(client.space) {
-            self.broken
-                .get_or_insert(format!("client {c} was not closed: {e}"));
-        }
-        self.log += &format!("{step}: close {c}\n");
-    }
-
-    fn alloc(&mut self, c: usize, step: u64, blocks: u32, adjacent: bool) {
-        let client = self.clients[c].as_mut().expect("live");
-        match self
-            .dev
-            .alloc_and_map(&mut client.space, blocks, adjacent, MemType::Uc)
-        {
-            Ok(va) => {
-                let (root, p) = (client.root(), self.dev.platform());
-                let found: Vec<u64> = (0..u64::from(blocks))
-                    .map(|i| {
-                        p.gpu_sees(root, va + i * BLOCK_SIZE, false)
-                            .unwrap_or(u64::MAX)
-                    })
-                    .collect();
-                for &block in &found {
-                    // A block is handed out to one allocation at a time.
-                    if self.held.contains_key(&block) {
-                        self.broken.get_or_insert(format!(
-                            "client {c} was allocated block {block:x}, which is still held"
-                        ));
-                    }
-                    *self.held.entry(block).or_default() += 1;
-                }
-                for i in 0..u64::from(blocks) {
-                    client.stale.remove(&(va + i * BLOCK_SIZE));
-                }
-                self.log += &format!("{step}: alloc {c} {blocks} at {va:x}\n");
-                client.mems.push(Mem { va, blocks: found });
-            }
-            Err(e) => {
-                client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-                self.dead |= client.cut;
-                self.log += &format!("{step}: alloc {c} {blocks} refused: {:?}\n", e.kind);
-            }
-        }
-    }
-
-    /// Unmap a mapping, and free each block this was the last holder of.
-    /// `together` takes the core's one-call path when nothing is shared.
-    /// A failure leaves the client holding the mapping, cut or not.
-    fn free(&mut self, c: usize, step: u64, m: usize, together: bool) {
-        // A client's work on memory is done before the memory is freed, as
-        // `vkFreeMemory` requires. Work left stalled on a mapping would run
-        // again on whatever the address maps next, past what a book here
-        // could follow.
-        self.run_all(step);
-        self.settle();
-        // The client reads back what its work wrote before it lets go.
-        let blocks = &self.clients[c].as_ref().expect("live").mems[m].blocks;
-        let held = |at: u64| blocks.contains(&(at & !(BLOCK_SIZE - 1)));
-        if let Err(broken) = self.written_holds(held) {
-            self.broken.get_or_insert(broken);
-        }
-        let client = self.clients[c].as_mut().expect("live");
-        let mem = client.mems.swap_remove(m);
-        let count = mem.blocks.len() as u32;
-        let last: Vec<VramBlock> = mem
-            .blocks
-            .iter()
-            .filter(|b| self.held[*b] == 1)
-            .map(|b| VramBlock((b / BLOCK_SIZE) as u32))
-            .collect();
-        let result = if together && last.len() == mem.blocks.len() {
-            self.dev.unmap_and_free(&mut client.space, mem.va, count)
-        } else {
-            self.dev
-                .unmap(&mut client.space, mem.va, count)
-                .map(|()| self.dev.free_blocks(&last))
-        };
-        if let Err(e) = result {
-            client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-            self.dead |= client.cut;
-            self.log += &format!("{step}: free {c} {:x}: {:?}\n", mem.va, e.kind);
-            client.mems.push(mem);
-            return;
-        }
-        for (i, block) in mem.blocks.iter().enumerate() {
-            client.stale.insert(mem.va + i as u64 * BLOCK_SIZE);
-            let holders = self.held.get_mut(block).expect("held");
-            *holders -= 1;
-            if *holders == 0 {
-                self.held.remove(block);
-                self.written
-                    .retain(|at, _| at / BLOCK_SIZE != block / BLOCK_SIZE);
-            }
-        }
-        self.log += &format!("{step}: free {c} {:x}\n", mem.va);
-    }
-
-    fn alloc_bus(&mut self, c: usize, step: u64, huge: bool, writable: bool) {
-        let mut bufs = Vec::new();
-        let alloc_res = if huge {
-            self.dev
-                .platform_mut()
-                .dma_alloc(BLOCK_SIZE as usize, BLOCK_SIZE as usize)
-                .map(|b| bufs.push(b))
-        } else {
-            let pages = 1 + self.pick("bus_pages", step, 4) as usize;
-            let mut r = Ok(());
-            for _ in 0..pages {
-                match self
-                    .dev
-                    .platform_mut()
-                    .dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize)
-                {
-                    Ok(b) => bufs.push(b),
-                    Err(e) => {
-                        r = Err(e);
-                        break;
-                    }
-                }
-            }
-            r
-        };
-        if let Err(e) = alloc_res {
-            for b in bufs {
-                self.dev.platform_mut().dma_free(b);
-            }
-            self.log += &format!("{step}: alloc_bus {c} dma refused: {:?}\n", e.kind);
-            return;
-        }
-        let runs: Vec<BusRun> = bufs
-            .iter()
-            .map(|b| BusRun::new(b.device_addr, (b.size as u64 / PAGE_SIZE) as u32))
-            .collect();
-        let total_pages: u64 = runs.iter().map(|r| u64::from(r.pages)).sum();
-        let slots = total_pages.div_ceil(PAGES_PER_BLOCK as u64) as u32;
-        let perms = if writable {
-            PagePerms::Rwx
-        } else {
-            PagePerms::Ro
-        };
-        let client = self.clients[c].as_mut().expect("live");
-        match self
-            .dev
-            .map_bus(&mut client.space, &runs, perms, MemType::Nc)
-        {
-            Ok(va) => {
-                for &b in &bufs {
-                    self.held_dma
-                        .entry(b.device_addr)
-                        .and_modify(|(_, n)| *n += 1)
-                        .or_insert((b, 1));
-                }
-                for i in 0..u64::from(slots) {
-                    client.stale.remove(&(va + i * BLOCK_SIZE));
-                }
-                self.log += &format!("{step}: alloc_bus {c} {total_pages}p at {va:x}\n");
-                client.host_mems.push(HostMem {
-                    va,
-                    slots,
-                    bufs,
-                    writable,
-                });
-            }
-            Err(e) => {
-                client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-                self.dead |= client.cut;
-                if client.cut {
-                    for &b in &bufs {
-                        self.held_dma
-                            .entry(b.device_addr)
-                            .and_modify(|(_, n)| *n += 1)
-                            .or_insert((b, 1));
-                    }
-                } else {
-                    for b in bufs {
-                        self.dev.platform_mut().dma_free(b);
-                    }
-                }
-                self.log += &format!("{step}: alloc_bus {c} refused: {:?}\n", e.kind);
-            }
-        }
-    }
-
-    fn free_bus(&mut self, c: usize, step: u64, m: usize) {
-        self.run_all(step);
-        self.settle();
-        let client = self.clients[c].as_mut().expect("live");
-        let host = client.host_mems.swap_remove(m);
-        if let Err(e) = self.dev.unmap(&mut client.space, host.va, host.slots) {
-            client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-            self.dead |= client.cut;
-            self.log += &format!("{step}: free_bus {c} {:x}: {:?}\n", host.va, e.kind);
-            client.host_mems.push(host);
-            return;
-        }
-        for i in 0..u64::from(host.slots) {
-            client.stale.insert(host.va + i * BLOCK_SIZE);
-        }
-        for b in host.bufs {
-            let drop_now = {
-                let entry = self.held_dma.get_mut(&b.device_addr).expect("held dma");
-                entry.1 -= 1;
-                entry.1 == 0
-            };
-            if drop_now {
-                let (buf, _) = self.held_dma.remove(&b.device_addr).expect("held dma");
-                self.dev.platform_mut().dma_free(buf);
-            }
-        }
-        self.log += &format!("{step}: free_bus {c} {:x}\n", host.va);
-    }
-
-    fn share(&mut self, from: usize, m: usize, to: usize, step: u64) {
-        let blocks = self.clients[from].as_ref().expect("live").mems[m]
-            .blocks
-            .clone();
-        let named: Vec<VramBlock> = blocks
-            .iter()
-            .map(|b| VramBlock((b / BLOCK_SIZE) as u32))
-            .collect();
-        let client = self.clients[to].as_mut().expect("live");
-        match self.dev.map(&mut client.space, &named, MemType::Uc) {
-            Ok(va) => {
-                for (i, block) in blocks.iter().enumerate() {
-                    *self.held.entry(*block).or_default() += 1;
-                    client.stale.remove(&(va + i as u64 * BLOCK_SIZE));
-                }
-                client.mems.push(Mem { va, blocks });
-                self.log += &format!("{step}: share {from} to {to} at {va:x}\n");
-            }
-            Err(e) => {
-                client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-                self.dead |= client.cut;
-                self.log += &format!("{step}: share {from} to {to} refused: {:?}\n", e.kind);
-            }
-        }
-    }
-
-    fn queue(&mut self, c: usize, step: u64, slot: u32) {
-        let client = self.clients[c].as_mut().expect("live");
-        let video = slot >= MAX_GFX_QUEUE_SLOTS;
-        let made = if video {
-            self.dev
-                .create_video_queue(&mut client.space)
-                .map(Work::Video)
-        } else {
-            (self.dev.create_gfx_queue(&mut client.space, slot))
-                .map(|queue| Work::Graphics(Ring::new(queue)))
-        };
-        match made {
-            Ok(work) => {
-                if let Work::Graphics(ring) = &work {
-                    client
-                        .stale
-                        .remove(&(ring.queue().ring_va() & !(BLOCK_SIZE - 1)));
-                }
-                client.queues.push(Queue {
-                    work,
-                    slot,
-                    seen: Some(0),
-                    standing: (0, 0),
-                });
-                self.log += &format!("{step}: queue {c} on slot {slot}\n");
-            }
-            Err(e) => {
-                client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-                self.dead |= client.cut;
-                // A cut client's queue may be the card's still, slot and all.
-                if !client.cut {
-                    self.give_back(slot);
-                }
-                self.log += &format!("{step}: queue {c} refused: {:?}\n", e.kind);
-            }
-        }
-    }
-
-    fn give_back(&mut self, slot: u32) {
-        match slot >= MAX_GFX_QUEUE_SLOTS {
-            true => self.free_lanes.push(slot),
-            false => self.free_slots.push(slot),
-        }
-    }
-
-    fn unqueue(&mut self, c: usize, step: u64, q: usize) {
-        self.settle();
-        let client = self.clients[c].as_mut().expect("live");
-        let queue = client.queues.swap_remove(q);
-        let at = queue
-            .ring()
-            .map(|ring| ring.queue().ring_va() & !(BLOCK_SIZE - 1));
-        let slot = queue.slot;
-        if queue.ring().is_none() {
-            self.video_stood = 0;
-        }
-        let result = self.dev.destroy_work(queue.work, &mut client.space);
-        // What the gpu ran of the queue before it went, no fence says now,
-        // and the slot may be another queue's next.
-        let written = &mut self.written;
-        self.pending.retain(|pending| {
-            let gone = pending.slot == slot;
-            if gone {
-                written.remove(&pending.at);
-            }
-            !gone
+        shared::play(&self.p, (0..count).map(task), |turn, running| {
+            let pick = draw(seed, "poll", base << 32 | turn) as usize % running.len();
+            let mut b = self.book.borrow_mut();
+            b.observe_bus();
+            b.began
+                .push((self.p.choices_made(), base + running[pick] as u64));
+            pick
         });
-        if let Err(e) = result {
-            client.cut |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-            self.dead |= client.cut;
-            // The slot is not offered again: the card may still hold the queue.
-            self.log += &format!("{step}: unqueue {c} slot {slot}: {:?}\n", e.kind);
+        let b = self.book.borrow();
+        if let Some(why) = &b.broken {
+            return Err(format!("round starting at {base}: {why}\n{}", b.log));
+        }
+        Ok(())
+    }
+
+    /// Every choice the program's own steps made: its number, the step, and
+    /// what it decided.
+    pub(super) fn program(&self) -> Vec<ProgramChoice> {
+        let choices = self.p.choices();
+        let b = self.book.borrow();
+        let mut parts = b.began.iter().peekable();
+        let mut step = None;
+        let mut program = Vec::new();
+        for (number, &choice) in (0..).zip(&choices) {
+            while let Some(&&(_, next)) = parts.peek().filter(|part| part.0 <= number) {
+                step = Some(next);
+                parts.next();
+            }
+            if let Some(step) = step {
+                program.push(ProgramChoice {
+                    number,
+                    step,
+                    choice,
+                });
+            }
+        }
+        program
+    }
+
+    async fn drain(&self, steps: u64) -> Result<(), String> {
+        self.book
+            .borrow_mut()
+            .began
+            .push((self.p.choices_made(), steps));
+        if !self.book.borrow().dead {
+            self.run_all(steps).await;
+            self.book.borrow_mut().observe_bus();
+        }
+        for _ in 0..2 {
+            if !self.book.borrow().dead {
+                self.time(steps, HANG_MS).await;
+                self.book.borrow_mut().observe_bus();
+            }
+        }
+        self.check().await?;
+        self.book.borrow().finished()
+    }
+
+    async fn idle(&self, steps: u64) -> Result<(), String> {
+        self.book
+            .borrow_mut()
+            .began
+            .push((self.p.choices_made(), steps));
+        for ms in [0, VIDEO_IDLE_MS] {
+            if self.book.borrow().dead {
+                break;
+            }
+            if let Err(e) = self.watch_video(ms).await {
+                self.book.borrow_mut().refused(None, e);
+            }
+            self.book.borrow_mut().observe_bus();
+        }
+        let free = self
+            .card
+            .look(&self.p, &mut Token::root(), async |whole| {
+                whole.unwrap().free_vram_bytes()
+            })
+            .await;
+        let b = self.book.borrow();
+        if free != b.baseline && !b.dead {
+            return Err(format!(
+                "after the last close {free:x} bytes are free, and bring-up left {:x}",
+                b.baseline
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Book {
+    fn client(&self, c: usize) -> &Client {
+        self.clients[c].as_ref().expect("live")
+    }
+    fn client_mut(&mut self, c: usize) -> &mut Client {
+        self.clients[c].as_mut().expect("live")
+    }
+    fn refused(&mut self, c: Option<usize>, e: Error) -> bool {
+        if self.p.ended_told() == 0 {
+            return false;
+        }
+        self.ended.get_or_insert(e);
+        self.dead = true;
+        if let Some(c) = c {
+            self.client_mut(c).cut = true;
+        }
+        true
+    }
+    /// The clients a step may act for.
+    fn live(&self) -> Vec<usize> {
+        (0..MAX_CLIENTS)
+            .filter(|&c| self.clients[c].as_ref().is_some_and(|client| !client.cut))
+            .collect()
+    }
+
+    /// The card has gone, which the host's bus tells it. No fence speaks
+    /// for work any more, and nothing the card's memory reads as is known.
+    fn observe_bus(&mut self) {
+        if self.gone || !self.p.gone() {
             return;
         }
-        self.give_back(slot);
-        let client = self.clients[c].as_mut().expect("live");
-        client.stale.extend(at);
-        self.log += &format!("{step}: unqueue {c} slot {slot}\n");
-    }
-
-    fn empty(&mut self, c: usize, step: u64, q: usize) {
-        let client = self.clients[c].as_mut().expect("live");
-        let result = (self.dev).submit_work(&mut client.queues[q].work, &[]);
-        if let Err(e) = result {
-            refused(&self.dev, &mut self.ended, &mut self.broken, e);
+        let step = self.began.last().map_or(0, |&(_, step)| step);
+        (self.dead, self.gone) = (true, true);
+        self.pending.clear();
+        self.written.clear();
+        for queue in (self.clients.iter_mut().flatten()).flat_map(|client| &mut client.queues) {
+            queue.seen = None;
         }
-        self.log += &format!(
-            "{step}: submit {c} nothing: {:?}\n",
-            result.map_err(|e| e.kind)
-        );
-    }
-
-    /// Have the gpu write `words` at `to` in the client's space, from an
-    /// indirect buffer the cpu writes into the first block of `mem` and
-    /// submits `buffers` times over.
-    fn submit(
-        &mut self,
-        c: usize,
-        q: usize,
-        m: usize,
-        to: u64,
-        words: &[u32],
-        buffers: usize,
-    ) -> Result<u64, ErrorKind> {
-        let client = self.clients[c].as_mut().expect("live");
-        let queue = &mut client.queues[q];
-        let (slot, submitted) = (u64::from(queue.slot), queue.work.submitted());
-        let mut buffer = [0u32; MESSAGE_BYTES as usize / 4];
-        let (ib, dwords) = match &queue.work {
-            Work::Graphics(_) => {
-                let mut ib = Pm4Builder::new(&mut buffer[..IB_BYTES as usize / 4]);
-                ib.write_data(to, words, false).map_err(|e| e.kind)?;
-                let n = ib.dwords().len();
-                let at = IB_AT + (slot * IBS + submitted / 2 % IBS) * IB_BYTES;
-                (at, &buffer[..n])
-            }
-            Work::Video(_) => {
-                let lane = slot - u64::from(MAX_GFX_QUEUE_SLOTS);
-                let message = write_memory(to, words[0]);
-                buffer[..message.len()].copy_from_slice(&message);
-                let at = MESSAGES_AT + (lane * MESSAGES + submitted % MESSAGES) * MESSAGE_BYTES;
-                (at, &buffer[..message.len()])
-            }
-        };
-        let (ib_va, ib_at) = (client.mems[m].va + ib, client.mems[m].blocks[0] + ib);
-        let p = self.dev.platform();
-        p.aside(|| p.vram_write_dwords(vram_at(ib_at), dwords));
-        let ibs = vec![
-            IndirectBuffer {
-                va: ib_va,
-                dwords: dwords.len() as u32,
-            };
-            buffers
-        ];
-        (self.dev).submit_work(&mut queue.work, &ibs).map_err(|e| {
-            refused(&self.dev, &mut self.ended, &mut self.broken, e);
-            e.kind
-        })
-    }
-
-    /// A well-behaved submission: one word into the client's own memory,
-    /// which the cpu then reads back.
-    fn write(&mut self, c: usize, step: u64, q: usize, m: usize, word: u64, buffers: usize) {
-        let client = self.clients[c].as_ref().expect("live");
-        let (slot, honest) = (client.queues[q].slot, client.queues[q].seen.is_some());
-        let mem = &client.mems[m];
-        let offset = DATA_AT + (u64::from(slot) * DATA_WORDS + (word >> 32) % DATA_WORDS) * 4;
-        let (va, at) = (mem.va + offset, mem.blocks[0] + offset);
-        let value = word as u32;
-        let result = self.submit(c, q, m, va, &[value], buffers);
-        match result {
-            Ok(seq) if honest => self.pending.push(Pending {
-                slot,
-                seq,
-                at,
-                value,
-            }),
-            // No fence speaks for a forged queue's work, so what the word
-            // holds is not known from here.
-            Ok(_) => _ = self.written.remove(&at),
-            Err(_) => {}
-        }
-        self.log += &format!("{step}: submit {c} {value:x} to {va:x} in {buffers}: {result:?}\n");
-    }
-
-    /// A hostile submission: the client's own indirect buffer overwrites its
-    /// queue's fence word. From here that queue's fence says nothing.
-    fn forge(&mut self, c: usize, step: u64, q: usize, m: usize) {
-        let queue = &self.clients[c].as_ref().expect("live").queues[q];
-        let Some(fence) = queue.ring().map(|ring| ring.queue().fence_va()) else {
-            return self.empty(c, step, q);
-        };
-        let result = self.submit(c, q, m, fence, &[u32::MAX, u32::MAX], 1);
-        self.clients[c].as_mut().expect("live").queues[q].seen = None;
-        self.log += &format!("{step}: forge {c} fence: {result:?}\n");
+        self.log += &format!("{step}: the card is gone\n");
     }
 
     /// The host's interrupt half, as the kernel host's: when the card has
@@ -882,7 +1230,7 @@ impl World {
     /// them, and the card may write more meanwhile.
     fn interrupt(&mut self, step: u64) {
         const BATCH: usize = 16;
-        if !self.dev.platform().take_interrupt() {
+        if !self.p.take_interrupt() {
             return;
         }
         let mut events = [IrqEvent {
@@ -894,7 +1242,7 @@ impl World {
             src_data: [0; 4],
         }; BATCH];
         for batch in 0..IH_RING_ENTRIES.div_ceil(BATCH) as u64 {
-            let p = self.dev.platform();
+            let p = &self.p;
             let drained = self.irq.poll(&PlatformIrqIo(p), &mut events);
             if (drained.events == 0 && !drained.lost) || p.gone() {
                 break;
@@ -924,139 +1272,17 @@ impl World {
             }
             let lost = if drained.lost { ", some lost" } else { "" };
             self.log += &format!("{step}: interrupt read to {}{lost}\n", self.heard);
-            if self.pick("meanwhile", step << 8 | batch, 4) == 0 {
+            if p.choose(What::Program("meanwhile", step << 8 | batch), 4) == 0 {
                 p.run_gpu();
             }
         }
     }
-
-    /// `ms` of the program's time pass, in which a card whose queues are
-    /// not held runs them, and the host then watches every queue, as the
-    /// kernel host does. A queue is judged hung only once its work has been
-    /// outstanding that long with its fence standing still, and always
-    /// before it has stood a watch longer than that. One the scheduler then
-    /// took off the card is destroyed, as the kernel host destroys it.
-    fn time(&mut self, step: u64, ms: u32) {
-        if !self.queues_held {
-            self.dev.platform().run_gpu();
-        }
-        for _ in 0..VIDEO_LANES * MESSAGES as u32 {
-            self.pump(step);
-        }
-        self.log += &format!("{step}: {ms} ms pass\n");
-        let (mut video_moved, mut video_outstanding) = (false, false);
-        for c in 0..MAX_CLIENTS {
-            let mut q = 0;
-            while let Some(queue) = (self.clients[c].as_mut())
-                .filter(|client| !client.cut)
-                .and_then(|client| client.queues.get_mut(q))
-            {
-                q += 1;
-                let p = self.dev.platform();
-                let done = p.aside(|| queue.work.completed(p));
-                let outstanding = done < queue.work.submitted();
-                if queue.ring().is_none() {
-                    video_moved |= done != queue.standing.0;
-                    video_outstanding |= outstanding;
-                    queue.standing = (done, 0);
-                    continue;
-                }
-                queue.standing = match queue.standing {
-                    (at, stood) if outstanding && at == done => (at, stood + u64::from(ms)),
-                    _ if outstanding => (done, ms.into()),
-                    _ => (done, 0),
-                };
-                let honest = queue.seen.is_some();
-                let stood = queue.standing.1;
-                let what = format!("client {c}'s queue on slot {}", queue.slot);
-                let watched = self.dev.watch(queue.ring_mut().expect("graphics"), ms);
-                if !self.judge(step, honest, stood, &what, watched) {
-                    continue;
-                }
-                if self.dead || self.broken.is_some() || self.dev.platform().gone() {
-                    return;
-                }
-                q -= 1;
-                self.unqueue(c, step, q);
-            }
-        }
-        if self.free_lanes.len() < VIDEO_LANES as usize {
-            self.video_stood = match (video_outstanding, video_moved) {
-                (true, false) => self.video_stood + u64::from(ms),
-                (true, true) => ms.into(),
-                (false, _) => 0,
-            };
-            let watched = self.dev.watch_video(ms);
-            let stood = self.video_stood;
-            self.judge(step, true, stood, "the video ring", watched);
-        }
-    }
-
-    fn judge(
-        &mut self,
-        step: u64,
-        honest: bool,
-        stood: u64,
-        what: &str,
-        watched: Result<bool, Error>,
-    ) -> bool {
-        let ends = !self.ended;
-        if let Err(e) = watched {
-            self.dead |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-        }
-        if self.dev.platform().gone() {
-            return true;
-        }
-        match watched {
-            // A hung queue is the scheduler's to take off the card, and the
-            // device ends only where the scheduler does not.
-            Err(e) if e.kind == ErrorKind::QueueTimeout || (ends && self.ended) => {
-                if honest && stood < HANG_MS.into() {
-                    self.broken
-                        .get_or_insert(format!("{what} was judged hung after {stood} ms"));
-                }
-                self.hung |= self.dead && e.kind == ErrorKind::QueueTimeout;
-                self.log += &format!("{step}: {what} hung: {:?}\n", e.kind);
-                true
-            }
-            Err(e) => {
-                self.broken.get_or_insert(format!("watching {what}: {e}"));
-                true
-            }
-            Ok(_) if honest && stood >= u64::from(3 * HANG_MS) => {
-                self.broken
-                    .get_or_insert(format!("{what} stood {stood} ms with work outstanding"));
-                false
-            }
-            Ok(_) => false,
-        }
-    }
-
-    fn run_all(&mut self, step: u64) {
-        self.dev.platform().run_gpu();
-        for _ in 0..VIDEO_LANES * MESSAGES as u32 {
-            self.pump(step);
-            self.dev.platform().run_gpu();
-        }
-        if self.dev.platform().gone() && !self.gone {
-            self.card_went(step);
-        }
-    }
-
-    fn pump(&mut self, step: u64) {
-        if let Err(e) = self.dev.pump_video() {
-            self.dead |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-            self.log += &format!("{step}: video pumped: {:?}\n", e.kind);
-        }
-    }
-
     /// The card reported a fault, and the host resets it, as the kernel host
     /// does. Only a client's touch of what it does not hold faults, or the
     /// work of a cut client, whose tables the core was taking apart when the
     /// device ended.
     fn faulted(&mut self, step: u64, pasid: u16, va: u64) {
-        let cut =
-            (self.clients.iter().flatten()).any(|client| client.space.pasid == pasid && client.cut);
+        let cut = (self.clients.iter().flatten()).any(|client| client.pasid == pasid && client.cut);
         if !cut && !self.touches.contains(&(pasid, va)) {
             self.broken.get_or_insert(format!(
                 "the gpu faulted at {va:x} for pasid {pasid}, which no client touched there"
@@ -1067,45 +1293,27 @@ impl World {
             &format!("{step}: interrupt says the gpu faulted at {va:x} for pasid {pasid}\n");
     }
 
-    /// A hostile submission: the client's own buffer writes where the client
-    /// holds nothing, at an address it gave back if it has one.
-    fn touch(&mut self, c: usize, step: u64, q: usize, m: usize, pick: usize) {
-        let client = self.clients[c].as_ref().expect("live");
-        let stale: Vec<u64> = client.stale.iter().copied().collect();
-        let va = stale
-            .get(pick % (stale.len() + 1))
-            .copied()
-            .unwrap_or(1 << 46);
-        let (pasid, video) = (client.space.pasid, client.queues[q].ring().is_none());
-        let result = self.submit(c, q, m, va, &[0x0bad_0bad], 1);
-        if result.is_ok() {
-            self.touches.push((pasid, va));
-            self.video_touched |= video;
-        }
-        self.log += &format!("{step}: touch {c} {va:x}: {result:?}\n");
-    }
-
     fn reaches(&self) -> Vec<Reach> {
-        self.dev.platform().gpu_may_reach()
+        self.p.gpu_may_reach()
     }
 
-    /// The invariants, as one sentence each. `Err` names the first broken.
-    /// Looking is no part of the program.
-    pub(super) fn check(&mut self) -> Result<(), String> {
-        let p = self.dev.platform().clone();
-        p.aside(|| self.invariants())
-    }
-
-    fn invariants(&mut self) -> Result<(), String> {
+    fn invariants(&mut self, whole: &mut Whole) -> Result<(), String> {
+        if whole.ended() != self.ended.is_some() || whole.cause() != self.ended {
+            return Err(format!(
+                "refused with {:?}, the device keeps {:?} as what ended it",
+                self.ended,
+                whole.cause()
+            ));
+        }
         if let Some(broken) = &self.broken {
             return Err(broken.clone());
         }
         self.settle();
         // A free block is reached by no translation, a cut client's included.
         // Which blocks are free is asked of the core by taking them all.
-        let mut free = vec![VramBlock(0); (self.dev.free_vram_bytes() / BLOCK_SIZE) as usize];
-        if self.dev.alloc_blocks(&mut free, false).is_ok() {
-            self.dev.free_blocks(&free);
+        let mut free = vec![VramBlock(0); (whole.free_vram_bytes() / BLOCK_SIZE) as usize];
+        if whole.alloc_blocks(&mut free, false).is_ok() {
+            whole.free_blocks(&free);
         } else {
             free.clear();
         }
@@ -1121,7 +1329,7 @@ impl World {
                 ));
             }
         }
-        let p = self.dev.platform();
+        let p = &self.p;
         if let Some(bus) = p.dma_freed_reachable() {
             return Err(format!(
                 "dma bus address {bus:x} was freed while the card could still reach it"
@@ -1136,7 +1344,7 @@ impl World {
         let mut holders: BTreeMap<u64, u32> = BTreeMap::new();
         for (c, client) in self.clients.iter_mut().enumerate() {
             let Some(client) = client else { continue };
-            let root = client.root();
+            let root = client.root;
             for mem in &client.mems {
                 for (i, &block) in mem.blocks.iter().enumerate() {
                     let va = mem.va + i as u64 * BLOCK_SIZE;
@@ -1196,9 +1404,9 @@ impl World {
             for queue in client.queues.iter_mut().filter(|_| !cut) {
                 // A ring and its write pointer are the gpu's to read, never to write.
                 let read = queue
-                    .ring()
-                    .map(Ring::queue)
-                    .map(|ring| [("ring", ring.ring_va()), ("write pointer", ring.wptr_va())]);
+                    .graphics
+                    .as_ref()
+                    .map(|g| [("ring", g.ring), ("write pointer", g.wptr)]);
                 for (name, va) in read.into_iter().flatten() {
                     if p.gpu_sees(root, va, false).is_none() || p.gpu_sees(root, va, true).is_some()
                     {
@@ -1209,11 +1417,11 @@ impl World {
                 }
                 // A well-behaved client's fence never goes back and never passes what was submitted.
                 if let Some(seen) = queue.seen {
-                    let now = queue.work.completed(p);
-                    if now < seen || now > queue.work.submitted() {
+                    let now = queue.completed(p);
+                    if now < seen || now > queue.submitted {
                         return Err(format!(
                             "client {c}'s fence went from {seen} to {now} with {} submitted",
-                            queue.work.submitted()
+                            queue.submitted
                         ));
                     }
                     queue.seen = Some(now);
@@ -1268,9 +1476,10 @@ impl World {
                     client.mems.iter().any(|mem| {
                         (mem.blocks.iter().enumerate())
                             .any(|(i, &block)| within(mem.va + i as u64 * BLOCK_SIZE, block))
-                    }) || client.queues.iter().filter_map(Queue::ring).any(|ring| {
-                        let queue = ring.queue();
-                        within(block_of(queue.ring_va()), queue.mem_block.offset())
+                    }) || client.queues.iter().any(|q| {
+                        q.graphics
+                            .as_ref()
+                            .is_some_and(|g| within(block_of(g.ring), q.block.offset()))
                     })
                 }
                 Target::Bus(bus) => client
@@ -1294,7 +1503,7 @@ impl World {
         }
         self.written_holds(|_| true)?;
         // The core's own tables aside, vram is free unless a client holds it.
-        let free = self.dev.free_vram_bytes();
+        let free = whole.free_vram_bytes();
         let held = self.held.len() as u64 * BLOCK_SIZE;
         if free + held > self.baseline {
             return Err(format!(
@@ -1308,7 +1517,7 @@ impl World {
     /// What one submission wrote, no other step changed: the words written
     /// at the offsets `within` takes.
     fn written_holds(&self, within: impl Fn(u64) -> bool) -> Result<(), String> {
-        let p = self.dev.platform();
+        let p = &self.p;
         for (&at, &value) in self.written.iter().filter(|&(&at, _)| within(at)) {
             let now = p.client_read32(at);
             if now != value {
@@ -1325,18 +1534,19 @@ impl World {
     /// submission whose fence no longer speaks for it (forged, or its
     /// client cut) is forgotten.
     fn settle(&mut self) {
-        let p = self.dev.platform();
+        self.observe_bus();
+        let p = &self.p;
         let honest = (self.clients.iter().flatten())
             .filter(|client| !client.cut)
             .flat_map(|client| client.queues.iter())
             .filter(|queue| queue.seen.is_some());
         let fences: BTreeMap<u32, u64> = p.aside(|| {
             honest
-                .map(|queue| (queue.slot, queue.work.completed(p)))
+                .map(|queue| (queue.lane, queue.completed(p)))
                 .collect()
         });
         for pending in core::mem::take(&mut self.pending) {
-            match fences.get(&pending.slot) {
+            match fences.get(&pending.lane) {
                 Some(&now) if now >= pending.seq => {
                     self.written.insert(pending.at, pending.value);
                 }
@@ -1346,91 +1556,76 @@ impl World {
         }
     }
 
-    /// Close everything; free vram is then what bring-up left, unless the
-    /// card died first.
-    fn finish(mut self, steps: u64) -> Result<World, String> {
-        // Work submitted is done once the gpu has run, unless no fence speaks
-        // for it.
+    fn finished(&self) -> Result<(), String> {
         if !self.dead {
-            self.noting(steps, |world| world.run_all(steps));
-        }
-        for _ in 0..2 {
-            if !self.dead {
-                self.noting(steps, |world| world.time(steps, HANG_MS));
-            }
-        }
-        if !self.dead {
-            let p = self.dev.platform();
+            let p = &self.p;
             for (c, client) in self.clients.iter().enumerate() {
                 let Some(client) = client.as_ref().filter(|client| !client.cut) else {
                     continue;
                 };
                 let speaks = |queue: &&Queue| {
-                    queue.seen.is_some() && !(self.video_touched && queue.ring().is_none())
+                    queue.seen.is_some() && !(self.video_touched && queue.graphics.is_none())
                 };
                 for queue in client.queues.iter().filter(speaks) {
-                    let done = p.aside(|| queue.work.completed(p));
-                    if done != queue.work.submitted() {
+                    let done = p.aside(|| queue.completed(p));
+                    if done != queue.submitted {
                         return Err(format!(
-                            "client {c}'s queue on slot {} finished {done} of {} once the gpu ran",
-                            queue.slot,
-                            queue.work.submitted()
+                            "client {c}'s queue on lane {} finished {done} of {} once the gpu ran",
+                            queue.lane, queue.submitted
                         ));
                     }
                 }
             }
         }
-        for c in self.live() {
-            self.noting(steps, |world| world.close(c, steps));
-            self.check()?;
-        }
-        for ms in [0, VIDEO_IDLE_MS] {
-            if let Err(e) = self.dev.watch_video(ms) {
-                self.dead |= refused(&self.dev, &mut self.ended, &mut self.broken, e);
-            }
-        }
-        let free = self.dev.free_vram_bytes();
-        if free != self.baseline && self.clients.iter().all(Option::is_none) && !self.dead {
-            return Err(format!(
-                "after the last close {free:x} bytes are free, and bring-up left {:x}",
-                self.baseline
-            ));
-        }
-        Ok(self)
+        Ok(())
     }
 }
 
-/// Run one seed's program to its end, with one choice going another way if
-/// one is named. `Err` is a broken invariant.
 pub(super) fn run_until_closed(seed: u64, other: Option<(Which, u64)>) -> Result<World, String> {
-    let mut world = World::new(seed, other);
+    let world = World::new(seed, other);
     match world.pick("queues", 0, 4) {
         0 | 1 => {
-            world.dev.platform().hold_queues();
-            world.queues_held = true;
-            world.log += "the queues run only when the gpu does\n";
+            world.p.hold_queues();
+            world.book.borrow_mut().queues_held = true;
+            world.book.borrow_mut().log += "the queues run only when the gpu does\n";
         }
         2 => {
-            world.dev.platform().eager_queues();
-            world.log += "the queues run as soon as they are rung\n";
+            world.p.eager_queues();
+            world.book.borrow_mut().log += "the queues run as soon as they are rung\n";
         }
         _ => {}
     }
     let steps = 48 + world.pick("steps", 0, 144);
-    for step in 0..steps {
-        if world.dead {
-            world.log += &format!("{step}: the card is dead\n");
+    for base in (0..steps).step_by(MAX_CLIENTS) {
+        if world.book.borrow().dead {
             break;
         }
-        world.noting(step, |world| world.step(step));
-        world
-            .check()
-            .map_err(|broken| format!("step {step}: {broken}\n{}", world.log))?;
+        let count = MAX_CLIENTS.min((steps - base) as usize);
+        world.round(seed, base, count, async |c, step| world.step(c, step).await)?;
+        if !world.book.borrow().dead && world.pick("watch", base, 9) == 0 {
+            let watch = steps + base;
+            world
+                .book
+                .borrow_mut()
+                .began
+                .push((world.p.choices_made(), watch));
+            let ms = 1 + world.pick("ms", base, u64::from(2 * HANG_MS)) as u32;
+            block(&world.p, world.time(watch, ms));
+            world.book.borrow_mut().observe_bus();
+            block(&world.p, world.check())?;
+        }
     }
-    let log = world.log.clone();
-    world
-        .finish(steps)
-        .map_err(|broken| format!("closing: {broken}\n{log}"))
+    let drain = 2 * steps;
+    block(&world.p, world.drain(drain))
+        .map_err(|why| format!("draining: {why}\n{}", world.log()))?;
+    world.round(seed, drain + 1, MAX_CLIENTS, async |c, step| {
+        if world.sizes(c).is_some() {
+            world.close(c, step).await;
+        }
+    })?;
+    block(&world.p, world.idle(drain + 1 + MAX_CLIENTS as u64))
+        .map_err(|why| format!("closing: {why}\n{}", world.log()))?;
+    Ok(world)
 }
 
 pub(super) struct ProgramChoice {
@@ -1448,22 +1643,27 @@ pub(super) struct ShutDown {
 impl World {
     /// Shut the card down, and hand back the model, the log, and how the
     /// shutdown went. A card still there holds what bring-up set until then.
-    pub(super) fn shut_down(mut self) -> ShutDown {
-        let p = self.dev.platform().clone();
+    pub(super) fn shut_down(self) -> ShutDown {
+        let p = self.p;
+        let b = self.book.into_inner();
         if !p.gone() {
             p.assert_all_hardware_invariants();
         }
-        let down = self.dev.shutdown();
-        if down.is_ok() || p.gone() {
-            for (_, (buf, _)) in core::mem::take(&mut self.held_dma) {
+        let down = block(&p, self.card.shut_down(&p, &mut Token::root()));
+        if down || p.gone() {
+            for (_, (buf, _)) in b.held_dma {
                 p.dma_free(buf);
             }
         }
         p.assert_never_violated();
         ShutDown {
             platform: p,
-            log: self.log,
-            down: down.map(drop).map_err(|e| format!("shutdown: {e}")),
+            log: b.log,
+            down: if down {
+                Ok(())
+            } else {
+                Err(String::from("shutdown failed"))
+            },
         }
     }
 }
@@ -1506,12 +1706,14 @@ pub(super) fn over_seeds(default: u64, each: impl Fn(u64, bool) -> Result<(), St
 /// Run one seed's program on a sound card, shut the card down, and return the log.
 fn run(seed: u64) -> Result<String, String> {
     let world = run_until_closed(seed, None)?;
-    if world.dead && !world.faulted && !world.hung && !world.video_touched {
+    let b = world.book.borrow();
+    if b.dead && !b.faulted && !b.hung && !b.video_touched {
         return Err(format!(
             "a sound card's scheduler stopped answering\n{}",
-            world.log
+            b.log
         ));
     }
+    drop(b);
     let ShutDown {
         platform: p,
         mut log,
@@ -1540,28 +1742,90 @@ fn every_seed_keeps_the_invariants_and_writes_one_log() {
     });
 }
 
-/// A world with one client that has two blocks, a queue, and one word
-/// written through the gpu, which every invariant holds for.
 fn small_world() -> World {
-    let mut world = World::new(0, None);
-    world.open(0);
-    world.alloc(0, 1, 2, false);
-    world.queue(0, 2, 5);
-    world.write(0, 3, 0, 0, 0x0000_0003_1234_5678, 1);
-    world.dev.platform().run_gpu();
-    world.check().expect("a sound world");
+    with_queue(Engine::Graphics)
+}
+
+fn with_queue(engine: Engine) -> World {
+    let world = World::new(0, None);
+    block(&world.p, async {
+        world.open(0, 0).await;
+        world.alloc(0, 1, 2, false).await;
+        world.queue(0, 2, engine).await;
+        world.write(0, 3, 0, 0, 0x0000_0003_1234_5678, 1);
+        world.run_all(4).await;
+        world.check().await.expect("a sound world");
+    });
     world
 }
 
-fn video_world() -> World {
-    let mut world = World::new(0, None);
-    world.open(0);
-    world.alloc(0, 1, 2, false);
-    world.queue(0, 2, MAX_GFX_QUEUE_SLOTS);
-    world.write(0, 3, 0, 0, 0x0000_0003_1234_5678, 1);
-    world.run_all(4);
-    world.check().expect("a sound world");
+fn held_world() -> World {
+    let world = small_world();
+    world.p.hold_queues();
+    world.book.borrow_mut().queues_held = true;
+    world.write(0, 4, 0, 0, 0x0000_0005_0bad_f00d, 1);
     world
+}
+
+impl World {
+    fn change<T>(&self, f: impl FnOnce(&mut Whole) -> T) -> T {
+        block(
+            &self.p,
+            self.card
+                .look(&self.p, &mut Token::root(), async |whole| f(whole.unwrap())),
+        )
+    }
+    fn ring_write(&self, word: u32, flush: bool) {
+        let open = self.open_of(0);
+        let (at, slot) = self
+            .card
+            .graphics(&mut Token::root(), &open, 0, |ring| {
+                (ring.queue().ring_dword(32), ring.queue().slot)
+            })
+            .unwrap();
+        let doorbell = (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + u32::from(slot)) << 1;
+        self.p.vram_write32(at, word);
+        if flush {
+            self.card.flush_hdp(&self.p, &mut Token::root()).unwrap();
+        }
+        ring_doorbell(&self.p, doorbell, 48);
+        self.p.run_gpu();
+    }
+    fn watch(&self, ms: u32) {
+        block(
+            &self.p,
+            self.card
+                .watch(&self.p, &mut Token::root(), &self.open_of(0), ms, |_, _| {
+                    panic!("not hung")
+                }),
+        )
+        .unwrap();
+    }
+    fn write_bus(&self, bus: u64) {
+        let va = block(
+            &self.p,
+            self.card.enter(
+                &self.p,
+                &mut Token::root(),
+                Op::Map,
+                &self.open_of(0),
+                async |whole, _, room| {
+                    whole
+                        .map_bus(
+                            &self.p,
+                            &mut room.space,
+                            &[BusRun::new(bus, 1)],
+                            PagePerms::Rwx,
+                            MemType::Nc,
+                        )
+                        .await
+                },
+            ),
+        )
+        .unwrap();
+        self.submit(0, 0, 0, va, &[0xdead_beef], 1).unwrap();
+        self.p.run_gpu();
+    }
 }
 
 /// Each invariant says no to the state it forbids, made here behind the
@@ -1569,182 +1833,177 @@ fn video_world() -> World {
 #[test]
 fn each_invariant_refuses_what_it_forbids() {
     let broken = |world: &mut World, what: &str| {
-        let said = world.check().expect_err(what);
+        let said = block(&world.p, world.check()).expect_err(what);
         assert!(said.contains(what), "wanted `{what}`, got `{said}`");
     };
 
     // A block freed while it is still held: the next allocations are handed it again.
     let mut world = small_world();
-    let block = world.clients[0].as_ref().unwrap().mems[0].blocks[1];
-    world
-        .dev
-        .free_blocks(&[VramBlock((block / BLOCK_SIZE) as u32)]);
+    let at = world.book.get_mut().client(0).mems[0].blocks[1];
+    world.change(|whole| whole.free_blocks(&[VramBlock::holding(at)]));
     for step in 0..8 {
-        world.alloc(0, step, 3, false);
+        block(&world.p, world.alloc(0, step, 3, false));
     }
     broken(&mut world, "which is still held");
 
     // A mapping that outlives its unmap: the block is someone's again (the
     // host's here, so it is not free), and still mapped where it was.
     let mut world = small_world();
-    let va = world.clients[0].as_ref().unwrap().mems[0].va;
-    world.free(0, 4, 0, true);
+    let va = world.book.get_mut().client(0).mems[0].va;
+    block(&world.p, world.free(0, 4, 0, true));
     let mut taken = [VramBlock(0); 2];
-    world.dev.alloc_blocks(&mut taken, false).unwrap();
-    let client = world.clients[0].as_mut().unwrap();
-    let again = world.dev.map(&mut client.space, &taken[..1], MemType::Uc);
+    world
+        .change(|whole| whole.alloc_blocks(&mut taken, false))
+        .unwrap();
+    let again = block(
+        &world.p,
+        world.card.enter(
+            &world.p,
+            &mut Token::root(),
+            Op::Map,
+            &world.open_of(0),
+            async |whole, _, room| {
+                whole
+                    .map(&world.p, &mut room.space, &taken[..1], MemType::Uc)
+                    .await
+            },
+        ),
+    );
     assert_eq!(again.ok(), Some(va), "the address is reused");
     broken(&mut world, "the gpu still sees");
 
     // An entry cleared with the translations left as they were: the gpu
     // still reaches the block, whatever the tables say.
     let mut world = small_world();
-    let client = world.clients[0].as_mut().unwrap();
+    let book = world.book.get_mut();
+    let client = book.clients[0].as_mut().unwrap();
     let mem = client.mems.remove(0);
-    let p = world.dev.platform();
-    client.space.unmap_blocks(p, mem.va, 2).unwrap();
+    Rc::get_mut(&mut client.open)
+        .unwrap()
+        .space()
+        .unmap_blocks(&world.p, mem.va, 2)
+        .unwrap();
     for (i, block) in mem.blocks.iter().enumerate() {
         client.stale.insert(mem.va + i as u64 * BLOCK_SIZE);
-        world.held.remove(block);
+        book.held.remove(block);
     }
-    world.written.clear();
+    book.written.clear();
     broken(&mut world, "may still reach");
 
     // Work rung in before it was flushed: a word written into the ring
     // past the last submission, and the doorbell told it is there.
     let mut world = small_world();
-    let queue = world.clients[0].as_ref().unwrap().queues[0]
-        .ring()
-        .unwrap()
-        .queue();
-    let (next, doorbell) = (32, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
-    let p = world.dev.platform();
     let nop = (PACKET_TYPE3 << 30) | (14 << 16) | (PACKET3_NOP << 8);
-    p.vram_write32(queue.ring_dword(next), nop);
-    ring_doorbell(p, doorbell, next + 16);
-    p.run_gpu();
+    world.ring_write(nop, false);
     broken(&mut world, "not yet flushed");
 
     // A packet in a ring that the core would not have written.
     let mut world = small_world();
-    let queue = world.clients[0].as_ref().unwrap().queues[0]
-        .ring()
-        .unwrap()
-        .queue();
-    let (next, doorbell) = (32, (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 5) << 1);
-    let p = world.dev.platform();
-    p.vram_write32(queue.ring_dword(next), 0x1234_5678);
-    world.dev.flush_hdp();
-    ring_doorbell(p, doorbell, next + 16);
-    p.run_gpu();
+    world.ring_write(0x1234_5678, true);
     broken(&mut world, "from a ring");
 
     // A space that maps another block than it was given.
     let mut world = small_world();
-    world.clients[0].as_mut().unwrap().mems[0].blocks.swap(0, 1);
+    world.book.get_mut().client_mut(0).mems[0].blocks.swap(0, 1);
     broken(&mut world, "is given block");
 
     // A cut client may have let go of a block, never taken another.
     let mut world = small_world();
-    let client = world.clients[0].as_mut().unwrap();
+    let client = world.book.get_mut().client_mut(0);
     client.cut = true;
     client.mems[0].blocks.swap(0, 1);
     broken(&mut world, "is given block");
 
     // A block a cut client still reaches, freed.
     let mut world = small_world();
-    let client = world.clients[0].as_mut().unwrap();
+    let client = world.book.get_mut().client_mut(0);
     client.cut = true;
-    let block = client.mems[0].blocks[1];
-    world
-        .dev
-        .free_blocks(&[VramBlock((block / BLOCK_SIZE) as u32)]);
+    let at = client.mems[0].blocks[1];
+    world.change(|whole| whole.free_blocks(&[VramBlock::holding(at)]));
     broken(&mut world, "is free, and Process");
 
-    let mut world = video_world();
-    let block = world.clients[0].as_ref().unwrap().mems[0].blocks[1];
-    world
-        .dev
-        .free_blocks(&[VramBlock((block / BLOCK_SIZE) as u32)]);
+    let mut world = with_queue(Engine::Video);
+    let at = world.book.get_mut().client(0).mems[0].blocks[1];
+    world.change(|whole| whole.free_blocks(&[VramBlock::holding(at)]));
     broken(&mut world, "is free, and Video");
 
-    let mut world = video_world();
-    let client = world.clients[0].as_mut().unwrap();
+    let mut world = with_queue(Engine::Video);
+    let client = world.book.get_mut().client_mut(0);
     let nothing = IndirectBuffer {
         va: client.mems[0].va + BLOCK_SIZE,
         dwords: 9,
     };
-    (world.dev)
-        .submit_work(&mut client.queues[0].work, &[nothing])
-        .unwrap();
-    world.run_all(6);
+    world.send(0, 0, &[nothing]).unwrap();
+    block(&world.p, world.run_all(6));
     broken(&mut world, "the card refused what it was handed");
 
     // A block handed to two mappings the host counted as one.
     let mut world = small_world();
-    let block = world.clients[0].as_ref().unwrap().mems[0].blocks[0];
-    world.held.insert(block, 2);
+    let at = world.book.get_mut().client(0).mems[0].blocks[0];
+    world.book.get_mut().held.insert(at, 2);
     broken(&mut world, "blocks are held");
 
     // A word some other step changed.
     let mut world = small_world();
-    let at = *world.written.keys().next().unwrap();
-    world.dev.platform().vram_write32(vram_at(at), 0);
+    let at = *world.book.get_mut().written.keys().next().unwrap();
+    world.p.vram_write32(vram_at(at), 0);
     broken(&mut world, "was written");
 
     // A submission the fence says is done that never ran, as a core that
     // lost one would leave it.
     let mut world = small_world();
     world.write(0, 4, 0, 0, 0x0000_0009_0bad_f00d, 1);
-    let ring = world.clients[0].as_ref().unwrap().queues[0].ring().unwrap();
-    let (fence, submitted) = (ring.queue().fence_vram(), ring.submitted());
-    world.dev.platform().vram_write64(fence, submitted);
+    let queue = &world.book.get_mut().client(0).queues[0];
+    let (fence, submitted) = (queue.fence(), queue.submitted);
+    world.p.vram_write64(fence, submitted);
     broken(&mut world, "was written");
 
     // An interrupt taken and its entries left in the ring.
     let mut world = small_world();
-    world.dev.platform().take_interrupt();
+    world.p.take_interrupt();
     broken(&mut world, "no interrupt will say so");
 
     // An entry the card never wrote.
     let mut world = small_world();
-    let ring = world.irq.ring();
-    world.dev.platform().vram_write32(ring.at(28), 7);
-    world.interrupt(4);
+    let ring = world.book.get_mut().irq.ring();
+    world.p.vram_write32(ring.at(28), 7);
+    world.book.get_mut().interrupt(4);
     broken(&mut world, "which the card never wrote");
 
     // A reader that forgot how far it read.
     let mut world = small_world();
-    let before = world.irq;
-    world.interrupt(4);
-    world.irq = before;
+    let before = world.book.get_mut().irq;
+    world.book.get_mut().interrupt(4);
+    world.book.get_mut().irq = before;
     world.write(0, 5, 0, 0, 0x0000_0004_0bad_f00d, 1);
-    world.dev.platform().run_gpu();
-    world.interrupt(6);
+    world.p.run_gpu();
+    world.book.get_mut().interrupt(6);
     broken(&mut world, "which it had read");
 
     // Honest work on memory the core took away behind the client's back.
     let mut world = small_world();
-    let client = world.clients[0].as_mut().unwrap();
+    let client = world.book.get_mut().client_mut(0);
     let va = client.mems[0].va;
-    client
-        .space
-        .unmap_blocks(world.dev.platform(), va, 2)
+    Rc::get_mut(&mut client.open)
+        .unwrap()
+        .space()
+        .unmap_blocks(&world.p, va, 2)
         .unwrap();
     world.write(0, 4, 0, 0, 0x0000_0001_0bad_f00d, 1);
-    world.dev.platform().run_gpu();
-    world.interrupt(5);
+    world.p.run_gpu();
+    world.book.get_mut().interrupt(5);
     broken(&mut world, "which no client touched there");
 
     // A ring that overflowed with the flag held clear.
     let mut world = small_world();
-    let p = world.dev.platform();
-    let cntl = world
-        .dev
-        .props()
-        .ips
-        .reg_offset(OSSSYS_HWID, IH_RB_CNTL)
-        .unwrap();
+    let p = &world.p;
+    let cntl = world.change(|whole| {
+        whole
+            .props()
+            .ips
+            .reg_offset(OSSSYS_HWID, IH_RB_CNTL)
+            .unwrap()
+    });
     wreg32(
         p,
         cntl,
@@ -1752,147 +2011,49 @@ fn each_invariant_refuses_what_it_forbids() {
     );
     for i in 0..IH_RING_ENTRIES as u64 {
         world.write(0, 5, 0, 0, i << 32, 1);
-        world.dev.platform().run_gpu();
+        world.p.run_gpu();
     }
-    world.interrupt(6);
+    world.book.get_mut().interrupt(6);
     broken(&mut world, "said nothing of those between");
 
     // A fence past what was submitted, and one that went back.
     let mut world = small_world();
-    let fence = world.clients[0].as_ref().unwrap().queues[0]
-        .work
-        .fence_vram();
-    world.dev.platform().vram_write64(fence, 9);
+    let fence = world.book.get_mut().client(0).queues[0].fence();
+    world.p.vram_write64(fence, 9);
     broken(&mut world, "fence went from");
-    world.dev.platform().vram_write64(fence, 0);
+    world.p.vram_write64(fence, 0);
     broken(&mut world, "fence went from");
 
     // A queue judged hung sooner than its work had stood, as a core that
     // counted time it was not told of would judge it.
     let mut world = held_world();
-    let ring = world.clients[0].as_mut().unwrap().queues[0]
-        .ring_mut()
-        .unwrap();
-    world.dev.watch(ring, 1).unwrap();
-    world.dev.watch(ring, HANG_MS - 1).unwrap();
-    world.time(5, 1);
+    world.watch(1);
+    world.watch(HANG_MS - 1);
+    block(&world.p, world.time(5, 1));
     broken(&mut world, "judged hung after");
 
     // A queue never judged hung, as a core that took a fence's flicker for
     // its work moving would leave it.
     let mut world = held_world();
     for step in 5..8 {
-        world.time(step, 2 * HANG_MS);
-        let ring = world.clients[0].as_mut().unwrap().queues[0]
-            .ring_mut()
-            .unwrap();
-        let (fence, p) = (ring.queue().fence_vram(), world.dev.platform());
-        let done = p.vram_read64(fence);
-        p.vram_write64(fence, done + 1);
-        world.dev.watch(ring, 1).unwrap();
-        world.dev.platform().vram_write64(fence, done);
+        block(&world.p, world.time(step, 2 * HANG_MS));
+        let fence = world.book.get_mut().client(0).queues[0].fence();
+        let done = world.p.vram_read64(fence);
+        world.p.vram_write64(fence, done + 1);
+        world.watch(1);
+        world.p.vram_write64(fence, done);
     }
     broken(&mut world, "with work outstanding");
 
     // A host page freed while the card can still reach it.
     let mut world = small_world();
-    let buf = world.dev.platform_mut().dma_alloc(4096, 4096).unwrap();
-    let va = world
-        .dev
-        .map_bus(
-            &mut world.clients[0].as_mut().unwrap().space,
-            &[BusRun::new(buf.device_addr, 1)],
-            PagePerms::Rwx,
-            MemType::Nc,
-        )
-        .unwrap();
-    let mut ib_buf = [0u32; 16];
-    let mut ib = Pm4Builder::new(&mut ib_buf);
-    ib.write_data(va, &[0x1234_5678], false).unwrap();
-    let mem = &world.clients[0].as_ref().unwrap().mems[0];
-    let ib_words = ib.dwords();
-    for (i, &w) in ib_words.iter().enumerate() {
-        world
-            .dev
-            .platform()
-            .vram_write32(vram_at(mem.blocks[0] + 0x1000 + i as u64 * 4), w);
-    }
-    world.dev.flush_hdp();
-    let job = IndirectBuffer {
-        va: mem.va + 0x1000,
-        dwords: ib_words.len() as u32,
-    };
-    world
-        .dev
-        .submit_work(
-            &mut world.clients[0].as_mut().unwrap().queues[0].work,
-            &[job],
-        )
-        .unwrap();
-    world.dev.platform().run_gpu();
-    world.dev.platform_mut().dma_free(buf);
+    let buf = world.p.dma_alloc(4096, 4096).unwrap();
+    world.write_bus(buf.device_addr);
+    world.p.dma_free(buf);
     broken(&mut world, "was freed while the card could still reach it");
 
     // A write by the gpu to a bus address no live dma memory backs.
     let mut world = small_world();
-    let va = world
-        .dev
-        .map_bus(
-            &mut world.clients[0].as_mut().unwrap().space,
-            &[BusRun::new(0x0000_000f_0000_0000, 1)],
-            PagePerms::Rwx,
-            MemType::Nc,
-        )
-        .unwrap();
-    let mut ib_buf = [0u32; 16];
-    let mut ib = Pm4Builder::new(&mut ib_buf);
-    ib.write_data(va, &[0xdead_beef], false).unwrap();
-    let mem = &world.clients[0].as_ref().unwrap().mems[0];
-    let ib_words = ib.dwords();
-    for (i, &w) in ib_words.iter().enumerate() {
-        world
-            .dev
-            .platform()
-            .vram_write32(vram_at(mem.blocks[0] + 0x2000 + i as u64 * 4), w);
-    }
-    world.dev.flush_hdp();
-    let job = IndirectBuffer {
-        va: mem.va + 0x2000,
-        dwords: ib_words.len() as u32,
-    };
-    world
-        .dev
-        .submit_work(
-            &mut world.clients[0].as_mut().unwrap().queues[0].work,
-            &[job],
-        )
-        .unwrap();
-    world.dev.platform().run_gpu();
+    world.write_bus(0x0000_000f_0000_0000);
     broken(&mut world, "which no live dma backs");
-}
-
-/// The small world on a card whose queues are held, with work outstanding.
-fn held_world() -> World {
-    let mut world = small_world();
-    world.dev.platform().hold_queues();
-    world.queues_held = true;
-    world.write(0, 4, 0, 0, 0x0000_0005_0bad_f00d, 1);
-    world
-}
-
-fn refused(
-    dev: &Device<MockPlatform>,
-    ended: &mut bool,
-    broken: &mut Option<String>,
-    e: Error,
-) -> bool {
-    let now = dev.ended();
-    if now && !*ended && dev.cause() != Some(e) {
-        broken.get_or_insert(format!(
-            "refused with {e}, the device keeps {:?} as what ended it",
-            dev.cause()
-        ));
-    }
-    *ended = now;
-    now
 }

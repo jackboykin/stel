@@ -21,7 +21,7 @@ fn noticed(seed: u64, n: u64, sound: &str) -> bool {
         let Ok(world) = schedule::run_until_closed(seed, Some((Which::Number(n), 1))) else {
             return true;
         };
-        if world.log != sound {
+        if *world.log() != sound {
             return true;
         }
         world.shut_down().down.is_err()
@@ -68,15 +68,16 @@ fn each_kind_of_write_dropped_is_noticed() {
     let kinds = Mutex::new(BTreeMap::<String, KindStats>::new());
     schedule::over_seeds(0, |seed, _| {
         let sound = schedule::run_until_closed(seed, None)?;
+        let log = sound.log();
         for pc in sound.program() {
             let What::Write(call, at, val) = pc.choice.what else {
                 continue;
             };
-            let line = (sound.log.lines())
+            let line = (log.lines())
                 .find(|line| line.starts_with(&format!("{}:", pc.step)))
                 .unwrap_or("closing");
             let key = kind(call, at, line.split(' ').nth(1).unwrap_or("closing"));
-            let seen = noticed(seed, pc.number, &sound.log);
+            let seen = noticed(seed, pc.number, &log);
             let mut kinds = kinds.lock().expect("no thread panics");
             let entry = kinds.entry(key).or_default();
             if seen {

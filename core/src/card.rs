@@ -252,6 +252,11 @@ impl<X> Open<X> {
         self.epoch
     }
 
+    #[cfg(test)]
+    pub(super) fn space(&mut self) -> &mut AddressSpace {
+        &mut self.room.get_mut().space
+    }
+
     fn name(&self, id: u32) -> Result<Name, Error> {
         (self.names.get(id as usize))
             .and_then(|name| Name::unpack(name.load(Ordering::Acquire)))
@@ -1197,6 +1202,23 @@ impl<R: RawLock> Drop for Card<R> {
 
 #[cfg(any(test, feature = "mock"))]
 impl Card<super::sync::Solo> {
+    #[cfg(test)]
+    pub(super) fn graphics<T>(
+        &self,
+        free: &mut Token<Free>,
+        open: &Open<()>,
+        id: u32,
+        read: impl FnOnce(&Ring) -> T,
+    ) -> Option<T> {
+        let name = open.name(id).ok()?;
+        if name.video {
+            return None;
+        }
+        self.rings[usize::from(name.slot)].with(free, |slot, _| {
+            slot.kept(name.serial).map(|(ring, _)| read(ring))
+        })
+    }
+
     pub fn boxed() -> std::boxed::Box<Self> {
         let mut at = std::boxed::Box::<Self>::new_uninit();
         // SAFETY: the box is the card's place for good.

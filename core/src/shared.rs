@@ -44,40 +44,52 @@ async fn block_of(p: &MockPlatform, card: &Card<Solo>) -> Result<VramBlock, Erro
     .await
 }
 
-async fn give_back(p: &MockPlatform, card: &Card<Solo>, block: VramBlock) {
+pub(super) async fn give_back(
+    p: &MockPlatform,
+    card: &Card<Solo>,
+    block: VramBlock,
+) -> Result<(), Error> {
     card.ask(p, &mut Token::root(), Op::Free, async |whole, _, _| {
         whole.free_blocks(&[block]);
         Ok(())
     })
     .await
-    .expect("blocks given back");
 }
 
-async fn queue(
+pub(super) async fn queue(
     p: &MockPlatform,
     card: &Card<Solo>,
     open: &Open<()>,
     engine: Engine,
 ) -> Result<(u32, VramBlock), Error> {
     let block = block_of(p, card).await?;
-    let id = card
+    match card
         .create_queue(p, &mut Token::root(), open, engine, block, |_, _| ())
-        .await?;
-    Ok((id, block))
+        .await
+    {
+        Ok(id) => Ok((id, block)),
+        Err(e) => {
+            if !card.lost() {
+                give_back(p, card, block).await?;
+            }
+            Err(e)
+        }
+    }
 }
 
-/// Step `tasks` in the order `seed` draws. The card's clock moves on
-/// to wherever the task last stepped asked to rest until.
-fn play<'a>(p: &MockPlatform, seed: u64, tasks: Vec<Task<'a>>) {
-    let mut step = 0;
-    step::interleave(tasks, |_| {
+pub(super) fn play(
+    p: &MockPlatform,
+    tasks: impl IntoIterator<Item = impl Future<Output = ()>>,
+    mut pick: impl FnMut(u64, &[usize]) -> usize,
+) {
+    let mut turn = 0;
+    step::interleave(tasks, |running| {
         let at = p.resume().take();
-        let left = at.saturating_sub(p.now_us());
-        if at != Resume::CHANGE && left != 0 {
-            p.delay_us(left as u32);
+        if at != Resume::CHANGE && at > p.now_us() {
+            p.wait(at, 0);
         }
-        step += 1;
-        draw(seed, "card", step) as usize
+        turn += 1;
+        pick(turn, running)
     });
 }
 
@@ -137,14 +149,16 @@ fn a_submit_lands_while_the_card_answers_another() {
             .await;
             answered.set(free.expect("an answer"));
         });
-        play(&p, seed, Vec::from([talk, submit, ask]));
+        play(&p, [talk, submit, ask], |turn, _| {
+            draw(seed, "card", turn) as usize
+        });
 
         assert_ne!(landed.get(), 0);
         assert_ne!(answered.get(), 0);
         block(&p, reached(&p, &card, &submits, id, landed.get()));
         block(&p, card.close(&p, &mut Token::root(), &submits, |_, _| ()));
         block(&p, card.close(&p, &mut Token::root(), &asks, |_, _| ()));
-        block(&p, give_back(&p, &card, ring));
+        block(&p, give_back(&p, &card, ring)).unwrap();
         assert!(!card.lost());
         assert_eq!(p.errors(), Vec::<std::string::String>::new());
     }
@@ -226,7 +240,7 @@ fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
     block(&p, card.close(&p, &mut Token::root(), &mine, |_, _| ()));
     block(&p, card.close(&p, &mut Token::root(), &beside, |_, _| ()));
     for block_back in [ring, ring_beside, mem] {
-        block(&p, give_back(&p, &card, block_back));
+        block(&p, give_back(&p, &card, block_back)).unwrap();
     }
     assert!(!card.lost());
     p.assert_never_violated();
@@ -248,13 +262,13 @@ fn an_answer_that_came_in_time_is_found_by_a_host_that_comes_back_late() {
         whole.watch_video(&p, v, 1000).await
     };
     while block(&p, card.ask(&p, &mut Token::root(), Op::Watch, idle)).unwrap() {}
-    block(&p, give_back(&p, &card, ring));
+    block(&p, give_back(&p, &card, ring)).unwrap();
     assert!(!card.lost());
     assert_eq!(p.errors(), Vec::<std::string::String>::new());
 }
 
 #[test]
-fn clients_in_any_order_each_see_their_work_through() {
+fn concurrent_closes_return_each_live_queue_once() {
     for seed in 0..48u64 {
         let p = MockPlatform::new(false, false);
         let card = card(&p);
@@ -272,49 +286,19 @@ fn clients_in_any_order_each_see_their_work_through() {
                 _ => Engine::Graphics,
             };
             let (id, ring) = queue(&p, &card, &open, engine).await.expect("queue");
-            let mem = block_of(&p, &card).await.expect("block");
-            let va = (card.enter(
-                &p,
-                &mut Token::root(),
-                Op::Map,
-                &open,
-                async |whole, _, room| whole.map(&p, &mut room.space, &[mem], MemType::Nc).await,
-            ))
-            .await
-            .expect("map");
-            let mut last = 0;
-            for _ in 0..1 + draw(seed, "submits", n) % 4 {
-                let seq = loop {
-                    match card.submit(&p, &mut Token::root(), &open, id, &[]) {
-                        Err(e) if e.kind == ErrorKind::QueueFull => {
-                            reached(&p, &card, &open, id, last).await;
-                        }
-                        seq => break seq.expect("submit"),
-                    }
-                };
-                assert!(seq > last, "seed {seed}: numbers go up");
-                last = seq;
-                step::rest(&p, 0).await;
-            }
-            reached(&p, &card, &open, id, last).await;
-            (card.enter(
-                &p,
-                &mut Token::root(),
-                Op::Unmap,
-                &open,
-                async |whole, v, room| whole.unmap(&p, v, &mut room.space, va, 1).await,
-            ))
-            .await
-            .expect("unmap");
-            let mut forgotten = 0;
-            card.close(&p, &mut Token::root(), &open, |_, _| forgotten += 1)
-                .await;
-            assert_eq!(forgotten, 1, "seed {seed}: the open's one queue");
-            give_back(&p, &card, ring).await;
-            give_back(&p, &card, mem).await;
+            let seq = card.submit(&p, &mut Token::root(), &open, id, &[]).unwrap();
+            reached(&p, &card, &open, id, seq).await;
+            let mut forgotten = Vec::new();
+            card.close(&p, &mut Token::root(), &open, |queue, _| {
+                forgotten.push(queue)
+            })
+            .await;
+            assert_eq!(forgotten, [id], "seed {seed}");
+            give_back(&p, &card, ring).await.unwrap();
         };
-        let tasks: Vec<Task<'_>> = (0..4).map(|n| Box::pin(client(n)) as Task<'_>).collect();
-        play(&p, seed, tasks);
+        play(&p, (0..4).map(client), |turn, _| {
+            draw(seed, "card", turn) as usize
+        });
         // The video block is powered down once it has stood idle.
         let idle = async |whole: &mut Whole, v: &mut Parts<'_, level::Whole, Solo>, _| {
             whole.watch_video(&p, v, 1000).await

@@ -8,6 +8,7 @@ message: >-
 ignores:
   - core/src/sync.rs
   - core/src/shared.rs
+  - core/src/schedule.rs
   - hosts/linux/card.rs
 rule:
   kind: call_expression
