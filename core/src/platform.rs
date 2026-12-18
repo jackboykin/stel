@@ -5,7 +5,7 @@ use super::error::{Error, ErrorKind};
 use super::ledger::Ledger;
 use super::mem::VramAt;
 use super::reg::{Field, RegAt};
-use super::step::{self, Resume};
+use super::step::{self, Resume, Until};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -300,9 +300,8 @@ pub trait Platform {
     /// Where a task that gives way leaves the time to come back (`step.rs`).
     fn resume(&self) -> &Resume;
 
-    /// Have every task that rests until a change look again: a turn has
-    /// moved on (`sync.rs`).
-    fn changed(&self);
+    /// Have the waiter with this key look again. It may already be gone.
+    fn changed(&self, key: usize);
 
     /// The card has ended and is asked nothing more: have it reset
     /// (`card.rs`).
@@ -316,10 +315,9 @@ pub struct Barrier(());
 /// not. The core's operations ask for a `Platform`, so none of them, and
 /// no closure a lock runs in them, can wait or run a task that does.
 pub trait Host: Platform {
-    /// Wait, for a task that gave way: until the clock reads `at`, or,
-    /// where `at` is `Resume::CHANGE`, until `changes` no longer reads
-    /// `seen`. Sooner is no harm: the task looks again.
-    fn wait(&self, at: u64, seen: u64);
+    /// Wait until the time comes or the given waiter is called. A turn
+    /// may already have moved on if `changes` no longer reads `seen`.
+    fn wait(&self, until: Until, seen: u64);
 
     /// How many times `changed` has been called.
     fn changes(&self) -> u64;

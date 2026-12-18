@@ -88,13 +88,13 @@
 //!
 //! ```compile_fail,E0277
 //! # use core::cell::Cell;
-//! # use stel_core::sync::{Before, Free, Held, Level};
+//! # use stel_core::sync::{Before, Free, Held, Level, RawLock};
 //! # use stel_core::platform::Platform;
 //! # struct A;
 //! # impl Level for A {}
 //! # impl Before<A> for Free {}
 //! fn shared<T: Sync>(_: &T) {}
-//! fn f<P: Platform + Sync>(held: &Held<'_, P, A, Cell<u8>>) {
+//! fn f<P: Platform + Sync, R: RawLock + Sync>(held: &Held<'_, P, A, Cell<u8>, R>) {
 //!     shared(held);
 //! }
 //! ```
@@ -123,10 +123,9 @@
 use core::cell::{Cell, UnsafeCell};
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::platform::Platform;
-use super::step::{self, Resume};
+use super::step;
 
 /// A place in the order.
 pub trait Level {}
@@ -179,8 +178,9 @@ impl Token<Free> {
 /// A host's lock, for a few instructions.
 ///
 /// # Safety
-/// `locked` runs one closure at a time on a value: none begins on it until
-/// the one before has returned.
+/// `locked` runs its closure exactly once, without failing or unwinding
+/// on its own: dropping a waiter relies on it to unlink the waiter. Each
+/// closure happens before the next one on the same lock.
 pub unsafe trait RawLock {
     /// Make a lock at `at`.
     ///
@@ -270,41 +270,109 @@ impl<L: Level, T> Lock<L, T, Solo> {
 }
 
 /// `T`, to one task at a time for as long as it keeps the turn, waits
-/// included. Tasks are served in the order they asked. A task that asked
-/// is driven on until it has had its turn (`step::drive` runs every task to
-/// its end), so the turn always moves on.
-pub struct Turn<L: Level, T> {
-    next: AtomicU32,
-    serving: AtomicU32,
+/// included. Only the head of the line can take a free turn.
+pub struct Turn<L: Level, T, R: RawLock = Solo> {
+    raw: R,
+    line: UnsafeCell<Line>,
     value: UnsafeCell<T>,
     level: PhantomData<fn() -> L>,
 }
 
-// SAFETY: `T` is reached only through a `Held`, and one is made only for
-// the number being served, which moves on only as that one drops.
-unsafe impl<L: Level, T: Send> Sync for Turn<L, T> {}
+#[derive(Default)]
+struct Line {
+    taken: bool,
+    first: *mut Links,
+    last: *mut Links,
+}
+
+#[derive(Default)]
+struct Links {
+    prev: *mut Links,
+    next: *mut Links,
+}
+
+// SAFETY: the links live in pinned tasks. Only the line's lock touches them.
+unsafe impl Send for Line {}
+
+impl Line {
+    fn wake(&self) -> Option<usize> {
+        (!self.taken && !self.first.is_null()).then_some(self.first.addr())
+    }
+
+    // SAFETY: `node` is in this line, under its lock.
+    unsafe fn unlink(&mut self, node: *mut Links) {
+        // SAFETY: both neighbours, if present, are still on the line.
+        unsafe {
+            let Links { prev, next } = *node;
+            if prev.is_null() {
+                self.first = next;
+            } else {
+                (*prev).next = next;
+            }
+            if next.is_null() {
+                self.last = prev;
+            } else {
+                (*next).prev = prev;
+            }
+        }
+    }
+}
+
+struct Waiting<'a, P: Platform, L: Level, T, R: RawLock> {
+    turn: &'a Turn<L, T, R>,
+    p: &'a P,
+    links: &'a UnsafeCell<Links>,
+    queued: bool,
+}
+
+impl<P: Platform, L: Level, T, R: RawLock> Drop for Waiting<'_, P, L, T, R> {
+    fn drop(&mut self) {
+        if self.queued {
+            let node = self.links.get();
+            let wake = self.turn.line(|line| {
+                let first = line.first == node;
+                // SAFETY: only this task removes its node.
+                unsafe { line.unlink(node) };
+                if first { line.wake() } else { None }
+            });
+            if let Some(key) = wake {
+                self.p.changed(key);
+            }
+        }
+    }
+}
+
+// SAFETY: the raw lock protects the line. A single `Held` owns `T` from
+// setting `taken` until clearing it under the same lock.
+unsafe impl<L: Level, T: Send, R: RawLock + Sync> Sync for Turn<L, T, R> {}
 
 impl<L: Level, T> Turn<L, T> {
-    pub const fn new(value: T) -> Self {
+    pub fn new(value: T) -> Self {
         Self {
-            next: AtomicU32::new(0),
-            serving: AtomicU32::new(0),
+            raw: Solo::default(),
+            line: UnsafeCell::default(),
             value: UnsafeCell::new(value),
             level: PhantomData,
         }
+    }
+}
+
+impl<L: Level, T, R: RawLock> Turn<L, T, R> {
+    fn line<U>(&self, f: impl FnOnce(&mut Line) -> U) -> U {
+        // SAFETY: only inside this lock is the line touched.
+        self.raw.locked(|| f(unsafe { &mut *self.line.get() }))
     }
 
     /// Make a turn at `at`, and give the place of what it keeps, for the
     /// caller to fill there: a value too large to pass through a stack.
     ///
     /// # Safety
-    /// `at` is valid for writes, and the place given is filled before the
-    /// turn is used.
-    pub const unsafe fn make(at: *mut Self) -> *mut T {
+    /// As `RawLock::make`, and the place given is filled before use.
+    pub unsafe fn make(at: *mut Self) -> *mut T {
         // SAFETY: the caller's; `level` has no bytes to write.
         unsafe {
-            (&raw mut (*at).next).write(AtomicU32::new(0));
-            (&raw mut (*at).serving).write(AtomicU32::new(0));
+            R::make(&raw mut (*at).raw);
+            (&raw mut (*at).line).write(UnsafeCell::default());
             UnsafeCell::raw_get(&raw const (*at).value)
         }
     }
@@ -313,10 +381,43 @@ impl<L: Level, T> Turn<L, T> {
         &'a self,
         p: &'a P,
         _held: &'a mut Token<K>,
-    ) -> Held<'a, P, L, T> {
-        let mine = self.next.fetch_add(1, Ordering::Relaxed);
-        while self.serving.load(Ordering::Acquire) != mine {
-            step::rest(p, Resume::CHANGE).await;
+    ) -> Held<'a, P, L, T, R> {
+        let links = core::pin::pin!(UnsafeCell::<Links>::default());
+        let mut waiting = Waiting {
+            turn: self,
+            p,
+            links: &links,
+            queued: false,
+        };
+        let node = links.get();
+        while !self.line(|line| {
+            if !line.taken && (line.first.is_null() || line.first == node) {
+                if waiting.queued {
+                    // SAFETY: only this task removes its node.
+                    unsafe { line.unlink(node) };
+                    waiting.queued = false;
+                }
+                line.taken = true;
+                return true;
+            }
+            if !waiting.queued {
+                // SAFETY: `links` lives in this pinned future. `waiting` borrows
+                // it and unlinks it before it can die, even on cancellation.
+                // The previous tail, if any, is still linked under this lock.
+                unsafe {
+                    (*node).prev = line.last;
+                    if line.last.is_null() {
+                        line.first = node;
+                    } else {
+                        (*line.last).next = node;
+                    }
+                }
+                line.last = node;
+                waiting.queued = true;
+            }
+            false
+        }) {
+            step::stand(p, node.addr()).await;
         }
         Held {
             turn: self,
@@ -335,22 +436,22 @@ impl<L: Level, T> Turn<L, T> {
     }
 }
 
-pub struct Held<'a, P: Platform, L: Level, T> {
-    turn: &'a Turn<L, T>,
+pub struct Held<'a, P: Platform, L: Level, T, R: RawLock = Solo> {
+    turn: &'a Turn<L, T, R>,
     p: &'a P,
     token: Token<L>,
     /// It lends `T` out as `&mut T` does, and is sent and shared as one.
     value: PhantomData<&'a mut T>,
 }
 
-impl<P: Platform, L: Level, T> Held<'_, P, L, T> {
+impl<P: Platform, L: Level, T, R: RawLock> Held<'_, P, L, T, R> {
     pub fn parts(&mut self) -> (&mut T, &mut Token<L>) {
         // SAFETY: as `deref_mut`.
         (unsafe { &mut *self.turn.value.get() }, &mut self.token)
     }
 }
 
-impl<P: Platform, L: Level, T> Deref for Held<'_, P, L, T> {
+impl<P: Platform, L: Level, T, R: RawLock> Deref for Held<'_, P, L, T, R> {
     type Target = T;
 
     fn deref(&self) -> &T {
@@ -359,17 +460,22 @@ impl<P: Platform, L: Level, T> Deref for Held<'_, P, L, T> {
     }
 }
 
-impl<P: Platform, L: Level, T> DerefMut for Held<'_, P, L, T> {
+impl<P: Platform, L: Level, T, R: RawLock> DerefMut for Held<'_, P, L, T, R> {
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: as `deref`, and `self` is borrowed whole.
         unsafe { &mut *self.turn.value.get() }
     }
 }
 
-impl<P: Platform, L: Level, T> Drop for Held<'_, P, L, T> {
+impl<P: Platform, L: Level, T, R: RawLock> Drop for Held<'_, P, L, T, R> {
     fn drop(&mut self) {
-        self.turn.serving.fetch_add(1, Ordering::Release);
-        self.p.changed();
+        let wake = self.turn.line(|line| {
+            line.taken = false;
+            line.wake()
+        });
+        if let Some(key) = wake {
+            self.p.changed(key);
+        }
     }
 }
 

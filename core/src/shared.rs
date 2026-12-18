@@ -19,7 +19,7 @@ use super::mes::v12_api_defs::{
 };
 use super::mock::{MockPlatform, draw};
 use super::platform::{Host, Platform, block};
-use super::step::{self, Resume};
+use super::step::{self, Until};
 use super::sync::{Solo, Token};
 use super::vm::MemType;
 
@@ -84,9 +84,10 @@ pub(super) fn play(
 ) {
     let mut turn = 0;
     step::interleave(tasks, |running| {
-        let at = p.resume().take();
-        if at != Resume::CHANGE && at > p.now_us() {
-            p.wait(at, 0);
+        if let Until::Time(at) = p.resume().take()
+            && at > p.now_us()
+        {
+            p.wait(Until::Time(at), 0);
         }
         turn += 1;
         pick(turn, running)

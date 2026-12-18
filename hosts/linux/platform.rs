@@ -20,15 +20,14 @@ use super::stel::mem::VramAt;
 use super::stel::platform::{Bar, Barrier, DmaBuf, Host, LogLevel, Platform, ScratchBuf};
 use super::stel::reg::RegAt;
 use super::stel::ledger::Ledger;
-use super::stel::step::Resume;
+use super::stel::step::{Resume, Until};
 use super::stel::sync::RawLock;
 use super::card::{
     DrmDevice, stel_glue_changed, stel_glue_changes, stel_glue_rest, stel_glue_schedule_reset,
 };
 
-/// A kernel mutex, made where it stays. Every lock of the card is of one
-/// class: none is taken with another held (`level::Part` comes before
-/// nothing), which lockdep then checks as the types do.
+/// A kernel mutex, made where it stays. Parts and turn queues are all
+/// leaves, so lockdep can check them as one class.
 pub(crate) struct KLock(Opaque<bindings::mutex>);
 
 // SAFETY: a `struct mutex` is locked and unlocked from any thread.
@@ -350,9 +349,9 @@ impl Platform for Kp {
         &self.resume
     }
 
-    fn changed(&self) {
-        // SAFETY: as in `wait`.
-        unsafe { stel_glue_changed(self.drm) };
+    fn changed(&self, key: usize) {
+        // SAFETY: as in `wait`. The key is never dereferenced.
+        unsafe { stel_glue_changed(self.drm, key) };
     }
 
     fn ended(&self) {
@@ -371,12 +370,15 @@ impl Platform for Kp {
 }
 
 impl Host for Kp {
-    fn wait(&self, at: u64, seen: u64) {
-        if at == Resume::CHANGE {
-            // SAFETY: `drm` outlives the card and so every task of it.
-            unsafe { stel_glue_rest(self.drm, seen) };
-            return;
-        }
+    fn wait(&self, until: Until, seen: u64) {
+        let at = match until {
+            Until::Turn(key) => {
+                // SAFETY: `drm` outlives every task. The key is never dereferenced.
+                unsafe { stel_glue_rest(self.drm, key, seen) };
+                return;
+            }
+            Until::Time(at) => at,
+        };
         let left = u32::try_from(at.saturating_sub(self.now_us())).unwrap_or(u32::MAX);
         if left == 0 {
             return;

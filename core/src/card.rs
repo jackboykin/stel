@@ -196,7 +196,7 @@ pub struct QueueAt {
 }
 
 pub struct Card<R: RawLock> {
-    body: Turn<level::Whole, Body>,
+    body: Turn<level::Whole, Body, R>,
     rings: [Lock<level::Part, Slot<Ring>, R>; GFX_SLOTS],
     video: Lock<level::Part, VideoPart, R>,
     pipe: Lock<level::Part, Option<Pipe>, R>,
@@ -233,11 +233,11 @@ struct Cx<'a, R: RawLock> {
 
 /// One open of the card: an address space and the names of its queues.
 /// `X` is what its host keeps with the space, under the same turn.
-pub struct Open<X> {
+pub struct Open<X, R: RawLock = super::sync::Solo> {
     epoch: u64,
     pasid: u16,
     names: [AtomicU64; MAX_QUEUES],
-    room: Turn<level::Space, Room<X>>,
+    room: Turn<level::Space, Room<X>, R>,
 }
 
 pub struct Room<X> {
@@ -246,7 +246,7 @@ pub struct Room<X> {
     pub kept: X,
 }
 
-impl<X> Open<X> {
+impl<X, R: RawLock> Open<X, R> {
     /// The number of the card this was opened on.
     pub const fn epoch(&self) -> u64 {
         self.epoch
@@ -421,7 +421,7 @@ impl<R: RawLock> Card<R> {
         p: &P,
         free: &mut Token<Free>,
         op: Op,
-        open: &Open<X>,
+        open: &Open<X, R>,
         f: impl AsyncFnOnce(&mut Cx<'_, R>, &mut Room<X>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut room = open.room.take(p, free).await;
@@ -459,7 +459,7 @@ impl<R: RawLock> Card<R> {
         p: &P,
         free: &mut Token<Free>,
         op: Op,
-        open: &Open<X>,
+        open: &Open<X, R>,
         f: impl AsyncFnOnce(
             &mut Whole,
             &mut Parts<'_, level::Whole, R>,
@@ -493,7 +493,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         f: impl FnOnce(&mut X) -> T,
     ) -> Result<T, Error> {
         let mut room = open.room.take(p, free).await;
@@ -695,7 +695,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        at: *mut Open<X>,
+        at: *mut Open<X, R>,
         kept: X,
     ) -> Result<(), Error> {
         self.turn_live(p, free, Op::Open, async |cx| {
@@ -740,7 +740,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         engine: Engine,
         block: VramBlock,
         named: impl FnOnce(u32, &mut Token<level::Whole>),
@@ -870,7 +870,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         id: u32,
         forgot: impl FnOnce(&mut Token<level::Whole>),
     ) -> Result<(), Error> {
@@ -895,7 +895,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         elapsed_ms: u32,
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) -> Result<bool, Error> {
@@ -941,7 +941,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) {
         let ended = self
@@ -960,7 +960,7 @@ impl<R: RawLock> Card<R> {
         p: &P,
         cx: &mut Cx<'_, R>,
         room: &mut Room<X>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         forgot: &mut impl FnMut(u32, &mut Token<level::Whole>),
     ) {
         for id in 0..MAX_QUEUES as u32 {
@@ -983,7 +983,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         held: &mut Token<K>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) {
         self.turn(p, held, Op::Close, async |_, held| {
@@ -1002,7 +1002,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) {
         let closed = self
@@ -1030,7 +1030,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         id: u32,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
@@ -1059,7 +1059,7 @@ impl<R: RawLock> Card<R> {
     pub fn queue<X>(
         &self,
         free: &mut Token<Free>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         id: u32,
     ) -> Result<QueueAt, Error> {
         self.queue_at(free, open.name(id)?)
@@ -1099,7 +1099,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X>,
+        open: &Open<X, R>,
         mut show: impl FnMut(QueueState),
     ) {
         for (_, name) in open.names() {

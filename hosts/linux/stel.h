@@ -198,12 +198,12 @@ struct stel_card *stel_glue_card(struct drm_device *dev);
 struct stel_open *stel_glue_open(struct drm_file *file);
 u64 stel_glue_host_bytes(struct drm_device *dev);
 void stel_glue_schedule_reset(struct drm_device *dev);
-/* A turn of the card was given up: wake those waiting for one. */
-void stel_glue_changed(struct drm_device *dev);
+/* A turn was given up: wake its first waiter. */
+void stel_glue_changed(struct drm_device *dev, unsigned long key);
 /* How many times so far. */
 u64 stel_glue_changes(struct drm_device *dev);
 /* Sleep until that is no longer seen. */
-void stel_glue_rest(struct drm_device *dev, u64 seen);
+void stel_glue_rest(struct drm_device *dev, unsigned long key, u64 seen);
 /* Watch every open's queues soon, and on until none has work outstanding. */
 void stel_glue_watch(struct drm_device *dev);
 int stel_glue_bo_create(struct drm_file *file, u64 bytes, bool host, bool contiguous, bool uncached,

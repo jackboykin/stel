@@ -22,28 +22,31 @@ use core::task::{Context, Poll, Waker};
 use super::ledger::Wait;
 use super::platform::Platform;
 
-/// Until when the task last stepped has nothing to do, in the platform's µs.
+/// A time in the platform's µs, or the key of one waiter.
+#[derive(Clone, Copy)]
+pub enum Until {
+    Time(u64),
+    Turn(usize),
+}
+
 #[derive(Default)]
-pub struct Resume(Cell<u64>);
+pub struct Resume(Cell<Option<Until>>);
 
 impl Resume {
-    /// Not before something changes: a turn given up, an interrupt.
-    pub const CHANGE: u64 = u64::MAX;
-
     pub const fn new() -> Self {
-        Self(Cell::new(0))
+        Self(Cell::new(None))
     }
 
     /// What the step just taken asked for. A step that asked for nothing
     /// reads as now.
-    pub fn take(&self) -> u64 {
-        self.0.take()
+    pub fn take(&self) -> Until {
+        self.0.take().unwrap_or(Until::Time(0))
     }
 }
 
 struct Rest<'a> {
     resume: &'a Resume,
-    at: Option<u64>,
+    at: Option<Until>,
 }
 
 impl Future for Rest<'_> {
@@ -52,7 +55,7 @@ impl Future for Rest<'_> {
     fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
         match self.at.take() {
             Some(at) => {
-                self.resume.0.set(at);
+                self.resume.0.set(Some(at));
                 Poll::Pending
             }
             None => Poll::Ready(()),
@@ -63,10 +66,17 @@ impl Future for Rest<'_> {
 /// Give way once. Whoever drives comes back at `at` or sooner, so the
 /// caller looks again rather than taking the time as passed.
 pub async fn rest(p: &impl Platform, at: u64) {
-    let resume = p.resume();
     Rest {
-        resume,
-        at: Some(at),
+        resume: p.resume(),
+        at: Some(Until::Time(at)),
+    }
+    .await;
+}
+
+pub(super) async fn stand(p: &impl Platform, key: usize) {
+    Rest {
+        resume: p.resume(),
+        at: Some(Until::Turn(key)),
     }
     .await;
 }
@@ -126,6 +136,37 @@ pub fn drive<T>(task: impl Future<Output = T>, mut wait: impl FnMut()) -> T {
             Poll::Ready(out) => return out,
             Poll::Pending => wait(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::boxed::Box;
+
+    use super::super::card::level;
+    use super::super::mock::MockPlatform;
+    use super::super::sync::{Token, Turn};
+    use super::*;
+
+    #[test]
+    fn dropping_waiters_in_the_middle_and_at_handoff_preserves_fifo() {
+        let turn = Turn::<level::Space, ()>::new(());
+        let p = MockPlatform::new(false, false);
+        let mut free = Token::root();
+        let held = drive(turn.take(&p, &mut free), || unreachable!());
+        let mut tokens = [const { Token::root() }; 4];
+        let [mut head, mut next, mut middle, mut last] =
+            tokens.each_mut().map(|t| Box::pin(turn.take(&p, t)));
+        let mut cx = Context::from_waker(Waker::noop());
+        for task in [&mut head, &mut next, &mut middle, &mut last] {
+            assert!(task.as_mut().poll(&mut cx).is_pending());
+        }
+        drop(middle);
+        drop(held);
+        drop(head);
+        assert!(last.as_mut().poll(&mut cx).is_pending());
+        assert!(next.as_mut().poll(&mut cx).is_ready());
+        assert!(last.as_mut().poll(&mut cx).is_ready());
     }
 }
 

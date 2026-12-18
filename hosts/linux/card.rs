@@ -65,9 +65,9 @@ pub(crate) struct DrmFile {
 unsafe extern "C" {
     fn stel_glue_watch(dev: *mut DrmDevice);
     pub(crate) fn stel_glue_schedule_reset(dev: *mut DrmDevice);
-    pub(crate) fn stel_glue_changed(dev: *mut DrmDevice);
+    pub(crate) fn stel_glue_changed(dev: *mut DrmDevice, key: usize);
     pub(crate) fn stel_glue_changes(dev: *mut DrmDevice) -> u64;
-    pub(crate) fn stel_glue_rest(dev: *mut DrmDevice, seen: u64);
+    pub(crate) fn stel_glue_rest(dev: *mut DrmDevice, key: usize, seen: u64);
     fn stel_glue_fence_bo_create(
         file: *mut DrmFile,
         block_out: *mut u32,
@@ -136,7 +136,7 @@ pub(crate) struct Card {
     scanning: AtomicBool,
     /// What the last reset found, as debugfs shows it. A turn, as its
     /// holder grows it.
-    last_end: Turn<level::Part, KVec<u8>>,
+    last_end: Turn<level::Part, KVec<u8>, KLock>,
     pdev: *mut bindings::pci_dev,
     drm: *mut DrmDevice,
     bars: Bars,
@@ -165,7 +165,7 @@ struct FenceBo(*mut c_void);
 unsafe impl Send for FenceBo {}
 
 pub(crate) struct Open {
-    core: card::Open<KVec<Mapping>>,
+    core: card::Open<KVec<Mapping>, KLock>,
     /// Each queue's fence block, by the queue's id: there from before the
     /// id names a queue until after it no longer does.
     fences: Lock<level::Part, [FenceBo; MAX_QUEUES], KLock>,
@@ -338,7 +338,7 @@ extern "C" fn stel_card_bring_up(
         (&raw mut (*p).plugs).write(UnsafeCell::new(None));
         (&raw mut (*p).scan).write(UnsafeCell::new(None));
         (&raw mut (*p).scanning).write(AtomicBool::new(false));
-        (&raw mut (*p).last_end).write(Turn::new(KVec::new()));
+        Turn::make(&raw mut (*p).last_end).write(KVec::new());
         (&raw mut (*p).pdev).write(pdev);
         (&raw mut (*p).drm).write(drm);
         (&raw mut (*p).bars).write(bars);

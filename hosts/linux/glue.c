@@ -22,6 +22,7 @@
 #include <linux/sync_file.h>
 #include <linux/vmalloc.h>
 #include <linux/wait.h>
+#include <linux/wait_bit.h>
 #include <linux/workqueue.h>
 
 #include <drm/clients/drm_client_setup.h>
@@ -62,7 +63,6 @@ struct stel_device {
 	 * Where a task waits for a turn another has: each turn given up counts
 	 * one and wakes them all, and each looks whether it is its own.
 	 */
-	wait_queue_head_t turn_wq;
 	atomic64_t turns;
 	spinlock_t points_lock;
 	struct list_head points;
@@ -774,12 +774,13 @@ void stel_glue_schedule_reset(struct drm_device *dev)
 	schedule_work(&sd->reset_work);
 }
 
-void stel_glue_changed(struct drm_device *dev)
+void stel_glue_changed(struct drm_device *dev, unsigned long key)
 {
 	struct stel_device *sd = to_sd(dev);
 
 	atomic64_inc(&sd->turns);
-	wake_up_all(&sd->turn_wq);
+	smp_mb__after_atomic();
+	wake_up_var((void *)key);
 }
 
 u64 stel_glue_changes(struct drm_device *dev)
@@ -787,17 +788,14 @@ u64 stel_glue_changes(struct drm_device *dev)
 	return atomic64_read(&to_sd(dev)->turns);
 }
 
-/*
- * Sleep until the count is no longer the one seen. The task counted before
- * it looked, so a turn given up since has already moved the count on. Not
- * interruptible: a task that asked for a turn takes it, or those behind it
- * would never be served.
+/* The count closes the race from looking to sleeping. Only the key
+ * chooses whom to wake: the address of a waiter, never dereferenced.
  */
-void stel_glue_rest(struct drm_device *dev, u64 seen)
+void stel_glue_rest(struct drm_device *dev, unsigned long key, u64 seen)
 {
 	struct stel_device *sd = to_sd(dev);
 
-	wait_event(sd->turn_wq, atomic64_read(&sd->turns) != seen);
+	wait_var_event((void *)key, atomic64_read(&sd->turns) != seen);
 }
 
 /* A hang is judged within this of the time the core allows. */
@@ -2039,7 +2037,6 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (IS_ERR(sd))
 		return PTR_ERR(sd);
 	init_waitqueue_head(&sd->fence_wq);
-	init_waitqueue_head(&sd->turn_wq);
 	atomic64_set(&sd->turns, 0);
 	spin_lock_init(&sd->points_lock);
 	spin_lock_init(&sd->blank_lock);

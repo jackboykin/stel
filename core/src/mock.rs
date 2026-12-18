@@ -19,7 +19,7 @@ use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
 use super::reg::{Reg, RegAt};
 use super::smuio::v14_0_2_regs as smuio;
-use super::step::Resume;
+use super::step::{Resume, Until};
 use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
 
 /// A register's address on the mock's card, settled as the mock is built:
@@ -1780,7 +1780,7 @@ impl Platform for MockPlatform {
         &self.resume
     }
 
-    fn changed(&self) {}
+    fn changed(&self, _key: usize) {}
 
     fn ended(&self) {
         self.state.borrow_mut().ended_told += 1;
@@ -1794,11 +1794,10 @@ impl Platform for MockPlatform {
 }
 
 impl Host for MockPlatform {
-    fn wait(&self, at: u64, _seen: u64) {
-        assert!(
-            at != Resume::CHANGE,
-            "a task waits for a turn no other task is there to give up"
-        );
+    fn wait(&self, until: Until, _seen: u64) {
+        let Until::Time(at) = until else {
+            panic!("a task waits for a turn no other task is there to give up");
+        };
         let left = at.saturating_sub(self.now_us());
         self.delay_us(u32::try_from(left).unwrap_or(u32::MAX));
     }
