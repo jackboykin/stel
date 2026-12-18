@@ -2,7 +2,7 @@ use core::future::Future;
 use core::{fmt, ptr};
 
 use super::error::{Error, ErrorKind};
-use super::ledger::{Ledger, Wait};
+use super::ledger::Ledger;
 use super::mem::VramAt;
 use super::reg::{Field, RegAt};
 use super::step::{self, Resume};
@@ -311,56 +311,6 @@ pub trait Platform {
 
 /// Proof that `write_barrier` has just run.
 pub struct Barrier(());
-
-pub enum Step<T = ()> {
-    Ready(T),
-    RetryAt(u64),
-}
-
-pub struct Backoff {
-    began: u64,
-    deadline: u64,
-    next: u64,
-    pause: u32,
-    most: u32,
-    wait: Wait,
-}
-
-impl Backoff {
-    pub fn new(p: &impl Platform, wait: Wait, (every, budget): (u32, u32)) -> Self {
-        let began = p.now_us();
-        Self {
-            began,
-            deadline: began.saturating_add(u64::from(budget)),
-            next: began,
-            pause: 1,
-            most: every.max(1),
-            wait,
-        }
-    }
-
-    pub fn probe<T: Copy>(
-        &mut self,
-        p: &impl Platform,
-        read: impl FnOnce() -> T,
-        done: impl FnOnce(T) -> bool,
-    ) -> Step<Result<T, T>> {
-        if self.next != self.began && p.now_us() < self.next {
-            return Step::RetryAt(self.next);
-        }
-        let got = read();
-        let now = p.now_us();
-        let came = done(got);
-        if came || now >= self.deadline {
-            let waited = u32::try_from(now.saturating_sub(self.began)).unwrap_or(u32::MAX);
-            p.ledger().waited(self.wait, waited, came);
-            return Step::Ready(if came { Ok(got) } else { Err(got) });
-        }
-        self.next = now.saturating_add(u64::from(self.pause)).min(self.deadline);
-        self.pause = self.pause.saturating_mul(2).min(self.most);
-        Step::RetryAt(self.next)
-    }
-}
 
 /// A platform that can wait: what runs a task has it, and the task does
 /// not. The core's operations ask for a `Platform`, so none of them, and

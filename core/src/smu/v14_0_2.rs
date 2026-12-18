@@ -7,7 +7,7 @@ use super::super::le::Le;
 use super::super::ledger::{Event, Wait};
 use super::super::mem::Page;
 use super::super::nbif::v6_3_1::{rreg32_smn, set_bus_master};
-use super::super::platform::{Backoff, LogLevel, Platform, Step, field_get, rreg32, wreg32};
+use super::super::platform::{LogLevel, Platform, field_get, rreg32, wreg32};
 use super::super::props::{ClockCaps, ClockRange, IpTable};
 use super::super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::super::psp::v14_0_regs::{
@@ -841,15 +841,9 @@ pub(crate) async fn display_clock_at_least<P: Platform>(
     let arg = clk << 16 | u32::from(mhz);
     let runs = dal_send(p, ips, DALSMC_MSG_SET_HARD_MIN_BY_FREQ, arg).await?;
     let held = |r: Result<u32, Error>| r.map_or(true, |status| status & done != 0);
-    let mut backoff = Backoff::new(p, Wait::ClockFloor, (1000, HARD_MIN_MS * 1000));
-    let status = loop {
-        let read = dal_send(p, ips, DALSMC_MSG_RETURN_HARD_MIN_STATUS, 0).await;
-        match backoff.probe(p, || read, held) {
-            Step::Ready(status) => break status,
-            Step::RetryAt(at) => step::pause_until(p, at).await,
-        }
-    };
-    match status {
+    let read = async || dal_send(p, ips, DALSMC_MSG_RETURN_HARD_MIN_STATUS, 0).await;
+    let pace = (1000, HARD_MIN_MS * 1000);
+    match step::until_async(p, Wait::ClockFloor, pace, read, held).await {
         Ok(read) => read.map(|_| runs),
         Err(_) => Err(ErrorKind::SmuTimeout.at("a display clock's hard floor", clk, mhz)),
     }

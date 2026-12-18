@@ -20,7 +20,7 @@ use core::pin::{Pin, pin};
 use core::task::{Context, Poll, Waker};
 
 use super::ledger::Wait;
-use super::platform::{Backoff, Platform, Step};
+use super::platform::Platform;
 
 /// Until when the task last stepped has nothing to do, in the platform's µs.
 #[derive(Default)]
@@ -83,19 +83,38 @@ pub async fn pause_us(p: &impl Platform, us: u32) {
 
 /// Read until `done` or the budget is spent: what was read, as `Ok` if it
 /// came.
-pub async fn until<P: Platform, T: Copy>(
+pub fn until<P: Platform, T: Copy>(
     p: &P,
     wait: Wait,
     pace: (u32, u32),
     mut read: impl FnMut() -> T,
     done: impl Fn(T) -> bool,
+) -> impl Future<Output = Result<T, T>> {
+    until_async(p, wait, pace, async move || read(), done)
+}
+
+pub(crate) async fn until_async<P: Platform, T: Copy>(
+    p: &P,
+    wait: Wait,
+    (every, budget): (u32, u32),
+    mut read: impl AsyncFnMut() -> T,
+    done: impl Fn(T) -> bool,
 ) -> Result<T, T> {
-    let mut backoff = Backoff::new(p, wait, pace);
+    let began = p.now_us();
+    let deadline = began.saturating_add(u64::from(budget));
+    let mut pause = 1u32;
     loop {
-        match backoff.probe(p, &mut read, &done) {
-            Step::Ready(result) => return result,
-            Step::RetryAt(at) => rest(p, at).await,
+        let got = read().await;
+        let now = p.now_us();
+        let came = done(got);
+        if came || now >= deadline {
+            let waited = u32::try_from(now.saturating_sub(began)).unwrap_or(u32::MAX);
+            p.ledger().waited(wait, waited, came);
+            return if came { Ok(got) } else { Err(got) };
         }
+        let next = now.saturating_add(u64::from(pause)).min(deadline);
+        pause = pause.saturating_mul(2).min(every.max(1));
+        pause_until(p, next).await;
     }
 }
 
