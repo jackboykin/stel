@@ -20,10 +20,11 @@ use super::error::{Error, ErrorKind};
 use super::le::Le;
 use super::ledger::Wait;
 use super::mem::VramBlock;
-use super::platform::{LogLevel, Platform, rreg32, until};
+use super::platform::{LogLevel, Platform, rreg32};
 use super::props::{
     DeviceProps, GcTopology, IpEntry, IpTable, IpVersion, IsaCaps, MAX_BASE_SEGMENTS,
 };
+use super::step;
 
 const MAX_DIES: usize = (IP_DISCOVERY_HDR_FLAGS - IP_DISCOVERY_HDR_DIE_INFO) / DIE_INFO_SIZE;
 
@@ -31,7 +32,7 @@ const MAX_DIES: usize = (IP_DISCOVERY_HDR_FLAGS - IP_DISCOVERY_HDR_DIE_INFO) / D
 ///
 /// `buf` must hold `DISCOVERY_TMR_SIZE` bytes; the caller backs it with its
 /// staging buffer so no large array sits on the stack.
-pub fn discover_device<P: Platform>(
+pub async fn discover_device<P: Platform>(
     p: &P,
     buf: &mut [u8],
     props: &mut DeviceProps,
@@ -49,9 +50,11 @@ pub fn discover_device<P: Platform>(
     // IFWI init normally finishes long before us; amdgpu waits up to 2 s and
     // reads on regardless (`amdgpu_discovery_get_tmr_info`).
     let read = || rreg32(p, MMMP0_SMN_C2PMSG_33);
-    if let Err(ifwi) = until(p, Wait::Ifwi, (1000, 2_000_000), read, |ifwi| {
+    if let Err(ifwi) = step::until(p, Wait::Ifwi, (1000, 2_000_000), read, |ifwi| {
         ifwi & 0x8000_0000 != 0
-    }) {
+    })
+    .await
+    {
         p.log(
             LogLevel::Warn,
             format_args!("discovery: ifwi not ready, MP0 C2PMSG_33 reads {ifwi:#x}"),

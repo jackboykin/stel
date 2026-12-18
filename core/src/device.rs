@@ -34,7 +34,7 @@ use super::mem::{
 use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
-use super::platform::{DmaBuf, LogLevel, Platform, ScratchBuf, Step, pause_until};
+use super::platform::{DmaBuf, LogLevel, Platform, ScratchBuf, Step, block, pause_until};
 use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring, Stood};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
@@ -2659,7 +2659,7 @@ fn discover_into<P: Platform>(
     props: &mut DeviceProps,
 ) -> Result<(), Error> {
     let buf = staging.as_mut_slice(16 * 1024)?;
-    discover_device(p, buf, props)
+    block(p, discover_device(p, buf, props))
 }
 
 #[inline(never)]
