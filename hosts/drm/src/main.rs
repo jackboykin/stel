@@ -1587,6 +1587,28 @@ struct Sums {
 
 type Sum = [u32; 3];
 
+/// The console's cursor held still for as long as this lives: it blinks
+/// on the surface a stage's sums are of, and so changes them from one
+/// frame to another.
+struct Still(Option<Vec<u8>>);
+
+impl Still {
+    const BLINK: &str = "/sys/class/graphics/fbcon/cursor_blink";
+
+    fn hold() -> Self {
+        let blinked = std::fs::read(Self::BLINK).ok();
+        Self(blinked.filter(|_| std::fs::write(Self::BLINK, "0").is_ok()))
+    }
+}
+
+impl Drop for Still {
+    fn drop(&mut self) {
+        if let Some(blinked) = &self.0 {
+            _ = std::fs::write(Self::BLINK, blinked);
+        }
+    }
+}
+
 impl Sums {
     fn watch(node: &Path) -> Result<Self, String> {
         // drm's debugfs names a device's directory by its minor.
@@ -2380,11 +2402,16 @@ fn main() -> ExitCode {
         Some("hang") => stage_hang(),
         Some("flip") => {
             let seconds = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let _still = Still::hold();
             stage_flip(Duration::from_secs(seconds))
         }
-        Some("cursor") => stage_cursor(),
+        Some("cursor") => {
+            let _still = Still::hold();
+            stage_cursor()
+        }
         Some("dpms") => {
             let cycles = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3);
+            let _still = Still::hold();
             stage_dpms(cycles)
         }
         Some("video") => stage_video(),
