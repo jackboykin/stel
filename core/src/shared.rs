@@ -13,6 +13,10 @@ use super::error::{Error, ErrorKind};
 use super::iface::Engine;
 use super::ledger::Op;
 use super::mem::VramBlock;
+use super::mes::v12_api_defs::{
+    MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_RESUME,
+    MES_SCH_API_SUSPEND,
+};
 use super::mock::{MockPlatform, draw};
 use super::platform::{Host, Platform, block};
 use super::step::{self, Resume};
@@ -146,6 +150,88 @@ fn a_submit_lands_while_the_card_answers_another() {
     }
 }
 
+/// An unmap from a space with a queue, looked at each time it waits by a
+/// host that submits meanwhile. The entries stand until the scheduler has
+/// suspended the queues and are gone before it is asked to invalidate;
+/// nothing handed in runs until it resumes them, the other open's queue
+/// included; and no submission is refused.
+#[test]
+fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
+    let p = MockPlatform::new(false, false);
+    let card = card(&p);
+    let mine = block(&p, open(&p, &card)).unwrap();
+    let beside = block(&p, open(&p, &card)).unwrap();
+    let (id, ring) = block(&p, queue(&p, &card, &mine, Engine::Graphics)).unwrap();
+    let (other, ring_beside) = block(&p, queue(&p, &card, &beside, Engine::Graphics)).unwrap();
+    let mem = block(&p, block_of(&p, &card)).unwrap();
+    let map = async || {
+        (card.enter(
+            &p,
+            &mut Token::root(),
+            Op::Map,
+            &mine,
+            async |whole, _, room| {
+                let va = whole.map(&p, &mut room.space, &[mem], MemType::Uc).await?;
+                Ok((va, room.space.root_pd_addr() & !0xfff))
+            },
+        ))
+        .await
+    };
+    let (va, root) = block(&p, map()).unwrap();
+    let queues = [(&*mine, id), (&*beside, other)];
+    let done = |open: &Open<()>, queue| {
+        let at = card.queue(&mut Token::root(), open, queue).unwrap();
+        p.vram_read64(at.fence)
+    };
+
+    let before = p.mes_opcodes().len();
+    let mut answered = Vec::new();
+    let mut landed = [0; 2];
+    let mut free = Token::root();
+    let unmap = card.enter(&p, &mut free, Op::Unmap, &mine, async |whole, v, room| {
+        whole.unmap(&p, v, &mut room.space, va, 1).await
+    });
+    step::drive(unmap, || {
+        let commands = p.mes_opcodes().len() - before;
+        let stands = p.gpu_sees(root, va, false).is_some();
+        assert_eq!(stands, commands == 0, "after {commands} commands");
+        for ((open, queue), landed) in queues.into_iter().zip(&mut landed) {
+            let seq = card.submit(&p, &mut Token::root(), open, queue, &[]);
+            *landed = seq.expect("a submission");
+            assert_eq!(done(open, queue), 0, "after {commands} commands");
+        }
+        answered.push(commands);
+        p.wait(p.resume().take(), 0);
+    })
+    .expect("unmap");
+    assert_eq!(answered, [0, 2, 4]);
+    let query = MES_SCH_API_QUERY_SCHEDULER_STATUS;
+    assert_eq!(
+        &p.mes_opcodes()[before..],
+        &[
+            (0, MES_SCH_API_SUSPEND),
+            (0, query),
+            (1, MES_SCH_API_INV_TLBS),
+            (1, query),
+            (0, MES_SCH_API_RESUME),
+            (0, query)
+        ]
+    );
+    for ((open, queue), landed) in queues.into_iter().zip(landed) {
+        assert_ne!(landed, 0);
+        assert_eq!(done(open, queue), landed);
+    }
+    assert_eq!(block(&p, map()).unwrap().0, va);
+
+    block(&p, card.close(&p, &mut Token::root(), &mine, |_, _| ()));
+    block(&p, card.close(&p, &mut Token::root(), &beside, |_, _| ()));
+    for block_back in [ring, ring_beside, mem] {
+        block(&p, give_back(&p, &card, block_back));
+    }
+    assert!(!card.lost());
+    p.assert_never_violated();
+}
+
 /// Clients that each open, map, queue, submit, wait, unmap and close,
 /// stepped in every order a seed draws: each sees its own work through,
 /// and the card is left with all it began with.
@@ -174,7 +260,7 @@ fn clients_in_any_order_each_see_their_work_through() {
                 &mut Token::root(),
                 Op::Map,
                 &open,
-                async |whole, v, room| whole.map(&p, v, &mut room.space, &[mem], MemType::Nc).await,
+                async |whole, _, room| whole.map(&p, &mut room.space, &[mem], MemType::Nc).await,
             ))
             .await
             .expect("map");

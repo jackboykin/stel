@@ -34,7 +34,7 @@ use super::mem::{
 use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
-use super::platform::{DmaBuf, Host, LogLevel, Platform, ScratchBuf, Step, block};
+use super::platform::{DmaBuf, Host, LogLevel, Platform, ScratchBuf, block};
 use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring, Stood};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
@@ -392,19 +392,6 @@ impl Revoke {
     }
 }
 
-#[derive(Clone, Copy)]
-enum After {
-    Publish,
-    Clear(Revoke),
-    Resume(Revoke),
-    Release(Revoke),
-}
-
-struct Change {
-    pasid: u16,
-    after: After,
-}
-
 /// The card's live state, without the platform it is reached through: a
 /// method that touches the card is handed the platform, and one that waits
 /// is `async`, for whoever runs it to do the waiting. Built in place in
@@ -417,7 +404,6 @@ pub struct Whole {
     plugs: Plugs,
     irq: IrqHandler,
     mes: MesContext,
-    change: Option<Change>,
     retired: List<Page, FREE_BATCH>,
     micro: Option<Micro>,
     video_queues: u32,
@@ -648,7 +634,6 @@ impl Whole {
             (&raw mut (*ptr).micro).write(None);
             (&raw mut (*ptr).video_queues).write(0);
             (&raw mut (*ptr).video_idle).write(Stood::UNSEEN);
-            (&raw mut (*ptr).change).write(None);
             (&raw mut (*ptr).retired).write(List::new(Page::holding(0)));
             (&raw mut (*ptr).sink).write(None);
             (&raw mut (*ptr).pasids).write(PasidMap::new());
@@ -932,9 +917,6 @@ impl Whole {
         elapsed_ms: u32,
     ) -> Result<bool, Error> {
         self.live()?;
-        if self.change.is_some() {
-            return Ok(true);
-        }
         let hung = match ring.watch(p, elapsed_ms) {
             Err(e) if e.kind == ErrorKind::QueueTimeout => e,
             watched => return watched,
@@ -1598,7 +1580,7 @@ impl Whole {
 
     /// What a queue is made and unmade with, of a device that has not ended.
     fn queue_ctx<'a, P: Platform>(&'a mut self, p: &'a P) -> Result<QueueCtx<'a, P>, Error> {
-        self.scheduler_idle()?;
+        self.live()?;
         Ok(QueueCtx {
             p,
             gmc: &self.core.gmc,
@@ -1620,13 +1602,12 @@ impl Whole {
     pub async fn alloc_and_map<P: Platform>(
         &mut self,
         p: &P,
-        v: &mut impl VideoDoor,
         space: &mut AddressSpace,
         count: u32,
         contiguous: bool,
         mtype: MemType,
     ) -> Result<u64, Error> {
-        self.scheduler_idle()?;
+        self.live()?;
         let va = space.reserve_va(count as usize)?;
         let run = match self.reserve_blocks(p, space, va, count, contiguous) {
             Ok(run) => run,
@@ -1645,8 +1626,7 @@ impl Whole {
                 .map_block(p, va + i as u64 * BLOCK_SIZE, block, mtype)
                 .map_err(|e| self.end(e))?;
         }
-        self.show_mappings(p, space)?;
-        self.finish_vm(p, v, space).await?;
+        self.show_mappings(p, space).await?;
         Ok(va)
     }
 
@@ -1680,14 +1660,13 @@ impl Whole {
     }
 
     /// Let the gpu see the entries just written for `space`.
-    fn show_mappings<P: Platform>(&mut self, p: &P, space: &AddressSpace) -> Result<(), Error> {
+    async fn show_mappings<P: Platform>(
+        &mut self,
+        p: &P,
+        space: &AddressSpace,
+    ) -> Result<(), Error> {
         self.core.hdp.flush(p);
-        self.mes.begin_invalidate(p, &self.core.gmc, space.pasid)?;
-        self.change = Some(Change {
-            pasid: space.pasid,
-            after: After::Publish,
-        });
-        Ok(())
+        self.mes.invalidate(p, &self.core.gmc, space.pasid).await
     }
 
     /// Unmap and free `count` blocks mapped from `va`, which the page tables
@@ -1758,25 +1737,11 @@ impl Whole {
     pub async fn map<P: Platform>(
         &mut self,
         p: &P,
-        v: &mut impl VideoDoor,
         space: &mut AddressSpace,
         blocks: &[VramBlock],
         mtype: MemType,
     ) -> Result<u64, Error> {
-        let va = self.begin_map(p, space, blocks, mtype)?;
-        self.finish_vm(p, v, space).await?;
-        Ok(va)
-    }
-
-    /// Keep the blocks and the VA private until `poll_vm` returns ready.
-    pub fn begin_map<P: Platform>(
-        &mut self,
-        p: &P,
-        space: &mut AddressSpace,
-        blocks: &[VramBlock],
-        mtype: MemType,
-    ) -> Result<u64, Error> {
-        self.scheduler_idle()?;
+        self.live()?;
         let va = space.reserve_va(blocks.len())?;
         let tables = space.ensure_tables(
             p,
@@ -1790,11 +1755,12 @@ impl Whole {
             return Err(e);
         }
         for (i, &block) in blocks.iter().enumerate() {
+            let at = va.saturating_add(i as u64 * BLOCK_SIZE);
             space
-                .map_block(p, va + i as u64 * BLOCK_SIZE, block, mtype)
+                .map_block(p, at, block, mtype)
                 .map_err(|e| self.end(e))?;
         }
-        self.show_mappings(p, space)?;
+        self.show_mappings(p, space).await?;
         Ok(va)
     }
 
@@ -1804,27 +1770,12 @@ impl Whole {
     pub async fn map_bus<P: Platform>(
         &mut self,
         p: &P,
-        v: &mut impl VideoDoor,
         space: &mut AddressSpace,
         runs: &[BusRun],
         perms: PagePerms,
         mtype: MemType,
     ) -> Result<u64, Error> {
-        let va = self.begin_map_bus(p, space, runs, perms, mtype)?;
-        self.finish_vm(p, v, space).await?;
-        Ok(va)
-    }
-
-    /// As `begin_map`, with host pages backed through unmap or reset.
-    pub fn begin_map_bus<P: Platform>(
-        &mut self,
-        p: &P,
-        space: &mut AddressSpace,
-        runs: &[BusRun],
-        perms: PagePerms,
-        mtype: MemType,
-    ) -> Result<u64, Error> {
-        self.scheduler_idle()?;
+        self.live()?;
         let (slots, ptbs_needed) = validate_bus_runs(runs)?;
         let va = space.reserve_va(slots)?;
         let ready = space
@@ -1861,7 +1812,7 @@ impl Whole {
             };
             mapped.map_err(|e| self.end(e))?;
         }
-        self.show_mappings(p, space)?;
+        self.show_mappings(p, space).await?;
         Ok(va)
     }
 
@@ -1873,72 +1824,53 @@ impl Whole {
         va: u64,
         count: u32,
     ) -> Result<(), Error> {
-        self.begin_unmap(p, space, va, count)?;
-        self.finish_vm(p, v, space).await
-    }
-
-    fn scheduler_idle(&self) -> Result<(), Error> {
         self.live()?;
-        if let Some(change) = &self.change {
-            return Err(ErrorKind::QueueFull.at("pending address space change", change.pasid, 0u8));
-        }
-        Ok(())
+        check_block_span(va, count as usize)?;
+        self.revoke(p, v, space, Revoke { va, left: count })
+            .await
+            .map_err(|e| self.end(e))
     }
 
-    async fn finish_vm<P: Platform>(
+    /// Take `range` out of `space`, a batch at a time: its entries cleared
+    /// with the queues suspended, and forgotten by both hubs before its
+    /// tables and its va are given back.
+    async fn revoke<P: Platform>(
         &mut self,
         p: &P,
         v: &mut impl VideoDoor,
         space: &mut AddressSpace,
+        mut range: Revoke,
     ) -> Result<(), Error> {
-        while let Step::RetryAt(at) = self.poll_vm(p, v, space).await? {
-            step::rest(p, at).await;
+        while range.left != 0 {
+            let suspended = space.has_active_queues();
+            if suspended {
+                self.mes.suspend(p, &self.core.gmc, 0, 0).await?;
+            }
+            self.clear_mappings(p, space, range).await?;
+            if suspended {
+                self.mes.resume(p, &self.core.gmc, 0, 0).await?;
+            }
+            if let Some(context) = space.video_context() {
+                self.flush_video(p, v, Some(context)).await?;
+            }
+            for &ptb in self.retired.as_slice() {
+                self.core.carver.free_page(&mut self.core.vram, ptb);
+            }
+            self.retired.clear();
+            space.release_va(range.va, range.batch());
+            range = Revoke {
+                va: range.va.wrapping_add(range.batch() as u64 * BLOCK_SIZE),
+                left: range.left - range.batch() as u32,
+            };
         }
         Ok(())
     }
 
-    /// Keep the backing alive through `poll_vm` or the reset that retires
-    /// this device. The VA stays reserved even after its entries are clear.
-    pub fn begin_unmap<P: Platform>(
-        &mut self,
-        p: &P,
-        space: &mut AddressSpace,
-        va: u64,
-        count: u32,
-    ) -> Result<(), Error> {
-        self.scheduler_idle()?;
-        check_block_span(va, count as usize)?;
-        if count == 0 {
-            return Ok(());
-        }
-        self.revoke(p, space, Revoke { va, left: count })
-            .map_err(|e| self.end(e))
-    }
-
-    fn revoke<P: Platform>(
+    async fn clear_mappings<P: Platform>(
         &mut self,
         p: &P,
         space: &AddressSpace,
         range: Revoke,
-    ) -> Result<(), Error> {
-        if space.has_active_queues() {
-            self.mes.begin_suspend(p, &self.core.gmc, 0, 0)?;
-            self.change = Some(Change {
-                pasid: space.pasid,
-                after: After::Clear(range),
-            });
-            Ok(())
-        } else {
-            self.clear_mappings(p, space, range, false)
-        }
-    }
-
-    fn clear_mappings<P: Platform>(
-        &mut self,
-        p: &P,
-        space: &AddressSpace,
-        range: Revoke,
-        suspended: bool,
     ) -> Result<(), Error> {
         for i in 0..range.batch() {
             if let Some(ptb) = space.mapped_ptb(p, range.va.wrapping_add(i as u64 * BLOCK_SIZE))? {
@@ -1947,86 +1879,7 @@ impl Whole {
         }
         space.clear_entries(p, range.va, range.batch())?;
         self.core.hdp.flush(p);
-        self.mes.begin_invalidate(p, &self.core.gmc, space.pasid)?;
-        let after = if suspended {
-            After::Resume(range)
-        } else {
-            After::Release(range)
-        };
-        self.change = Some(Change {
-            pasid: space.pasid,
-            after,
-        });
-        Ok(())
-    }
-
-    /// Only the owner loops here, with the space that began the change.
-    /// A watch visits every space once: on another PASID, `RetryAt` tells
-    /// it to keep watching, not to wait for a command it cannot advance.
-    pub async fn poll_vm<P: Platform>(
-        &mut self,
-        p: &P,
-        v: &mut impl VideoDoor,
-        space: &mut AddressSpace,
-    ) -> Result<Step, Error> {
-        self.live()?;
-        while let Some(change) = &self.change {
-            if change.pasid != space.pasid {
-                return Ok(Step::RetryAt(p.now_us().saturating_add(1)));
-            }
-            match self.mes.poll(p) {
-                Step::RetryAt(at) => return Ok(Step::RetryAt(at)),
-                Step::Ready(r) => r?,
-            }
-            let after = change.after;
-            self.change = None;
-            self.advance_vm(p, v, space, after)
-                .await
-                .map_err(|e| self.end(e))?;
-        }
-        Ok(Step::Ready(()))
-    }
-
-    async fn advance_vm<P: Platform>(
-        &mut self,
-        p: &P,
-        v: &mut impl VideoDoor,
-        space: &mut AddressSpace,
-        after: After,
-    ) -> Result<(), Error> {
-        match after {
-            After::Publish => (),
-            After::Clear(range) => self.clear_mappings(p, space, range, true)?,
-            After::Resume(range) => {
-                self.mes.begin_resume(p, &self.core.gmc, 0, 0)?;
-                self.change = Some(Change {
-                    pasid: space.pasid,
-                    after: After::Release(range),
-                });
-            }
-            After::Release(range) => {
-                if let Some(context) = space.video_context() {
-                    self.flush_video(p, v, Some(context)).await?;
-                }
-                for &ptb in self.retired.as_slice() {
-                    self.core.carver.free_page(&mut self.core.vram, ptb);
-                }
-                self.retired.clear();
-                space.release_va(range.va, range.batch());
-                let left = range.left - range.batch() as u32;
-                if left != 0 {
-                    self.revoke(
-                        p,
-                        space,
-                        Revoke {
-                            va: range.va.wrapping_add(range.batch() as u64 * BLOCK_SIZE),
-                            left,
-                        },
-                    )?;
-                }
-            }
-        }
-        Ok(())
+        self.mes.invalidate(p, &self.core.gmc, space.pasid).await
     }
 
     pub async fn create_gfx_queue<P: Platform>(
@@ -2098,14 +1951,6 @@ impl Whole {
         p: &P,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
-        if self
-            .change
-            .as_ref()
-            .is_some_and(|change| change.pasid == space.pasid)
-            && !self.ended()
-        {
-            return Err(ErrorKind::QueueFull.at("pending address space change", space.pasid, 0u8));
-        }
         if (space.has_active_queues() || space.has_video_queues()) && !self.ended() {
             return Err(ErrorKind::InvalidArgument.at(
                 "queues of the address space",
@@ -2200,7 +2045,7 @@ impl Whole {
         p: &P,
         v: &mut impl VideoDoor,
     ) -> Result<(), Error> {
-        self.scheduler_idle()?;
+        self.live()?;
         self.stop_video(p, v).await?;
         if self.micro.is_some() {
             self.stop_micro(p).await?;
@@ -2553,14 +2398,8 @@ impl<P: Host> Device<P> {
     ) -> Result<u64, Error> {
         block(
             &self.platform,
-            self.whole.alloc_and_map(
-                &self.platform,
-                &mut self.video,
-                space,
-                count,
-                contiguous,
-                mtype,
-            ),
+            self.whole
+                .alloc_and_map(&self.platform, space, count, contiguous, mtype),
         )
     }
 
@@ -2593,18 +2432,8 @@ impl<P: Host> Device<P> {
     ) -> Result<u64, Error> {
         block(
             &self.platform,
-            self.whole
-                .map(&self.platform, &mut self.video, space, blocks, mtype),
+            self.whole.map(&self.platform, space, blocks, mtype),
         )
-    }
-
-    pub fn begin_map(
-        &mut self,
-        space: &mut AddressSpace,
-        blocks: &[VramBlock],
-        mtype: MemType,
-    ) -> Result<u64, Error> {
-        self.whole.begin_map(&self.platform, space, blocks, mtype)
     }
 
     pub fn map_bus(
@@ -2617,19 +2446,8 @@ impl<P: Host> Device<P> {
         block(
             &self.platform,
             self.whole
-                .map_bus(&self.platform, &mut self.video, space, runs, perms, mtype),
+                .map_bus(&self.platform, space, runs, perms, mtype),
         )
-    }
-
-    pub fn begin_map_bus(
-        &mut self,
-        space: &mut AddressSpace,
-        runs: &[BusRun],
-        perms: PagePerms,
-        mtype: MemType,
-    ) -> Result<u64, Error> {
-        self.whole
-            .begin_map_bus(&self.platform, space, runs, perms, mtype)
     }
 
     pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
@@ -2637,22 +2455,6 @@ impl<P: Host> Device<P> {
             &self.platform,
             self.whole
                 .unmap(&self.platform, &mut self.video, space, va, count),
-        )
-    }
-
-    pub fn begin_unmap(
-        &mut self,
-        space: &mut AddressSpace,
-        va: u64,
-        count: u32,
-    ) -> Result<(), Error> {
-        self.whole.begin_unmap(&self.platform, space, va, count)
-    }
-
-    pub fn poll_vm(&mut self, space: &mut AddressSpace) -> Result<Step, Error> {
-        block(
-            &self.platform,
-            self.whole.poll_vm(&self.platform, &mut self.video, space),
         )
     }
 

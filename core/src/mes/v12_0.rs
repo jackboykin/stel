@@ -41,7 +41,7 @@ use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
 };
-use super::super::platform::{Backoff, Platform, Step, field_set, ring_doorbell, rreg32, wreg32};
+use super::super::platform::{Platform, field_set, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::Reg;
 use super::super::state::{At, Block, Shown, shown};
@@ -162,12 +162,6 @@ pub struct AddGfxQueueParams {
 
 enum State {
     Idle,
-    Pending {
-        fence_vram: Page,
-        status_vram: Page,
-        seq: u64,
-        poll: Backoff,
-    },
     Ended(Error),
 }
 
@@ -393,7 +387,7 @@ impl MesContext {
     }
 
     /// Suspend one gang (or all gangs when `gang_context_mc == 0`).
-    pub(crate) fn begin_suspend<P: Platform>(
+    pub(crate) async fn suspend<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -409,11 +403,12 @@ impl MesContext {
         pkt.put(MES_SUSPEND_SUSPEND_ALL_GANGS_WORD, all.to_le_bytes());
         pkt.put(MES_SUSPEND_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
         pkt.put(MES_SUSPEND_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
-        self.issue(p, gmc, Pipe::Sched, pkt, MES_SUSPEND_API_STATUS)
+        self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_SUSPEND_API_STATUS)
+            .await
     }
 
     /// Resume one gang (or all gangs when `gang_context_mc == 0`).
-    pub(crate) fn begin_resume<P: Platform>(
+    pub(crate) async fn resume<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -429,13 +424,14 @@ impl MesContext {
         pkt.put(MES_RESUME_RESUME_ALL_GANGS_WORD, all.to_le_bytes());
         pkt.put(MES_RESUME_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
         pkt.put(MES_RESUME_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
-        self.issue(p, gmc, Pipe::Sched, pkt, MES_RESUME_API_STATUS)
+        self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_RESUME_API_STATUS)
+            .await
     }
 
     /// Ask MES to invalidate TLBs for `pasid` on GFXHUB (`hub_id = 0`).
     ///
     /// Submitted on `Pipe::Kiq` (pipe 1), matching `mes_v12_0.c:1204`.
-    pub(crate) fn begin_invalidate<P: Platform>(
+    pub(crate) async fn invalidate<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -446,7 +442,8 @@ impl MesContext {
         // heavyweight
         pkt.put(MES_INV_TLBS_FLUSH_TYPE, [2u8]);
         pkt.put(MES_INV_TLBS_INV_SEL_ID, pasid.to_le_bytes());
-        self.issue(p, gmc, Pipe::Kiq, pkt, MES_INV_TLBS_API_STATUS)
+        self.submit_and_poll(p, gmc, Pipe::Kiq, pkt, MES_INV_TLBS_API_STATUS)
+            .await
     }
 
     async fn map_sched_pipe<P: Platform>(&mut self, p: &P, gmc: &GmcConfig) -> Result<(), Error> {
@@ -563,15 +560,37 @@ impl MesContext {
         frame: Frame,
         api_status: usize,
     ) -> Result<(), Error> {
-        self.issue(p, gmc, pipe, frame, api_status)?;
-        loop {
-            match self.poll(p) {
-                Step::Ready(r) => break r,
-                Step::RetryAt(at) => step::rest(p, at).await,
+        let seq = self.issue(p, gmc, pipe, frame, api_status)?;
+        let MesPipeState {
+            fence_vram,
+            status_vram,
+            ..
+        } = self.pipes[pipe as usize];
+        let read = || p.vram_read64(fence_vram.at(0));
+        let came = |fence| fence == seq;
+        let result = match step::until(p, Wait::MesFence, (100, 2_000_000), read, came).await {
+            Err(fence) => Err(ErrorKind::MesTimeout
+                .at("mes fence in vram", fence_vram.offset(), fence)
+                .want(seq)),
+            Ok(_) => {
+                let status = p.vram_read64(status_vram.at(0));
+                if status as u32 == 1 {
+                    Ok(())
+                } else {
+                    Err(ErrorKind::MesFailed
+                        .at("mes api status in vram", status_vram.offset(), status)
+                        .want(1u8))
+                }
             }
+        };
+        if let Err(e) = result {
+            self.state = State::Ended(e);
         }
+        result
     }
 
+    /// Hand `frame` to the firmware: the number its fence will read once
+    /// the command is answered.
     fn issue<P: Platform>(
         &mut self,
         p: &P,
@@ -579,7 +598,7 @@ impl MesContext {
         pipe: Pipe,
         mut frame: Frame,
         api_status: usize,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         if !matches!(self.state, State::Idle) {
             return Err(ErrorKind::Lost.at("idle scheduler", pipe as usize, 0u8));
         }
@@ -610,51 +629,7 @@ impl MesContext {
         ps.wptr_dw = wptr;
         ps.fence_seq = seq;
 
-        self.state = State::Pending {
-            fence_vram: ps.fence_vram,
-            status_vram: ps.status_vram,
-            seq,
-            poll: Backoff::new(p, Wait::MesFence, (100, 2_000_000)),
-        };
-        Ok(())
-    }
-
-    pub(crate) fn poll(&mut self, p: &impl Platform) -> Step<Result<(), Error>> {
-        let State::Pending {
-            fence_vram,
-            status_vram,
-            seq,
-            poll,
-        } = &mut self.state
-        else {
-            return Step::Ready(Err(ErrorKind::Lost.at(
-                "pending scheduler command",
-                0u8,
-                0u8,
-            )));
-        };
-        let read = || p.vram_read64(fence_vram.at(0));
-        let result = match poll.probe(p, read, |fence| fence == *seq) {
-            Step::RetryAt(at) => return Step::RetryAt(at),
-            Step::Ready(Err(fence)) => Err(ErrorKind::MesTimeout
-                .at("mes fence in vram", fence_vram.offset(), fence)
-                .want(*seq)),
-            Step::Ready(Ok(_)) => {
-                let status = p.vram_read64(status_vram.at(0));
-                if status as u32 == 1 {
-                    Ok(())
-                } else {
-                    Err(ErrorKind::MesFailed
-                        .at("mes api status in vram", status_vram.offset(), status)
-                        .want(1u8))
-                }
-            }
-        };
-        self.state = match result {
-            Ok(()) => State::Idle,
-            Err(e) => State::Ended(e),
-        };
-        Step::Ready(result)
+        Ok(seq)
     }
 }
 

@@ -925,13 +925,13 @@ extern "C" fn stel_open_map(
     let mtype = if uncached { MemType::Uc } else { MemType::Nc };
     let (c, o) = (card(p), open(o));
     let mapped = c.run(async |kp, free| {
-        let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, parts, room| {
+        let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, _, room| {
             if bo_gen != o.core.epoch() {
                 return Err(ErrorKind::Lost.at("bo generation", bo_gen, o.core.epoch()));
             }
             room.kept.reserve(1, GFP_KERNEL).map_err(full)?;
             let blocks = blocks_of(blocks, count);
-            let va = whole.map(kp, parts, &mut room.space, blocks, mtype).await?;
+            let va = whole.map(kp, &mut room.space, blocks, mtype).await?;
             room.kept.push(Mapping { key, va, count }, GFP_KERNEL).map_err(full)
         });
         enter.await
@@ -973,9 +973,9 @@ extern "C" fn stel_open_map_bus(
     // nothing behind, and past that it fails only as the card ends.
     let mut exposed = 0;
     let mapped = c.run(async |kp, free| {
-        let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, parts, room| {
+        let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, _, room| {
             room.kept.reserve(1, GFP_KERNEL).map_err(full)?;
-            let map = whole.map_bus(kp, parts, &mut room.space, runs, perms, mtype);
+            let map = whole.map_bus(kp, &mut room.space, runs, perms, mtype);
             let va = map.await.inspect_err(|_| {
                 if whole.ended() {
                     exposed = o.core.epoch();
