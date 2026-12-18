@@ -6,7 +6,8 @@
 //! keeps a conversation with the card, which is nothing but waits: it is
 //! held across them, and those behind are served in the order they came.
 //! So what a task can be kept from by a lock is a few instructions of
-//! another's, and by a turn the card's own answer.
+//! another's, and by a turn the card's own answer. A `Share` admits
+//! consecutive readers together; none can pass a waiting writer.
 //!
 //! Each has a level, and the levels have one order (`order!`). A task
 //! holds a `Token` of the last level it took; taking a part asks for the
@@ -281,12 +282,14 @@ pub struct Turn<L: Level, T, R: RawLock = Solo> {
 #[derive(Default)]
 struct Line {
     taken: bool,
+    readers: usize,
     first: *mut Links,
     last: *mut Links,
 }
 
 #[derive(Default)]
 struct Links {
+    read: bool,
     prev: *mut Links,
     next: *mut Links,
 }
@@ -295,15 +298,22 @@ struct Links {
 unsafe impl Send for Line {}
 
 impl Line {
+    fn admits(&self, read: bool) -> bool {
+        // A forgotten guard still counts, even after its task is gone.
+        !self.taken && (self.readers == 0 || (read && self.readers < usize::MAX))
+    }
+
     fn wake(&self) -> Option<usize> {
-        (!self.taken && !self.first.is_null()).then_some(self.first.addr())
+        // SAFETY: under the lock a non-null head is still linked.
+        let first = unsafe { self.first.as_ref() }?;
+        self.admits(first.read).then_some(self.first.addr())
     }
 
     // SAFETY: `node` is in this line, under its lock.
     unsafe fn unlink(&mut self, node: *mut Links) {
         // SAFETY: both neighbours, if present, are still on the line.
         unsafe {
-            let Links { prev, next } = *node;
+            let Links { prev, next, .. } = *node;
             if prev.is_null() {
                 self.first = next;
             } else {
@@ -342,8 +352,8 @@ impl<P: Platform, L: Level, T, R: RawLock> Drop for Waiting<'_, P, L, T, R> {
     }
 }
 
-// SAFETY: the raw lock protects the line. A single `Held` owns `T` from
-// setting `taken` until clearing it under the same lock.
+// SAFETY: the raw lock protects the line. Only `Share` lets readers in,
+// and only when no `Held` owns `T`.
 unsafe impl<L: Level, T: Send, R: RawLock + Sync> Sync for Turn<L, T, R> {}
 
 impl<L: Level, T> Turn<L, T> {
@@ -382,7 +392,20 @@ impl<L: Level, T, R: RawLock> Turn<L, T, R> {
         p: &'a P,
         _held: &'a mut Token<K>,
     ) -> Held<'a, P, L, T, R> {
-        let links = core::pin::pin!(UnsafeCell::<Links>::default());
+        self.join(p, false).await;
+        Held {
+            turn: self,
+            p,
+            token: Token::made(),
+            value: PhantomData,
+        }
+    }
+
+    async fn join(&self, p: &impl Platform, read: bool) {
+        let links = core::pin::pin!(UnsafeCell::new(Links {
+            read,
+            ..Links::default()
+        }));
         let mut waiting = Waiting {
             turn: self,
             p,
@@ -390,14 +413,20 @@ impl<L: Level, T, R: RawLock> Turn<L, T, R> {
             queued: false,
         };
         let node = links.get();
+        let mut wake = None;
         while !self.line(|line| {
-            if !line.taken && (line.first.is_null() || line.first == node) {
+            if line.admits(read) && (line.first.is_null() || line.first == node) {
                 if waiting.queued {
                     // SAFETY: only this task removes its node.
                     unsafe { line.unlink(node) };
                     waiting.queued = false;
                 }
-                line.taken = true;
+                if read {
+                    line.readers = line.readers.wrapping_add(1);
+                    wake = line.wake();
+                } else {
+                    line.taken = true;
+                }
                 return true;
             }
             if !waiting.queued {
@@ -419,11 +448,8 @@ impl<L: Level, T, R: RawLock> Turn<L, T, R> {
         }) {
             step::stand(p, node.addr()).await;
         }
-        Held {
-            turn: self,
-            p,
-            token: Token::made(),
-            value: PhantomData,
+        if let Some(key) = wake {
+            p.changed(key);
         }
     }
 
@@ -433,6 +459,89 @@ impl<L: Level, T, R: RawLock> Turn<L, T, R> {
 
     pub fn into_inner(self) -> T {
         self.value.into_inner()
+    }
+}
+
+/// The same line as a turn, but consecutive readers may see `T` together.
+/// Sharing this turn shares `T` itself, hence the `PhantomData`.
+pub struct Share<L: Level, T, R: RawLock = Solo>(Turn<L, T, R>, PhantomData<T>);
+
+impl<L: Level, T> Share<L, T> {
+    pub fn new(value: T) -> Self {
+        Self(Turn::new(value), PhantomData)
+    }
+}
+
+impl<L: Level, T, R: RawLock> Share<L, T, R> {
+    /// # Safety
+    /// As `Turn::make`.
+    pub unsafe fn make(at: *mut Self) -> *mut T {
+        // SAFETY: the caller's; `PhantomData` has no bytes to write.
+        unsafe { Turn::make(&raw mut (*at).0) }
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        self.0.get_mut()
+    }
+
+    pub async fn keep<'a, P: Platform, K: Before<L>>(
+        &'a self,
+        p: &'a P,
+        held: &'a mut Token<K>,
+    ) -> Held<'a, P, L, T, R> {
+        self.0.take(p, held).await
+    }
+
+    pub async fn see<'a, P: Platform, K: Before<L>>(
+        &'a self,
+        p: &'a P,
+        _held: &'a mut Token<K>,
+    ) -> Seen<'a, P, L, T, R> {
+        self.0.join(p, true).await;
+        Seen {
+            share: self,
+            p,
+            token: Token::made(),
+        }
+    }
+}
+
+pub struct Seen<'a, P: Platform, L: Level, T, R: RawLock = Solo> {
+    share: &'a Share<L, T, R>,
+    p: &'a P,
+    token: Token<L>,
+}
+
+impl<P: Platform, L: Level, T, R: RawLock> Seen<'_, P, L, T, R> {
+    pub fn parts(&mut self) -> (&T, &mut Token<L>) {
+        // SAFETY: as `deref`.
+        (unsafe { &*self.share.0.value.get() }, &mut self.token)
+    }
+}
+
+impl<P: Platform, L: Level, T, R: RawLock> Deref for Seen<'_, P, L, T, R> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: no writer is admitted until the last reader leaves.
+        unsafe { &*self.share.0.value.get() }
+    }
+}
+
+impl<P: Platform, L: Level, T, R: RawLock> Drop for Seen<'_, P, L, T, R> {
+    fn drop(&mut self) {
+        let wake = self.share.0.line(|line| {
+            let before = line.readers;
+            line.readers = before.wrapping_sub(1);
+            if before == 1 || before == usize::MAX {
+                line.wake()
+            } else {
+                None
+            }
+        });
+        if let Some(key) = wake {
+            self.p.changed(key);
+        }
     }
 }
 
@@ -539,5 +648,46 @@ mod tests {
             assert_eq!(*served.borrow(), *asked.borrow(), "seed {seed}");
             assert_eq!(served.borrow().len(), 4);
         }
+    }
+
+    #[test]
+    fn a_share_is_seen_by_many_and_kept_by_one_alone() {
+        let mut together = 0;
+        for seed in 0..64u64 {
+            let p = MockPlatform::new(false, false);
+            let share = Share::<Outer, Cell<u32>>::new(Cell::new(0));
+            let seeing = Cell::new(0u32);
+            let most = Cell::new(0u32);
+            let task = async |id: u32| {
+                let mut free = Token::root();
+                step::rest(&p, 0).await;
+                if id % 2 == 0 {
+                    let kept = share.keep(&p, &mut free).await;
+                    assert_eq!(seeing.get(), 0, "kept while seen");
+                    kept.set(id);
+                    step::rest(&p, 0).await;
+                    assert_eq!(kept.get(), id, "another wrote while kept");
+                } else {
+                    let seen = share.see(&p, &mut free).await;
+                    seeing.set(seeing.get() + 1);
+                    most.set(most.get().max(seeing.get()));
+                    let was = seen.get();
+                    for _ in 0..3 {
+                        step::rest(&p, 0).await;
+                        assert_eq!(seen.get(), was, "written while seen");
+                    }
+                    seeing.set(seeing.get() - 1);
+                }
+            };
+            let tasks = [task(1), task(2), task(3), task(4), task(5), task(6)];
+            let mut step = 0;
+            step::interleave(tasks, |_| {
+                step += 1;
+                super::super::mock::draw(seed, "share", step) as usize
+            });
+            assert_eq!(seeing.get(), 0);
+            together += u32::from(most.get() > 1);
+        }
+        assert!(together > 0, "never seen by two at once");
     }
 }
