@@ -869,8 +869,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1662, 0x3f1c_d2d6_0b41_05c4), "cold");
-    assert_eq!(run(true), (1284, 0x0a56_136f_75e8_c50e), "warm");
+    assert_eq!(run(false), (1662, 0xcd20_4ea8_e9bc_3d6b), "cold");
+    assert_eq!(run(true), (1284, 0xbe1c_ba40_9370_7327), "warm");
 }
 
 #[test]

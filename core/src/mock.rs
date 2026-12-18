@@ -77,9 +77,9 @@ pub trait GpuMemory {
 
 pub const MOCK_VRAM_BYTES: usize = 128 * 1024 * 1024;
 pub const MOCK_MC_BASE: u64 = 0x0000_0080_0000_0000;
-/// Non-zero physical VRAM offset (`MMMC_VM_FB_OFFSET << 24 = 256 MiB`) so dropping
+/// A physical VRAM offset past 4 GiB (`MMMC_VM_FB_OFFSET << 24`) so dropping
 /// `fb_offset` from VM PT bases/PDEs or adding it to `mc_base` immediately fails tests.
-pub const MOCK_FB_OFFSET: u64 = 0x10 << 24;
+pub const MOCK_FB_OFFSET: u64 = 0x110 << 24;
 pub const MOCK_METRICS_COUNTER: u32 = 0x5eed;
 pub const MOCK_DOORBELL_BAR: u64 = 0x0000_00fc_0000_0000;
 const MOCK_FW_RESERVE_BYTES: u64 = 34 * 1024 * 1024;
