@@ -40,6 +40,7 @@ use super::stel::edid::Mode;
 use super::stel::props::{Axis, DeviceProps, IpTable, Scanout, Timing};
 use super::stel::vm::{AddressSpace, BusRun, MemType, PagePerms, VA_WINDOW_BYTES};
 use super::stel::ledger::{Event, Holder, Ledger, Op};
+use super::stel::step::Resume;
 
 const STEL_IRQ_FENCE: u32 = 1 << 0;
 const STEL_IRQ_FLIP: u32 = 1 << 1;
@@ -336,6 +337,7 @@ impl Card {
             pdev: self.pdev,
             bars: self.bars,
             ledger: &raw const self.ledger,
+            resume: Resume::new(),
         }
     }
 

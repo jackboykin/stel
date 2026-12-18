@@ -19,6 +19,7 @@ use super::stel::mem::VramAt;
 use super::stel::platform::{Bar, Barrier, DmaBuf, LogLevel, Platform, ScratchBuf};
 use super::stel::reg::RegAt;
 use super::stel::ledger::Ledger;
+use super::stel::step::Resume;
 
 /// The card's bars, mapped while the card is bound. Plain views, so the
 /// interrupt half holds its own copy and takes no lock.
@@ -73,6 +74,7 @@ pub(crate) struct Kp {
     pub(crate) pdev: *mut bindings::pci_dev,
     pub(crate) bars: Bars,
     pub(crate) ledger: *const Ledger,
+    pub(crate) resume: Resume,
 }
 
 /// A late wake can cost more than a short MES command.
@@ -313,6 +315,10 @@ impl Platform for Kp {
     fn ledger(&self) -> &Ledger {
         // SAFETY: the card, which holds the ledger, outlives its platform.
         unsafe { &*self.ledger }
+    }
+
+    fn resume(&self) -> &Resume {
+        &self.resume
     }
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {

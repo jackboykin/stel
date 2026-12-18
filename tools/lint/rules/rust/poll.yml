@@ -1,0 +1,26 @@
+# Blind spots: `Future` or `core::task` reached through a renamed import, and a hand-written
+# future in the kernel host, which cargo's tree does not hold the crates of.
+id: poll
+language: rust
+severity: error
+message: >-
+  a future is polled, and written by hand, only in core/src/step.rs, so none is polled after it
+  ends: write an `async fn` over `step::rest`, and run it with `step::drive`
+ignores:
+  - core/src/step.rs
+rule:
+  any:
+    - kind: impl_item
+      has:
+        field: trait
+        regex: (^|::)Future$
+    - any:
+        - kind: scoped_identifier
+        - kind: scoped_type_identifier
+      regex: (^|::)task::(Context|Poll|Waker|RawWaker|RawWakerVTable)$
+    - kind: use_declaration
+      regex: \btask\b
+      has:
+        stopBy: end
+        kind: identifier
+        regex: ^(Context|Poll|Waker|RawWaker|RawWakerVTable)$

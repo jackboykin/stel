@@ -4,10 +4,11 @@ use super::super::discovery_defs::{GC_HWID, MMHUB_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::ledger::Wait;
 use super::super::mem::Page;
-use super::super::platform::{Platform, field_get, field_set, rreg32, until, wreg32};
+use super::super::platform::{Platform, block, field_get, field_set, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::{Field, Reg, RegAt};
 use super::super::state::{At, Block, Shown, shown};
+use super::super::step;
 use super::super::vm::MAX_VM_PFN;
 use super::super::vm_defs::{AMDGPU_PTE_VALID, MTYPE_UC};
 use super::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
@@ -531,7 +532,10 @@ pub(crate) fn flush_gfxhub_tlb<P: Platform>(
     let lo = eng(gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32, addr_dist)?;
     let hi = eng(gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32, addr_dist)?;
 
-    flush_hub_tlb(p, None, req, ack, Some((lo, hi)), vmid_mask)
+    block(
+        p,
+        flush_hub_tlb(p, None, req, ack, Some((lo, hi)), vmid_mask),
+    )
 }
 
 pub(crate) fn point_mmhub_context<P: Platform>(
@@ -590,10 +594,10 @@ pub(crate) fn flush_mmhub_tlb<P: Platform>(
     let sem = eng(mh::MMVM_INVALIDATE_ENG0_SEM)?;
     let req = eng(mh::MMVM_INVALIDATE_ENG0_REQ)?;
     let ack = eng(mh::MMVM_INVALIDATE_ENG0_ACK)?;
-    flush_hub_tlb(p, Some(sem), req, ack, None, vmid_mask)
+    block(p, flush_hub_tlb(p, Some(sem), req, ack, None, vmid_mask))
 }
 
-fn flush_hub_tlb<P: Platform>(
+async fn flush_hub_tlb<P: Platform>(
     p: &P,
     sem: Option<RegAt>,
     req: RegAt,
@@ -609,13 +613,14 @@ fn flush_hub_tlb<P: Platform>(
     let acked = |got: u32| got & !fields == 0 && got & want == want;
 
     if let Some(sem_reg) = sem {
-        until(
+        step::until(
             p,
             Wait::HubSemaphore,
             (1, 10_000),
             || rreg32(p, sem_reg),
             held,
         )
+        .await
         .map_err(|got| ErrorKind::GmcTimeout.at("tlb invalidate semaphore", sem_reg, got))?;
     }
 
@@ -643,13 +648,14 @@ fn flush_hub_tlb<P: Platform>(
     );
     wreg32(p, req, req_val);
 
-    let answer = until(
+    let answer = step::until(
         p,
         Wait::TlbInvalidate,
         (1, 10_000),
         || rreg32(p, ack),
         acked,
-    );
+    )
+    .await;
     if let Some(sem_reg) = sem {
         wreg32(p, sem_reg, 0);
     }

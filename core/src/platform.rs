@@ -1,9 +1,11 @@
+use core::future::Future;
 use core::{fmt, ptr};
 
 use super::error::{Error, ErrorKind};
 use super::ledger::{Ledger, Wait};
 use super::mem::VramAt;
 use super::reg::{Field, RegAt};
+use super::step::{self, Resume};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -285,6 +287,9 @@ pub trait Platform {
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>);
 
     fn ledger(&self) -> &Ledger;
+
+    /// Where a task that gives way leaves the time to come back (`step.rs`).
+    fn resume(&self) -> &Resume;
 }
 
 /// Proof that `write_barrier` has just run.
@@ -295,7 +300,7 @@ pub enum Step<T = ()> {
     RetryAt(u64),
 }
 
-pub struct Poll {
+pub struct Backoff {
     began: u64,
     deadline: u64,
     next: u64,
@@ -304,7 +309,7 @@ pub struct Poll {
     wait: Wait,
 }
 
-impl Poll {
+impl Backoff {
     pub fn new(p: &impl Platform, wait: Wait, (every, budget): (u32, u32)) -> Self {
         let began = p.now_us();
         Self {
@@ -356,6 +361,11 @@ pub fn drive<T>(p: &impl Platform, mut step: impl FnMut() -> Step<T>) -> T {
     }
 }
 
+/// Run `task` to its end on this thread, pausing where it gives way.
+pub fn block<P: Platform, T>(p: &P, task: impl Future<Output = T>) -> T {
+    step::drive(task, || pause_until(p, p.resume().take()))
+}
+
 pub fn until<P: Platform, T: Copy>(
     p: &P,
     wait: Wait,
@@ -363,7 +373,7 @@ pub fn until<P: Platform, T: Copy>(
     mut read: impl FnMut() -> T,
     done: impl Fn(T) -> bool,
 ) -> Result<T, T> {
-    let mut poll = Poll::new(p, wait, (every_us, budget_us));
+    let mut poll = Backoff::new(p, wait, (every_us, budget_us));
     drive(p, || poll.probe(p, &mut read, &done))
 }
 

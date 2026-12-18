@@ -12,7 +12,7 @@ use super::super::gmc::v12_0::GmcConfig;
 use super::super::ledger::Wait;
 use super::super::mem::{BLOCK_SIZE, PAGE_SIZE, Page, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
-use super::super::platform::{Platform, Poll, Step, drive, rreg32, until, wreg32};
+use super::super::platform::{Backoff, Platform, Step, drive, rreg32, until, wreg32};
 use super::super::props::{IpTable, IpVersion};
 use super::super::reg::RegAt;
 use super::super::state::{At, Block, Shown, shown};
@@ -610,7 +610,7 @@ impl PspContext<Ready> {
         let cmd_id = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_CMD_ID));
         Ok(Command {
             cmd_id,
-            poll: Poll::new(p, Wait::PspFence, (100, 2_000_000)),
+            poll: Backoff::new(p, Wait::PspFence, (100, 2_000_000)),
         })
     }
 }
@@ -637,7 +637,7 @@ impl Pending {
 
 struct Command {
     cmd_id: u32,
-    poll: Poll,
+    poll: Backoff,
 }
 
 impl Command {

@@ -147,7 +147,7 @@ fn asks(host: &str, problems: &mut Vec<String>) -> Result<(), String> {
         .ok_or_else(|| format!("{host}: not an object the lint can read"))?;
     let asks: BTreeMap<&str, usize> = names
         .iter()
-        .filter(|a| !panics.contains_key(a.as_str()))
+        .filter(|a| !panics.contains_key(a.as_str()) && *a != debt::RESUME_GUARD)
         .map(|a| (a.as_str(), 1))
         .collect();
     debt::ASK.judge(&debt::once(debt::ASKS), &asks, problems);

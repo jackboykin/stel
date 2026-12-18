@@ -1,0 +1,14 @@
+id: poll
+valid:
+  - "async fn f(p: &impl Platform) { step::rest(p, 0).await }"
+  - "let done = step::drive(task, || wait());"
+  - "fn g(f: impl Future<Output = ()>) {}"
+  - "let d = irq.poll(&io, &mut events);"
+  - "use core::future::Future;"
+invalid:
+  - "impl Future for Mine { type Output = (); }"
+  - "impl<T> core::future::Future for Mine<T> { type Output = T; }"
+  - "use core::task::{Context, Poll};"
+  - "use core::task::Waker;"
+  - "let mut cx = core::task::Context::from_waker(w);"
+  - "fn f() -> task::Poll<()> { todo() }"

@@ -19,6 +19,7 @@ use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
 use super::reg::{Reg, RegAt};
 use super::smuio::v14_0_2_regs as smuio;
+use super::step::Resume;
 use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
 
 /// A register's address on the mock's card, settled as the mock is built:
@@ -467,6 +468,7 @@ impl OracleState {
 pub struct MockPlatform {
     state: Rc<RefCell<OracleState>>,
     ledger: Rc<Ledger>,
+    resume: Rc<Resume>,
 }
 
 /// Where a card's config space begins: its vendor and device ids before it
@@ -738,6 +740,7 @@ impl MockPlatform {
         Self {
             state: Rc::new(RefCell::new(st)),
             ledger: Rc::default(),
+            resume: Rc::default(),
         }
     }
 
@@ -1750,6 +1753,10 @@ impl Platform for MockPlatform {
 
     fn ledger(&self) -> &Ledger {
         &self.ledger
+    }
+
+    fn resume(&self) -> &Resume {
+        &self.resume
     }
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {

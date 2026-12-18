@@ -42,7 +42,7 @@ use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
 };
 use super::super::platform::{
-    Platform, Poll, Step, drive, field_set, ring_doorbell, rreg32, wreg32,
+    Backoff, Platform, Step, drive, field_set, ring_doorbell, rreg32, wreg32,
 };
 use super::super::props::IpTable;
 use super::super::reg::Reg;
@@ -162,7 +162,7 @@ enum State {
         fence_vram: Page,
         status_vram: Page,
         seq: u64,
-        poll: Poll,
+        poll: Backoff,
     },
     Ended(Error),
 }
@@ -598,7 +598,7 @@ impl MesContext {
             fence_vram: ps.fence_vram,
             status_vram: ps.status_vram,
             seq,
-            poll: Poll::new(p, Wait::MesFence, (100, 2_000_000)),
+            poll: Backoff::new(p, Wait::MesFence, (100, 2_000_000)),
         };
         Ok(())
     }

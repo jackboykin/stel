@@ -24,6 +24,7 @@ pub(crate) mod pm4_gcr_defs;
 pub mod props;
 pub mod reg;
 pub mod state;
+pub mod step;
 pub(crate) mod vbios;
 #[rustfmt::skip]
 pub(crate) mod vbios_defs;
