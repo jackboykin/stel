@@ -188,7 +188,7 @@ int stel_open_map(struct stel_card *card, struct stel_open *open, u64 key, const
 		  u32 count, u64 bo_gen, bool uncached);
 int stel_open_map_bus(struct stel_card *card, struct stel_open *open, u64 key,
 		      const struct stel_bus_run *runs, u32 run_count, u32 slots, bool writable,
-		      bool uncached);
+		      bool uncached, u64 *stuck);
 /*
  * 0, or the generation whose reset must finish before the card no longer
  * reaches the mapping.

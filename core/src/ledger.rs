@@ -69,6 +69,11 @@ named! {
         Show: "show",
         Publish: "publish the pipe",
         Empty: "empty the pipe",
+        AdmitMap: "admit map",
+        AdmitUnmap: "admit unmap",
+        AdmitCreate: "admit queue create",
+        AdmitDestroy: "admit queue destroy",
+        AdmitClose: "admit close",
     }
 }
 

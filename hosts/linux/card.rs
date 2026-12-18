@@ -34,7 +34,7 @@ use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::{Engine, MAX_QUEUES};
 use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
 use super::stel::mem::{BLOCK_SIZE, VramBlock};
-use super::stel::platform::{Bar, Platform, pause_until};
+use super::stel::platform::{Bar, Platform, Step, pause_until};
 use super::stel::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, OFF_FENCE, Ring};
 use super::stel::edid::Mode;
 use super::stel::props::{Axis, DeviceProps, IpTable, Scanout, Timing};
@@ -209,6 +209,11 @@ impl Drop for Inner {
 pub(crate) struct Card {
     #[pin]
     inner: Lock<Inner>,
+    /// Serializes scheduler users across card lock releases.
+    /// Taken before the card, never with the display lock or across a BO put.
+    /// The watch helps under the card lock alone; reset never waits here.
+    #[pin]
+    admission: Lock<()>,
     /// Take before the card lock. Withdraw the pipe before modeset or reset.
     #[pin]
     display: Lock<Option<Pipe>>,
@@ -322,6 +327,10 @@ impl Card {
         self.inner.take(&self.ledger, op)
     }
 
+    fn admit(&self, op: Op) -> Held<'_, ()> {
+        self.admission.take(&self.ledger, op)
+    }
+
     fn kp(&self) -> Kp {
         Kp {
             pdev: self.pdev,
@@ -385,6 +394,39 @@ impl Card {
             self.fault_pending.store(true, Ordering::Release);
             // SAFETY: `self.drm` outlives `Card`.
             unsafe { stel_glue_schedule_reset(self.drm) };
+        }
+    }
+
+    /// GEM holds the BO across retries. Publish the VA only after invalidation.
+    fn change_vm(
+        &self,
+        op: Op,
+        o: &Open,
+        begin: impl FnOnce(&mut Device<Kp>, &mut AddressSpace, u64) -> Result<Option<Mapping>, Error>,
+    ) -> Result<(), Error> {
+        let mut start = Some(begin);
+        let mut publish = None;
+        let full = |_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8);
+        loop {
+            let first = start.is_some();
+            let step = self.with_open(op, o, |dev, _, epoch, OpenParts { space, maps, .. }| {
+                if let Some(f) = start.take() {
+                    if matches!(op, Op::Map) {
+                        maps.reserve(1, GFP_KERNEL).map_err(full)?;
+                    }
+                    publish = f(dev, space, epoch)?;
+                }
+                let step = dev.poll_vm(space)?;
+                if matches!(step, Step::Ready(())) && let Some(m) = publish.take() {
+                    maps.push(m, GFP_KERNEL).map_err(full)?;
+                }
+                Ok(step)
+            })?;
+            let Step::RetryAt(at) = step else { return Ok(()) };
+            if first {
+                self.watch_soon();
+            }
+            pause_until(&self.kp(), at);
         }
     }
 
@@ -510,6 +552,7 @@ extern "C" fn stel_card_bring_up(
     };
     let init = pin_init!(Card {
         display <- Lock::new(kernel::new_mutex!(None)),
+        admission <- Lock::new(kernel::new_mutex!(())),
         inner <- Lock::new(kernel::new_mutex!(Inner {
             dev: MaybeUninit::uninit(),
             state: CardState::Down,
@@ -1009,6 +1052,9 @@ extern "C" fn stel_open_watch(
     let mut hung: [Option<*mut c_void>; MAX_QUEUES] = [None; MAX_QUEUES];
     let watched = card(p).with_open(Op::Watch, open(o), |dev, slots, _, parts| {
         let OpenParts { space, queues, .. } = parts;
+        if let Step::RetryAt(_) = dev.poll_vm(space)? {
+            return Ok(true);
+        }
         let mut busy = false;
         for (slot, bo) in queues.iter_mut().zip(&mut hung) {
             let Some(Work::Graphics(ring)) = slot.as_mut().map(|lq| &mut lq.work) else {
@@ -1051,6 +1097,7 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) 
     let mut release: [Option<*mut c_void>; MAX_QUEUES] = [None; MAX_QUEUES];
     {
         let c = card(p);
+        let _admission = c.admit(Op::AdmitClose);
         let mut g = c.lock(Op::Close);
         // SAFETY: an open's state is reached only under the card's mutex.
         let st = unsafe { &mut *open(o).st.get() };
@@ -1156,7 +1203,9 @@ extern "C" fn stel_blocks_alloc(
 extern "C" fn stel_blocks_free(p: *mut Card, blocks: *const u32, count: u32, epoch: u64) {
     let c = card(p);
     let mut g = c.lock(Op::Free);
-    if matches!(g.state, CardState::Live | CardState::Dead) && g.epoch == epoch {
+    // A fault can interrupt a revoke. Leave those blocks to reset, which
+    // replaces the allocator once the card can no longer reach them.
+    if g.state == CardState::Live && g.epoch == epoch && !c.fault_pending.load(Ordering::Acquire) {
         // SAFETY: `g.dev` is live and `blocks` belong to this generation's allocator.
         let dev = unsafe { g.dev.assume_init_mut() };
         dev.free_blocks(blocks_of(blocks, count));
@@ -1174,20 +1223,15 @@ extern "C" fn stel_open_map(
     uncached: bool,
 ) -> c_int {
     let mtype = if uncached { MemType::Uc } else { MemType::Nc };
-    let r = card(p).with_open(
-        Op::Map,
-        open(o),
-        |dev, _, epoch, OpenParts { space, maps, .. }| -> Result<(), Error> {
-            if bo_gen != epoch {
-                return Err(ErrorKind::Lost.at("bo generation", bo_gen, epoch));
-            }
-            maps.reserve(1, GFP_KERNEL)
-                .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))?;
-            let va = dev.map(space, blocks_of(blocks, count), mtype)?;
-            maps.push(Mapping { key, va, count }, GFP_KERNEL)
-                .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))
-        },
-    );
+    let c = card(p);
+    let _admission = c.admit(Op::AdmitMap);
+    let r = c.change_vm(Op::Map, open(o), |dev, space, epoch| {
+        if bo_gen != epoch {
+            return Err(ErrorKind::Lost.at("bo generation", bo_gen, epoch));
+        }
+        let va = dev.begin_map(space, blocks_of(blocks, count), mtype)?;
+        Ok(Some(Mapping { key, va, count }))
+    });
     match r {
         Ok(()) => 0,
         Err(e) => {
@@ -1207,6 +1251,7 @@ extern "C" fn stel_open_map_bus(
     slots: u32,
     writable: bool,
     uncached: bool,
+    stuck: *mut u64,
 ) -> c_int {
     if run_count == 0 || runs.is_null() {
         return EINVAL.to_errno();
@@ -1219,20 +1264,21 @@ extern "C" fn stel_open_map_bus(
         PagePerms::Ro
     };
     let mtype = if uncached { MemType::Uc } else { MemType::Nc };
-    let r = card(p).with_open(
-        Op::Map,
-        open(o),
-        |dev, _, _, OpenParts { space, maps, .. }| -> Result<(), Error> {
-            maps.reserve(1, GFP_KERNEL)
-                .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))?;
-            let va = dev.map_bus(space, runs, perms, mtype)?;
-            maps.push(Mapping { key, va, count: slots }, GFP_KERNEL)
-                .map_err(|_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8))
-        },
-    );
+    let mut exposed = 0;
+    let c = card(p);
+    let _admission = c.admit(Op::AdmitMap);
+    let r = c.change_vm(Op::Map, open(o), |dev, space, epoch| {
+        let r = dev.begin_map_bus(space, runs, perms, mtype);
+        if r.is_ok() || dev.ended() {
+            exposed = epoch;
+        }
+        Ok(Some(Mapping { key, va: r?, count: slots }))
+    });
     match r {
         Ok(()) => 0,
         Err(e) => {
+            // SAFETY: glue.c supplies a writable generation for a failed open.
+            unsafe { *stuck = exposed };
             pr_debug!("map_bus: {}\n", Show(e));
             errno(&e)
         }
@@ -1245,35 +1291,31 @@ extern "C" fn stel_open_map_bus(
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> u64 {
     let c = card(p);
-    let mut g = c.lock(Op::Unmap);
-    // SAFETY: an open's state is reached only under the card's mutex.
-    let st = unsafe { &mut *open(o).st.get() };
-    let Some(i) = st.maps.iter().position(|m| m.key == key) else {
-        return 0;
+    let o = open(o);
+    let _admission = c.admit(Op::AdmitUnmap);
+    let (mapping, epoch) = {
+        let _guard = c.lock(Op::Unmap);
+        // SAFETY: an open's state is reached only under the card's mutex.
+        let st = unsafe { &mut *o.st.get() };
+        let Some(i) = st.maps.iter().position(|m| m.key == key) else {
+            return 0;
+        };
+        let last = st.maps.len() - 1;
+        st.maps.swap(i, last);
+        (st.maps.pop(), st.epoch)
     };
-    let last = st.maps.len() - 1;
-    st.maps.swap(i, last);
-    let Some(m) = st.maps.pop() else {
-        return 0;
-    };
-    let map_gen = st.epoch;
-    let healthy = g.state == CardState::Live && !c.fault_pending.load(Ordering::Acquire);
-    if !healthy || !st.usable(g.epoch) {
-        return map_gen;
-    }
-    // SAFETY: `g.dev` and `st.space` are live in the same generation.
-    let dev = unsafe { g.dev.assume_init_mut() };
-    let space = unsafe { st.space.assume_init_mut() };
-    let unmapped = match dev.unmap(space, m.va, m.count) {
-        Ok(()) => true,
+    let Some(m) = mapping else { return 0 };
+    let r = c.change_vm(Op::Unmap, o, |dev, space, _| {
+        dev.begin_unmap(space, m.va, m.count)?;
+        Ok(None)
+    });
+    match r {
+        Ok(()) => 0,
         Err(e) => {
             pr_debug!("unmap: {}\n", Show(e));
-            false
+            epoch
         }
-    };
-    let ended = dev.ended();
-    c.ended(&mut g.state, ended);
-    if unmapped { 0 } else { map_gen }
+    }
 }
 
 pub(crate) fn queue_create(
@@ -1318,7 +1360,11 @@ pub(crate) fn queue_create(
         Ok(VideoStep::Ready((slot as u32, map_offset)))
     });
     let res = loop {
-        match create() {
+        let step = {
+            let _admission = card.admit(Op::AdmitCreate);
+            create()
+        };
+        match step {
             Err(e) => break Err(e),
             Ok(VideoStep::Ready(queue)) => break Ok(queue),
             Ok(VideoStep::Read(file)) => {
@@ -1355,6 +1401,7 @@ pub(crate) fn queue_destroy(
     file: *mut DrmFile,
     id: u32,
 ) -> Result<(), Error> {
+    let admission = card.admit(Op::AdmitDestroy);
     let outcome = card.with_open(
         Op::QueueDestroy,
         o,
@@ -1370,6 +1417,7 @@ pub(crate) fn queue_destroy(
             Ok((bo, lq.end(dev, slots, space).err()))
         },
     )?;
+    drop(admission);
     let (bo, err) = outcome;
     // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
     unsafe { stel_glue_fence_bo_release(file, bo) };

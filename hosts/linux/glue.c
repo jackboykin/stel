@@ -246,15 +246,21 @@ static int stel_bo_open(struct drm_gem_object *obj, struct drm_file *file)
 {
 	struct stel_bo *bo = to_bo(obj);
 	struct stel_device *sd = to_sd(obj->dev);
+	u64 stuck = 0;
+	int r;
 
 	if (bo->kind == STEL_BO_VRAM)
 		return stel_open_map(sd->card, file->driver_priv, (u64)(uintptr_t)obj,
 				     bo->vram.blocks, bo->vram.count, bo->vram.gen,
 				     bo->vram.uncached);
-	return stel_open_map_bus(sd->card, file->driver_priv, (u64)(uintptr_t)obj, bo->bus.runs,
-				 bo->bus.nr_runs, DIV_ROUND_UP(obj->size, stel_block_bytes),
-				 bo->kind == STEL_BO_HOST || bo->bus.import.writable,
-				 bo->kind == STEL_BO_HOST && bo->bus.host.uncached);
+	r = stel_open_map_bus(sd->card, file->driver_priv, (u64)(uintptr_t)obj, bo->bus.runs,
+			      bo->bus.nr_runs, DIV_ROUND_UP(obj->size, stel_block_bytes),
+			      bo->kind == STEL_BO_HOST || bo->bus.import.writable,
+			      bo->kind == STEL_BO_HOST && bo->bus.host.uncached, &stuck);
+	/* An open that failed after writing entries gets no close. */
+	if (stuck)
+		stel_bo_retire(sd, bo, stuck);
+	return r;
 }
 
 static void stel_bo_close(struct drm_gem_object *obj, struct drm_file *file)
