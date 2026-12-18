@@ -767,7 +767,13 @@ void stel_glue_schedule_reset(struct drm_device *dev)
 
 void stel_glue_watch(struct drm_device *dev)
 {
+	int idx;
+
+	/* A creator returning from a pause must not rearm after unplug. */
+	if (!drm_dev_enter(dev, &idx))
+		return;
 	schedule_delayed_work(&to_sd(dev)->watch_work, msecs_to_jiffies(STEL_WATCH_MS));
+	drm_dev_exit(idx);
 }
 
 /*

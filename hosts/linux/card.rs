@@ -29,12 +29,12 @@ use pin_init::PinInit;
 use super::platform::{Bars, Kp, Show};
 use super::stel::bits::Bits;
 use super::stel::dcn::v4_1_0::{Scan, Seen};
-use super::stel::device::{CURSOR_SIDE, CursorAt, Device, Pipe, Plug, Plugs, Work};
+use super::stel::device::{CURSOR_SIDE, CursorAt, Device, Pipe, Plug, Plugs, VideoStep, Work};
 use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::{Engine, MAX_QUEUES};
 use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
 use super::stel::mem::{BLOCK_SIZE, VramBlock};
-use super::stel::platform::Bar;
+use super::stel::platform::{Bar, Platform, pause_until};
 use super::stel::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, OFF_FENCE, Ring};
 use super::stel::edid::Mode;
 use super::stel::props::{Axis, DeviceProps, IpTable, Scanout, Timing};
@@ -1290,7 +1290,7 @@ pub(crate) fn queue_create(
     if ret != 0 {
         return Err(from_errno("queue backing block", ret));
     }
-    let res = card.with_open(Op::QueueCreate, o, |dev, slots, _, OpenParts { space, queues, .. }| {
+    let create = || card.with_open(Op::QueueCreate, o, |dev, slots, _, OpenParts { space, queues, .. }| {
         let slot = queues
             .iter()
             .position(Option::is_none)
@@ -1305,14 +1305,43 @@ pub(crate) fn queue_create(
                 slots.set(card_slot);
                 Work::Graphics(Ring::new(q))
             }
-            Engine::Video => Work::Video(dev.create_video_queue_with_block(space, block)?),
+            Engine::Video => match dev.try_create_video_queue_with_block(space, block)? {
+                VideoStep::Ready(queue) => Work::Video(queue),
+                VideoStep::Read(file) => return Ok(VideoStep::Read(file)),
+                VideoStep::RetryAt(at) => return Ok(VideoStep::RetryAt(at)),
+            },
         };
         queues[slot] = Some(LiveQueue {
             work,
             fence_bo: bo_ptr,
         });
-        Ok((slot as u32, map_offset))
+        Ok(VideoStep::Ready((slot as u32, map_offset)))
     });
+    let res = loop {
+        match create() {
+            Err(e) => break Err(e),
+            Ok(VideoStep::Ready(queue)) => break Ok(queue),
+            Ok(VideoStep::Read(file)) => {
+                let mut kp = card.kp();
+                let (mut staging, len) = match file.read(&mut kp) {
+                    Ok(image) => image,
+                    Err(e) => break Err(e),
+                };
+                let supplied = card.with_open(Op::QueueCreate, o, |dev, _, _, _| {
+                    dev.supply_video_fw(&mut staging, len)
+                });
+                kp.scratch_free(staging);
+                if let Err(e) = supplied {
+                    break Err(e);
+                }
+                card.watch_soon();
+            }
+            Ok(VideoStep::RetryAt(at)) => {
+                card.watch_soon();
+                pause_until(&card.kp(), at);
+            }
+        }
+    };
     if res.is_err() {
         // SAFETY: `bo_ptr` came from `stel_glue_fence_bo_create` on `file`.
         unsafe { stel_glue_fence_bo_release(file, bo_ptr) };

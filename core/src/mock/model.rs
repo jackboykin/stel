@@ -489,6 +489,10 @@ impl OracleState {
     }
 
     fn handle_psp_ring_submit(&mut self) {
+        assert!(
+            self.psp_fence.is_none(),
+            "PSP command buffer reused before fence"
+        );
         let wptr_dw = *self
             .regs
             .get(&reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_67))
@@ -585,7 +589,15 @@ impl OracleState {
         }
 
         self.write_u32_vram(cmd_off + 864, status);
-        self.write_u32_vram(fence_off, fence_val);
+        if self.psp_delay_us == 0 {
+            self.write_u32_vram(fence_off, fence_val);
+        } else {
+            self.psp_fence = Some(super::PspFence {
+                at: self.now_us + self.psp_delay_us,
+                offset: fence_off,
+                value: fence_val,
+            });
+        }
     }
 
     /// RLC autoload completes only once it was started and the smu has
@@ -603,6 +615,7 @@ impl OracleState {
 
     fn handle_mode1_reset(&mut self) {
         self.smu_mode1_resets += 1;
+        self.psp_fence = None;
         self.reset_sleep_remaining_ms = 1000;
         self.smu_fw_loaded = false;
         self.smu_interrupts_ready = false;
@@ -786,6 +799,12 @@ impl OracleState {
     /// generator 0 if it is lit.
     pub(super) fn wait(&mut self, us: u64) {
         self.now_us = self.now_us.saturating_add(us);
+        if let Some(fence) = self.psp_fence
+            && self.now_us >= fence.at
+        {
+            self.write_u32_vram(fence.offset, fence.value);
+            self.psp_fence = None;
+        }
         self.scan(us);
         if self.aux_replying {
             self.aux_tick();

@@ -12,7 +12,7 @@ use super::super::platform::{
 use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE, Stood};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_VCN0_RAM;
-use super::super::psp::v14_0::PspContext;
+use super::super::psp::v14_0::{Pending, PspContext};
 use super::super::reg::Reg;
 use super::super::smu::v14_0_2::SmuState;
 use super::super::smu::v14_0_2_defs::{PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN};
@@ -210,15 +210,27 @@ impl VcnPowered {
         }
     }
 
-    pub(crate) fn start<P: Platform>(
-        self,
-        p: &P,
+    pub(crate) fn load_ram(
+        &self,
+        p: &impl Platform,
         ips: &IpTable,
         gmc: &GmcConfig,
-        psp: &mut PspContext,
+        psp: PspContext,
         gb_addr_config: u32,
+    ) -> Result<Pending, (PspContext, Error)> {
+        match self.ram(p, ips, gmc, gb_addr_config) {
+            Ok(sram) => psp.issue_ip_fw(p, ips, gmc, GFX_FW_TYPE_VCN0_RAM, &sram),
+            Err(e) => Err((psp, e)),
+        }
+    }
+
+    pub(crate) fn start_ring(
+        self,
+        p: &impl Platform,
+        ips: &IpTable,
+        gmc: &GmcConfig,
     ) -> Result<Vcn, (Self, Error)> {
-        match Vcn::start_powered(p, ips, gmc, psp, self.block, gb_addr_config) {
+        match Vcn::start_ring(p, ips, gmc, self.block) {
             Ok(vcn) => Ok(vcn),
             Err(e) => Err((self, e)),
         }
@@ -291,17 +303,18 @@ impl Vcn {
         power_down_vcn(p, ips, smu)?;
         Ok(self.block)
     }
+}
 
-    fn start_powered<P: Platform>(
-        p: &P,
+impl VcnPowered {
+    fn ram(
+        &self,
+        p: &impl Platform,
         ips: &IpTable,
         gmc: &GmcConfig,
-        psp: &mut PspContext,
-        block: VramBlock,
         gb_addr_config: u32,
-    ) -> Result<Self, Error> {
+    ) -> Result<[u8; START_REGS * 8], Error> {
         let reg = |r: Reg| ips.reg_offset(UVD_HWID, r);
-        let mc = |at: u64| gmc.vram_to_mc(block.offset() + at);
+        let mc = |at: u64| gmc.vram_to_mc(self.block.offset() + at);
         let power = reg(UVD_POWER_STATUS)?;
         wreg32(
             p,
@@ -362,9 +375,19 @@ impl Vcn {
             pair[..4].copy_from_slice(&within(ips, r)?.to_le_bytes());
             pair[4..].copy_from_slice(&value.to_le_bytes());
         }
-        psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_VCN0_RAM, &sram)?;
+        Ok(sram)
+    }
+}
 
-        let ring = mc(RING_AT);
+impl Vcn {
+    fn start_ring(
+        p: &impl Platform,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        block: VramBlock,
+    ) -> Result<Self, Error> {
+        let reg = |r: Reg| ips.reg_offset(UVD_HWID, r);
+        let ring = gmc.vram_to_mc(block.offset() + RING_AT);
         wreg32(p, reg(UVD_RB_BASE_LO)?, ring as u32);
         wreg32(p, reg(UVD_RB_BASE_HI)?, (ring >> 32) as u32);
         wreg32(p, reg(UVD_RB_SIZE)?, RING_WORDS);

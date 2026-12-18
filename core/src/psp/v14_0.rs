@@ -371,6 +371,34 @@ impl PspContext<Ready> {
         fw_type: u32,
         bytes: &[u8],
     ) -> Result<(), Error> {
+        self.prepare_ip_fw(p, gmc, fw_type, bytes)?;
+        self.submit_cmd(p, ips, gmc)
+    }
+
+    pub(crate) fn issue_ip_fw(
+        mut self,
+        p: &impl Platform,
+        ips: &IpTable,
+        gmc: &GmcConfig,
+        fw_type: u32,
+        bytes: &[u8],
+    ) -> Result<Pending, (Self, Error)> {
+        let issued = self
+            .prepare_ip_fw(p, gmc, fw_type, bytes)
+            .and_then(|()| self.issue_cmd(p, ips, gmc));
+        match issued {
+            Ok(command) => Ok(Pending { psp: self, command }),
+            Err(e) => Err((self, e)),
+        }
+    }
+
+    fn prepare_ip_fw(
+        &self,
+        p: &impl Platform,
+        gmc: &GmcConfig,
+        fw_type: u32,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
         self.stage(p, "ip firmware size", fw_type, bytes)?;
         let mc = gmc.vram_to_mc(self.fw_pri_block.offset());
         self.prepare_cmd(p, GFX_CMD_ID_LOAD_IP_FW);
@@ -390,8 +418,7 @@ impl PspContext<Ready> {
             self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_IP_FW_TYPE),
             fw_type,
         );
-
-        self.submit_cmd(p, ips, gmc)
+        Ok(())
     }
 
     pub(crate) fn autoload_rlc<P: Platform>(
@@ -585,6 +612,26 @@ impl PspContext<Ready> {
             cmd_id,
             poll: Poll::new(p, Wait::PspFence, (100, 2_000_000)),
         })
+    }
+}
+
+pub(crate) struct Pending {
+    psp: PspContext,
+    command: Command,
+}
+
+pub(crate) enum Completion {
+    RetryAt(u64, Pending),
+    Done(PspContext, Result<(), Error>),
+}
+
+impl Pending {
+    pub(crate) fn try_complete(mut self, p: &impl Platform) -> Result<Completion, Error> {
+        match self.command.try_complete(p, &self.psp) {
+            Step::RetryAt(at) => Ok(Completion::RetryAt(at, self)),
+            Step::Ready(Err(e)) if e.kind == ErrorKind::PspTimeout => Err(e),
+            Step::Ready(status) => Ok(Completion::Done(self.psp, status)),
+        }
     }
 }
 

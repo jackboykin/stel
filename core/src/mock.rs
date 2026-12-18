@@ -147,6 +147,13 @@ pub struct RebarRestoreStats {
     pub written_after_bar0: bool,
 }
 
+#[derive(Clone, Copy)]
+struct PspFence {
+    at: u64,
+    offset: u64,
+    value: u32,
+}
+
 struct OracleState {
     pci_cfg: [u8; 4096],
     regs: BTreeMap<u32, u32>,
@@ -198,6 +205,8 @@ struct OracleState {
     gfxhub_fb_overwritten: bool,
 
     psp_ring_vram: u64,
+    psp_delay_us: u64,
+    psp_fence: Option<PspFence>,
     psp_bl_cmds: Vec<u32>,
     psp_loaded_fw: Vec<u32>,
 
@@ -378,6 +387,8 @@ impl Default for OracleState {
             reset_mmio_violated: false,
             gfxhub_fb_overwritten: false,
             psp_ring_vram: 0,
+            psp_delay_us: 0,
+            psp_fence: None,
             psp_bl_cmds: Vec::new(),
             psp_loaded_fw: Vec::new(),
             mes_pipe_ring: [0; 2],
@@ -904,6 +915,10 @@ impl MockPlatform {
 
     pub fn psp_bl_cmds(&self) -> Vec<u32> {
         self.state.borrow().psp_bl_cmds.clone()
+    }
+
+    pub fn delay_psp_fences(&self, us: u64) {
+        self.state.borrow_mut().psp_delay_us = us;
     }
 
     pub fn psp_loaded_fw_types(&self) -> Vec<u32> {
