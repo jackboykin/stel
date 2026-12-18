@@ -501,6 +501,7 @@ pub struct GfxQueue<S = Active> {
     pub gang_ctx: Page,
     /// The doorbell slot it was made on, below `MAX_GFX_QUEUE_SLOTS`.
     pub slot: u8,
+    hdp: Hdp,
     _state: PhantomData<S>,
 }
 const _: () = assert!(MAX_GFX_QUEUE_SLOTS <= 1 << u8::BITS);
@@ -728,7 +729,7 @@ impl Ring {
     /// Note that `elapsed_ms` passed since the last watch: whether work is
     /// outstanding, or the error of a queue whose fence has stood still with
     /// work behind it for `HANG_MS`.
-    pub(crate) fn watch<P: Platform>(&mut self, p: &P, elapsed_ms: u32) -> Result<bool, Error> {
+    pub fn watch<P: Platform>(&mut self, p: &P, elapsed_ms: u32) -> Result<bool, Error> {
         self.sound()?;
         let done = self.completed(p).min(self.units);
         if done == self.units {
@@ -755,7 +756,6 @@ impl Ring {
     pub(crate) fn submit<P: Platform>(
         &mut self,
         p: &P,
-        hdp: Hdp,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
         self.sound()?;
@@ -821,7 +821,7 @@ impl Ring {
         let wptr = seq.wrapping_mul(UNIT_DWORDS);
         p.vram_write64(self.queue.wptr_vram(), wptr);
         self.units = seq;
-        hdp.flush(p);
+        self.queue.hdp.flush(p);
         ring_doorbell(p, self.queue.doorbell_dword(), wptr);
         Ok(seq)
     }
@@ -833,6 +833,7 @@ pub struct QueueCtx<'a, P: Platform> {
     pub vram: &'a mut BlockAllocator,
     pub carver: &'a mut PageCarver,
     pub mes: &'a mut MesContext,
+    pub(crate) hdp: Hdp,
 }
 
 impl GfxQueue {
@@ -879,6 +880,7 @@ impl GfxQueue {
             mqd,
             gang_ctx,
             slot: queue_slot as u8,
+            hdp: ctx.hdp,
             _state: PhantomData,
         };
 
@@ -956,6 +958,7 @@ impl GfxQueue {
             mqd: self.mqd,
             gang_ctx: self.gang_ctx,
             slot: self.slot,
+            hdp: self.hdp,
             _state: PhantomData,
         })
     }
