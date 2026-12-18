@@ -1,3 +1,5 @@
+use core::future::Future;
+
 use super::super::error::{Error, ErrorKind};
 
 pub const MAX_DATA: usize = 16;
@@ -74,23 +76,23 @@ pub trait Channel {
         &mut self,
         request: &Request<'_>,
         data: &mut [u8; MAX_DATA],
-    ) -> Result<(Reply, usize), Fault>;
+    ) -> impl Future<Output = Result<(Reply, usize), Fault>>;
 
-    fn pause_us(&mut self, us: u32);
+    fn pause_us(&mut self, us: u32) -> impl Future<Output = ()>;
 }
 
 fn failed(what: &'static str, request: &Request<'_>) -> Error {
     ErrorKind::AuxFailed.at(what, request.address, request.command)
 }
 
-fn settled<C: Channel>(
+async fn settled<C: Channel>(
     ch: &mut C,
     request: &Request<'_>,
     data: &mut [u8; MAX_DATA],
 ) -> Result<(Reply, usize), Error> {
     let mut what = "aux request";
     for _ in 0..TRIES {
-        what = match ch.transact(request, data) {
+        what = match ch.transact(request, data).await {
             Ok((Reply::Defer, _)) => "sink deferred an aux request each time it was sent",
             Ok(reply) => return Ok(reply),
             Err(Fault::Unplugged) => return Err(failed("sink unplugged", request)),
@@ -98,12 +100,12 @@ fn settled<C: Channel>(
             Err(Fault::Garbled) => "sink's aux reply was not one",
             Err(Fault::Busy) => "aux channel was not free",
         };
-        ch.pause_us(GAP_US);
+        ch.pause_us(GAP_US).await;
     }
     Err(failed(what, request))
 }
 
-fn stalled<C: Channel>(
+async fn stalled<C: Channel>(
     ch: &mut C,
     stalls: &mut u32,
     what: &'static str,
@@ -113,11 +115,11 @@ fn stalled<C: Channel>(
     if *stalls >= TRIES {
         return Err(failed(what, request));
     }
-    ch.pause_us(GAP_US);
+    ch.pause_us(GAP_US).await;
     Ok(())
 }
 
-pub fn read<C: Channel>(ch: &mut C, address: u32, into: &mut [u8]) -> Result<(), Error> {
+pub async fn read<C: Channel>(ch: &mut C, address: u32, into: &mut [u8]) -> Result<(), Error> {
     let (mut at, mut stalls) = (0, 0);
     while let Some(rest @ [_, ..]) = into.get_mut(at..) {
         let request = Request {
@@ -127,7 +129,7 @@ pub fn read<C: Channel>(ch: &mut C, address: u32, into: &mut [u8]) -> Result<(),
             read: rest.len().min(MAX_DATA),
         };
         let mut data = [0; MAX_DATA];
-        let (reply, got) = settled(ch, &request, &mut data)?;
+        let (reply, got) = settled(ch, &request, &mut data).await?;
         if reply != Reply::Ack {
             return Err(failed("sink refused a register read", &request));
         }
@@ -138,7 +140,8 @@ pub fn read<C: Channel>(ch: &mut C, address: u32, into: &mut [u8]) -> Result<(),
                 &mut stalls,
                 "sink gave no bytes of a register read",
                 &request,
-            )?;
+            )
+            .await?;
         }
         for (to, from) in rest.iter_mut().zip(data).take(got) {
             *to = from;
@@ -148,7 +151,7 @@ pub fn read<C: Channel>(ch: &mut C, address: u32, into: &mut [u8]) -> Result<(),
     Ok(())
 }
 
-pub fn write<C: Channel>(ch: &mut C, address: u32, bytes: &[u8]) -> Result<(), Error> {
+pub async fn write<C: Channel>(ch: &mut C, address: u32, bytes: &[u8]) -> Result<(), Error> {
     let mut at = 0u32;
     for chunk in bytes.chunks(MAX_DATA) {
         let request = Request {
@@ -157,7 +160,7 @@ pub fn write<C: Channel>(ch: &mut C, address: u32, bytes: &[u8]) -> Result<(), E
             write: chunk,
             read: 0,
         };
-        if settled(ch, &request, &mut [0; MAX_DATA])? != (Reply::Ack, 0) {
+        if settled(ch, &request, &mut [0; MAX_DATA]).await? != (Reply::Ack, 0) {
             return Err(failed("sink refused a register write", &request));
         }
         at = at.wrapping_add(chunk.len() as u32);
@@ -174,18 +177,24 @@ pub enum Step<'a> {
 /// which is sent whatever became of the steps. A step begins with its
 /// device's address alone: a monitor left in the middle of a transfer took
 /// the bytes written next as more of it.
-pub fn i2c<C: Channel>(ch: &mut C, steps: &mut [Step<'_>]) -> Result<(), Error> {
+pub async fn i2c<C: Channel>(ch: &mut C, steps: &mut [Step<'_>]) -> Result<(), Error> {
     let mut last = None;
-    let done = steps.iter_mut().try_for_each(|step| match step {
-        Step::Write(device, bytes) => {
-            i2c_start(ch, *last.insert(*device), I2C_WRITE)?;
-            i2c_write(ch, *device, bytes)
+    let done = async {
+        for step in steps.iter_mut() {
+            match step {
+                Step::Write(device, bytes) => {
+                    i2c_start(ch, *last.insert(*device), I2C_WRITE).await?;
+                    i2c_write(ch, *device, bytes).await?;
+                }
+                Step::Read(device, into) => {
+                    i2c_start(ch, *last.insert(*device), I2C_READ).await?;
+                    i2c_read(ch, *device, into).await?;
+                }
+            }
         }
-        Step::Read(device, into) => {
-            i2c_start(ch, *last.insert(*device), I2C_READ)?;
-            i2c_read(ch, *device, into)
-        }
-    });
+        Ok::<(), Error>(())
+    }
+    .await;
     let Some(device) = last else {
         return Ok(());
     };
@@ -195,11 +204,11 @@ pub fn i2c<C: Channel>(ch: &mut C, steps: &mut [Step<'_>]) -> Result<(), Error> 
         write: &[],
         read: 0,
     };
-    let stopped = settled(ch, &stop, &mut [0; MAX_DATA]).map(|_| ());
+    let stopped = settled(ch, &stop, &mut [0; MAX_DATA]).await.map(|_| ());
     done.and(stopped)
 }
 
-fn i2c_start<C: Channel>(ch: &mut C, device: u8, direction: u8) -> Result<(), Error> {
+async fn i2c_start<C: Channel>(ch: &mut C, device: u8, direction: u8) -> Result<(), Error> {
     let request = Request {
         command: direction | I2C_MOT,
         address: device.into(),
@@ -208,14 +217,17 @@ fn i2c_start<C: Channel>(ch: &mut C, device: u8, direction: u8) -> Result<(), Er
     };
     let mut stalls = 0;
     loop {
-        match settled(ch, &request, &mut [0; MAX_DATA])?.0 {
+        match settled(ch, &request, &mut [0; MAX_DATA]).await?.0 {
             Reply::Ack => return Ok(()),
-            Reply::I2cDefer => stalled(
-                ch,
-                &mut stalls,
-                "i2c bus behind the sink stayed busy",
-                &request,
-            )?,
+            Reply::I2cDefer => {
+                stalled(
+                    ch,
+                    &mut stalls,
+                    "i2c bus behind the sink stayed busy",
+                    &request,
+                )
+                .await?
+            }
             _ => return Err(failed("no i2c device answered at the address", &request)),
         }
     }
@@ -223,7 +235,7 @@ fn i2c_start<C: Channel>(ch: &mut C, device: u8, direction: u8) -> Result<(), Er
 
 /// A write acked with no count is done. Acked with a count, or deferred, it
 /// is still being written, and the sink is asked how far it has got.
-fn i2c_write<C: Channel>(ch: &mut C, device: u8, bytes: &[u8]) -> Result<(), Error> {
+async fn i2c_write<C: Channel>(ch: &mut C, device: u8, bytes: &[u8]) -> Result<(), Error> {
     for chunk in bytes.chunks(MAX_DATA) {
         let mut request = Request {
             command: I2C_WRITE | I2C_MOT,
@@ -233,7 +245,7 @@ fn i2c_write<C: Channel>(ch: &mut C, device: u8, bytes: &[u8]) -> Result<(), Err
         };
         let mut stalls = 0;
         loop {
-            match settled(ch, &request, &mut [0; MAX_DATA])? {
+            match settled(ch, &request, &mut [0; MAX_DATA]).await? {
                 (Reply::Ack, 0) => break,
                 (Reply::Ack | Reply::I2cDefer, _) => {
                     stalled(
@@ -241,7 +253,8 @@ fn i2c_write<C: Channel>(ch: &mut C, device: u8, bytes: &[u8]) -> Result<(), Err
                         &mut stalls,
                         "i2c write through the sink never finished",
                         &request,
-                    )?;
+                    )
+                    .await?;
                     request.command = I2C_WRITE_STATUS | I2C_MOT;
                     request.write = &[];
                 }
@@ -252,7 +265,7 @@ fn i2c_write<C: Channel>(ch: &mut C, device: u8, bytes: &[u8]) -> Result<(), Err
     Ok(())
 }
 
-fn i2c_read<C: Channel>(ch: &mut C, device: u8, into: &mut [u8]) -> Result<(), Error> {
+async fn i2c_read<C: Channel>(ch: &mut C, device: u8, into: &mut [u8]) -> Result<(), Error> {
     let (mut at, mut stalls) = (0, 0);
     while let Some(rest @ [_, ..]) = into.get_mut(at..) {
         let request = Request {
@@ -262,7 +275,7 @@ fn i2c_read<C: Channel>(ch: &mut C, device: u8, into: &mut [u8]) -> Result<(), E
             read: rest.len().min(MAX_DATA),
         };
         let mut data = [0; MAX_DATA];
-        let got = match settled(ch, &request, &mut data)? {
+        let got = match settled(ch, &request, &mut data).await? {
             (Reply::Ack, got) => got.min(request.read),
             (Reply::I2cDefer, _) => 0,
             _ => return Err(failed("i2c device refused a read", &request)),
@@ -273,7 +286,8 @@ fn i2c_read<C: Channel>(ch: &mut C, device: u8, into: &mut [u8]) -> Result<(), E
                 &mut stalls,
                 "i2c read through the sink gave no bytes",
                 &request,
-            )?;
+            )
+            .await?;
         } else {
             stalls = 0;
         }
@@ -291,7 +305,12 @@ mod tests {
 
     use super::super::super::error::ErrorKind;
     use super::super::super::mock::sink::Sink;
+    use super::super::super::step;
     use super::*;
+
+    fn run<T>(task: impl Future<Output = T>) -> T {
+        step::drive(task, || ())
+    }
 
     #[test]
     fn a_request_goes_on_the_wire_as_command_address_and_count() {
@@ -325,7 +344,7 @@ mod tests {
         let mut sink = Sink::monitor(vec![]);
         (sink.most, sink.lost) = (5, 2);
         let mut caps = [0xee; 20];
-        read(&mut sink, 0, &mut caps).unwrap();
+        run(read(&mut sink, 0, &mut caps)).unwrap();
         assert_eq!(caps[..11], [0x12, 0x0a, 0x84, 1, 1, 0, 1, 0x40, 2, 0, 2]);
         assert_eq!(caps[11..], [0; 9]);
         let asked: vec::Vec<_> = sink.seen[2..].iter().map(|r| (r[2], r[3])).collect();
@@ -337,9 +356,9 @@ mod tests {
     fn registers_are_written_sixteen_bytes_a_request() {
         let mut sink = Sink::monitor(vec![]);
         let bytes: vec::Vec<u8> = (1..=20).collect();
-        write(&mut sink, 0x100, &bytes).unwrap();
+        run(write(&mut sink, 0x100, &bytes)).unwrap();
         let mut back = [0; 20];
-        read(&mut sink, 0x100, &mut back).unwrap();
+        run(read(&mut sink, 0x100, &mut back)).unwrap();
         assert_eq!(back[..], bytes[..]);
         assert_eq!(sink.seen[0][..4], [0x80, 0x01, 0x00, 15]);
         assert_eq!(sink.seen[1][..4], [0x80, 0x01, 0x10, 3]);
@@ -349,7 +368,7 @@ mod tests {
     fn a_sink_that_never_replies_is_given_up_on_and_an_unplugged_one_at_once() {
         let mut sink = Sink::monitor(vec![]);
         sink.lost = u32::MAX;
-        let silent = read(&mut sink, 0, &mut [0; 1]).unwrap_err();
+        let silent = run(read(&mut sink, 0, &mut [0; 1])).unwrap_err();
         assert_eq!(
             (silent.kind, sink.seen.len()),
             (ErrorKind::AuxFailed, TRIES as usize)
@@ -357,7 +376,7 @@ mod tests {
 
         struct Unplugged(u32);
         impl Channel for Unplugged {
-            fn transact(
+            async fn transact(
                 &mut self,
                 _: &Request<'_>,
                 _: &mut [u8; MAX_DATA],
@@ -365,11 +384,11 @@ mod tests {
                 self.0 += 1;
                 Err(Fault::Unplugged)
             }
-            fn pause_us(&mut self, _: u32) {}
+            async fn pause_us(&mut self, _: u32) {}
         }
         let mut gone = Unplugged(0);
         assert_eq!(
-            read(&mut gone, 0, &mut [0; 1]).unwrap_err().kind,
+            run(read(&mut gone, 0, &mut [0; 1])).unwrap_err().kind,
             ErrorKind::AuxFailed
         );
         assert_eq!(gone.0, 1);
@@ -381,10 +400,10 @@ mod tests {
         sink.slow_writes = 3;
         let mut bytes = [0; 4];
         let offset = [0x80];
-        i2c(
+        run(i2c(
             &mut sink,
             &mut [Step::Write(0x50, &offset), Step::Read(0x50, &mut bytes)],
-        )
+        ))
         .unwrap();
         assert_eq!(bytes[..], sink.edid[0x80..0x84]);
         let commands: vec::Vec<u8> = sink.seen.iter().map(|r| r[0] >> 4).collect();
@@ -404,10 +423,10 @@ mod tests {
         let mut sink = Sink::monitor(Sink::edid_of(1));
         sink.leave_open(0x50, 106);
         let mut bytes = [0; 4];
-        i2c(
+        run(i2c(
             &mut sink,
             &mut [Step::Write(0x50, &[0]), Step::Read(0x50, &mut bytes)],
-        )
+        ))
         .unwrap();
         assert_eq!(bytes[..], sink.edid[..4]);
     }
@@ -415,7 +434,7 @@ mod tests {
     #[test]
     fn a_transfer_is_stopped_though_its_device_refuses() {
         let mut sink = Sink::monitor(Sink::edid_of(1));
-        let refused = i2c(&mut sink, &mut [Step::Write(0x37, &[0])]).unwrap_err();
+        let refused = run(i2c(&mut sink, &mut [Step::Write(0x37, &[0])])).unwrap_err();
         assert_eq!(refused.kind, ErrorKind::AuxFailed);
         assert_eq!(sink.seen.last().unwrap()[..], [I2C_READ << 4, 0, 0x37]);
     }

@@ -268,11 +268,11 @@ pub trait Platform {
     /// a doorbell or MMIO trigger write.
     fn write_barrier(&self);
 
-    fn dma_alloc(&mut self, size: usize, align: usize) -> Result<DmaBuf, Error>;
-    fn dma_free(&mut self, buf: DmaBuf);
+    fn dma_alloc(&self, size: usize, align: usize) -> Result<DmaBuf, Error>;
+    fn dma_free(&self, buf: DmaBuf);
 
-    fn scratch_alloc(&mut self, size: usize) -> Result<ScratchBuf, Error>;
-    fn scratch_free(&mut self, buf: ScratchBuf);
+    fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error>;
+    fn scratch_free(&self, buf: ScratchBuf);
 
     fn delay_us(&self, us: u32);
     fn sleep_ms(&self, ms: u32);

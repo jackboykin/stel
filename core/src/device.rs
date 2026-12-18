@@ -34,7 +34,7 @@ use super::mem::{
 use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
-use super::platform::{DmaBuf, LogLevel, Platform, ScratchBuf, Step, block, pause_until};
+use super::platform::{DmaBuf, LogLevel, Platform, ScratchBuf, Step, block};
 use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring, Stood};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
@@ -49,6 +49,7 @@ use super::psp::gfx_if_defs::{
 use super::psp::v14_0::{self as psp14, FwReserveRegion, PspBacking, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::state::{self, QueueState, State};
+use super::step;
 use super::vbios::{self, Vbios};
 use super::vcn::v5_0_0::{Job, MAX_VIDEO_QUEUES, VIDEO_IDLE_MS, Vcn, VcnPowered, Waiting};
 use super::vm::{
@@ -110,7 +111,8 @@ impl Stage for MesStarted {
 }
 
 struct BringUp<'a, P: Platform, S: Stage> {
-    core: &'a mut Core<P>,
+    core: &'a mut Core,
+    p: &'a P,
     _stage: PhantomData<S>,
 }
 
@@ -122,8 +124,8 @@ struct Subsystems<'a> {
     mes: &'a mut MaybeUninit<MesContext>,
 }
 
-struct FailedBringUp<'a, P: Platform> {
-    core: &'a mut Core<P>,
+struct FailedBringUp<'a> {
+    core: &'a mut Core,
     blocks: usize,
     needs_reset: bool,
     error: Error,
@@ -133,11 +135,12 @@ impl<'a, P: Platform, S: Stage> BringUp<'a, P, S> {
     fn advance<Next: Stage>(self) -> BringUp<'a, P, Next> {
         BringUp {
             core: self.core,
+            p: self.p,
             _stage: PhantomData,
         }
     }
 
-    fn fail(self, error: Error) -> FailedBringUp<'a, P> {
+    fn fail(self, error: Error) -> FailedBringUp<'a> {
         FailedBringUp {
             core: self.core,
             blocks: S::BLOCKS,
@@ -202,8 +205,7 @@ impl Work {
     }
 }
 
-struct Core<P: Platform> {
-    platform: P,
+struct Core {
     props: DeviceProps,
     gmc: GmcConfig,
     vram: BlockAllocator,
@@ -352,7 +354,7 @@ pub struct VideoFile(FwName);
 
 impl VideoFile {
     /// The host frees the staging buffer after `supply_video_fw`.
-    pub fn read(self, p: &mut impl Platform) -> Result<(ScratchBuf, usize), Error> {
+    pub fn read(self, p: &impl Platform) -> Result<(ScratchBuf, usize), Error> {
         let mut staging = p.scratch_alloc(FW_STAGING_BYTES)?;
         match load_fw_into(p, &mut staging, self.0.as_str()) {
             Ok(len) => Ok((staging, len)),
@@ -389,13 +391,13 @@ struct Change {
     after: After,
 }
 
-/// Live control-half GPU device state.
-///
-/// Constructed in place in caller storage by `Device::bring_up_in_place` (or
-/// `Device::bring_up`) and torn down in place by `Device::shutdown_in_place`
-/// (or `Device::shutdown`) so the several-KiB device never moves on the stack.
-pub struct Device<P: Platform> {
-    core: Core<P>,
+/// The card's live state, without the platform it is reached through: a
+/// method that touches the card is handed the platform, and one that waits
+/// is `async`, for whoever runs it to do the waiting. Built in place in
+/// caller storage and ended in place, so its several KiB never move on the
+/// stack.
+pub struct Whole {
+    core: Core,
     video: Video,
     smu: SmuState,
     plugs: Plugs,
@@ -410,6 +412,14 @@ pub struct Device<P: Platform> {
     /// The display's sink as last read (`sink`).
     sink: Option<Caps>,
     pasids: PasidMap,
+}
+
+/// The card owned whole by one thread: its state beside the platform it is
+/// reached through. Each method runs `Whole`'s to its end on the caller's
+/// thread, pausing where that gives way.
+pub struct Device<P: Platform> {
+    platform: P,
+    whole: Whole,
 }
 
 struct FwName(List<u8, 48>);
@@ -557,29 +567,23 @@ pub struct CursorAt {
     pub y: i32,
 }
 
-impl<P: Platform> Device<P> {
-    pub fn bring_up(platform: P) -> Result<Self, Error> {
-        let mut slot = MaybeUninit::uninit();
-        Self::bring_up_in_place(&mut slot, platform)?;
-        // SAFETY: `bring_up_in_place` initialized every field on `Ok(())`.
-        Ok(unsafe { slot.assume_init() })
-    }
-
+impl Whole {
     /// Execute the single core bring-up path directly into caller storage `slot`
-    /// without placing a `Device<P>` on the stack.
+    /// without placing a `Whole` on the stack.
     ///
-    /// On `Err`, the card is left as power-on does, dma is freed, `platform` is
-    /// dropped, and `slot` must be treated as uninitialized.
-    #[inline(never)]
-    pub fn bring_up_in_place(slot: &mut MaybeUninit<Self>, platform: P) -> Result<(), Error> {
+    /// On `Err`, the card is left as power-on does, dma is freed, and `slot`
+    /// must be treated as uninitialized.
+    pub async fn bring_up_in_place<P: Platform>(
+        slot: &mut MaybeUninit<Self>,
+        p: &P,
+    ) -> Result<(), Error> {
         let ptr = slot.as_mut_ptr();
-        // SAFETY: initialize `(*ptr).core` in place before forming `&mut Core<P>`;
+        // SAFETY: initialize `(*ptr).core` in place before forming `&mut Core`;
         // plain numeric/array fields (`props`, `gmc`, `hdp`, `vram`, `carver`,
         // `video_jobs`) are zero-valid and typed fields are written explicitly.
         unsafe {
             core::ptr::write_bytes(ptr, 0, 1);
             let core_ptr = &raw mut (*ptr).core;
-            (&raw mut (*core_ptr).platform).write(platform);
             (&raw mut (*core_ptr).props.gc.wave_size).write(32);
             (&raw mut (*core_ptr).props.gc.lds_size_per_cu_bytes).write(65536);
             (&raw mut (*core_ptr).props.gc.max_waves_per_simd).write(16);
@@ -605,15 +609,16 @@ impl<P: Platform> Device<P> {
         };
         let up = BringUp::<'_, P, Discovery> {
             core,
+            p,
             _stage: PhantomData,
         };
-        if let Err(failed) = up.run(subs) {
-            let state = failed.core.state_over(Some(failed.error), failed.blocks);
+        if let Err(failed) = up.run(subs).await {
+            let state = failed.core.state_over(p, Some(failed.error), failed.blocks);
             failed
                 .core
-                .log_state(format_args!("bring-up failed: {}", failed.error), &state);
-            if let Err(t) = failed.core.shutdown_core(failed.needs_reset) {
-                failed.core.platform.log(
+                .log_state(p, format_args!("bring-up failed: {}", failed.error), &state);
+            if let Err(t) = failed.core.shutdown_core(p, failed.needs_reset).await {
+                p.log(
                     LogLevel::Error,
                     format_args!("shutdown after the failed bring-up: {t}"),
                 );
@@ -641,14 +646,6 @@ impl<P: Platform> Device<P> {
         &self.core.props
     }
 
-    pub fn platform(&self) -> &P {
-        &self.core.platform
-    }
-
-    pub fn platform_mut(&mut self) -> &mut P {
-        &mut self.core.platform
-    }
-
     pub fn free_vram_bytes(&self) -> u64 {
         self.core.vram.free_bytes()
     }
@@ -658,8 +655,8 @@ impl<P: Platform> Device<P> {
     }
 
     /// Flush the HDP write buffer so CPU writes to VRAM are visible to the GPU.
-    pub fn flush_hdp(&self) {
-        self.core.hdp.flush(&self.core.platform);
+    pub fn flush_hdp<P: Platform>(&self, p: &P) {
+        self.core.hdp.flush(p);
     }
 
     pub fn pipe(&self) -> Result<Pipe, Error> {
@@ -679,56 +676,58 @@ impl<P: Platform> Device<P> {
         }
     }
 
-    pub fn flip(&mut self, vram_offset: u64, pitch_bytes: u32) -> Result<(), Error> {
-        (self.pipe()?).flip(
-            &self.core.platform,
-            &self.core.props.ips,
-            vram_offset,
-            pitch_bytes,
-        )
+    pub fn flip<P: Platform>(
+        &mut self,
+        p: &P,
+        vram_offset: u64,
+        pitch_bytes: u32,
+    ) -> Result<(), Error> {
+        (self.pipe()?).flip(p, &self.core.props.ips, vram_offset, pitch_bytes)
     }
 
-    pub fn cursor(&mut self, at: Option<CursorAt>) -> Result<(), Error> {
-        (self.pipe()?).cursor(&self.core.platform, &self.core.props.ips, at)
+    pub fn cursor<P: Platform>(&mut self, p: &P, at: Option<CursorAt>) -> Result<(), Error> {
+        (self.pipe()?).cursor(p, &self.core.props.ips, at)
     }
 
-    pub fn shows(&self, vram_offset: u64) -> Result<bool, Error> {
-        (self.pipe()?).shows(&self.core.platform, &self.core.props.ips, vram_offset)
+    pub fn shows<P: Platform>(&self, p: &P, vram_offset: u64) -> Result<bool, Error> {
+        (self.pipe()?).shows(p, &self.core.props.ips, vram_offset)
     }
 
     /// The sink's edid. A probe begins here, so the sink is read anew after.
-    pub fn edid(&mut self, into: &mut [u8]) -> Result<usize, Error> {
+    pub async fn edid<P: Platform>(&mut self, p: &P, into: &mut [u8]) -> Result<usize, Error> {
         self.live()?;
         let connector = self.display_connector()?;
         self.sink = None;
-        edid::read(&mut self.aux(connector)?, into)
+        edid::read(&mut self.core.aux(p, connector).await?, into).await
     }
 
-    pub fn takes(&mut self, mode: &Mode) -> Result<(), Error> {
+    pub async fn takes<P: Platform>(&mut self, p: &P, mode: &Mode) -> Result<(), Error> {
         self.live()?;
-        let caps = self.sink()?;
+        let caps = self.sink(p).await?;
         self.links_for(mode, caps, None).map(|_| ())
     }
 
     /// The display's sink. Its caps change only with a plug or a pulse, and
     /// each is followed by a probe or a settle, which forget it.
-    fn sink(&mut self) -> Result<Caps, Error> {
+    async fn sink<P: Platform>(&mut self, p: &P) -> Result<Caps, Error> {
         if let Some(caps) = self.sink {
             return Ok(caps);
         }
         let connector = self.display_connector()?;
-        let caps = Caps::read(&mut self.aux(connector)?)?;
+        let caps = Caps::read(&mut self.core.aux(p, connector).await?).await?;
         self.sink = Some(caps);
         Ok(caps)
     }
 
     /// The link the display stands on, if the sink holds one.
-    fn standing(&mut self) -> Result<Option<Link>, Error> {
+    async fn standing<P: Platform>(&mut self, p: &P) -> Result<Option<Link>, Error> {
         let connector = self.display_connector()?;
-        if !self.phy_stands(connector)? {
+        if !self.phy_stands(p, connector)? {
             return Ok(None);
         }
-        Ok(Link::read(&mut self.aux(connector)?).ok())
+        Ok(Link::read(&mut self.core.aux(p, connector).await?)
+            .await
+            .ok())
     }
 
     fn links_for(
@@ -755,33 +754,35 @@ impl<P: Platform> Device<P> {
         Ok(links)
     }
 
-    fn settle_pipe(
+    async fn settle_pipe<P: Platform>(
         &mut self,
+        p: &P,
         connector: Connector,
         route: Route,
         target: Option<(&Target, Scanout)>,
     ) -> Result<(), Error> {
         // A picture scaled from another surface, as the firmware may leave,
         // is blanked, for the planner to show the one asked for.
-        let (p, ips) = (&self.core.platform, &self.core.props.ips);
+        let ips = &self.core.props.ips;
         if target.is_some()
             && dcn4::timing_mode(p, ips, route)?.is_some()
             && dcn4::picture(p, ips, route)? == Picture::Live
             && !dcn4::unscaled(p, ips, route)?
         {
-            dcn4::blank_picture(p, ips, route)?;
+            dcn4::blank_picture(p, ips, route).await?;
         }
         let mut pipe = DisplayPipe {
             dev: self,
+            p,
             connector,
             route,
             surface: target.map(|(_, scanout)| scanout),
         };
-        wire::settle(&mut pipe, target.map(|(target, _)| target))?;
+        wire::settle(&mut pipe, target.map(|(target, _)| target)).await?;
         // A picture already shown is of another surface.
         match target {
             Some((_, s)) => dcn4::flip(
-                &self.core.platform,
+                p,
                 &self.core.props.ips,
                 route.pipe(),
                 self.core.gmc.vram_to_mc(s.vram_offset),
@@ -793,22 +794,26 @@ impl<P: Platform> Device<P> {
 
     /// Walk the display to `shown`'s mode, showing its surface, or dark when
     /// there is none or no monitor to show it on.
-    pub fn settle_display(&mut self, shown: Option<(&Mode, Scanout)>) -> Result<bool, Error> {
+    pub async fn settle_display<P: Platform>(
+        &mut self,
+        p: &P,
+        shown: Option<(&Mode, Scanout)>,
+    ) -> Result<bool, Error> {
         self.live()?;
         let route = self.core.route()?;
         let connector = self.core.connector(self.display_connector()?)?;
-        let plugged = dcn4::plugged(&self.core.platform, &self.core.props.ips, &connector)?;
+        let plugged = dcn4::plugged(p, &self.core.props.ips, &connector)?;
         let Some((mode, scanout)) = shown.filter(|_| plugged) else {
-            self.settle_pipe(connector, route, None)?;
-            self.core.refresh_display();
+            self.settle_pipe(p, connector, route, None).await?;
+            self.core.refresh_display(p);
             return Ok(false);
         };
         self.sink = None;
-        let caps = self.sink()?;
-        let standing = self.standing()?;
+        let caps = self.sink(p).await?;
+        let standing = self.standing(p).await?;
         let links = self.links_for(mode, caps, standing)?;
         let t = mode.timing;
-        (self.scan_vram()).surface_at(&self.core.platform, [t.h.active, t.v.active], scanout)?;
+        (self.scan_vram()).surface_at(p, [t.h.active, t.v.active], scanout)?;
 
         let was = if self.core.props.display.lit {
             dcn4::display_clock_mhz(self.core.props.display.timing.pixel_clock_hz)
@@ -817,7 +822,7 @@ impl<P: Platform> Device<P> {
         };
         let will = dcn4::display_clock_mhz(mode.timing.pixel_clock_hz);
         if will > was {
-            self.display_clocks(will)?;
+            self.display_clocks(p, will).await?;
         }
 
         let mut refused = None;
@@ -827,11 +832,14 @@ impl<P: Platform> Device<P> {
                 caps,
                 mode: *mode,
             };
-            match self.settle_pipe(connector, route, Some((&target, scanout))) {
+            match self
+                .settle_pipe(p, connector, route, Some((&target, scanout)))
+                .await
+            {
                 Ok(()) => {
-                    self.core.refresh_display();
+                    self.core.refresh_display(p);
                     if will < was {
-                        self.display_clocks(will)?;
+                        self.display_clocks(p, will).await?;
                     }
                     return Ok(true);
                 }
@@ -843,13 +851,13 @@ impl<P: Platform> Device<P> {
                 }
             }
         }
-        if let Err(err) = self.settle_pipe(connector, route, None) {
-            self.core.platform.log(
+        if let Err(err) = self.settle_pipe(p, connector, route, None).await {
+            p.log(
                 LogLevel::Warn,
                 format_args!("display dark after link failure: {err}"),
             );
         }
-        self.core.refresh_display();
+        self.core.refresh_display(p);
         refused.map_or(Ok(false), Err)
     }
 
@@ -857,22 +865,14 @@ impl<P: Platform> Device<P> {
         self.core.display_connector()
     }
 
-    fn display_clocks(&self, mhz: u16) -> Result<(), Error> {
+    async fn display_clocks<P: Platform>(&self, p: &P, mhz: u16) -> Result<(), Error> {
         for clock in [DisplayClock::Disp, DisplayClock::Dpp] {
-            let runs = block(
-                &self.core.platform,
-                smu14::display_clock_at_least(
-                    &self.core.platform,
-                    &self.core.props.ips,
-                    clock,
-                    mhz,
-                ),
-            )?;
+            let runs = smu14::display_clock_at_least(p, &self.core.props.ips, clock, mhz).await?;
             let name = match clock {
                 DisplayClock::Disp => "display",
                 DisplayClock::Dpp => "pipe",
             };
-            self.core.platform.log(
+            p.log(
                 LogLevel::Info,
                 format_args!("{name} clock at least {mhz} MHz, now {}", u64::from(runs)),
             );
@@ -889,8 +889,13 @@ impl<P: Platform> Device<P> {
     }
 
     /// Hand `ibs` to `ring`'s queue (`Ring::submit`).
-    pub fn submit(&self, ring: &mut Ring, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
-        ring.submit(&self.core.platform, self.core.hdp, ibs)
+    pub fn submit<P: Platform>(
+        &self,
+        p: &P,
+        ring: &mut Ring,
+        ibs: &[IndirectBuffer],
+    ) -> Result<u64, Error> {
+        ring.submit(p, self.core.hdp, ibs)
     }
 
     /// Tell the core `elapsed_ms` passed since `ring` was last watched:
@@ -899,36 +904,35 @@ impl<P: Platform> Device<P> {
     /// it off the card, the other queues left running, and it is handed
     /// nothing more, so all that is left to do with it is destroy it. A
     /// scheduler that does not take it ends the device.
-    pub fn watch(&mut self, ring: &mut Ring, elapsed_ms: u32) -> Result<bool, Error> {
+    pub async fn watch<P: Platform>(
+        &mut self,
+        p: &P,
+        ring: &mut Ring,
+        elapsed_ms: u32,
+    ) -> Result<bool, Error> {
         self.live()?;
         if self.change.is_some() {
             return Ok(true);
         }
-        let hung = match ring.watch(&self.core.platform, elapsed_ms) {
+        let hung = match ring.watch(p, elapsed_ms) {
             Err(e) if e.kind == ErrorKind::QueueTimeout => e,
             watched => return watched,
         };
         let doorbell = ring.queue().doorbell_dword();
-        block(
-            &self.core.platform,
-            self.mes
-                .reset_gfx_queue(&self.core.platform, &self.core.gmc, doorbell),
-        )?;
+        self.mes
+            .reset_gfx_queue(p, &self.core.gmc, doorbell)
+            .await?;
         Err(hung)
     }
 
-    pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
-        block(
-            &self.core.platform,
-            self.smu
-                .read_metrics(&self.core.platform, &self.core.props.ips),
-        )
+    pub async fn read_metrics<P: Platform>(&mut self, p: &P) -> Result<SmuMetrics, Error> {
+        self.smu.read_metrics(p, &self.core.props.ips).await
     }
 
-    pub fn ensure_video(&mut self) -> Result<VideoStep, Error> {
+    pub async fn ensure_video<P: Platform>(&mut self, p: &P) -> Result<VideoStep, Error> {
         self.live()?;
         loop {
-            let (p, ips) = (&self.core.platform, &self.core.props.ips);
+            let ips = &self.core.props.ips;
             match core::mem::replace(&mut self.video, Video::Lost) {
                 Video::Cold(psp) => {
                     self.video = Video::Cold(psp);
@@ -943,7 +947,7 @@ impl<P: Platform> Device<P> {
                         "vcn", version, None,
                     )?)));
                 }
-                Video::Off(psp) => self.power_video(psp)?,
+                Video::Off(psp) => self.power_video(p, psp).await?,
                 Video::Loading(load, cmd) => {
                     let (psp, status) = match cmd.try_complete(p) {
                         Err(e) => return Err(self.end(e)),
@@ -963,7 +967,7 @@ impl<P: Platform> Device<P> {
                         }
                         Load::Ram(powered) => {
                             if let Err(e) = status {
-                                return Err(self.rollback_video(psp, powered, e));
+                                return Err(self.rollback_video(p, psp, powered, e).await);
                             }
                             match powered.start_ring(p, ips, &self.core.gmc) {
                                 Ok(vcn) => {
@@ -971,7 +975,7 @@ impl<P: Platform> Device<P> {
                                     self.video_idle = Stood::UNSEEN;
                                 }
                                 Err((powered, e)) => {
-                                    return Err(self.rollback_video(psp, powered, e));
+                                    return Err(self.rollback_video(p, psp, powered, e).await);
                                 }
                             }
                         }
@@ -986,7 +990,7 @@ impl<P: Platform> Device<P> {
         }
     }
 
-    fn power_video(&mut self, psp: PspContext) -> Result<(), Error> {
+    async fn power_video<P: Platform>(&mut self, p: &P, psp: PspContext) -> Result<(), Error> {
         let block = match self.core.vram.alloc_block() {
             Ok(block) => block,
             Err(e) => {
@@ -994,11 +998,11 @@ impl<P: Platform> Device<P> {
                 return Err(e);
             }
         };
-        let (p, ips) = (&self.core.platform, &self.core.props.ips);
+        let ips = &self.core.props.ips;
         let up = VcnPowered::power_up(p, ips, &mut self.smu, block);
-        let powered = match super::platform::block(p, up) {
+        let powered = match up.await {
             Ok(powered) => powered,
-            Err((powered, e)) => return Err(self.rollback_video(psp, powered, e)),
+            Err((powered, e)) => return Err(self.rollback_video(p, psp, powered, e).await),
         };
         match powered.load_ram(
             p,
@@ -1008,16 +1012,21 @@ impl<P: Platform> Device<P> {
             self.core.props.gc.gb_addr_config,
         ) {
             Ok(cmd) => self.video = Video::Loading(Load::Ram(powered), cmd),
-            Err((psp, e)) => return Err(self.rollback_video(psp, powered, e)),
+            Err((psp, e)) => return Err(self.rollback_video(p, psp, powered, e).await),
         }
         Ok(())
     }
 
-    fn rollback_video(&mut self, psp: PspContext, powered: VcnPowered, e: Error) -> Error {
-        let res = block(
-            &self.core.platform,
-            powered.power_down(&self.core.platform, &self.core.props.ips, &mut self.smu),
-        );
+    async fn rollback_video<P: Platform>(
+        &mut self,
+        p: &P,
+        psp: PspContext,
+        powered: VcnPowered,
+        e: Error,
+    ) -> Error {
+        let res = powered
+            .power_down(p, &self.core.props.ips, &mut self.smu)
+            .await;
         if let Err(stop) = self.finish_video_stop(res) {
             return stop;
         }
@@ -1025,13 +1034,18 @@ impl<P: Platform> Device<P> {
         e
     }
 
-    pub fn supply_video_fw(&mut self, staging: &mut ScratchBuf, len: usize) -> Result<(), Error> {
+    pub fn supply_video_fw<P: Platform>(
+        &mut self,
+        p: &P,
+        staging: &mut ScratchBuf,
+        len: usize,
+    ) -> Result<(), Error> {
         self.live()?;
         let blob = staging.as_mut_slice(len)?;
         let firmware = CommonHeader::parse(blob)?.payload(blob)?;
         match core::mem::replace(&mut self.video, Video::Lost) {
             Video::Cold(psp) => match psp.issue_ip_fw(
-                &self.core.platform,
+                p,
                 &self.core.props.ips,
                 &self.core.gmc,
                 GFX_FW_TYPE_VCN,
@@ -1048,13 +1062,10 @@ impl<P: Platform> Device<P> {
         Ok(())
     }
 
-    fn stop_video(&mut self) -> Result<(), Error> {
+    async fn stop_video<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
         match core::mem::replace(&mut self.video, Video::Lost) {
             Video::On(psp, vcn) => {
-                let res = block(
-                    &self.core.platform,
-                    vcn.stop(&self.core.platform, &self.core.props.ips, &mut self.smu),
-                );
+                let res = vcn.stop(p, &self.core.props.ips, &mut self.smu).await;
                 self.finish_video_stop(res)?;
                 self.video = Video::Off(psp);
             }
@@ -1076,15 +1087,15 @@ impl<P: Platform> Device<P> {
         }
     }
 
-    pub fn start_micro(&mut self) -> Result<(), Error> {
+    pub async fn start_micro<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
         self.live()?;
         if self.micro.is_some() {
             return Ok(());
         }
         // The display controller boots through the PSP too.
         while matches!(self.video, Video::Loading(..)) {
-            if let VideoStep::RetryAt(at) = self.ensure_video()? {
-                pause_until(&self.core.platform, at);
+            if let VideoStep::RetryAt(at) = self.ensure_video(p).await? {
+                step::rest(p, at).await;
             }
         }
         let (Video::Cold(psp) | Video::Off(psp) | Video::On(psp, _)) = &mut self.video else {
@@ -1092,90 +1103,96 @@ impl<P: Platform> Device<P> {
         };
         let ips = &self.core.props.ips;
         let block = self.core.vram.alloc_block()?;
-        let staging = self.core.platform.scratch_alloc(FW_STAGING_BYTES);
-        let started = staging.and_then(|mut staging| {
-            let name = micro::FIRMWARE;
-            let started = load_fw_into(&self.core.platform, &mut staging, name).and_then(|len| {
-                let whole = staging.as_mut_slice(FW_STAGING_BYTES)?;
-                let (blob, rest) = whole.split_at_mut_checked(len).ok_or(
-                    ErrorKind::InvalidArgument
-                        .at("microcontroller firmware length", 0u8, len)
-                        .want(FW_STAGING_BYTES),
-                )?;
-                let vbios = Vbios::read(&self.core.platform, ips, rest)?.image()?;
-                let image = MicroImage::parse(blob)?;
-                Micro::start(
-                    &self.core.platform,
-                    ips,
-                    &self.core.gmc,
-                    psp,
-                    block,
-                    &image,
-                    vbios,
-                )
-            });
-            self.core.platform.scratch_free(staging);
-            started
-        });
+        let started = match p.scratch_alloc(FW_STAGING_BYTES) {
+            Ok(mut staging) => {
+                let name = micro::FIRMWARE;
+                let started = async {
+                    let len = load_fw_into(p, &mut staging, name)?;
+                    let whole = staging.as_mut_slice(FW_STAGING_BYTES)?;
+                    let (blob, rest) = whole.split_at_mut_checked(len).ok_or(
+                        ErrorKind::InvalidArgument
+                            .at("microcontroller firmware length", 0u8, len)
+                            .want(FW_STAGING_BYTES),
+                    )?;
+                    let vbios = Vbios::read(p, ips, rest)?.image()?;
+                    let image = MicroImage::parse(blob)?;
+                    Micro::start(p, ips, &self.core.gmc, psp, block, &image, vbios).await
+                }
+                .await;
+                p.scratch_free(staging);
+                started
+            }
+            Err(e) => Err(e),
+        };
         match started {
             Ok(micro) => self.micro = Some(micro),
-            Err(e) => return self.halt_micro(block).and(Err(e)),
+            Err(e) => return self.halt_micro(p, block).await.and(Err(e)),
         }
         Ok(())
     }
 
-    pub fn stop_micro(&mut self) -> Result<(), Error> {
+    pub async fn stop_micro<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
         match self.micro.take() {
-            Some(micro) => self.halt_micro(micro.block()),
+            Some(micro) => self.halt_micro(p, micro.block()).await,
             None => Ok(()),
         }
     }
 
     /// On failure the block is kept: the microcontroller may still write it.
-    fn halt_micro(&mut self, block: VramBlock) -> Result<(), Error> {
-        Micro::stop(&self.core.platform, &self.core.props.ips)?;
+    async fn halt_micro<P: Platform>(&mut self, p: &P, block: VramBlock) -> Result<(), Error> {
+        Micro::stop(p, &self.core.props.ips).await?;
         self.core.vram.free_block(block);
         Ok(())
     }
 
-    pub fn probe_micro(&mut self) -> Result<Probe, Error> {
+    pub async fn probe_micro<P: Platform>(&mut self, p: &P) -> Result<Probe, Error> {
         self.live()?;
         let micro = require_micro(&mut self.micro)?;
-        micro.probe(&self.core.platform, &self.core.props.ips)
+        micro.probe(p, &self.core.props.ips).await
     }
 
-    pub fn create_video_queue(&mut self, space: &mut AddressSpace) -> Result<VideoQueue, Error> {
+    pub async fn create_video_queue<P: Platform>(
+        &mut self,
+        p: &P,
+        space: &mut AddressSpace,
+    ) -> Result<VideoQueue, Error> {
         self.live()?;
         let block = self.core.vram.alloc_block()?;
-        self.create_video_queue_with_block(space, block)
+        self.create_video_queue_with_block(p, space, block)
+            .await
             .inspect_err(|_| self.core.vram.free_block(block))
     }
 
-    pub fn create_video_queue_with_block(
+    pub async fn create_video_queue_with_block<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         block: VramBlock,
     ) -> Result<VideoQueue, Error> {
         loop {
-            match self.try_create_video_queue_with_block(space, block)? {
+            match self
+                .try_create_video_queue_with_block(p, space, block)
+                .await?
+            {
                 VideoStep::Ready(queue) => return Ok(queue),
-                VideoStep::RetryAt(at) => pause_until(&self.core.platform, at),
+                VideoStep::RetryAt(at) => step::rest(p, at).await,
                 VideoStep::Read(file) => {
-                    let (mut staging, len) = file.read(&mut self.core.platform)?;
-                    let r = self.supply_video_fw(&mut staging, len);
-                    self.core.platform.scratch_free(staging);
+                    let (mut staging, len) = file.read(p)?;
+                    let r = self.supply_video_fw(p, &mut staging, len);
+                    p.scratch_free(staging);
                     r?;
                 }
             }
         }
     }
 
-    pub fn try_create_video_queue_with_block(
+    pub async fn try_create_video_queue_with_block<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         block: VramBlock,
     ) -> Result<VideoStep<VideoQueue>, Error> {
-        match self.ensure_video()? {
+        match self.ensure_video(p).await? {
             VideoStep::Read(file) => return Ok(VideoStep::Read(file)),
             VideoStep::RetryAt(at) => return Ok(VideoStep::RetryAt(at)),
             VideoStep::Ready(()) => {}
@@ -1190,29 +1207,23 @@ impl<P: Platform> Device<P> {
         };
         let held = match space.video_context() {
             Some(context) => Ok(context),
-            None => super::platform::block(
-                &self.core.platform,
-                vcn.hold(
-                    &self.core.platform,
-                    &self.core.props.ips,
-                    space.root_pd_addr(),
-                ),
-            ),
+            None => {
+                vcn.hold(p, &self.core.props.ips, space.root_pd_addr())
+                    .await
+            }
         };
         let context = match held {
             Ok(context) => context,
             Err(e) => {
                 if self.video_queues == 0 {
-                    self.stop_video()?;
+                    self.stop_video(p).await?;
                 }
                 return Err(e);
             }
         };
         self.video_queues = self.video_queues.saturating_add(1);
-        self.core
-            .platform
-            .vram_zero(block.at(OFF_FENCE), PAGE_SIZE as usize);
-        self.core.hdp.flush(&self.core.platform);
+        p.vram_zero(block.at(OFF_FENCE), PAGE_SIZE as usize);
+        self.core.hdp.flush(p);
         space.note_video_queue_added(context);
         Ok(VideoStep::Ready(VideoQueue {
             block,
@@ -1221,8 +1232,9 @@ impl<P: Platform> Device<P> {
         }))
     }
 
-    pub fn submit_video(
+    pub async fn submit_video<P: Platform>(
         &mut self,
+        p: &P,
         queue: &mut VideoQueue,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
@@ -1232,101 +1244,113 @@ impl<P: Platform> Device<P> {
             return Err(ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8));
         }
         self.video_jobs.push(job)?;
-        self.pump_video()?;
+        self.pump_video(p).await?;
         queue.seq = job.seq;
         Ok(job.seq)
     }
 
-    pub fn submit_work(&mut self, work: &mut Work, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+    pub async fn submit_work<P: Platform>(
+        &mut self,
+        p: &P,
+        work: &mut Work,
+        ibs: &[IndirectBuffer],
+    ) -> Result<u64, Error> {
         match work {
-            Work::Graphics(ring) => self.submit(ring, ibs),
-            Work::Video(queue) => self.submit_video(queue, ibs),
+            Work::Graphics(ring) => self.submit(p, ring, ibs),
+            Work::Video(queue) => self.submit_video(p, queue, ibs).await,
         }
     }
 
-    pub fn destroy_work(&mut self, work: Work, space: &mut AddressSpace) -> Result<(), Error> {
+    pub async fn destroy_work<P: Platform>(
+        &mut self,
+        p: &P,
+        work: Work,
+        space: &mut AddressSpace,
+    ) -> Result<(), Error> {
         match work {
-            Work::Graphics(ring) => self.destroy_gfx_queue(ring.into_queue(), space),
-            Work::Video(queue) => self.destroy_video_queue(queue, space),
+            Work::Graphics(ring) => self.destroy_gfx_queue(p, ring.into_queue(), space).await,
+            Work::Video(queue) => self.destroy_video_queue(p, queue, space).await,
         }
     }
 
-    pub fn pump_video(&mut self) -> Result<bool, Error> {
+    pub async fn pump_video<P: Platform>(&mut self, p: &P) -> Result<bool, Error> {
         self.live()?;
         let Video::On(_, vcn) = &mut self.video else {
             return Ok(false);
         };
-        let (p, ips) = (&self.core.platform, &self.core.props.ips);
-        block(p, vcn.pump(p, ips, &self.core.gmc, &mut self.video_jobs)).map_err(|e| self.end(e))
+        let ips = &self.core.props.ips;
+        vcn.pump(p, ips, &self.core.gmc, &mut self.video_jobs)
+            .await
+            .map_err(|e| self.end(e))
     }
 
     /// Keep watching while this returns true, even after the last queue closes.
-    pub fn watch_video(&mut self, elapsed_ms: u32) -> Result<bool, Error> {
+    pub async fn watch_video<P: Platform>(
+        &mut self,
+        p: &P,
+        elapsed_ms: u32,
+    ) -> Result<bool, Error> {
         self.live()?;
         if matches!(self.video, Video::Loading(..)) {
-            self.ensure_video()?;
+            self.ensure_video(p).await?;
             return Ok(true);
         }
         if matches!(self.video, Video::On(..)) && self.video_queues == 0 {
             if self.video_idle.watched((), elapsed_ms) < VIDEO_IDLE_MS {
                 return Ok(true);
             }
-            self.stop_video()?;
+            self.stop_video(p).await?;
         }
         let Video::On(_, vcn) = &mut self.video else {
             return Ok(false);
         };
-        let (p, ips) = (&self.core.platform, &self.core.props.ips);
-        block(
-            p,
-            vcn.watch(p, ips, &self.core.gmc, &mut self.video_jobs, elapsed_ms),
-        )
-        .map_err(|e| self.end(e))
+        let ips = &self.core.props.ips;
+        vcn.watch(p, ips, &self.core.gmc, &mut self.video_jobs, elapsed_ms)
+            .await
+            .map_err(|e| self.end(e))
     }
 
     /// Wait for the video ring's job, which may be reading through any
     /// space's tables. A ring that does not finish has hung, which ends the
     /// device.
-    pub fn settle_video(&mut self) -> Result<(), Error> {
+    pub async fn settle_video<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
         let Video::On(_, vcn) = &self.video else {
             return Ok(());
         };
-        block(
-            &self.core.platform,
-            vcn.drain(&self.core.platform, &self.core.props.ips),
-        )
-        .map_err(|e| self.end(e))
+        vcn.drain(p, &self.core.props.ips)
+            .await
+            .map_err(|e| self.end(e))
     }
 
-    pub fn destroy_video_queue(
+    pub async fn destroy_video_queue<P: Platform>(
         &mut self,
+        p: &P,
         queue: VideoQueue,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
-        let block = self.destroy_video_queue_unmapped(queue, space)?;
+        let block = self.destroy_video_queue_unmapped(p, queue, space).await?;
         self.core.vram.free_block(block);
         Ok(())
     }
 
-    pub fn destroy_video_queue_unmapped(
+    pub async fn destroy_video_queue_unmapped<P: Platform>(
         &mut self,
+        p: &P,
         queue: VideoQueue,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
         self.video_jobs.forget(queue.block);
         if !self.ended() {
-            self.settle_video()?;
+            self.settle_video(p).await?;
         }
         if space.is_last_video_queue()
             && let Some(context) = space.video_context()
             && !self.ended()
             && matches!(self.video, Video::On(..))
         {
-            block(
-                &self.core.platform,
-                gmc12::flush_mmhub_tlb(&self.core.platform, &self.core.props.ips, context.mask()),
-            )
-            .map_err(|e| self.end(e))?;
+            gmc12::flush_mmhub_tlb(p, &self.core.props.ips, context.mask())
+                .await
+                .map_err(|e| self.end(e))?;
         }
         if let Some(context) = space.note_video_queue_removed()
             && let Video::On(_, vcn) = &mut self.video
@@ -1342,35 +1366,39 @@ impl<P: Platform> Device<P> {
         self.irq
     }
 
-    pub fn plugged(&self, index: usize) -> Result<bool, Error> {
+    pub fn plugged<P: Platform>(&self, p: &P, index: usize) -> Result<bool, Error> {
         let connector = self.core.connector(index)?;
-        dcn4::plugged(&self.core.platform, &self.core.props.ips, &connector)
+        dcn4::plugged(p, &self.core.props.ips, &connector)
     }
 
-    pub fn aux(&mut self, index: usize) -> Result<impl Channel + '_, Error> {
-        self.core.aux(index)
+    pub async fn aux<'a, P: Platform>(
+        &'a mut self,
+        p: &'a P,
+        index: usize,
+    ) -> Result<impl Channel + 'a, Error> {
+        self.core.aux(p, index).await
     }
 
-    pub fn phy_stands(&self, index: usize) -> Result<bool, Error> {
+    pub fn phy_stands<P: Platform>(&self, p: &P, index: usize) -> Result<bool, Error> {
         let connector = self.core.connector(index)?;
-        Ok(link::lanes(&self.core.platform, &self.core.props.ips, &connector)?.is_some())
+        Ok(link::lanes(p, &self.core.props.ips, &connector)?.is_some())
     }
 
-    pub fn train_link(&mut self, index: usize, caps: &Caps, link: Link) -> Result<Drive, Error> {
+    pub async fn train_link<P: Platform>(
+        &mut self,
+        p: &P,
+        index: usize,
+        caps: &Caps,
+        link: Link,
+    ) -> Result<Drive, Error> {
         self.live()?;
         let connector = self.core.connector(index)?;
         let micro = require_micro(&mut self.micro)?;
-        let mut aux = Aux::open(&self.core.platform, &self.core.props.ips, &connector)?;
-        link::enable(
-            &self.core.platform,
-            &self.core.props.ips,
-            micro,
-            &connector,
-            link,
-        )?;
-        caps::power_up(&mut aux)?;
+        let mut aux = Aux::open(p, &self.core.props.ips, &connector).await?;
+        link::enable(p, &self.core.props.ips, micro, &connector, link).await?;
+        caps::power_up(&mut aux).await?;
         link::train(
-            &self.core.platform,
+            p,
             &self.core.props.ips,
             micro,
             &connector,
@@ -1378,29 +1406,38 @@ impl<P: Platform> Device<P> {
             caps,
             link,
         )
+        .await
     }
 
-    pub fn link_holds(&mut self, index: usize, link: Link) -> Result<bool, Error> {
+    pub async fn link_holds<P: Platform>(
+        &mut self,
+        p: &P,
+        index: usize,
+        link: Link,
+    ) -> Result<bool, Error> {
         self.live()?;
         let connector = self.core.connector(index)?;
-        if link::lanes(&self.core.platform, &self.core.props.ips, &connector)?.is_none() {
+        if link::lanes(p, &self.core.props.ips, &connector)?.is_none() {
             return Ok(false);
         }
-        let mut aux = Aux::open(&self.core.platform, &self.core.props.ips, &connector)?;
-        train::holds(&mut aux, link)
+        let mut aux = Aux::open(p, &self.core.props.ips, &connector).await?;
+        train::holds(&mut aux, link).await
     }
 
-    pub fn drop_link(&mut self, index: usize) -> Result<(), Error> {
+    pub async fn drop_link<P: Platform>(&mut self, p: &P, index: usize) -> Result<(), Error> {
         self.live()?;
         let connector = self.core.connector(index)?;
-        let sleep = if dcn4::plugged(&self.core.platform, &self.core.props.ips, &connector)? {
-            Aux::open(&self.core.platform, &self.core.props.ips, &connector)
-                .and_then(|mut aux| caps::power_down(&mut aux))
+        let sleep = if dcn4::plugged(p, &self.core.props.ips, &connector)? {
+            async {
+                let mut aux = Aux::open(p, &self.core.props.ips, &connector).await?;
+                caps::power_down(&mut aux).await
+            }
+            .await
         } else {
             Ok(())
         };
         let micro = require_micro(&mut self.micro)?;
-        let off = link::disable(&self.core.platform, &self.core.props.ips, micro, &connector);
+        let off = link::disable(p, &self.core.props.ips, micro, &connector).await;
         off.and(sleep)
     }
 
@@ -1412,23 +1449,24 @@ impl<P: Platform> Device<P> {
         self.plugs
     }
 
-    pub fn create_address_space(&mut self) -> Result<AddressSpace, Error> {
+    pub fn create_address_space<P: Platform>(&mut self, p: &P) -> Result<AddressSpace, Error> {
         let mut slot = MaybeUninit::uninit();
-        self.create_address_space_in_place(&mut slot)?;
+        self.create_address_space_in_place(p, &mut slot)?;
         // SAFETY: `create_address_space_in_place` initialized `slot` on `Ok(())`.
         Ok(unsafe { slot.assume_init() })
     }
 
     #[inline(never)]
-    pub fn create_address_space_in_place(
+    pub fn create_address_space_in_place<P: Platform>(
         &mut self,
+        p: &P,
         slot: &mut MaybeUninit<AddressSpace>,
     ) -> Result<(), Error> {
         self.live()?;
         let pasid = self.pasids.alloc()?;
         AddressSpace::init_in_place(
             slot,
-            &self.core.platform,
+            p,
             &self.core.gmc,
             &mut self.core.vram,
             &mut self.core.carver,
@@ -1454,21 +1492,21 @@ impl<P: Platform> Device<P> {
 
     /// Reading moves the command processor's packet logs on, so a host reads
     /// it where it would show it, not to look.
-    pub fn state(&self) -> State {
+    pub fn state<P: Platform>(&self, p: &P) -> State {
         let blocks = if matches!(self.video, Video::On(..) | Video::Loading(Load::Ram(_), _)) {
             state::VCN_POWERED
         } else {
             state::GC_POWERED
         };
-        self.core.state_over(self.cause(), blocks)
+        self.core.state_over(p, self.cause(), blocks)
     }
 
-    pub fn queue_state(&self, space: &AddressSpace, work: &Work) -> QueueState {
+    pub fn queue_state<P: Platform>(&self, p: &P, space: &AddressSpace, work: &Work) -> QueueState {
         QueueState {
             pasid: space.pasid,
             video: matches!(work, Work::Video(_)),
             submitted: work.submitted(),
-            done: work.completed(&self.core.platform),
+            done: work.completed(p),
             stood_ms: match work {
                 Work::Graphics(ring) => ring.stood_ms(),
                 Work::Video(_) => None,
@@ -1476,8 +1514,8 @@ impl<P: Platform> Device<P> {
         }
     }
 
-    pub fn log_state(&self, heading: fmt::Arguments<'_>, state: &State) {
-        self.core.log_state(heading, state);
+    pub fn log_state<P: Platform>(&self, p: &P, heading: fmt::Arguments<'_>, state: &State) {
+        self.core.log_state(p, heading, state);
     }
 
     fn live(&self) -> Result<(), Error> {
@@ -1494,10 +1532,10 @@ impl<P: Platform> Device<P> {
     }
 
     /// What a queue is made and unmade with, of a device that has not ended.
-    fn queue_ctx(&mut self) -> Result<QueueCtx<'_, P>, Error> {
+    fn queue_ctx<'a, P: Platform>(&'a mut self, p: &'a P) -> Result<QueueCtx<'a, P>, Error> {
         self.scheduler_idle()?;
         Ok(QueueCtx {
-            p: &self.core.platform,
+            p,
             gmc: &self.core.gmc,
             vram: &mut self.core.vram,
             carver: &mut self.core.carver,
@@ -1513,8 +1551,9 @@ impl<P: Platform> Device<P> {
     /// Everything that can be refused is asked first, and a refusal leaves
     /// nothing behind but tables that hold nothing. Past that the call
     /// fails only as the device ends.
-    pub fn alloc_and_map(
+    pub async fn alloc_and_map<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         count: u32,
         contiguous: bool,
@@ -1522,7 +1561,7 @@ impl<P: Platform> Device<P> {
     ) -> Result<u64, Error> {
         self.scheduler_idle()?;
         let va = space.reserve_va(count as usize)?;
-        let run = match self.reserve_blocks(space, va, count, contiguous) {
+        let run = match self.reserve_blocks(p, space, va, count, contiguous) {
             Ok(run) => run,
             Err(e) => {
                 space.release_va(va, count as usize);
@@ -1536,31 +1575,27 @@ impl<P: Platform> Device<P> {
                 None => self.core.vram.alloc_block().map_err(|e| self.end(e))?,
             };
             space
-                .map_block(
-                    &self.core.platform,
-                    va + i as u64 * BLOCK_SIZE,
-                    block,
-                    mtype,
-                )
+                .map_block(p, va + i as u64 * BLOCK_SIZE, block, mtype)
                 .map_err(|e| self.end(e))?;
         }
-        self.show_mappings(space)?;
-        self.finish_vm(space)?;
+        self.show_mappings(p, space)?;
+        self.finish_vm(p, space).await?;
         Ok(va)
     }
 
     /// The last of a mapping that can be refused: the tables that lead to
     /// it, and the blocks, taken now if they must be adjacent and counted
     /// if not.
-    fn reserve_blocks(
+    fn reserve_blocks<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         va: u64,
         count: u32,
         contiguous: bool,
     ) -> Result<Option<VramBlock>, Error> {
         space.ensure_tables(
-            &self.core.platform,
+            p,
             &mut self.core.vram,
             &mut self.core.carver,
             va,
@@ -1578,10 +1613,9 @@ impl<P: Platform> Device<P> {
     }
 
     /// Let the gpu see the entries just written for `space`.
-    fn show_mappings(&mut self, space: &AddressSpace) -> Result<(), Error> {
-        self.core.hdp.flush(&self.core.platform);
-        self.mes
-            .begin_invalidate(&self.core.platform, &self.core.gmc, space.pasid)?;
+    fn show_mappings<P: Platform>(&mut self, p: &P, space: &AddressSpace) -> Result<(), Error> {
+        self.core.hdp.flush(p);
+        self.mes.begin_invalidate(p, &self.core.gmc, space.pasid)?;
         self.change = Some(Change {
             pasid: space.pasid,
             after: After::Publish,
@@ -1592,8 +1626,9 @@ impl<P: Platform> Device<P> {
     /// Unmap and free `count` blocks mapped from `va`, which the page tables
     /// name. If the unmap fails the device has ended and the blocks are not
     /// freed, so the gpu can never reach a block handed out again.
-    pub fn unmap_and_free(
+    pub async fn unmap_and_free<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         va: u64,
         count: u32,
@@ -1608,10 +1643,10 @@ impl<P: Platform> Device<P> {
             for (i, slot) in blocks.iter_mut().take(batch as usize).enumerate() {
                 let at = from + i as u64 * BLOCK_SIZE;
                 *slot = space
-                    .mapped_block(&self.core.platform, at)?
+                    .mapped_block(p, at)?
                     .ok_or(ErrorKind::InvalidArgument.at("mapped block at va", at, 0u8))?;
             }
-            self.unmap(space, from, batch)?;
+            self.unmap(p, space, from, batch).await?;
             self.free_blocks(&blocks[..batch as usize]);
             done += batch;
         }
@@ -1652,20 +1687,22 @@ impl<P: Platform> Device<P> {
     /// Map `blocks`, which the caller holds, in order at one new va in
     /// `space`. Refused, it leaves nothing behind; past that it fails only
     /// as the device ends.
-    pub fn map(
+    pub async fn map<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         blocks: &[VramBlock],
         mtype: MemType,
     ) -> Result<u64, Error> {
-        let va = self.begin_map(space, blocks, mtype)?;
-        self.finish_vm(space)?;
+        let va = self.begin_map(p, space, blocks, mtype)?;
+        self.finish_vm(p, space).await?;
         Ok(va)
     }
 
     /// Keep the blocks and the VA private until `poll_vm` returns ready.
-    pub fn begin_map(
+    pub fn begin_map<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         blocks: &[VramBlock],
         mtype: MemType,
@@ -1673,7 +1710,7 @@ impl<P: Platform> Device<P> {
         self.scheduler_idle()?;
         let va = space.reserve_va(blocks.len())?;
         let tables = space.ensure_tables(
-            &self.core.platform,
+            p,
             &mut self.core.vram,
             &mut self.core.carver,
             va,
@@ -1685,36 +1722,33 @@ impl<P: Platform> Device<P> {
         }
         for (i, &block) in blocks.iter().enumerate() {
             space
-                .map_block(
-                    &self.core.platform,
-                    va + i as u64 * BLOCK_SIZE,
-                    block,
-                    mtype,
-                )
+                .map_block(p, va + i as u64 * BLOCK_SIZE, block, mtype)
                 .map_err(|e| self.end(e))?;
         }
-        self.show_mappings(space)?;
+        self.show_mappings(p, space)?;
         Ok(va)
     }
 
     /// Map the host pages `runs` names, in order, at one new va. The core
     /// owns none of this memory: the caller keeps every page backed until
     /// `unmap` returns or a reset finishes.
-    pub fn map_bus(
+    pub async fn map_bus<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         runs: &[BusRun],
         perms: PagePerms,
         mtype: MemType,
     ) -> Result<u64, Error> {
-        let va = self.begin_map_bus(space, runs, perms, mtype)?;
-        self.finish_vm(space)?;
+        let va = self.begin_map_bus(p, space, runs, perms, mtype)?;
+        self.finish_vm(p, space).await?;
         Ok(va)
     }
 
     /// As `begin_map`, with host pages backed through unmap or reset.
-    pub fn begin_map_bus(
+    pub fn begin_map_bus<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         runs: &[BusRun],
         perms: PagePerms,
@@ -1724,13 +1758,7 @@ impl<P: Platform> Device<P> {
         let (slots, ptbs_needed) = validate_bus_runs(runs)?;
         let va = space.reserve_va(slots)?;
         let ready = space
-            .ensure_tables(
-                &self.core.platform,
-                &mut self.core.vram,
-                &mut self.core.carver,
-                va,
-                slots,
-            )
+            .ensure_tables(p, &mut self.core.vram, &mut self.core.carver, va, slots)
             .and_then(|()| {
                 let avail = self.core.carver.available_pages(&self.core.vram);
                 if avail < ptbs_needed {
@@ -1749,9 +1777,7 @@ impl<P: Platform> Device<P> {
         for s in 0..slots {
             let slot_va = va.wrapping_add((s as u64) * BLOCK_SIZE);
             let mapped = match cursor.take_huge() {
-                Some(bus) => {
-                    space.map_leaf(&self.core.platform, slot_va, Frame::Bus(bus), perms, mtype)
-                }
+                Some(bus) => space.map_leaf(p, slot_va, Frame::Bus(bus), perms, mtype),
                 None => {
                     let ptb = self
                         .core
@@ -1760,18 +1786,24 @@ impl<P: Platform> Device<P> {
                         .map_err(|e| self.end(e))?;
                     let pages = core::iter::from_fn(|| cursor.next_page())
                         .map(|bus| Some((Frame::Bus(bus), perms)));
-                    space.map_table(&self.core.platform, slot_va, ptb, mtype, pages)
+                    space.map_table(p, slot_va, ptb, mtype, pages)
                 }
             };
             mapped.map_err(|e| self.end(e))?;
         }
-        self.show_mappings(space)?;
+        self.show_mappings(p, space)?;
         Ok(va)
     }
 
-    pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
-        self.begin_unmap(space, va, count)?;
-        self.finish_vm(space)
+    pub async fn unmap<P: Platform>(
+        &mut self,
+        p: &P,
+        space: &mut AddressSpace,
+        va: u64,
+        count: u32,
+    ) -> Result<(), Error> {
+        self.begin_unmap(p, space, va, count)?;
+        self.finish_vm(p, space).await
     }
 
     fn scheduler_idle(&self) -> Result<(), Error> {
@@ -1782,17 +1814,22 @@ impl<P: Platform> Device<P> {
         Ok(())
     }
 
-    fn finish_vm(&mut self, space: &mut AddressSpace) -> Result<(), Error> {
-        while let Step::RetryAt(at) = self.poll_vm(space)? {
-            pause_until(&self.core.platform, at);
+    async fn finish_vm<P: Platform>(
+        &mut self,
+        p: &P,
+        space: &mut AddressSpace,
+    ) -> Result<(), Error> {
+        while let Step::RetryAt(at) = self.poll_vm(p, space).await? {
+            step::rest(p, at).await;
         }
         Ok(())
     }
 
     /// Keep the backing alive through `poll_vm` or the reset that retires
     /// this device. The VA stays reserved even after its entries are clear.
-    pub fn begin_unmap(
+    pub fn begin_unmap<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         va: u64,
         count: u32,
@@ -1802,31 +1839,35 @@ impl<P: Platform> Device<P> {
         if count == 0 {
             return Ok(());
         }
-        self.revoke(space, Revoke { va, left: count })
+        self.revoke(p, space, Revoke { va, left: count })
             .map_err(|e| self.end(e))
     }
 
-    fn revoke(&mut self, space: &AddressSpace, range: Revoke) -> Result<(), Error> {
+    fn revoke<P: Platform>(
+        &mut self,
+        p: &P,
+        space: &AddressSpace,
+        range: Revoke,
+    ) -> Result<(), Error> {
         if space.has_active_queues() {
-            self.mes
-                .begin_suspend(&self.core.platform, &self.core.gmc, 0, 0)?;
+            self.mes.begin_suspend(p, &self.core.gmc, 0, 0)?;
             self.change = Some(Change {
                 pasid: space.pasid,
                 after: After::Clear(range),
             });
             Ok(())
         } else {
-            self.clear_mappings(space, range, false)
+            self.clear_mappings(p, space, range, false)
         }
     }
 
-    fn clear_mappings(
+    fn clear_mappings<P: Platform>(
         &mut self,
+        p: &P,
         space: &AddressSpace,
         range: Revoke,
         suspended: bool,
     ) -> Result<(), Error> {
-        let p = &self.core.platform;
         for i in 0..range.batch() {
             if let Some(ptb) = space.mapped_ptb(p, range.va.wrapping_add(i as u64 * BLOCK_SIZE))? {
                 self.retired.push(ptb);
@@ -1850,30 +1891,40 @@ impl<P: Platform> Device<P> {
     /// Only the owner loops here, with the space that began the change.
     /// A watch visits every space once: on another PASID, `RetryAt` tells
     /// it to keep watching, not to wait for a command it cannot advance.
-    pub fn poll_vm(&mut self, space: &mut AddressSpace) -> Result<Step, Error> {
+    pub async fn poll_vm<P: Platform>(
+        &mut self,
+        p: &P,
+        space: &mut AddressSpace,
+    ) -> Result<Step, Error> {
         self.live()?;
         while let Some(change) = &self.change {
             if change.pasid != space.pasid {
-                return Ok(Step::RetryAt(self.core.platform.now_us().saturating_add(1)));
+                return Ok(Step::RetryAt(p.now_us().saturating_add(1)));
             }
-            match self.mes.poll(&self.core.platform) {
+            match self.mes.poll(p) {
                 Step::RetryAt(at) => return Ok(Step::RetryAt(at)),
                 Step::Ready(r) => r?,
             }
             let after = change.after;
             self.change = None;
-            self.advance_vm(space, after).map_err(|e| self.end(e))?;
+            self.advance_vm(p, space, after)
+                .await
+                .map_err(|e| self.end(e))?;
         }
         Ok(Step::Ready(()))
     }
 
-    fn advance_vm(&mut self, space: &mut AddressSpace, after: After) -> Result<(), Error> {
+    async fn advance_vm<P: Platform>(
+        &mut self,
+        p: &P,
+        space: &mut AddressSpace,
+        after: After,
+    ) -> Result<(), Error> {
         match after {
             After::Publish => (),
-            After::Clear(range) => self.clear_mappings(space, range, true)?,
+            After::Clear(range) => self.clear_mappings(p, space, range, true)?,
             After::Resume(range) => {
-                self.mes
-                    .begin_resume(&self.core.platform, &self.core.gmc, 0, 0)?;
+                self.mes.begin_resume(p, &self.core.gmc, 0, 0)?;
                 self.change = Some(Change {
                     pasid: space.pasid,
                     after: After::Release(range),
@@ -1881,15 +1932,8 @@ impl<P: Platform> Device<P> {
             }
             After::Release(range) => {
                 if let Some(context) = space.video_context() {
-                    self.settle_video()?;
-                    block(
-                        &self.core.platform,
-                        gmc12::flush_mmhub_tlb(
-                            &self.core.platform,
-                            &self.core.props.ips,
-                            context.mask(),
-                        ),
-                    )?;
+                    self.settle_video(p).await?;
+                    gmc12::flush_mmhub_tlb(p, &self.core.props.ips, context.mask()).await?;
                 }
                 for &ptb in self.retired.as_slice() {
                     self.core.carver.free_page(&mut self.core.vram, ptb);
@@ -1899,6 +1943,7 @@ impl<P: Platform> Device<P> {
                 let left = range.left - range.batch() as u32;
                 if left != 0 {
                     self.revoke(
+                        p,
                         space,
                         Revoke {
                             va: range.va.wrapping_add(range.batch() as u64 * BLOCK_SIZE),
@@ -1911,65 +1956,71 @@ impl<P: Platform> Device<P> {
         Ok(())
     }
 
-    pub fn create_gfx_queue(
+    pub async fn create_gfx_queue<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         slot: u32,
     ) -> Result<GfxQueue, Error> {
-        let mut ctx = self.queue_ctx()?;
-        block(ctx.p, GfxQueue::create(&mut ctx, space, slot))
+        let mut ctx = self.queue_ctx(p)?;
+        GfxQueue::create(&mut ctx, space, slot).await
     }
 
-    pub fn create_gfx_queue_with_block(
+    pub async fn create_gfx_queue_with_block<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
         slot: u32,
         mem_block: VramBlock,
     ) -> Result<GfxQueue, Error> {
-        let mut ctx = self.queue_ctx()?;
-        block(
-            ctx.p,
-            GfxQueue::create_with_block(&mut ctx, space, slot, mem_block),
-        )
+        let mut ctx = self.queue_ctx(p)?;
+        GfxQueue::create_with_block(&mut ctx, space, slot, mem_block).await
     }
 
-    pub fn fault_held(&self) -> bool {
-        gmc12::fault_held(&self.core.platform, &self.core.props.ips)
+    pub fn fault_held<P: Platform>(&self, p: &P) -> bool {
+        gmc12::fault_held(p, &self.core.props.ips)
     }
 
-    pub fn destroy_gfx_queue(
+    pub async fn destroy_gfx_queue<P: Platform>(
         &mut self,
+        p: &P,
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
-        let block = self.destroy_gfx_queue_unmapped(queue, space)?;
+        let block = self.destroy_gfx_queue_unmapped(p, queue, space).await?;
         self.core.vram.free_block(block);
         Ok(())
     }
 
-    pub fn destroy_gfx_queue_unmapped(
+    pub async fn destroy_gfx_queue_unmapped<P: Platform>(
         &mut self,
+        p: &P,
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
-        let mut ctx = self.queue_ctx()?;
-        let removed = block(ctx.p, queue.remove(&mut ctx, space))?;
-        self.unmap(space, removed.base_va, 1)?;
-        Ok(removed.release(&mut self.queue_ctx()?))
+        let mut ctx = self.queue_ctx(p)?;
+        let removed = queue.remove(&mut ctx, space).await?;
+        self.unmap(p, space, removed.base_va, 1).await?;
+        Ok(removed.release(&mut self.queue_ctx(p)?))
     }
 
     /// Give back a space's tables and its pasid. Refused, the space keeps
     /// them.
-    pub fn destroy_address_space(&mut self, mut space: AddressSpace) -> Result<(), Error> {
-        self.destroy_address_space_in_place(&mut space)
+    pub fn destroy_address_space<P: Platform>(
+        &mut self,
+        p: &P,
+        mut space: AddressSpace,
+    ) -> Result<(), Error> {
+        self.destroy_address_space_in_place(p, &mut space)
     }
 
     /// A queue walks its space's tables, so a space with queues is not
     /// taken apart: that is refused, unless the device has ended, which
     /// hands nothing out again.
     #[inline(never)]
-    pub fn destroy_address_space_in_place(
+    pub fn destroy_address_space_in_place<P: Platform>(
         &mut self,
+        p: &P,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
         if self
@@ -1988,45 +2039,23 @@ impl<P: Platform> Device<P> {
             ));
         }
         if !self.ended() {
-            space.release_ptbs(
-                &self.core.platform,
-                &mut self.core.vram,
-                &mut self.core.carver,
-            );
+            space.release_ptbs(p, &mut self.core.vram, &mut self.core.carver);
         }
         self.pasids.free(core::mem::take(&mut space.pasid));
         space.destroy_in_place(&mut self.core.vram, &mut self.core.carver);
         Ok(())
     }
 
-    pub fn shutdown(mut self) -> Result<P, Error> {
-        self.teardown()?;
-        Ok(self.core.platform)
-    }
-
-    pub fn handoff(mut self) -> Result<P, Error> {
-        self.handoff_or_teardown()?;
-        Ok(self.core.platform)
-    }
-
-    pub(crate) fn shutdown_logging(mut self, what: &str) {
-        if let Err(t) = self.teardown() {
-            self.core
-                .platform
-                .log(LogLevel::Error, format_args!("{what}: {t}"));
-        }
-    }
-
     /// Stop what the card shows and reaches, for a host that is about to
     /// reset or power off the machine: the lit display ends, the card is
     /// taken off the bus, and the device is ended. Nothing is reset; a card
     /// found still running is reset at the next bring-up.
-    pub fn halt(&mut self) -> Result<(), Error> {
+    pub async fn halt<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
         self.core.scan = None;
-        self.core.darken();
+        self.core.darken(p).await;
         self.mes
             .end(ErrorKind::Lost.at("card, halted by its host", 0u8, 0u8));
-        nbif6::set_bus_master(&self.core.platform, false)
+        nbif6::set_bus_master(p, false)
     }
 
     /// Leave the card as power-on does and drop the device in place without
@@ -2035,9 +2064,12 @@ impl<P: Platform> Device<P> {
     /// # Safety
     /// `slot` must have been initialized by `bring_up_in_place` and must be
     /// treated as uninitialized after this call returns.
-    pub unsafe fn shutdown_in_place(slot: &mut MaybeUninit<Self>) -> Result<(), Error> {
+    pub async unsafe fn shutdown_in_place<P: Platform>(
+        slot: &mut MaybeUninit<Self>,
+        p: &P,
+    ) -> Result<(), Error> {
         // SAFETY: the caller's.
-        unsafe { Self::end_in_place(slot, Self::teardown) }
+        unsafe { Self::end_in_place(slot, p, Self::teardown).await }
     }
 
     /// Leave the card running and lit for the next build to take over, and
@@ -2045,31 +2077,33 @@ impl<P: Platform> Device<P> {
     ///
     /// # Safety
     /// As for `shutdown_in_place`.
-    pub unsafe fn handoff_in_place(slot: &mut MaybeUninit<Self>) -> Result<(), Error> {
+    pub async unsafe fn handoff_in_place<P: Platform>(
+        slot: &mut MaybeUninit<Self>,
+        p: &P,
+    ) -> Result<(), Error> {
         // SAFETY: the caller's.
-        unsafe { Self::end_in_place(slot, Self::handoff_or_teardown) }
+        unsafe { Self::end_in_place(slot, p, Self::handoff_or_teardown).await }
     }
 
     /// # Safety
     /// As for `shutdown_in_place`.
-    #[inline(never)]
-    unsafe fn end_in_place(
+    async unsafe fn end_in_place<P: Platform>(
         slot: &mut MaybeUninit<Self>,
-        end: impl FnOnce(&mut Self) -> Result<(), Error>,
+        p: &P,
+        end: impl AsyncFnOnce(&mut Self, &P) -> Result<(), Error>,
     ) -> Result<(), Error> {
         // SAFETY: the caller's: `slot` is initialized, and not used after.
         unsafe {
-            let res = end(slot.assume_init_mut());
+            let res = end(slot.assume_init_mut(), p).await;
             core::ptr::drop_in_place(slot.as_mut_ptr());
             res
         }
     }
 
-    #[inline(never)]
-    fn handoff_or_teardown(&mut self) -> Result<(), Error> {
-        if let Err(e) = self.handoff_body() {
-            if let Err(t) = self.teardown() {
-                self.core.platform.log(
+    async fn handoff_or_teardown<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
+        if let Err(e) = self.handoff_body(p).await {
+            if let Err(t) = self.teardown(p).await {
+                p.log(
                     LogLevel::Error,
                     format_args!("shutdown after failed handoff: {t}"),
                 );
@@ -2079,44 +2113,562 @@ impl<P: Platform> Device<P> {
         Ok(())
     }
 
-    #[inline(never)]
-    fn handoff_body(&mut self) -> Result<(), Error> {
+    async fn handoff_body<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
         self.scheduler_idle()?;
-        self.stop_video()?;
+        self.stop_video(p).await?;
         if self.micro.is_some() {
-            self.stop_micro()?;
+            self.stop_micro(p).await?;
         }
         let arena = Arena::at(self.core.props.vram_size_bytes);
-        self.plugs.watch(&PlatformIrqIo(&self.core.platform), false);
-        ih7::stop(&self.core.platform, &self.core.props.ips)?;
+        self.plugs.watch(&PlatformIrqIo(p), false);
+        ih7::stop(p, &self.core.props.ips)?;
         let scratch_phys = self
             .core
             .gmc
             .vram_to_phys(arena.page(ARENA_PAGE_OWN).offset());
-        gmc12::set_dummy_page(&self.core.platform, &self.core.props.ips, scratch_phys)?;
+        gmc12::set_dummy_page(p, &self.core.props.ips, scratch_phys)?;
 
-        self.core.leave_handoff(arena);
-        self.core.free_dummy();
+        self.core.leave_handoff(p, arena);
+        self.core.free_dummy(p);
         Ok(())
     }
 
-    #[inline(never)]
-    fn teardown(&mut self) -> Result<(), Error> {
+    async fn teardown<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
         // Only reset can reclaim a block still in use by the PSP.
         if matches!(self.video, Video::On(..))
-            && let Err(e) = self.stop_video()
+            && let Err(e) = self.stop_video(p).await
         {
-            self.core.platform.log(
+            p.log(
                 LogLevel::Error,
                 format_args!("video block at shutdown: {e}"),
             );
         }
         self.micro = None;
-        self.core.shutdown_core(true)
+        self.core.shutdown_core(p, true).await
     }
 }
 
-impl<P: Platform> Core<P> {
+impl<P: Platform> Device<P> {
+    pub fn bring_up(platform: P) -> Result<Self, Error> {
+        let mut slot = MaybeUninit::uninit();
+        Self::bring_up_in_place(&mut slot, platform)?;
+        // SAFETY: `bring_up_in_place` initialized every field on `Ok(())`.
+        Ok(unsafe { slot.assume_init() })
+    }
+
+    /// Execute the single core bring-up path directly into caller storage `slot`
+    /// without placing a `Device<P>` on the stack.
+    ///
+    /// On `Err`, the card is left as power-on does, dma is freed, `platform` is
+    /// dropped, and `slot` must be treated as uninitialized.
+    #[inline(never)]
+    pub fn bring_up_in_place(slot: &mut MaybeUninit<Self>, platform: P) -> Result<(), Error> {
+        let ptr = slot.as_mut_ptr();
+        // SAFETY: `platform` is written before it is borrowed, and `whole` is
+        // a disjoint `MaybeUninit`-compatible field of `*ptr`.
+        let (p, whole) = unsafe {
+            (&raw mut (*ptr).platform).write(platform);
+            (
+                &(*ptr).platform,
+                &mut *(&raw mut (*ptr).whole).cast::<MaybeUninit<Whole>>(),
+            )
+        };
+        let res = block(p, Whole::bring_up_in_place(whole, p));
+        if res.is_err() {
+            // SAFETY: only `(*ptr).platform` is initialized on `Err`.
+            unsafe { core::ptr::drop_in_place(&raw mut (*ptr).platform) };
+        }
+        res
+    }
+
+    pub fn props(&self) -> &DeviceProps {
+        self.whole.props()
+    }
+
+    pub fn platform(&self) -> &P {
+        &self.platform
+    }
+
+    pub fn platform_mut(&mut self) -> &mut P {
+        &mut self.platform
+    }
+
+    pub fn free_vram_bytes(&self) -> u64 {
+        self.whole.free_vram_bytes()
+    }
+
+    pub fn found(&self) -> Found {
+        self.whole.found()
+    }
+
+    pub fn flush_hdp(&self) {
+        self.whole.flush_hdp(&self.platform);
+    }
+
+    pub fn pipe(&self) -> Result<Pipe, Error> {
+        self.whole.pipe()
+    }
+
+    pub fn flip(&mut self, vram_offset: u64, pitch_bytes: u32) -> Result<(), Error> {
+        self.whole.flip(&self.platform, vram_offset, pitch_bytes)
+    }
+
+    pub fn cursor(&mut self, at: Option<CursorAt>) -> Result<(), Error> {
+        self.whole.cursor(&self.platform, at)
+    }
+
+    pub fn shows(&self, vram_offset: u64) -> Result<bool, Error> {
+        self.whole.shows(&self.platform, vram_offset)
+    }
+
+    pub fn edid(&mut self, into: &mut [u8]) -> Result<usize, Error> {
+        block(&self.platform, self.whole.edid(&self.platform, into))
+    }
+
+    pub fn takes(&mut self, mode: &Mode) -> Result<(), Error> {
+        block(&self.platform, self.whole.takes(&self.platform, mode))
+    }
+
+    pub fn settle_display(&mut self, shown: Option<(&Mode, Scanout)>) -> Result<bool, Error> {
+        block(
+            &self.platform,
+            self.whole.settle_display(&self.platform, shown),
+        )
+    }
+
+    pub fn display_connector(&self) -> Result<usize, Error> {
+        self.whole.display_connector()
+    }
+
+    pub fn submit(&self, ring: &mut Ring, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+        self.whole.submit(&self.platform, ring, ibs)
+    }
+
+    pub fn watch(&mut self, ring: &mut Ring, elapsed_ms: u32) -> Result<bool, Error> {
+        block(
+            &self.platform,
+            self.whole.watch(&self.platform, ring, elapsed_ms),
+        )
+    }
+
+    pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
+        block(&self.platform, self.whole.read_metrics(&self.platform))
+    }
+
+    pub fn ensure_video(&mut self) -> Result<VideoStep, Error> {
+        block(&self.platform, self.whole.ensure_video(&self.platform))
+    }
+
+    pub fn supply_video_fw(&mut self, staging: &mut ScratchBuf, len: usize) -> Result<(), Error> {
+        self.whole.supply_video_fw(&self.platform, staging, len)
+    }
+
+    pub fn start_micro(&mut self) -> Result<(), Error> {
+        block(&self.platform, self.whole.start_micro(&self.platform))
+    }
+
+    pub fn stop_micro(&mut self) -> Result<(), Error> {
+        block(&self.platform, self.whole.stop_micro(&self.platform))
+    }
+
+    pub fn probe_micro(&mut self) -> Result<Probe, Error> {
+        block(&self.platform, self.whole.probe_micro(&self.platform))
+    }
+
+    pub fn create_video_queue(&mut self, space: &mut AddressSpace) -> Result<VideoQueue, Error> {
+        block(
+            &self.platform,
+            self.whole.create_video_queue(&self.platform, space),
+        )
+    }
+
+    pub fn create_video_queue_with_block(
+        &mut self,
+        space: &mut AddressSpace,
+        block: VramBlock,
+    ) -> Result<VideoQueue, Error> {
+        super::platform::block(
+            &self.platform,
+            self.whole
+                .create_video_queue_with_block(&self.platform, space, block),
+        )
+    }
+
+    pub fn try_create_video_queue_with_block(
+        &mut self,
+        space: &mut AddressSpace,
+        block: VramBlock,
+    ) -> Result<VideoStep<VideoQueue>, Error> {
+        super::platform::block(
+            &self.platform,
+            self.whole
+                .try_create_video_queue_with_block(&self.platform, space, block),
+        )
+    }
+
+    pub fn submit_video(
+        &mut self,
+        queue: &mut VideoQueue,
+        ibs: &[IndirectBuffer],
+    ) -> Result<u64, Error> {
+        block(
+            &self.platform,
+            self.whole.submit_video(&self.platform, queue, ibs),
+        )
+    }
+
+    pub fn submit_work(&mut self, work: &mut Work, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+        block(
+            &self.platform,
+            self.whole.submit_work(&self.platform, work, ibs),
+        )
+    }
+
+    pub fn destroy_work(&mut self, work: Work, space: &mut AddressSpace) -> Result<(), Error> {
+        block(
+            &self.platform,
+            self.whole.destroy_work(&self.platform, work, space),
+        )
+    }
+
+    pub fn pump_video(&mut self) -> Result<bool, Error> {
+        block(&self.platform, self.whole.pump_video(&self.platform))
+    }
+
+    pub fn watch_video(&mut self, elapsed_ms: u32) -> Result<bool, Error> {
+        block(
+            &self.platform,
+            self.whole.watch_video(&self.platform, elapsed_ms),
+        )
+    }
+
+    pub fn settle_video(&mut self) -> Result<(), Error> {
+        block(&self.platform, self.whole.settle_video(&self.platform))
+    }
+
+    pub fn destroy_video_queue(
+        &mut self,
+        queue: VideoQueue,
+        space: &mut AddressSpace,
+    ) -> Result<(), Error> {
+        block(
+            &self.platform,
+            self.whole.destroy_video_queue(&self.platform, queue, space),
+        )
+    }
+
+    pub fn destroy_video_queue_unmapped(
+        &mut self,
+        queue: VideoQueue,
+        space: &mut AddressSpace,
+    ) -> Result<VramBlock, Error> {
+        block(
+            &self.platform,
+            self.whole
+                .destroy_video_queue_unmapped(&self.platform, queue, space),
+        )
+    }
+
+    pub fn irq_handler(&self) -> IrqHandler {
+        self.whole.irq_handler()
+    }
+
+    pub fn plugged(&self, index: usize) -> Result<bool, Error> {
+        self.whole.plugged(&self.platform, index)
+    }
+
+    pub fn aux(&mut self, index: usize) -> Result<impl Channel + '_, Error> {
+        block(&self.platform, self.whole.aux(&self.platform, index))
+    }
+
+    pub fn phy_stands(&self, index: usize) -> Result<bool, Error> {
+        self.whole.phy_stands(&self.platform, index)
+    }
+
+    pub fn train_link(&mut self, index: usize, caps: &Caps, link: Link) -> Result<Drive, Error> {
+        block(
+            &self.platform,
+            self.whole.train_link(&self.platform, index, caps, link),
+        )
+    }
+
+    pub fn link_holds(&mut self, index: usize, link: Link) -> Result<bool, Error> {
+        block(
+            &self.platform,
+            self.whole.link_holds(&self.platform, index, link),
+        )
+    }
+
+    pub fn drop_link(&mut self, index: usize) -> Result<(), Error> {
+        block(&self.platform, self.whole.drop_link(&self.platform, index))
+    }
+
+    pub fn scan(&self) -> Option<Scan> {
+        self.whole.scan()
+    }
+
+    pub fn plugs(&self) -> Plugs {
+        self.whole.plugs()
+    }
+
+    pub fn create_address_space(&mut self) -> Result<AddressSpace, Error> {
+        self.whole.create_address_space(&self.platform)
+    }
+
+    pub fn create_address_space_in_place(
+        &mut self,
+        slot: &mut MaybeUninit<AddressSpace>,
+    ) -> Result<(), Error> {
+        self.whole
+            .create_address_space_in_place(&self.platform, slot)
+    }
+
+    pub fn ended(&self) -> bool {
+        self.whole.ended()
+    }
+
+    pub fn cause(&self) -> Option<Error> {
+        self.whole.cause()
+    }
+
+    pub fn state(&self) -> State {
+        self.whole.state(&self.platform)
+    }
+
+    pub fn queue_state(&self, space: &AddressSpace, work: &Work) -> QueueState {
+        self.whole.queue_state(&self.platform, space, work)
+    }
+
+    pub fn log_state(&self, heading: fmt::Arguments<'_>, state: &State) {
+        self.whole.log_state(&self.platform, heading, state);
+    }
+
+    pub fn alloc_and_map(
+        &mut self,
+        space: &mut AddressSpace,
+        count: u32,
+        contiguous: bool,
+        mtype: MemType,
+    ) -> Result<u64, Error> {
+        block(
+            &self.platform,
+            self.whole
+                .alloc_and_map(&self.platform, space, count, contiguous, mtype),
+        )
+    }
+
+    pub fn unmap_and_free(
+        &mut self,
+        space: &mut AddressSpace,
+        va: u64,
+        count: u32,
+    ) -> Result<(), Error> {
+        block(
+            &self.platform,
+            self.whole.unmap_and_free(&self.platform, space, va, count),
+        )
+    }
+
+    pub fn alloc_blocks(&mut self, out: &mut [VramBlock], contiguous: bool) -> Result<(), Error> {
+        self.whole.alloc_blocks(out, contiguous)
+    }
+
+    pub fn free_blocks(&mut self, blocks: &[VramBlock]) {
+        self.whole.free_blocks(blocks);
+    }
+
+    pub fn map(
+        &mut self,
+        space: &mut AddressSpace,
+        blocks: &[VramBlock],
+        mtype: MemType,
+    ) -> Result<u64, Error> {
+        block(
+            &self.platform,
+            self.whole.map(&self.platform, space, blocks, mtype),
+        )
+    }
+
+    pub fn begin_map(
+        &mut self,
+        space: &mut AddressSpace,
+        blocks: &[VramBlock],
+        mtype: MemType,
+    ) -> Result<u64, Error> {
+        self.whole.begin_map(&self.platform, space, blocks, mtype)
+    }
+
+    pub fn map_bus(
+        &mut self,
+        space: &mut AddressSpace,
+        runs: &[BusRun],
+        perms: PagePerms,
+        mtype: MemType,
+    ) -> Result<u64, Error> {
+        block(
+            &self.platform,
+            self.whole
+                .map_bus(&self.platform, space, runs, perms, mtype),
+        )
+    }
+
+    pub fn begin_map_bus(
+        &mut self,
+        space: &mut AddressSpace,
+        runs: &[BusRun],
+        perms: PagePerms,
+        mtype: MemType,
+    ) -> Result<u64, Error> {
+        self.whole
+            .begin_map_bus(&self.platform, space, runs, perms, mtype)
+    }
+
+    pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
+        block(
+            &self.platform,
+            self.whole.unmap(&self.platform, space, va, count),
+        )
+    }
+
+    pub fn begin_unmap(
+        &mut self,
+        space: &mut AddressSpace,
+        va: u64,
+        count: u32,
+    ) -> Result<(), Error> {
+        self.whole.begin_unmap(&self.platform, space, va, count)
+    }
+
+    pub fn poll_vm(&mut self, space: &mut AddressSpace) -> Result<Step, Error> {
+        block(&self.platform, self.whole.poll_vm(&self.platform, space))
+    }
+
+    pub fn create_gfx_queue(
+        &mut self,
+        space: &mut AddressSpace,
+        slot: u32,
+    ) -> Result<GfxQueue, Error> {
+        block(
+            &self.platform,
+            self.whole.create_gfx_queue(&self.platform, space, slot),
+        )
+    }
+
+    pub fn create_gfx_queue_with_block(
+        &mut self,
+        space: &mut AddressSpace,
+        slot: u32,
+        mem_block: VramBlock,
+    ) -> Result<GfxQueue, Error> {
+        block(
+            &self.platform,
+            self.whole
+                .create_gfx_queue_with_block(&self.platform, space, slot, mem_block),
+        )
+    }
+
+    pub fn fault_held(&self) -> bool {
+        self.whole.fault_held(&self.platform)
+    }
+
+    pub fn destroy_gfx_queue(
+        &mut self,
+        queue: GfxQueue,
+        space: &mut AddressSpace,
+    ) -> Result<(), Error> {
+        block(
+            &self.platform,
+            self.whole.destroy_gfx_queue(&self.platform, queue, space),
+        )
+    }
+
+    pub fn destroy_gfx_queue_unmapped(
+        &mut self,
+        queue: GfxQueue,
+        space: &mut AddressSpace,
+    ) -> Result<VramBlock, Error> {
+        block(
+            &self.platform,
+            self.whole
+                .destroy_gfx_queue_unmapped(&self.platform, queue, space),
+        )
+    }
+
+    pub fn destroy_address_space(&mut self, space: AddressSpace) -> Result<(), Error> {
+        self.whole.destroy_address_space(&self.platform, space)
+    }
+
+    pub fn destroy_address_space_in_place(
+        &mut self,
+        space: &mut AddressSpace,
+    ) -> Result<(), Error> {
+        self.whole
+            .destroy_address_space_in_place(&self.platform, space)
+    }
+
+    pub fn shutdown(mut self) -> Result<P, Error> {
+        block(&self.platform, self.whole.teardown(&self.platform))?;
+        Ok(self.platform)
+    }
+
+    pub fn handoff(mut self) -> Result<P, Error> {
+        block(
+            &self.platform,
+            self.whole.handoff_or_teardown(&self.platform),
+        )?;
+        Ok(self.platform)
+    }
+
+    pub(crate) fn shutdown_logging(mut self, what: &str) {
+        if let Err(t) = block(&self.platform, self.whole.teardown(&self.platform)) {
+            self.platform
+                .log(LogLevel::Error, format_args!("{what}: {t}"));
+        }
+    }
+
+    pub fn halt(&mut self) -> Result<(), Error> {
+        block(&self.platform, self.whole.halt(&self.platform))
+    }
+
+    /// # Safety
+    /// `slot` must have been initialized by `bring_up_in_place` and must be
+    /// treated as uninitialized after this call returns.
+    pub unsafe fn shutdown_in_place(slot: &mut MaybeUninit<Self>) -> Result<(), Error> {
+        // SAFETY: the caller's.
+        unsafe {
+            Self::end_in_place(slot, |p, whole| {
+                block(p, Whole::shutdown_in_place(whole, p))
+            })
+        }
+    }
+
+    /// # Safety
+    /// As for `shutdown_in_place`.
+    pub unsafe fn handoff_in_place(slot: &mut MaybeUninit<Self>) -> Result<(), Error> {
+        // SAFETY: the caller's.
+        unsafe { Self::end_in_place(slot, |p, whole| block(p, Whole::handoff_in_place(whole, p))) }
+    }
+
+    /// # Safety
+    /// As for `shutdown_in_place`.
+    #[inline(never)]
+    unsafe fn end_in_place(
+        slot: &mut MaybeUninit<Self>,
+        end: impl FnOnce(&P, &mut MaybeUninit<Whole>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let ptr = slot.as_mut_ptr();
+        // SAFETY: the caller's: `slot` is initialized, its two fields are
+        // disjoint, and it is not used after.
+        unsafe {
+            let whole = &mut *(&raw mut (*ptr).whole).cast::<MaybeUninit<Whole>>();
+            let res = end(&(*ptr).platform, whole);
+            core::ptr::drop_in_place(&raw mut (*ptr).platform);
+            res
+        }
+    }
+}
+
+impl Core {
     fn connector(&self, index: usize) -> Result<Connector, Error> {
         let connectors = self.props.connectors.as_slice();
         connectors.get(index).copied().ok_or(
@@ -2126,9 +2678,9 @@ impl<P: Platform> Core<P> {
         )
     }
 
-    fn aux(&mut self, index: usize) -> Result<Aux<'_, P>, Error> {
+    async fn aux<'a, P: Platform>(&'a self, p: &'a P, index: usize) -> Result<Aux<'a, P>, Error> {
         let connector = self.connector(index)?;
-        Aux::open(&self.platform, &self.props.ips, &connector)
+        Aux::open(p, &self.props.ips, &connector).await
     }
 
     fn route(&self) -> Result<Route, Error> {
@@ -2143,8 +2695,8 @@ impl<P: Platform> Core<P> {
             .ok_or(ErrorKind::Unsupported.at("a connector on the display's route", be, 0u8))
     }
 
-    fn refresh_display(&mut self) {
-        let (p, ips) = (&self.platform, &self.props.ips);
+    fn refresh_display<P: Platform>(&mut self, p: &P) {
+        let ips = &self.props.ips;
         let (fb, vram) = (self.gmc.fb_base, self.props.vram_size_bytes);
         let (lit, scan) = (self.route)
             .and_then(|route| dcn4::lit_display(p, ips, route, fb, vram))
@@ -2154,8 +2706,8 @@ impl<P: Platform> Core<P> {
 
     /// The route of the first displayport a monitor is plugged into, else
     /// of the first displayport.
-    fn display_route(&self) -> Option<Route> {
-        let (p, ips) = (&self.platform, &self.props.ips);
+    fn display_route<P: Platform>(&self, p: &P) -> Option<Route> {
+        let ips = &self.props.ips;
         let mut ports = (self.props.connectors.as_slice().iter())
             .filter(|c| c.kind == ConnectorKind::DisplayPort);
         let first = ports.clone().next();
@@ -2163,29 +2715,28 @@ impl<P: Platform> Core<P> {
         plugged.or(first).map(|c| Route::of(c.phy))
     }
 
-    fn state_over(&self, cause: Option<Error>, blocks: usize) -> State {
+    fn state_over<P: Platform>(&self, p: &P, cause: Option<Error>, blocks: usize) -> State {
         let blocks = if self.props.ips.entries().is_empty() {
             0
         } else {
             blocks
         };
-        State::read(&self.platform, &self.props.ips, cause, blocks)
+        State::read(p, &self.props.ips, cause, blocks)
     }
 
-    fn log_state(&self, heading: fmt::Arguments<'_>, state: &State) {
-        let p = &self.platform;
+    fn log_state<P: Platform>(&self, p: &P, heading: fmt::Arguments<'_>, state: &State) {
         p.log(LogLevel::Error, heading);
         for line in state.lines() {
             p.log(LogLevel::Error, format_args!("{line}"));
         }
     }
 
-    fn darken(&mut self) {
+    async fn darken<P: Platform>(&mut self, p: &P) {
         if !core::mem::take(&mut self.props.display).lit {
             return;
         }
-        if let Err(e) = self.end_display() {
-            self.platform.log(
+        if let Err(e) = self.end_display(p).await {
+            p.log(
                 LogLevel::Warn,
                 format_args!("the lit display was not ended cleanly: {e}"),
             );
@@ -2194,128 +2745,129 @@ impl<P: Platform> Core<P> {
 
     /// The dark plan short of the phy, which needs the microcontroller: a step
     /// runs only once those it needs are done.
-    fn end_display(&mut self) -> Result<(), Error> {
+    async fn end_display<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
         let route = self.route()?;
-        dcn4::blank_picture(&self.platform, &self.props.ips, route)?;
-        dcn4::stop_stream(&self.platform, &self.props.ips, route)?;
-        let slept = self
-            .display_connector()
-            .and_then(|c| caps::power_down(&mut self.aux(c)?));
-        dcn4::stop_timing(&self.platform, &self.props.ips, route)?;
+        dcn4::blank_picture(p, &self.props.ips, route).await?;
+        dcn4::stop_stream(p, &self.props.ips, route).await?;
+        let slept = async {
+            let c = self.display_connector()?;
+            caps::power_down(&mut self.aux(p, c).await?).await
+        }
+        .await;
+        dcn4::stop_timing(p, &self.props.ips, route).await?;
         slept
     }
 
-    #[inline(never)]
-    fn shutdown_core(&mut self, needs_reset: bool) -> Result<(), Error> {
+    async fn shutdown_core<P: Platform>(&mut self, p: &P, needs_reset: bool) -> Result<(), Error> {
         self.scan = None;
-        self.darken();
+        self.darken(p).await;
         self.route = None;
         let reset = if needs_reset {
-            block(
-                &self.platform,
-                smu14::mode1_reset(&self.platform, &self.props.ips),
-            )
+            smu14::mode1_reset(p, &self.props.ips).await
         } else {
             Ok(())
         };
-        self.free_dummy();
+        self.free_dummy(p);
         reset
     }
 
-    fn free_dummy(&mut self) {
+    fn free_dummy<P: Platform>(&mut self, p: &P) {
         let dummy = core::mem::replace(&mut self.dummy_dma, DmaBuf::empty());
-        self.platform.dma_free(dummy);
+        p.dma_free(dummy);
     }
 
-    fn leave_handoff(&self, arena: Arena) {
+    fn leave_handoff<P: Platform>(&self, p: &P, arena: Arena) {
         let record = arena.handoff_page();
-        self.platform.vram_write64(record.at(0), HANDOFF_MAGIC);
-        self.platform.vram_write64(record.at(8), self.handoff_hash);
-        self.hdp.flush(&self.platform);
+        p.vram_write64(record.at(0), HANDOFF_MAGIC);
+        p.vram_write64(record.at(8), self.handoff_hash);
+        self.hdp.flush(p);
     }
 
-    fn take_handoff(&mut self, arena: Arena) -> Result<Option<u64>, Error> {
+    fn take_handoff<P: Platform>(&mut self, p: &P, arena: Arena) -> Result<Option<u64>, Error> {
         let record = arena.handoff_page();
-        if self.platform.vram_read64(record.at(0)) != HANDOFF_MAGIC {
+        if p.vram_read64(record.at(0)) != HANDOFF_MAGIC {
             return Ok(None);
         }
-        let hash = self.platform.vram_read64(record.at(8));
-        self.platform.vram_write64(record.at(0), 0);
+        let hash = p.vram_read64(record.at(8));
+        p.vram_write64(record.at(0), 0);
         self.hdp = Hdp::find(&self.props.ips)?;
-        self.hdp.flush(&self.platform);
+        self.hdp.flush(p);
         Ok(Some(hash))
     }
 
-    fn settle_display(&mut self, arena: Arena) -> Result<(), Error> {
-        dcn4::guard_bus(&self.platform, &self.props.ips);
-        let lit = dcn4::lit_route(&self.platform, &self.props.ips);
-        self.route = lit.or_else(|| self.display_route());
-        self.refresh_display();
+    async fn settle_display<P: Platform>(&mut self, p: &P, arena: Arena) -> Result<(), Error> {
+        dcn4::guard_bus(p, &self.props.ips);
+        let lit = dcn4::lit_route(p, &self.props.ips);
+        self.route = lit.or_else(|| self.display_route(p));
+        self.refresh_display(p);
         if self.props.display.lit && arena.overlaps_surface(self.props.display.surface) {
             self.scan = None;
-            self.darken();
+            self.darken(p).await;
         } else if let Some(route) = lit {
-            dcn4::adopt(&self.platform, &self.props.ips, route)?;
+            dcn4::adopt(p, &self.props.ips, route).await?;
         }
         init_vram_reservations(&mut self.vram, &self.props, arena)
     }
 }
 
 impl<'a, P: Platform> BringUp<'a, P, Discovery> {
-    #[inline(never)]
-    fn run(self, subs: Subsystems<'_>) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a, P>> {
-        let mut staging = match self.core.platform.scratch_alloc(FW_STAGING_BYTES) {
+    async fn run(
+        self,
+        subs: Subsystems<'_>,
+    ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a>> {
+        let p = self.p;
+        let mut staging = match p.scratch_alloc(FW_STAGING_BYTES) {
             Ok(s) => s,
             Err(e) => return Err(self.fail(e)),
         };
-        let dummy_dma = match self
-            .core
-            .platform
-            .dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize)
-        {
+        let dummy_dma = match p.dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize) {
             Ok(d) => d,
             Err(e) => {
-                self.core.platform.scratch_free(staging);
+                p.scratch_free(staging);
                 return Err(self.fail(e));
             }
         };
         if let Err(e) = dummy_dma.zero(0, PAGE_SIZE as usize) {
-            self.core.platform.dma_free(dummy_dma);
-            self.core.platform.scratch_free(staging);
+            p.dma_free(dummy_dma);
+            p.scratch_free(staging);
             return Err(self.fail(e));
         }
         self.core.dummy_dma = dummy_dma;
 
-        let res = self.run_stages(&mut staging, subs);
+        let res = self.run_stages(&mut staging, subs).await;
         match res {
             Ok(done) => {
-                done.core.platform.scratch_free(staging);
+                p.scratch_free(staging);
                 Ok(done)
             }
             Err(failed) => {
-                failed.core.platform.scratch_free(staging);
+                p.scratch_free(staging);
                 Err(failed)
             }
         }
     }
 
-    fn run_stages(
+    async fn run_stages(
         self,
         staging: &mut ScratchBuf,
         subs: Subsystems<'_>,
-    ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a, P>> {
-        let always_on = self.discover_and_check(staging)?;
-        let done = match always_on.try_adopt(staging, subs)? {
+    ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a>> {
+        let p = self.p;
+        let always_on = self.discover_and_check(staging).await?;
+        let done = match always_on.try_adopt(staging, subs).await? {
             AdoptOutcome::Adopted(done) => done,
             AdoptOutcome::Cold(always_on, subs) => {
                 let gc = always_on
-                    .reset_if_sos_alive(staging)?
-                    .bring_up_always_on(staging, subs.video, subs.smu, subs.plugs)?;
+                    .reset_if_sos_alive(staging)
+                    .await?
+                    .bring_up_always_on(staging, subs.video, subs.smu, subs.plugs)
+                    .await?;
                 gc.up
-                    .bring_up_gc_ih_mes(gc.fw_out, gc.arena, gc.own, gc.plugs, subs.irq, subs.mes)?
+                    .bring_up_gc_ih_mes(gc.fw_out, gc.arena, gc.own, gc.plugs, subs.irq, subs.mes)
+                    .await?
             }
         };
-        done.core.platform.log(
+        p.log(
             LogLevel::Info,
             format_args!(
                 "bring-up complete{}: {} MiB VRAM ({} MiB free), GFXCLK {}..{} MHz, UCLK {}..{} MHz, MES sched=0x{:x} kiq=0x{:x}",
@@ -2333,11 +2885,13 @@ impl<'a, P: Platform> BringUp<'a, P, Discovery> {
         Ok(done)
     }
 
-    fn discover_and_check(
+    async fn discover_and_check(
         self,
         staging: &mut ScratchBuf,
-    ) -> Result<BringUp<'a, P, AlwaysOn>, FailedBringUp<'a, P>> {
-        if let Err(e) = discover_into(&self.core.platform, staging, &mut self.core.props)
+    ) -> Result<BringUp<'a, P, AlwaysOn>, FailedBringUp<'a>> {
+        let p = self.p;
+        if let Err(e) = discover_into(p, staging, &mut self.core.props)
+            .await
             .and_then(|()| check_supported_device(&self.core.props))
         {
             return Err(self.fail(e));
@@ -2360,12 +2914,13 @@ enum AdoptOutcome<'a, 'b, P: Platform> {
 }
 
 impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
-    fn try_adopt<'b>(
+    async fn try_adopt<'b>(
         self,
         staging: &mut ScratchBuf,
         mut subs: Subsystems<'b>,
-    ) -> Result<AdoptOutcome<'a, 'b, P>, FailedBringUp<'a, P>> {
-        let alive = match psp14::is_sos_alive(&self.core.platform, &self.core.props.ips) {
+    ) -> Result<AdoptOutcome<'a, 'b, P>, FailedBringUp<'a>> {
+        let p = self.p;
+        let alive = match psp14::is_sos_alive(p, &self.core.props.ips) {
             Ok(a) => a,
             Err(e) => return Err(self.fail(e)),
         };
@@ -2373,26 +2928,26 @@ impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
             return Ok(AdoptOutcome::Cold(self, subs));
         }
         let arena = Arena::at(self.core.props.vram_size_bytes);
-        let recorded = match self.core.take_handoff(arena) {
+        let recorded = match self.core.take_handoff(p, arena) {
             Ok(Some(hash)) => hash,
             Ok(None) => return Ok(AdoptOutcome::Cold(self, subs)),
             Err(e) => return Err(self.fail(e)),
         };
-        let fw = match hash_bring_up_firmware(&self.core.platform, staging, &self.core.props) {
+        let fw = match hash_bring_up_firmware(p, staging, &self.core.props) {
             Ok(fw) => fw,
             Err(_) => return Ok(AdoptOutcome::Cold(self, subs)),
         };
         if recorded != fw.hash {
-            self.core.platform.log(
+            p.log(
                 LogLevel::Info,
                 format_args!("handoff hash mismatch; falling back to mode1 reset"),
             );
             return Ok(AdoptOutcome::Cold(self, subs));
         }
-        match self.core.adopt_body(staging, fw, &mut subs) {
+        match self.core.adopt_body(p, staging, fw, &mut subs).await {
             Ok(true) => {}
             Ok(false) => {
-                self.core.platform.log(
+                p.log(
                     LogLevel::Info,
                     format_args!("the card runs another's rings; falling back to mode1 reset"),
                 );
@@ -2406,43 +2961,42 @@ impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
 
     /// Single entry path: if PSP sOS is alive, issue SMU Mode1Reset (without
     /// touching potentially power-gated GC registers) and re-run IP discovery.
-    fn reset_if_sos_alive(
+    async fn reset_if_sos_alive(
         self,
         staging: &mut ScratchBuf,
-    ) -> Result<BringUp<'a, P, AlwaysOn>, FailedBringUp<'a, P>> {
-        let alive = match psp14::is_sos_alive(&self.core.platform, &self.core.props.ips) {
+    ) -> Result<BringUp<'a, P, AlwaysOn>, FailedBringUp<'a>> {
+        let p = self.p;
+        let alive = match psp14::is_sos_alive(p, &self.core.props.ips) {
             Ok(a) => a,
             Err(e) => return Err(self.fail(e)),
         };
         if !alive {
             return Ok(self);
         }
-        self.core.platform.log(
+        p.log(
             LogLevel::Info,
             format_args!("psp sOS already alive (MPASP C2PMSG_81 != 0); issuing mode1 reset"),
         );
         let reset = self.advance::<Discovery>();
-        if let Err(e) = block(
-            &reset.core.platform,
-            smu14::mode1_reset(&reset.core.platform, &reset.core.props.ips),
-        ) {
+        if let Err(e) = smu14::mode1_reset(p, &reset.core.props.ips).await {
             return Err(reset.fail(e));
         }
         reset.core.found = Found::Running;
-        reset.discover_and_check(staging)
+        reset.discover_and_check(staging).await
     }
 
-    #[inline(never)]
-    fn bring_up_always_on(
+    async fn bring_up_always_on(
         self,
         staging: &mut ScratchBuf,
         video_slot: &mut MaybeUninit<Video>,
         smu_slot: &mut MaybeUninit<SmuState>,
         plugs_slot: &mut MaybeUninit<Plugs>,
-    ) -> Result<GcReady<'a, P>, FailedBringUp<'a, P>> {
+    ) -> Result<GcReady<'a, P>, FailedBringUp<'a>> {
+        let p = self.p;
         match self
             .core
-            .bring_up_always_on_body(staging, video_slot, smu_slot, plugs_slot)
+            .bring_up_always_on_body(p, staging, video_slot, smu_slot, plugs_slot)
+            .await
         {
             Ok(out) => Ok(GcReady {
                 up: self.advance(),
@@ -2457,8 +3011,7 @@ impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
 }
 
 impl<'a, P: Platform> BringUp<'a, P, GcPowered> {
-    #[inline(never)]
-    fn bring_up_gc_ih_mes(
+    async fn bring_up_gc_ih_mes(
         self,
         fw_out: FwLoadOut,
         arena: Arena,
@@ -2466,15 +3019,21 @@ impl<'a, P: Platform> BringUp<'a, P, GcPowered> {
         plugs: Plugs,
         irq_slot: &mut MaybeUninit<IrqHandler>,
         mes_slot: &mut MaybeUninit<MesContext>,
-    ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a, P>> {
+    ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a>> {
+        let p = self.p;
         if let Err(e) = self
             .core
-            .bring_up_gc_and_ih(fw_out, arena, own, plugs, irq_slot)
+            .bring_up_gc_and_ih(p, fw_out, arena, own, plugs, irq_slot)
+            .await
         {
             return Err(self.fail(e));
         }
         let mes_started = self.advance::<MesStarted>();
-        if let Err(e) = mes_started.core.bring_up_mes(fw_out, arena, mes_slot) {
+        if let Err(e) = mes_started
+            .core
+            .bring_up_mes(p, fw_out, arena, mes_slot)
+            .await
+        {
             return Err(mes_started.fail(e));
         }
         Ok(mes_started)
@@ -2488,16 +3047,16 @@ struct AlwaysOnOut {
     plugs: Plugs,
 }
 
-impl<P: Platform> Core<P> {
-    #[inline(never)]
-    fn adopt_body(
+impl Core {
+    async fn adopt_body<P: Platform>(
         &mut self,
+        p: &P,
         staging: &mut ScratchBuf,
         fw: HashedFirmware,
         subs: &mut Subsystems<'_>,
     ) -> Result<bool, Error> {
         let arena = Arena::at(self.props.vram_size_bytes);
-        let (p, ips) = (&self.platform, &self.props.ips);
+        let ips = &self.props.ips;
         self.gmc = gmc12::probe_aperture(p, ips, self.props.vram_size_bytes)?;
         let Some(mut psp) = PspContext::adopt(p, ips, &self.gmc, arena.psp_backing())? else {
             return Ok(false);
@@ -2507,37 +3066,28 @@ impl<P: Platform> Core<P> {
         };
 
         self.props.psp_sos_version = fw.psp_ucode_version;
-        let reserves = block(
-            &self.platform,
-            psp.query_fw_reserves_for_ver(
-                &self.platform,
-                &self.props.ips,
-                &self.gmc,
-                fw.psp_sos_version,
-            ),
-        )?;
+        let reserves = psp
+            .query_fw_reserves_for_ver(p, &self.props.ips, &self.gmc, fw.psp_sos_version)
+            .await?;
         subs.video.write(Video::Cold(psp));
         self.handoff_hash = fw.hash;
 
-        read_connectors(&self.platform, staging, &mut self.props)?;
+        read_connectors(p, staging, &mut self.props)?;
         let plugs = dcn4::plugs(&self.props.ips, self.props.connectors.as_slice())?;
         subs.plugs.write(plugs);
 
-        self.settle_display(arena)?;
+        self.settle_display(p, arena).await?;
         reserve_fw_regions(&mut self.vram, arena, reserves)?;
 
-        gmc12::set_dummy_page(&self.platform, &self.props.ips, self.dummy_dma.device_addr)?;
+        gmc12::set_dummy_page(p, &self.props.ips, self.dummy_dma.device_addr)?;
 
-        let smu_init = block(
-            &self.platform,
-            smu14::adopt(&self.platform, &self.props.ips, arena.smu_table()),
-        )?;
+        let smu_init = smu14::adopt(p, &self.props.ips, arena.smu_table()).await?;
         subs.smu.write(smu_init.smu);
         self.props.smu_version = smu_init.version;
         self.props.clocks = smu_init.clocks;
 
-        self.read_gc_config()?;
-        self.start_interrupts(arena, plugs, &mut *subs.irq)?;
+        self.read_gc_config(p)?;
+        self.start_interrupts(p, arena, plugs, &mut *subs.irq)?;
 
         self.props.mes_sched_version = mes.sched_version;
         self.props.mes_kiq_version = mes.kiq_version;
@@ -2545,82 +3095,69 @@ impl<P: Platform> Core<P> {
         Ok(true)
     }
 
-    fn bring_up_always_on_body(
+    async fn bring_up_always_on_body<P: Platform>(
         &mut self,
+        p: &P,
         staging: &mut ScratchBuf,
         video_slot: &mut MaybeUninit<Video>,
         smu_slot: &mut MaybeUninit<SmuState>,
         plugs_slot: &mut MaybeUninit<Plugs>,
     ) -> Result<AlwaysOnOut, Error> {
-        nbif6::init(&self.platform, &self.props.ips)?;
-        read_connectors(&self.platform, staging, &mut self.props)?;
+        nbif6::init(p, &self.props.ips)?;
+        read_connectors(p, staging, &mut self.props)?;
         let plugs = dcn4::plugs(&self.props.ips, self.props.connectors.as_slice())?;
         plugs_slot.write(plugs);
         self.hdp = Hdp::find(&self.props.ips)?;
-        self.gmc =
-            gmc12::probe_aperture(&self.platform, &self.props.ips, self.props.vram_size_bytes)?;
+        self.gmc = gmc12::probe_aperture(p, &self.props.ips, self.props.vram_size_bytes)?;
         let arena = Arena::at(self.props.vram_size_bytes);
-        self.settle_display(arena)?;
+        self.settle_display(p, arena).await?;
 
-        let own = OwnPages::init(&self.platform, arena);
+        let own = OwnPages::init(p, arena);
 
-        block(
-            &self.platform,
-            gmc12::init_mmhub(
-                &self.platform,
-                &self.props.ips,
-                &self.gmc,
-                own.scratch,
-                own.vmid0_pt,
-                self.dummy_dma.device_addr,
-            ),
-        )?;
+        gmc12::init_mmhub(
+            p,
+            &self.props.ips,
+            &self.gmc,
+            own.scratch,
+            own.vmid0_pt,
+            self.dummy_dma.device_addr,
+        )
+        .await?;
 
         let mut hasher = HandoffHasher::for_layout(self.props.vram_size_bytes);
         let (mut psp, sos_name) = boot_psp_package(
-            &self.platform,
+            p,
             staging,
             &mut self.props,
             &self.gmc,
             &mut self.vram,
             arena,
             &mut hasher,
-        )?;
-        let fw_out = load_ip_firmware_table(
-            &self.platform,
-            staging,
-            &self.props,
-            &self.gmc,
-            &mut psp,
-            &mut hasher,
-        )?;
+        )
+        .await?;
+        let fw_out =
+            load_ip_firmware_table(p, staging, &self.props, &self.gmc, &mut psp, &mut hasher)
+                .await?;
         self.handoff_hash = hasher.finish();
-        block(
-            &self.platform,
-            psp.autoload_rlc(&self.platform, &self.props.ips, &self.gmc),
-        )?;
+        psp.autoload_rlc(p, &self.props.ips, &self.gmc).await?;
         load_psp_reg_list(
-            &self.platform,
+            p,
             staging,
             &self.props.ips,
             &self.gmc,
             &mut psp,
             sos_name.as_str(),
-        )?;
+        )
+        .await?;
         video_slot.write(Video::Cold(psp));
 
-        let smu_init = block(
-            &self.platform,
-            smu14::init_and_enable_dpm(&self.platform, &self.props.ips, &self.gmc, own.smu_table),
-        )?;
+        let smu_init =
+            smu14::init_and_enable_dpm(p, &self.props.ips, &self.gmc, own.smu_table).await?;
         smu_slot.write(smu_init.smu);
         self.props.smu_version = smu_init.version;
         self.props.clocks = smu_init.clocks;
 
-        block(
-            &self.platform,
-            gc12::wait_rlc_autoload(&self.platform, &self.props.ips),
-        )?;
+        gc12::wait_rlc_autoload(p, &self.props.ips).await?;
         Ok(AlwaysOnOut {
             fw_out,
             arena,
@@ -2629,49 +3166,48 @@ impl<P: Platform> Core<P> {
         })
     }
 
-    fn bring_up_gc_and_ih(
+    async fn bring_up_gc_and_ih<P: Platform>(
         &mut self,
+        p: &P,
         fw_out: FwLoadOut,
         arena: Arena,
         own: OwnPages,
         plugs: Plugs,
         irq_slot: &mut MaybeUninit<IrqHandler>,
     ) -> Result<(), Error> {
-        self.read_gc_config()?;
-        let p = &self.platform;
+        self.read_gc_config(p)?;
         let rev_strap = nbif6::read_rev_id(p, &self.props.ips)?;
         gc12::init_golden_and_constants(p, &self.props.ips, rev_strap)?;
         gc12::init_csb(p, &self.props.ips, &self.gmc, own.csb)?;
         gc12::config_rs64(p, &self.props.ips, fw_out.rs64)?;
-        block(
+        gmc12::init_gfxhub(
             p,
-            gmc12::init_gfxhub(
-                p,
-                &self.props.ips,
-                &self.gmc,
-                own.scratch,
-                own.vmid0_pt,
-                self.dummy_dma.device_addr,
-            ),
-        )?;
-        block(p, gc12::finish_init(p, &self.props.ips))?;
-        self.start_interrupts(arena, plugs, irq_slot)
+            &self.props.ips,
+            &self.gmc,
+            own.scratch,
+            own.vmid0_pt,
+            self.dummy_dma.device_addr,
+        )
+        .await?;
+        gc12::finish_init(p, &self.props.ips).await?;
+        self.start_interrupts(p, arena, plugs, irq_slot)
     }
 
-    fn read_gc_config(&mut self) -> Result<(), Error> {
-        let (p, ips) = (&self.platform, &self.props.ips);
+    fn read_gc_config<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
+        let ips = &self.props.ips;
         self.props.gc.gb_addr_config = gc12::read_gb_addr_config(p, ips)?;
         self.props.gc.conformant_trunc_coord = gc12::read_conformant_trunc_coord(p, ips)?;
         Ok(())
     }
 
-    fn start_interrupts(
+    fn start_interrupts<P: Platform>(
         &mut self,
+        p: &P,
         arena: Arena,
         plugs: Plugs,
         irq_slot: &mut MaybeUninit<IrqHandler>,
     ) -> Result<(), Error> {
-        let (p, ips) = (&self.platform, &self.props.ips);
+        let ips = &self.props.ips;
         nbif6::init_ih_control(p, ips, self.dummy_dma.device_addr)?;
         irq_slot.write(ih7::init(p, ips, &self.gmc, arena.ih_pages())?);
         if let Some(scan) = self.scan {
@@ -2681,36 +3217,32 @@ impl<P: Platform> Core<P> {
         Ok(())
     }
 
-    fn bring_up_mes(
+    async fn bring_up_mes<P: Platform>(
         &mut self,
+        p: &P,
         fw_out: FwLoadOut,
         arena: Arena,
         mes_slot: &mut MaybeUninit<MesContext>,
     ) -> Result<(), Error> {
-        let p = &self.platform;
-        let mes = block(
+        let mes = MesContext::init(
             p,
-            MesContext::init(
-                p,
-                &self.props.ips,
-                &self.gmc,
-                arena.mes_pipes(),
-                fw_out.mes_uc_start,
-            ),
-        )?;
+            &self.props.ips,
+            &self.gmc,
+            arena.mes_pipes(),
+            fw_out.mes_uc_start,
+        )
+        .await?;
         self.props.mes_sched_version = mes.sched_version;
         self.props.mes_kiq_version = mes.kiq_version;
         mes_slot.write(mes);
 
         // amdgpu gates gfx clocks at late init, once every engine is up.
-        block(
+        gc12::enable_clock_gating(
             p,
-            gc12::enable_clock_gating(
-                p,
-                &self.props.ips,
-                self.props.ips.find(SDMA1_HWID, 0).is_some(),
-            ),
+            &self.props.ips,
+            self.props.ips.find(SDMA1_HWID, 0).is_some(),
         )
+        .await
     }
 }
 
@@ -2720,14 +3252,13 @@ struct FwLoadOut {
     mes_uc_start: u64,
 }
 
-#[inline(never)]
-fn discover_into<P: Platform>(
+async fn discover_into<P: Platform>(
     p: &P,
     staging: &mut ScratchBuf,
     props: &mut DeviceProps,
 ) -> Result<(), Error> {
     let buf = staging.as_mut_slice(16 * 1024)?;
-    block(p, discover_device(p, buf, props))
+    discover_device(p, buf, props).await
 }
 
 #[inline(never)]
@@ -3021,8 +3552,7 @@ fn reserve_fw_regions(
     Ok(())
 }
 
-#[inline(never)]
-fn boot_psp_package<P: Platform>(
+async fn boot_psp_package<P: Platform>(
     p: &P,
     staging: &mut ScratchBuf,
     props: &mut DeviceProps,
@@ -3037,16 +3567,13 @@ fn boot_psp_package<P: Platform>(
     hasher.mix_blob(sos_name.as_str(), blob);
     let pkg = PspPackage::parse(blob)?;
     props.psp_sos_version = pkg.common.ucode_version;
-    let (psp, reserves) = block(
-        p,
-        PspContext::start(p, &props.ips, gmc, arena.psp_backing(), blob, &pkg),
-    )?;
+    let (psp, reserves) =
+        PspContext::start(p, &props.ips, gmc, arena.psp_backing(), blob, &pkg).await?;
     reserve_fw_regions(vram, arena, reserves)?;
     Ok((psp, sos_name))
 }
 
-#[inline(never)]
-fn load_psp_reg_list<P: Platform>(
+async fn load_psp_reg_list<P: Platform>(
     p: &P,
     staging: &mut ScratchBuf,
     ips: &IpTable,
@@ -3057,11 +3584,10 @@ fn load_psp_reg_list<P: Platform>(
     let sos_len = load_fw_into(p, staging, sos_name)?;
     let sos_slice = staging.as_mut_slice(sos_len)?;
     let sos_pkg = PspPackage::parse(sos_slice)?;
-    block(p, psp.load_reg_list(p, ips, gmc, sos_slice, &sos_pkg))
+    psp.load_reg_list(p, ips, gmc, sos_slice, &sos_pkg).await
 }
 
-#[inline(never)]
-fn load_ip_firmware_table<P: Platform>(
+async fn load_ip_firmware_table<P: Platform>(
     p: &P,
     staging: &mut ScratchBuf,
     props: &DeviceProps,
@@ -3078,10 +3604,7 @@ fn load_ip_firmware_table<P: Platform>(
         let len = load_fw_into(p, staging, name.as_str())?;
         let blob = staging.as_mut_slice(len)?;
         hasher.mix_blob(name.as_str(), blob);
-        block(
-            p,
-            dispatch_fw_step(p, &props.ips, gmc, psp, step.kind, blob, &mut out),
-        )?;
+        dispatch_fw_step(p, &props.ips, gmc, psp, step.kind, blob, &mut out).await?;
     }
 
     Ok(out)
@@ -3204,19 +3727,21 @@ fn require_micro(micro: &mut Option<Micro>) -> Result<&mut Micro, Error> {
         .ok_or(ErrorKind::InvalidArgument.at("microcontroller started", 0u8, 0u8))
 }
 
-impl<P: Platform> Device<P> {
-    fn with_micro<R>(
+impl Whole {
+    async fn with_micro<P: Platform, R>(
         &mut self,
-        f: impl FnOnce(&P, &IpTable, &mut Micro) -> Result<R, Error>,
+        p: &P,
+        f: impl AsyncFnOnce(&P, &IpTable, &mut Micro) -> Result<R, Error>,
     ) -> Result<R, Error> {
-        self.start_micro()?;
+        self.start_micro(p).await?;
         let micro = require_micro(&mut self.micro)?;
-        f(&self.core.platform, &self.core.props.ips, micro)
+        f(p, &self.core.props.ips, micro).await
     }
 }
 
 struct DisplayPipe<'a, P: Platform> {
-    dev: &'a mut Device<P>,
+    dev: &'a mut Whole,
+    p: &'a P,
     connector: Connector,
     route: Route,
     surface: Option<Scanout>,
@@ -3229,94 +3754,49 @@ impl<P: Platform> DisplayBlock for DisplayPipe<'_, P> {
         Self: 'a;
 
     fn plugged(&mut self) -> Result<bool, Error> {
-        dcn4::plugged(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            &self.connector,
-        )
+        dcn4::plugged(self.p, &self.dev.core.props.ips, &self.connector)
     }
 
-    fn aux(&mut self) -> Result<Aux<'_, P>, Error> {
-        Aux::open(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            &self.connector,
-        )
+    async fn aux(&mut self) -> Result<Aux<'_, P>, Error> {
+        Aux::open(self.p, &self.dev.core.props.ips, &self.connector).await
     }
 
     fn timing_mode(&mut self) -> Result<Option<Mode>, Error> {
-        dcn4::timing_mode(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            self.route,
-        )
+        dcn4::timing_mode(self.p, &self.dev.core.props.ips, self.route)
     }
 
     fn picture(&mut self) -> Result<Picture, Error> {
-        dcn4::picture(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            self.route,
-        )
+        dcn4::picture(self.p, &self.dev.core.props.ips, self.route)
     }
 
     fn stream_on(&mut self) -> Result<bool, Error> {
-        dcn4::stream_on(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            self.route,
-        )
+        dcn4::stream_on(self.p, &self.dev.core.props.ips, self.route)
     }
 
     fn phy_lanes(&mut self) -> Result<Option<u8>, Error> {
-        link::lanes(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            &self.connector,
-        )
+        link::lanes(self.p, &self.dev.core.props.ips, &self.connector)
     }
 
     fn phy_trained(&mut self) -> Result<bool, Error> {
-        link::training_complete(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            &self.connector,
-        )
+        link::training_complete(self.p, &self.dev.core.props.ips, &self.connector)
     }
 
     /// A reset leaves the pipe gated and the block's clocks free to stop
     /// (`DMU_CLK_CNTL`); the microcontroller sets the block up as it boots,
     /// as amdgpu boots it first, so it starts before the pipe powers up.
-    fn start_timing(&mut self, mode: &Mode) -> Result<(), Error> {
-        if dcn4::gated(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            self.route,
-        )? {
-            self.dev.start_micro()?;
+    async fn start_timing(&mut self, mode: &Mode) -> Result<(), Error> {
+        if dcn4::gated(self.p, &self.dev.core.props.ips, self.route)? {
+            self.dev.start_micro(self.p).await?;
         }
-        dcn4::start_timing(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            self.route,
-            mode,
-        )
+        dcn4::start_timing(self.p, &self.dev.core.props.ips, self.route, mode).await
     }
 
-    fn stop_timing(&mut self) -> Result<(), Error> {
-        dcn4::stop_timing(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            self.route,
-        )
+    async fn stop_timing(&mut self) -> Result<(), Error> {
+        dcn4::stop_timing(self.p, &self.dev.core.props.ips, self.route).await
     }
 
-    fn blank_picture(&mut self) -> Result<(), Error> {
-        dcn4::blank_picture(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            self.route,
-        )
+    async fn blank_picture(&mut self) -> Result<(), Error> {
+        dcn4::blank_picture(self.p, &self.dev.core.props.ips, self.route).await
     }
 
     fn show_picture(&mut self) -> Result<(), Error> {
@@ -3326,47 +3806,47 @@ impl<P: Platform> DisplayBlock for DisplayPipe<'_, P> {
             0u8,
         ))?;
         let mc_addr = self.dev.core.gmc.vram_to_mc(s.vram_offset);
-        let (p, ips) = (&self.dev.core.platform, &self.dev.core.props.ips);
+        let (p, ips) = (self.p, &self.dev.core.props.ips);
         dcn4::show_picture(p, ips, self.route, mc_addr, s.pitch_bytes)
     }
 
-    fn start_stream(&mut self, mode: &Mode, link: Link) -> Result<(), Error> {
-        dcn4::start_stream(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            self.route,
-            mode,
-            link.lane_mbps,
-        )
+    async fn start_stream(&mut self, mode: &Mode, link: Link) -> Result<(), Error> {
+        let (p, ips) = (self.p, &self.dev.core.props.ips);
+        dcn4::start_stream(p, ips, self.route, mode, link.lane_mbps).await
     }
 
-    fn stop_stream(&mut self) -> Result<(), Error> {
-        dcn4::stop_stream(
-            &self.dev.core.platform,
-            &self.dev.core.props.ips,
-            self.route,
-        )
+    async fn stop_stream(&mut self) -> Result<(), Error> {
+        dcn4::stop_stream(self.p, &self.dev.core.props.ips, self.route).await
     }
 
-    fn enable_phy(&mut self, link: Link) -> Result<(), Error> {
+    async fn enable_phy(&mut self, link: Link) -> Result<(), Error> {
         let c = self.connector;
         self.dev
-            .with_micro(|p, ips, micro| link::enable(p, ips, micro, &c, link))
+            .with_micro(self.p, async |p, ips, micro| {
+                link::enable(p, ips, micro, &c, link).await
+            })
+            .await
     }
 
-    fn disable_phy(&mut self) -> Result<(), Error> {
+    async fn disable_phy(&mut self) -> Result<(), Error> {
         let (c, route) = (self.connector, self.route);
-        self.dev.with_micro(|p, ips, micro| {
-            link::disable(p, ips, micro, &c)?;
-            dcn4::disable_stream_encoder(p, ips, route)
-        })
+        self.dev
+            .with_micro(self.p, async |p, ips, micro| {
+                link::disable(p, ips, micro, &c).await?;
+                dcn4::disable_stream_encoder(p, ips, route)
+            })
+            .await
     }
 
-    fn train_link(&mut self, caps: &Caps, link: Link) -> Result<(), Error> {
+    async fn train_link(&mut self, caps: &Caps, link: Link) -> Result<(), Error> {
         let c = self.connector;
-        self.dev.with_micro(|p, ips, micro| {
-            let mut aux = Aux::open(p, ips, &c)?;
-            link::train(p, ips, micro, &c, &mut aux, caps, link).map(|_| ())
-        })
+        self.dev
+            .with_micro(self.p, async |p, ips, micro| {
+                let mut aux = Aux::open(p, ips, &c).await?;
+                link::train(p, ips, micro, &c, &mut aux, caps, link)
+                    .await
+                    .map(|_| ())
+            })
+            .await
     }
 }

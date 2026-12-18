@@ -30,7 +30,7 @@ use super::mock::{
     MICRO_CAPS, MICRO_VERSION, MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform,
     NAVI48_DISCOVERY, What, Which, vram_at,
 };
-use super::platform::{Bar, Platform, Step, rreg32, wreg32};
+use super::platform::{Bar, Platform, Step, block, rreg32, wreg32};
 use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
 use super::props::{Axis, ConnectorKind, DeviceProps, IpVersion, Scanout, Timing};
 use super::psp::gfx_if_defs::{
@@ -878,12 +878,12 @@ fn a_device_reaches_the_sink_on_a_connector_over_aux() {
     let card = MockPlatform::new(false, true);
     let monitor = Sink::monitor(Sink::edid_of(2));
     card.plug(0, 2, Some(monitor.clone()));
-    let mut dev = Device::bring_up(card).expect("bring-up");
+    let mut dev = Device::bring_up(card.clone()).expect("bring-up");
     assert_eq!(dev.plugged(2), Ok(true));
     let mut edid = [0; 2 * BLOCK];
     {
         let mut aux = dev.aux(2).expect("the third connector is a displayport");
-        assert_eq!(edid::read(&mut aux, &mut edid), Ok(2 * BLOCK));
+        assert_eq!(block(&card, edid::read(&mut aux, &mut edid)), Ok(2 * BLOCK));
         assert_eq!(edid[..], monitor.edid[..]);
     }
     assert_eq!(
@@ -1535,7 +1535,7 @@ fn a_link_trains_through_the_microcontroller_and_drops_cleanly() {
     dev.start_micro().unwrap();
     assert!(!dev.phy_stands(2).unwrap());
 
-    let caps = super::dp::caps::Caps::read(&mut dev.aux(2).unwrap()).unwrap();
+    let caps = block(&mock, super::dp::caps::Caps::read(&mut dev.aux(2).unwrap())).unwrap();
     let link = super::dp::caps::Link {
         lane_mbps: 2700,
         lanes: 4,
@@ -1572,7 +1572,7 @@ fn a_link_that_fails_or_unplugs_still_leaves_the_phy_taken_down() {
 
     let mut dev = Device::bring_up(mock.clone()).unwrap();
     dev.start_micro().unwrap();
-    let caps = super::dp::caps::Caps::read(&mut dev.aux(2).unwrap()).unwrap();
+    let caps = block(&mock, super::dp::caps::Caps::read(&mut dev.aux(2).unwrap())).unwrap();
     let link = super::dp::caps::Link {
         lane_mbps: 2700,
         lanes: 4,

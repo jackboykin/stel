@@ -72,21 +72,21 @@ impl Caps {
         })
     }
 
-    pub fn read<C: Channel>(ch: &mut C) -> Result<Self, Error> {
+    pub async fn read<C: Channel>(ch: &mut C) -> Result<Self, Error> {
         let mut field = [0; FIELD];
-        aux::read(ch, RECEIVER_CAPS, &mut field)?;
+        aux::read(ch, RECEIVER_CAPS, &mut field).await?;
         if field[TRAINING_AUX_RD_INTERVAL] & 0x80 != 0 {
-            aux::read(ch, EXTENDED_CAPS, &mut field)?;
+            aux::read(ch, EXTENDED_CAPS, &mut field).await?;
         }
-        let mut one = |at, wanted: bool| {
+        let mut one = async |at, wanted: bool| {
             let mut byte = [0];
             match wanted {
-                true => aux::read(ch, at, &mut byte).map(|()| byte[0]),
+                true => aux::read(ch, at, &mut byte).await.map(|()| byte[0]),
                 false => Ok(0),
             }
         };
-        let uhbr_rates = one(UHBR_RATES, field[MAIN_LINK_CHANNEL_CODING] & 2 != 0)?;
-        let dsc_support = one(DSC_SUPPORT, field[REVISION] >= 0x14)?;
+        let uhbr_rates = one(UHBR_RATES, field[MAIN_LINK_CHANNEL_CODING] & 2 != 0).await?;
+        let dsc_support = one(DSC_SUPPORT, field[REVISION] >= 0x14).await?;
         Self::parse(&field, uhbr_rates, dsc_support)
     }
 }
@@ -96,18 +96,18 @@ const SET_POWER: u32 = 0x600;
 const POWER_UP: u8 = 0x1;
 const POWER_DOWN: u8 = 0x2;
 
-pub fn awake<C: Channel>(ch: &mut C) -> Result<bool, Error> {
+pub async fn awake<C: Channel>(ch: &mut C) -> Result<bool, Error> {
     let mut byte = [0];
-    aux::read(ch, SET_POWER, &mut byte)?;
+    aux::read(ch, SET_POWER, &mut byte).await?;
     Ok(byte[0] & 0x7 == POWER_UP)
 }
 
-pub fn power_up<C: Channel>(ch: &mut C) -> Result<(), Error> {
-    aux::write(ch, SET_POWER, &[POWER_UP])
+pub async fn power_up<C: Channel>(ch: &mut C) -> Result<(), Error> {
+    aux::write(ch, SET_POWER, &[POWER_UP]).await
 }
 
-pub fn power_down<C: Channel>(ch: &mut C) -> Result<(), Error> {
-    aux::write(ch, SET_POWER, &[POWER_DOWN])
+pub async fn power_down<C: Channel>(ch: &mut C) -> Result<(), Error> {
+    aux::write(ch, SET_POWER, &[POWER_DOWN]).await
 }
 const LINK_FIELD: usize = 9;
 const LANE_COUNT_SET: usize = 0x1;
@@ -130,9 +130,9 @@ impl Link {
         }
     }
 
-    pub fn read<C: Channel>(ch: &mut C) -> Result<Self, Error> {
+    pub async fn read<C: Channel>(ch: &mut C) -> Result<Self, Error> {
         let mut field = [0; LINK_FIELD];
-        aux::read(ch, LINK_BW_SET, &mut field)?;
+        aux::read(ch, LINK_BW_SET, &mut field).await?;
         let invalid = |what, at: usize| ErrorKind::SinkInvalid.at(what, at, field[at]);
         if field[MAIN_LINK_CHANNEL_CODING_SET] & 3 != 1 {
             return Err(invalid("an 8b/10b link", MAIN_LINK_CHANNEL_CODING_SET));
@@ -153,15 +153,21 @@ impl Link {
 
 #[cfg(test)]
 mod tests {
+    use core::future::Future;
     use std::vec;
 
     use super::super::super::mock::sink::Sink;
+    use super::super::super::step;
     use super::*;
+
+    fn run<T>(task: impl Future<Output = T>) -> T {
+        step::drive(task, || ())
+    }
 
     #[test]
     fn a_monitors_capabilities_are_read_from_its_registers() {
         let mut sink = Sink::monitor(vec![]);
-        let caps = Caps::read(&mut sink).unwrap();
+        let caps = run(Caps::read(&mut sink)).unwrap();
         let said = Caps {
             revision: [1, 2],
             lane_mbps: 2700,
@@ -191,7 +197,7 @@ mod tests {
         sink.dpcd.extend((0x0000..).zip(first));
         sink.dpcd.extend((0x2200..).zip(extended));
         sink.dpcd.extend([(0x2215, 0b101), (0x0060, 1)]);
-        let caps = Caps::read(&mut sink).unwrap();
+        let caps = run(Caps::read(&mut sink)).unwrap();
         assert_eq!(
             (caps.revision, caps.lane_mbps, caps.lanes),
             ([2, 1], 13_500, 4)
@@ -200,15 +206,15 @@ mod tests {
         assert_eq!(caps.training_interval, 4);
 
         sink.dpcd.insert(0x2215, 0b010);
-        assert_eq!(Caps::read(&mut sink).unwrap().lane_mbps, 20_000);
+        assert_eq!(run(Caps::read(&mut sink)).unwrap().lane_mbps, 20_000);
         sink.dpcd.insert(0x2215, 0);
-        assert_eq!(Caps::read(&mut sink).unwrap().lane_mbps, 8100);
+        assert_eq!(run(Caps::read(&mut sink)).unwrap().lane_mbps, 8100);
     }
 
     #[test]
     fn a_link_is_read_as_the_sink_holds_it() {
         let mut sink = Sink::monitor(vec![]);
-        let link = Link::read(&mut sink).unwrap();
+        let link = run(Link::read(&mut sink)).unwrap();
         assert_eq!(
             link,
             Link {
@@ -219,9 +225,9 @@ mod tests {
         assert!(link.carries(325_080_000, 24));
         assert!(link.carries(360_000_000, 24) && !link.carries(360_000_001, 24));
         sink.dpcd.insert(0x108, 2);
-        assert_eq!(Link::read(&mut sink).unwrap_err().at, 8);
+        assert_eq!(run(Link::read(&mut sink)).unwrap_err().at, 8);
         sink.dpcd.extend([(0x108, 1), (0x101, 0x83)]);
-        assert_eq!(Link::read(&mut sink).unwrap_err().at, 1);
+        assert_eq!(run(Link::read(&mut sink)).unwrap_err().at, 1);
     }
 
     #[test]

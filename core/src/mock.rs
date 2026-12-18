@@ -1609,7 +1609,7 @@ impl Platform for MockPlatform {
         self.state.borrow_mut().staging.barrier();
     }
 
-    fn dma_alloc(&mut self, size: usize, align: usize) -> Result<DmaBuf, Error> {
+    fn dma_alloc(&self, size: usize, align: usize) -> Result<DmaBuf, Error> {
         self.fault("dma_alloc", size as u64)?;
         let align = align.max(4096);
         let alloc_size = size
@@ -1647,7 +1647,7 @@ impl Platform for MockPlatform {
         })
     }
 
-    fn dma_free(&mut self, buf: DmaBuf) {
+    fn dma_free(&self, buf: DmaBuf) {
         if buf.cpu_ptr.is_null() {
             return;
         }
@@ -1666,7 +1666,7 @@ impl Platform for MockPlatform {
         }
     }
 
-    fn scratch_alloc(&mut self, size: usize) -> Result<ScratchBuf, Error> {
+    fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error> {
         self.fault("scratch_alloc", size as u64)?;
         let alloc_size = size
             .div_ceil(4096)
@@ -1696,7 +1696,7 @@ impl Platform for MockPlatform {
         Ok(unsafe { ScratchBuf::from_raw(ptr, size) })
     }
 
-    fn scratch_free(&mut self, buf: ScratchBuf) {
+    fn scratch_free(&self, buf: ScratchBuf) {
         if buf.is_empty() {
             return;
         }

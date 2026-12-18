@@ -1,3 +1,5 @@
+use core::future::Future;
+
 use super::super::error::{Error, ErrorKind};
 use super::super::list::List;
 use super::aux::{self, Channel};
@@ -69,7 +71,7 @@ impl Drive {
 pub trait Source {
     fn send(&mut self, pattern: Option<Pattern>) -> Result<(), Error>;
 
-    fn drive(&mut self, drive: Drive) -> Result<(), Error>;
+    fn drive(&mut self, drive: Drive) -> impl Future<Output = Result<(), Error>>;
 }
 
 struct Status {
@@ -79,9 +81,9 @@ struct Status {
 }
 
 impl Status {
-    fn read<C: Channel>(ch: &mut C, lanes: u8) -> Result<Self, Error> {
+    async fn read<C: Channel>(ch: &mut C, lanes: u8) -> Result<Self, Error> {
         let mut field = [0; 6];
-        aux::read(ch, LANE0_1_STATUS, &mut field)?;
+        aux::read(ch, LANE0_1_STATUS, &mut field).await?;
         let lane = |pair: usize, lane: u8| {
             let byte = field
                 .get(pair.wrapping_add(usize::from(lane >> 1)))
@@ -110,7 +112,7 @@ impl Status {
     }
 }
 
-fn drive<C: Channel, S: Source>(
+async fn drive<C: Channel, S: Source>(
     ch: &mut C,
     source: &mut S,
     lanes: u8,
@@ -122,15 +124,18 @@ fn drive<C: Channel, S: Source>(
         source.send(Some(pattern))?;
         field[0] = pattern.set();
     }
-    source.drive(drive)?;
+    source.drive(drive).await?;
     let lanes = usize::from(lanes).min(4);
     match pattern {
-        Some(_) => aux::write(
-            ch,
-            TRAINING_PATTERN_SET,
-            field.get(..lanes.wrapping_add(1)).unwrap_or(&field),
-        ),
-        None => aux::write(ch, TRAINING_LANE0_SET, field.get(..lanes).unwrap_or(&field)),
+        Some(_) => {
+            aux::write(
+                ch,
+                TRAINING_PATTERN_SET,
+                field.get(..lanes.wrapping_add(1)).unwrap_or(&field),
+            )
+            .await
+        }
+        None => aux::write(ch, TRAINING_LANE0_SET, field.get(..lanes).unwrap_or(&field)).await,
     }
 }
 
@@ -140,7 +145,7 @@ fn failed(what: &'static str, link: Link, drive: Drive) -> Error {
         .want(drive.set())
 }
 
-fn recover_clock<C: Channel, S: Source>(
+async fn recover_clock<C: Channel, S: Source>(
     ch: &mut C,
     source: &mut S,
     caps: &Caps,
@@ -153,11 +158,11 @@ fn recover_clock<C: Channel, S: Source>(
         n => 4000 * u32::from(n.min(4)),
     };
     let mut now = Drive::default();
-    drive(ch, source, link.lanes, Some(Pattern::One), now)?;
+    drive(ch, source, link.lanes, Some(Pattern::One), now).await?;
     let mut same = 1u32;
     for _ in 0..CLOCK_TRIES {
-        ch.pause_us(wait_us);
-        let status = Status::read(ch, link.lanes)?;
+        ch.pause_us(wait_us).await;
+        let status = Status::read(ch, link.lanes).await?;
         if status.clock {
             return Ok(now);
         }
@@ -170,12 +175,12 @@ fn recover_clock<C: Channel, S: Source>(
             break;
         }
         now = status.asks;
-        drive(ch, source, link.lanes, None, now)?;
+        drive(ch, source, link.lanes, None, now).await?;
     }
     Err(failed("a clock recovered on every lane", link, now))
 }
 
-fn equalize<C: Channel, S: Source>(
+async fn equalize<C: Channel, S: Source>(
     ch: &mut C,
     source: &mut S,
     caps: &Caps,
@@ -191,10 +196,10 @@ fn equalize<C: Channel, S: Source>(
         0 => 400,
         n => 4000 * u32::from(n.min(4)),
     };
-    drive(ch, source, link.lanes, Some(pattern), now)?;
+    drive(ch, source, link.lanes, Some(pattern), now).await?;
     for _ in 0..EQUALIZE_TRIES {
-        ch.pause_us(wait_us);
-        let status = Status::read(ch, link.lanes)?;
+        ch.pause_us(wait_us).await;
+        let status = Status::read(ch, link.lanes).await?;
         if !status.clock {
             return Err(failed("the clock kept while equalizing", link, now));
         }
@@ -202,7 +207,7 @@ fn equalize<C: Channel, S: Source>(
             return Ok(now);
         }
         now = status.asks;
-        drive(ch, source, link.lanes, None, now)?;
+        drive(ch, source, link.lanes, None, now).await?;
     }
     Err(failed(
         "every lane equalized, locked and aligned",
@@ -211,7 +216,7 @@ fn equalize<C: Channel, S: Source>(
     ))
 }
 
-pub fn train<C: Channel, S: Source>(
+pub async fn train<C: Channel, S: Source>(
     ch: &mut C,
     source: &mut S,
     caps: &Caps,
@@ -221,23 +226,25 @@ pub fn train<C: Channel, S: Source>(
     if !caps.enhanced_framing {
         return Err(ErrorKind::Unsupported.at("a sink that reads enhanced framing", 0u8, 0u8));
     }
-    aux::write(ch, LINK_BW_SET, &[code, link.lanes | ENHANCED_FRAME_EN])?;
+    aux::write(ch, LINK_BW_SET, &[code, link.lanes | ENHANCED_FRAME_EN]).await?;
     let spread = if caps.downspread { SPREAD_AMP_0_5 } else { 0 };
-    aux::write(ch, DOWNSPREAD_CTRL, &[spread, ANSI_8B10B])?;
-    let trained = recover_clock(ch, source, caps, link)
-        .and_then(|drive| equalize(ch, source, caps, link, drive));
-    let ended = aux::write(ch, TRAINING_PATTERN_SET, &[0]);
+    aux::write(ch, DOWNSPREAD_CTRL, &[spread, ANSI_8B10B]).await?;
+    let trained = match recover_clock(ch, source, caps, link).await {
+        Ok(drive) => equalize(ch, source, caps, link, drive).await,
+        Err(e) => Err(e),
+    };
+    let ended = aux::write(ch, TRAINING_PATTERN_SET, &[0]).await;
     let drive = trained?;
     ended?;
     source.send(None)?;
     Ok(drive)
 }
 
-pub fn holds<C: Channel>(ch: &mut C, link: Link) -> Result<bool, Error> {
+pub async fn holds<C: Channel>(ch: &mut C, link: Link) -> Result<bool, Error> {
     let mut set = [0; 2];
-    aux::read(ch, LINK_BW_SET, &mut set)?;
+    aux::read(ch, LINK_BW_SET, &mut set).await?;
     let as_set = rate_8b10b(set[0]) == Some(link.lane_mbps) && set[1] & 0x1f == link.lanes;
-    Ok(as_set && Status::read(ch, link.lanes)?.equalized)
+    Ok(as_set && Status::read(ch, link.lanes).await?.equalized)
 }
 
 pub fn links(caps: &Caps, source: Link, pixel_hz: u32, bits: u32) -> impl Iterator<Item = Link> {
@@ -285,8 +292,13 @@ mod tests {
     use std::vec::Vec;
 
     use super::super::super::mock::sink::Sink;
+    use super::super::super::step;
     use super::super::aux::{Fault, MAX_DATA, Reply, Request};
     use super::*;
+
+    fn run<T>(task: impl Future<Output = T>) -> T {
+        step::drive(task, || ())
+    }
 
     struct Rig {
         sink: Sink,
@@ -327,12 +339,12 @@ mod tests {
         }
 
         fn train(&self, link: Link) -> Result<Drive, Error> {
-            let caps = Caps::read(&mut self.rig().sink).unwrap();
-            train(&mut &*self, &mut &*self, &caps, link)
+            let caps = run(Caps::read(&mut self.rig().sink)).unwrap();
+            run(train(&mut &*self, &mut &*self, &caps, link))
         }
 
         fn holds(&self, link: Link) -> Result<bool, Error> {
-            holds(&mut &*self, link)
+            run(holds(&mut &*self, link))
         }
     }
 
@@ -380,7 +392,7 @@ mod tests {
     }
 
     impl Channel for &Bench {
-        fn transact(
+        async fn transact(
             &mut self,
             request: &Request<'_>,
             data: &mut [u8; MAX_DATA],
@@ -395,7 +407,7 @@ mod tests {
             rig.sink.transact(request, data)
         }
 
-        fn pause_us(&mut self, us: u32) {
+        async fn pause_us(&mut self, us: u32) {
             self.rig().sink.pause_us(us);
         }
     }
@@ -408,7 +420,7 @@ mod tests {
             Ok(())
         }
 
-        fn drive(&mut self, drive: Drive) -> Result<(), Error> {
+        async fn drive(&mut self, drive: Drive) -> Result<(), Error> {
             assert!(drive.swing + drive.emphasis <= TOP_LEVEL);
             let mut rig = self.rig();
             rig.drives = drive;
@@ -533,7 +545,7 @@ mod tests {
 
     #[test]
     fn the_links_tried_carry_the_mode_slowest_lanes_first() {
-        let caps = Caps::read(&mut Sink::monitor(vec![])).unwrap();
+        let caps = run(Caps::read(&mut Sink::monitor(vec![]))).unwrap();
         let tried = |standing, pixel_hz| -> Vec<Link> {
             tries(&caps, link(8100, 4), standing, pixel_hz, 24)
                 .as_slice()

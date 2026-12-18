@@ -1449,7 +1449,7 @@ impl World {
     /// Shut the card down, and hand back the model, the log, and how the
     /// shutdown went. A card still there holds what bring-up set until then.
     pub(super) fn shut_down(mut self) -> ShutDown {
-        let mut p = self.dev.platform().clone();
+        let p = self.dev.platform().clone();
         if !p.gone() {
             p.assert_all_hardware_invariants();
         }

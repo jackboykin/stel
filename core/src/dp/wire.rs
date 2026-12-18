@@ -1,3 +1,5 @@
+use core::future::Future;
+
 use super::super::edid::Mode;
 use super::super::error::{Error, ErrorKind};
 use super::aux::Channel;
@@ -254,33 +256,37 @@ pub trait DisplayBlock {
         Self: 'a;
 
     fn plugged(&mut self) -> Result<bool, Error>;
-    fn aux(&mut self) -> Result<Self::Aux<'_>, Error>;
+    fn aux(&mut self) -> impl Future<Output = Result<Self::Aux<'_>, Error>>;
     fn timing_mode(&mut self) -> Result<Option<Mode>, Error>;
     fn picture(&mut self) -> Result<Picture, Error>;
     fn stream_on(&mut self) -> Result<bool, Error>;
     fn phy_lanes(&mut self) -> Result<Option<u8>, Error>;
     fn phy_trained(&mut self) -> Result<bool, Error>;
 
-    fn start_timing(&mut self, mode: &Mode) -> Result<(), Error>;
-    fn stop_timing(&mut self) -> Result<(), Error>;
-    fn blank_picture(&mut self) -> Result<(), Error>;
+    fn start_timing(&mut self, mode: &Mode) -> impl Future<Output = Result<(), Error>>;
+    fn stop_timing(&mut self) -> impl Future<Output = Result<(), Error>>;
+    fn blank_picture(&mut self) -> impl Future<Output = Result<(), Error>>;
     fn show_picture(&mut self) -> Result<(), Error>;
-    fn start_stream(&mut self, mode: &Mode, link: Link) -> Result<(), Error>;
-    fn stop_stream(&mut self) -> Result<(), Error>;
-    fn enable_phy(&mut self, link: Link) -> Result<(), Error>;
-    fn disable_phy(&mut self) -> Result<(), Error>;
-    fn train_link(&mut self, caps: &Caps, link: Link) -> Result<(), Error>;
+    fn start_stream(&mut self, mode: &Mode, link: Link) -> impl Future<Output = Result<(), Error>>;
+    fn stop_stream(&mut self) -> impl Future<Output = Result<(), Error>>;
+    fn enable_phy(&mut self, link: Link) -> impl Future<Output = Result<(), Error>>;
+    fn disable_phy(&mut self) -> impl Future<Output = Result<(), Error>>;
+    fn train_link(&mut self, caps: &Caps, link: Link) -> impl Future<Output = Result<(), Error>>;
 }
 
-fn aux_while_plugged<B: DisplayBlock, T>(
+async fn aux_while_plugged<B: DisplayBlock, T>(
     block: &mut B,
     fallback: T,
-    f: impl FnOnce(&mut B::Aux<'_>) -> Result<T, Error>,
+    f: impl AsyncFnOnce(&mut B::Aux<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
     if !block.plugged()? {
         return Ok(fallback);
     }
-    match block.aux().and_then(|mut aux| f(&mut aux)) {
+    let asked = match block.aux().await {
+        Ok(mut aux) => f(&mut aux).await,
+        Err(e) => Err(e),
+    };
+    match asked {
         Ok(value) => Ok(value),
         Err(e) => {
             if !block.plugged()? {
@@ -292,7 +298,10 @@ fn aux_while_plugged<B: DisplayBlock, T>(
     }
 }
 
-pub fn read_state<B: DisplayBlock>(block: &mut B, target: Option<&Target>) -> Result<State, Error> {
+pub async fn read_state<B: DisplayBlock>(
+    block: &mut B,
+    target: Option<&Target>,
+) -> Result<State, Error> {
     let mut bits = 0u8;
     if let Some(now_mode) = block.timing_mode()? {
         bits |= State::TIMING;
@@ -311,7 +320,7 @@ pub fn read_state<B: DisplayBlock>(block: &mut B, target: Option<&Target>) -> Re
     if block.stream_on()? {
         bits |= State::STREAM;
     }
-    let sink_awake = aux_while_plugged(block, false, |aux| caps::awake(aux))?;
+    let sink_awake = aux_while_plugged(block, false, async |aux| caps::awake(aux).await).await?;
     if sink_awake {
         bits |= State::SINK;
     }
@@ -319,12 +328,16 @@ pub fn read_state<B: DisplayBlock>(block: &mut B, target: Option<&Target>) -> Re
         bits |= State::PHY;
         if let Some(t) = target {
             if cur_lanes == t.link.lanes
-                && aux_while_plugged(block, false, |aux| Ok(Link::read(aux).ok() == Some(t.link)))?
+                && aux_while_plugged(block, false, async |aux| {
+                    Ok(Link::read(aux).await.ok() == Some(t.link))
+                })
+                .await?
             {
                 bits |= State::LINK_OK;
                 if sink_awake
                     && block.phy_trained()?
-                    && aux_while_plugged(block, false, |aux| train::holds(aux, t.link))?
+                    && aux_while_plugged(block, false, async |aux| train::holds(aux, t.link).await)
+                        .await?
                 {
                     bits |= State::TRAINED;
                 }
@@ -336,7 +349,7 @@ pub fn read_state<B: DisplayBlock>(block: &mut B, target: Option<&Target>) -> Re
     Ok(State(bits))
 }
 
-fn step<B: DisplayBlock>(
+async fn step<B: DisplayBlock>(
     block: &mut B,
     action: Action,
     target: Option<&Target>,
@@ -349,44 +362,46 @@ fn step<B: DisplayBlock>(
         ))
     };
     match action {
-        Action::BlankPicture => block.blank_picture(),
-        Action::StopStream => block.stop_stream(),
-        Action::SleepSink => aux_while_plugged(block, (), |aux| caps::power_down(aux)),
-        Action::DisablePhy => block.disable_phy(),
-        Action::StopTiming => block.stop_timing(),
-        Action::StartTiming => block.start_timing(&want()?.mode),
-        Action::EnablePhy => block.enable_phy(want()?.link),
+        Action::BlankPicture => block.blank_picture().await,
+        Action::StopStream => block.stop_stream().await,
+        Action::SleepSink => {
+            aux_while_plugged(block, (), async |aux| caps::power_down(aux).await).await
+        }
+        Action::DisablePhy => block.disable_phy().await,
+        Action::StopTiming => block.stop_timing().await,
+        Action::StartTiming => block.start_timing(&want()?.mode).await,
+        Action::EnablePhy => block.enable_phy(want()?.link).await,
         Action::WakeSink => {
             if !block.plugged()? {
                 return Err(ErrorKind::AuxFailed.at("hot plug line up", 0u8, 0u8));
             }
-            caps::power_up(&mut block.aux()?)
+            caps::power_up(&mut block.aux().await?).await
         }
         Action::TrainLink => {
             let t = want()?;
-            block.train_link(&t.caps, t.link)
+            block.train_link(&t.caps, t.link).await
         }
         Action::StartStream => {
             let t = want()?;
-            block.start_stream(&t.mode, t.link)
+            block.start_stream(&t.mode, t.link).await
         }
         Action::ShowPicture => block.show_picture(),
     }
 }
 
-pub fn settle<B: DisplayBlock>(block: &mut B, target: Option<&Target>) -> Result<(), Error> {
+pub async fn settle<B: DisplayBlock>(block: &mut B, target: Option<&Target>) -> Result<(), Error> {
     let want = match target {
         Some(_) => State::LIT,
         None => State::DARK,
     };
-    let mut now = read_state(block, target)?;
+    let mut now = read_state(block, target).await?;
     while now != want {
         let action = Action::toward(now, want).ok_or(ErrorKind::InvalidArgument.at(
             "a legal display state transition",
             now.0,
             want.0,
         ))?;
-        step(block, action, target)?;
+        step(block, action, target).await?;
         now = action.apply(now);
     }
     Ok(())
@@ -450,6 +465,10 @@ mod tests {
         lane_mbps: 1620,
         lanes: 2,
     };
+
+    fn run<T>(task: impl Future<Output = T>) -> T {
+        super::super::super::step::drive(task, || ())
+    }
 
     fn plan(from: State, want: State) -> Vec<Action> {
         let mut now = from;
@@ -595,7 +614,7 @@ mod tests {
             Ok(())
         }
 
-        fn drive(&mut self, _drive: Drive) -> Result<(), Error> {
+        async fn drive(&mut self, _drive: Drive) -> Result<(), Error> {
             Ok(())
         }
     }
@@ -603,7 +622,7 @@ mod tests {
     struct SimAux<'a>(&'a mut Sink);
 
     impl Channel for SimAux<'_> {
-        fn transact(
+        async fn transact(
             &mut self,
             request: &super::super::aux::Request<'_>,
             data: &mut [u8; super::super::aux::MAX_DATA],
@@ -611,7 +630,7 @@ mod tests {
             self.0.transact(request, data)
         }
 
-        fn pause_us(&mut self, us: u32) {
+        async fn pause_us(&mut self, us: u32) {
             self.0.pause_us(us);
         }
     }
@@ -623,7 +642,7 @@ mod tests {
             Ok(self.plugged)
         }
 
-        fn aux(&mut self) -> Result<SimAux<'_>, Error> {
+        async fn aux(&mut self) -> Result<SimAux<'_>, Error> {
             self.sink.plugged = self.plugged;
             Ok(SimAux(&mut self.sink))
         }
@@ -648,7 +667,7 @@ mod tests {
             Ok(self.trained)
         }
 
-        fn start_timing(&mut self, mode: &Mode) -> Result<(), Error> {
+        async fn start_timing(&mut self, mode: &Mode) -> Result<(), Error> {
             self.check_fault()?;
             assert!(self.timing.is_none() && !self.stream);
             self.timing = Some(*mode);
@@ -656,14 +675,14 @@ mod tests {
             Ok(())
         }
 
-        fn stop_timing(&mut self) -> Result<(), Error> {
+        async fn stop_timing(&mut self) -> Result<(), Error> {
             self.check_fault()?;
             assert!(self.timing.is_some() && !self.stream && self.picture == Picture::Blanked);
             self.timing = None;
             Ok(())
         }
 
-        fn blank_picture(&mut self) -> Result<(), Error> {
+        async fn blank_picture(&mut self) -> Result<(), Error> {
             self.check_fault()?;
             assert!(self.timing.is_some());
             self.picture = Picture::Blanked;
@@ -677,7 +696,7 @@ mod tests {
             Ok(())
         }
 
-        fn start_stream(&mut self, _mode: &Mode, _link: Link) -> Result<(), Error> {
+        async fn start_stream(&mut self, _mode: &Mode, _link: Link) -> Result<(), Error> {
             self.check_fault()?;
             assert!(
                 self.timing.is_some()
@@ -690,14 +709,14 @@ mod tests {
             Ok(())
         }
 
-        fn stop_stream(&mut self) -> Result<(), Error> {
+        async fn stop_stream(&mut self) -> Result<(), Error> {
             self.check_fault()?;
             assert!(self.stream && self.picture == Picture::Blanked);
             self.stream = false;
             Ok(())
         }
 
-        fn enable_phy(&mut self, link: Link) -> Result<(), Error> {
+        async fn enable_phy(&mut self, link: Link) -> Result<(), Error> {
             self.check_fault()?;
             assert!(self.phy.is_none() && !self.stream);
             self.phy = Some(link);
@@ -705,7 +724,7 @@ mod tests {
             Ok(())
         }
 
-        fn disable_phy(&mut self) -> Result<(), Error> {
+        async fn disable_phy(&mut self) -> Result<(), Error> {
             self.check_fault()?;
             let awake = self.plugged && self.sink.dpcd.get(&0x600).copied() == Some(1);
             assert!(self.phy.is_some() && !self.stream && !awake);
@@ -714,14 +733,14 @@ mod tests {
             Ok(())
         }
 
-        fn train_link(&mut self, caps: &Caps, link: Link) -> Result<(), Error> {
+        async fn train_link(&mut self, caps: &Caps, link: Link) -> Result<(), Error> {
             self.check_fault()?;
             assert!(self.phy == Some(link) && !self.stream);
             self.sink
                 .dpcd
                 .extend((0x202..).zip([0x77, 0x77, 0x81, 0, 0, 0]));
             let mut src = SimSource;
-            train::train(&mut self.sink, &mut src, caps, link)?;
+            train::train(&mut self.sink, &mut src, caps, link).await?;
             self.trained = true;
             Ok(())
         }
@@ -729,7 +748,7 @@ mod tests {
 
     #[test]
     fn mid_plan_step_failure_recovers_cleanly_on_retry() {
-        let caps = Caps::read(&mut Sink::monitor(vec![])).unwrap();
+        let caps = run(Caps::read(&mut Sink::monitor(vec![]))).unwrap();
         let target_a = Target {
             link: LINK_A,
             caps,
@@ -754,14 +773,14 @@ mod tests {
             for fail_at in 0..16 {
                 let mut sim = SimBlock::new();
                 if let Some(start) = initial {
-                    settle(&mut sim, Some(start)).unwrap();
+                    run(settle(&mut sim, Some(start))).unwrap();
                 }
                 sim.calls = 0;
                 sim.fail_at = Some(fail_at);
-                let res = settle(&mut sim, target);
+                let res = run(settle(&mut sim, target));
                 sim.fail_at = None;
-                settle(&mut sim, target).unwrap();
-                assert_eq!(read_state(&mut sim, target).unwrap(), want);
+                run(settle(&mut sim, target)).unwrap();
+                assert_eq!(run(read_state(&mut sim, target)).unwrap(), want);
                 if res.is_ok() {
                     break;
                 }

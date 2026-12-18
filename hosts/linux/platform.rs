@@ -222,7 +222,7 @@ impl Platform for Kp {
         fence(Ordering::SeqCst);
     }
 
-    fn dma_alloc(&mut self, size: usize, align: usize) -> Result<DmaBuf, Error> {
+    fn dma_alloc(&self, size: usize, align: usize) -> Result<DmaBuf, Error> {
         let mut handle: bindings::dma_addr_t = 0;
         // SAFETY: the device is bound and its dma mask set by glue.c.
         let cpu = unsafe {
@@ -245,7 +245,7 @@ impl Platform for Kp {
         Ok(buf)
     }
 
-    fn dma_free(&mut self, buf: DmaBuf) {
+    fn dma_free(&self, buf: DmaBuf) {
         if buf.is_empty() {
             return;
         }
@@ -255,7 +255,7 @@ impl Platform for Kp {
         };
     }
 
-    fn scratch_alloc(&mut self, size: usize) -> Result<ScratchBuf, Error> {
+    fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error> {
         let layout = Layout::from_size_align(size, 1)
             .map_err(|_| ErrorKind::InvalidArgument.at("scratch layout", 0u8, size))?;
         let slice = Vmalloc::alloc(layout, GFP_KERNEL, NumaNode::NO_NODE)
@@ -264,7 +264,7 @@ impl Platform for Kp {
         Ok(unsafe { ScratchBuf::from_raw(slice.as_ptr().cast::<u8>(), size) })
     }
 
-    fn scratch_free(&mut self, buf: ScratchBuf) {
+    fn scratch_free(&self, buf: ScratchBuf) {
         let Some(ptr) = NonNull::new(buf.as_ptr()) else {
             return;
         };

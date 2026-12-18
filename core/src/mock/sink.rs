@@ -250,10 +250,8 @@ impl Sink {
             _ => vec![I2C_NACK],
         }
     }
-}
 
-impl Channel for Sink {
-    fn transact(
+    pub fn transact(
         &mut self,
         request: &Request<'_>,
         data: &mut [u8; MAX_DATA],
@@ -272,7 +270,21 @@ impl Channel for Sink {
         Ok((Reply::from_bits(code >> 4).ok_or(Fault::Garbled)?, got))
     }
 
-    fn pause_us(&mut self, us: u32) {
+    pub fn pause_us(&mut self, us: u32) {
         self.waited_us += u64::from(us);
+    }
+}
+
+impl Channel for Sink {
+    async fn transact(
+        &mut self,
+        request: &Request<'_>,
+        data: &mut [u8; MAX_DATA],
+    ) -> Result<(Reply, usize), Fault> {
+        Self::transact(self, request, data)
+    }
+
+    async fn pause_us(&mut self, us: u32) {
+        Self::pause_us(self, us);
     }
 }

@@ -138,7 +138,7 @@ fn clear_training<P: Platform>(p: &P, ips: &IpTable, connector: &Connector) -> R
     block.write(DP.nth(r::DP0_DP_DPHY_INTERNAL_CTRL, phy), 0)
 }
 
-pub(crate) fn enable<P: Platform>(
+pub(crate) async fn enable<P: Platform>(
     p: &P,
     ips: &IpTable,
     micro: &mut Micro,
@@ -170,10 +170,10 @@ pub(crate) fn enable<P: Platform>(
         symclk,
         0,
     );
-    micro.send(p, ips, &command)
+    micro.send(p, ips, &command).await
 }
 
-pub(crate) fn disable<P: Platform>(
+pub(crate) async fn disable<P: Platform>(
     p: &P,
     ips: &IpTable,
     micro: &mut Micro,
@@ -192,11 +192,11 @@ pub(crate) fn disable<P: Platform>(
         0,
         CONNECTOR_OBJECT_ID_DISPLAYPORT as u8,
     );
-    micro.send(p, ips, &command)?;
+    micro.send(p, ips, &command).await?;
     clear_training(p, ips, connector)
 }
 
-pub(crate) fn train<P: Platform, C: Channel>(
+pub(crate) async fn train<P: Platform, C: Channel>(
     p: &P,
     ips: &IpTable,
     micro: &mut Micro,
@@ -216,7 +216,7 @@ pub(crate) fn train<P: Platform, C: Channel>(
         lanes: link.lanes,
         symclk_10khz,
     };
-    train::train(aux, &mut source, caps, link)
+    train::train(aux, &mut source, caps, link).await
 }
 
 struct PhySource<'a, P> {
@@ -298,7 +298,7 @@ impl<P: Platform> Source for PhySource<'_, P> {
         Ok(())
     }
 
-    fn drive(&mut self, drive: Drive) -> Result<(), Error> {
+    async fn drive(&mut self, drive: Drive) -> Result<(), Error> {
         let dplaneset = (drive.swing & 3) | ((drive.emphasis & 3) << 3);
         const _: () = assert!(TX_CONTROL_DPLANESET == TX_CONTROL_DIGMODE);
         let command = transmitter_command(
@@ -311,7 +311,7 @@ impl<P: Platform> Source for PhySource<'_, P> {
             CONNECTOR_OBJECT_ID_DISPLAYPORT as u8,
         );
         for _ in 0..self.lanes {
-            self.micro.send(self.p, self.ips, &command)?;
+            self.micro.send(self.p, self.ips, &command).await?;
         }
         Ok(())
     }

@@ -1370,8 +1370,8 @@ pub(crate) fn queue_create(
             Err(e) => break Err(e),
             Ok(VideoStep::Ready(queue)) => break Ok(queue),
             Ok(VideoStep::Read(file)) => {
-                let mut kp = card.kp();
-                let (mut staging, len) = match file.read(&mut kp) {
+                let kp = card.kp();
+                let (mut staging, len) = match file.read(&kp) {
                     Ok(image) => image,
                     Err(e) => break Err(e),
                 };

@@ -9,11 +9,12 @@ use super::super::le::Le;
 use super::super::ledger::Wait;
 use super::super::mem::{BLOCK_SIZE, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
-use super::super::platform::{LogLevel, Platform, field_get, field_set, rreg32, until};
+use super::super::platform::{LogLevel, Platform, field_get, field_set, rreg32};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_DMUB;
 use super::super::psp::v14_0::PspContext;
 use super::super::reg::Reg;
+use super::super::step;
 use super::micro_defs::{
     CMD_HEADER_PAYLOAD_BYTES, CMD_HEADER_RET_STATUS, CMD_HEADER_SIZE, CMD_HEADER_TYPE,
     DMUB_CMD__QUERY_FEATURE_CAPS, DMUB_CW3_BASE, DMUB_CW4_BASE, DMUB_CW5_BASE, DMUB_CW6_BASE,
@@ -68,7 +69,7 @@ fn request(code: u32) -> u32 {
     field_set(field_set(0, GPINT_STATUS, 1), GPINT_COMMAND_CODE, code)
 }
 
-fn wait<P: Platform>(
+async fn wait<P: Platform>(
     block: &Block<'_, P>,
     what: &'static str,
     (reg, mask): (Reg, u32),
@@ -77,9 +78,11 @@ fn wait<P: Platform>(
 ) -> Result<(), Error> {
     let at = block.at(reg)?;
     let read = || rreg32(block.p, at) & mask;
-    match until(block.p, Wait::Micro, (POLL_US, budget_us), read, |got| {
+    match step::until(block.p, Wait::Micro, (POLL_US, budget_us), read, |got| {
         got == want
-    }) {
+    })
+    .await
+    {
         Ok(_) => Ok(()),
         Err(read) => Err(ErrorKind::DisplayTimeout
             .at(what, at.dword(), read)
@@ -88,7 +91,7 @@ fn wait<P: Platform>(
 }
 
 impl Micro {
-    pub(crate) fn start<P: Platform>(
+    pub(crate) async fn start<P: Platform>(
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
@@ -98,11 +101,9 @@ impl Micro {
         vbios: &[u8],
     ) -> Result<Self, Error> {
         let regs = Block { p, ips };
-        Self::stop(p, ips)?;
-        super::super::platform::block(
-            p,
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_DMUB, image.code),
-        )?;
+        Self::stop(p, ips).await?;
+        psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_DMUB, image.code)
+            .await?;
 
         let align = |n: u64, step: u64| n.saturating_add(step - 1) & !(step - 1);
         let mut end = 0u64;
@@ -220,9 +221,10 @@ impl Micro {
         regs.update(r::DMCUB_CNTL2, &[(r::DMCUB_CNTL2_DMCUB_SOFT_RESET, 0)])?;
 
         let stands = || Self::stands(p, ips);
-        let (Ok(up) | Err(up)) = until(p, Wait::Micro, (POLL_US, BOOT_US), stands, |up| {
+        let (Ok(up) | Err(up)) = step::until(p, Wait::Micro, (POLL_US, BOOT_US), stands, |up| {
             up != Ok(false)
-        });
+        })
+        .await;
         if !up? {
             return Err(ErrorKind::DisplayTimeout
                 .at(
@@ -237,7 +239,7 @@ impl Micro {
             inbox: mailbox_at,
             wptr: 0,
         };
-        let runs = micro.call(p, ips, DMUB_GPINT__GET_FW_VERSION)?;
+        let runs = micro.call(p, ips, DMUB_GPINT__GET_FW_VERSION).await?;
         if runs != image.version {
             return Err(ErrorKind::Unsupported
                 .at("microcontroller firmware version", 0u8, runs)
@@ -257,7 +259,7 @@ impl Micro {
         self.block
     }
 
-    pub(crate) fn stop<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+    pub(crate) async fn stop<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
         let regs = Block { p, ips };
         let on = field_get(regs.read(r::DMCUB_CNTL)?, r::DMCUB_CNTL_DMCUB_ENABLE) != 0;
         let held = field_get(regs.read(r::DMCUB_CNTL2)?, r::DMCUB_CNTL2_DMCUB_SOFT_RESET) != 0;
@@ -271,15 +273,20 @@ impl Micro {
                 DMUB_GPINT__STOP_FW_RESPONSE,
                 HALT_US,
             )
-            .and_then(|()| {
-                wait(
-                    &regs,
-                    "microcontroller idle",
-                    (r::DMCUB_CNTL, idle),
-                    idle,
-                    HALT_US,
-                )
-            });
+            .await;
+            let halted = match halted {
+                Ok(()) => {
+                    wait(
+                        &regs,
+                        "microcontroller idle",
+                        (r::DMCUB_CNTL, idle),
+                        idle,
+                        HALT_US,
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            };
             if let Err(e) = halted {
                 p.log(
                     LogLevel::Warn,
@@ -289,7 +296,7 @@ impl Micro {
         }
         if on {
             regs.update(r::DMCUB_CNTL2, &[(r::DMCUB_CNTL2_DMCUB_SOFT_RESET, 1)])?;
-            p.delay_us(1);
+            step::pause_us(p, 1).await;
             regs.update(r::DMCUB_CNTL, &[(r::DMCUB_CNTL_DMCUB_ENABLE, 0)])?;
         }
         // PSP owns windows 0 and 1.
@@ -314,7 +321,7 @@ impl Micro {
         Ok(())
     }
 
-    fn call<P: Platform>(&self, p: &P, ips: &IpTable, code: u32) -> Result<u32, Error> {
+    async fn call<P: Platform>(&self, p: &P, ips: &IpTable, code: u32) -> Result<u32, Error> {
         let regs = Block { p, ips };
         let asked = request(code);
         regs.write(r::DMCUB_GPINT_DATAIN1, asked)?;
@@ -324,11 +331,12 @@ impl Micro {
             (r::DMCUB_GPINT_DATAIN1, u32::MAX),
             field_set(asked, GPINT_STATUS, 0),
             ANSWER_US,
-        )?;
+        )
+        .await?;
         regs.read(r::DMCUB_SCRATCH7)
     }
 
-    pub(crate) fn send<P: Platform>(
+    pub(crate) async fn send<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -355,23 +363,28 @@ impl Micro {
             self.wptr,
             ANSWER_US,
         )
+        .await
     }
 
-    pub(crate) fn ask<P: Platform>(
+    pub(crate) async fn ask<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
         command: &Command,
     ) -> Result<Command, Error> {
         let entry = self.block.at(self.inbox.wrapping_add(u64::from(self.wptr)));
-        self.send(p, ips, command)?;
+        self.send(p, ips, command).await?;
         let mut answer = [0; DMUB_RB_CMD_SIZE as usize];
         p.vram_read_bytes(entry, &mut answer);
         Ok(answer)
     }
 
-    pub(crate) fn probe<P: Platform>(&mut self, p: &P, ips: &IpTable) -> Result<Probe, Error> {
-        let version = self.call(p, ips, DMUB_GPINT__GET_FW_VERSION)?;
+    pub(crate) async fn probe<P: Platform>(
+        &mut self,
+        p: &P,
+        ips: &IpTable,
+    ) -> Result<Probe, Error> {
+        let version = self.call(p, ips, DMUB_GPINT__GET_FW_VERSION).await?;
         let boot_status = Block { p, ips }.read(r::DMCUB_SCRATCH0)?;
 
         let header = field_set(0, CMD_HEADER_TYPE, DMUB_CMD__QUERY_FEATURE_CAPS);
@@ -379,7 +392,7 @@ impl Micro {
         let mut command = [0; DMUB_RB_CMD_SIZE as usize];
         let (head, _) = command.split_at_mut(CMD_HEADER_SIZE);
         head.copy_from_slice(&field_set(header, CMD_HEADER_RET_STATUS, 1).to_le_bytes());
-        let answer = self.ask(p, ips, &command)?;
+        let answer = self.ask(p, ips, &command).await?;
         // Firmware clears `RET_STATUS` when it writes the reply.
         let answer = Le::new(&answer, ErrorKind::Unsupported);
         let answered = answer.u32(0)?;

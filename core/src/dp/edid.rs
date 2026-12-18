@@ -10,7 +10,7 @@ const EXTENSIONS: usize = 126;
 /// with no signal refused a transfer's first write and took the second.
 const TRIES: u32 = 4;
 
-pub fn read<C: Channel>(ch: &mut C, into: &mut [u8]) -> Result<usize, Error> {
+pub async fn read<C: Channel>(ch: &mut C, into: &mut [u8]) -> Result<usize, Error> {
     let mut blocks = 1;
     let mut index = 0;
     while index < blocks {
@@ -18,7 +18,7 @@ pub fn read<C: Channel>(ch: &mut C, into: &mut [u8]) -> Result<usize, Error> {
             break;
         };
         let mut tries = 0u32;
-        while let Err(broken) = read_block(ch, index, block).and_then(|()| {
+        while let Err(broken) = read_block(ch, index, block).await.and_then(|()| {
             let sum = block.iter().fold(0u8, |sum, &b| sum.wrapping_add(b));
             match sum == 0 && (index != 0 || block.starts_with(&HEADER)) {
                 true => Ok(()),
@@ -38,7 +38,7 @@ pub fn read<C: Channel>(ch: &mut C, into: &mut [u8]) -> Result<usize, Error> {
     Ok(index.saturating_mul(BLOCK))
 }
 
-fn read_block<C: Channel>(ch: &mut C, index: usize, into: &mut [u8]) -> Result<(), Error> {
+async fn read_block<C: Channel>(ch: &mut C, index: usize, into: &mut [u8]) -> Result<(), Error> {
     let segment = [(index / 2) as u8];
     let offset = [(index % 2 * BLOCK) as u8];
     let mut steps = [
@@ -48,16 +48,22 @@ fn read_block<C: Channel>(ch: &mut C, index: usize, into: &mut [u8]) -> Result<(
     ];
     // A sink with one segment need not have the segment pointer at all.
     let from = usize::from(segment == [0]);
-    aux::i2c(ch, &mut steps[from..])
+    aux::i2c(ch, &mut steps[from..]).await
 }
 
 #[cfg(test)]
 mod tests {
+    use core::future::Future;
     use std::vec;
 
     use super::super::super::error::ErrorKind;
     use super::super::super::mock::sink::Sink;
+    use super::super::super::step;
     use super::*;
+
+    fn run<T>(task: impl Future<Output = T>) -> T {
+        step::drive(task, || ())
+    }
 
     #[test]
     fn an_edid_is_read_whole_through_every_segment() {
@@ -65,7 +71,7 @@ mod tests {
             let mut sink = Sink::monitor(Sink::edid_of(blocks));
             sink.most = 7;
             let mut edid = vec![0xee; 8 * BLOCK];
-            assert_eq!(read(&mut sink, &mut edid), Ok(blocks * BLOCK));
+            assert_eq!(run(read(&mut sink, &mut edid)), Ok(blocks * BLOCK));
             assert_eq!(edid[..blocks * BLOCK], sink.edid[..]);
         }
     }
@@ -74,7 +80,7 @@ mod tests {
     fn an_edid_is_read_as_far_as_there_is_room_for_whole_blocks() {
         let mut sink = Sink::monitor(Sink::edid_of(3));
         let mut edid = vec![0; 2 * BLOCK + 100];
-        assert_eq!(read(&mut sink, &mut edid), Ok(2 * BLOCK));
+        assert_eq!(run(read(&mut sink, &mut edid)), Ok(2 * BLOCK));
         assert_eq!(edid[..2 * BLOCK], sink.edid[..2 * BLOCK]);
     }
 
@@ -83,7 +89,7 @@ mod tests {
         for at in [3, BLOCK + 9] {
             let mut sink = Sink::monitor(Sink::edid_of(2));
             sink.edid[at] ^= 1;
-            let refused = read(&mut sink, &mut [0; 2 * BLOCK]).unwrap_err();
+            let refused = run(read(&mut sink, &mut [0; 2 * BLOCK])).unwrap_err();
             assert_eq!(
                 (refused.kind, refused.at),
                 (ErrorKind::SinkInvalid, (at / BLOCK) as u64)
@@ -103,11 +109,11 @@ mod tests {
         let mut sink = Sink::monitor(Sink::edid_of(2));
         sink.nacks = TRIES - 1;
         let mut edid = [0; 2 * BLOCK];
-        assert_eq!(read(&mut sink, &mut edid), Ok(2 * BLOCK));
+        assert_eq!(run(read(&mut sink, &mut edid)), Ok(2 * BLOCK));
         assert_eq!(edid[..], sink.edid[..]);
         sink.nacks = TRIES;
         assert_eq!(
-            read(&mut sink, &mut edid).unwrap_err().kind,
+            run(read(&mut sink, &mut edid)).unwrap_err().kind,
             ErrorKind::AuxFailed
         );
     }
@@ -117,7 +123,7 @@ mod tests {
         let mut sink = Sink::monitor(Sink::edid_of(1));
         sink.plugged = false;
         assert_eq!(
-            read(&mut sink, &mut [0; BLOCK]).unwrap_err().kind,
+            run(read(&mut sink, &mut [0; BLOCK])).unwrap_err().kind,
             ErrorKind::AuxFailed
         );
     }

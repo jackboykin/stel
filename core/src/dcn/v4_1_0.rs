@@ -29,12 +29,13 @@ use super::super::ih::v7_0::{IrqEvent, IrqIo};
 use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
 use super::super::ledger::Wait;
 use super::super::list::List;
-use super::super::platform::{Platform, field_get, field_set, rreg32, until, wreg32};
+use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
 use super::super::props::ConnectorKind::DisplayPort;
 use super::super::props::{
     Axis, Connector, ConnectorKind, Display, IpTable, MAX_CONNECTORS, Surface, Timing,
 };
 use super::super::reg::{Field, Reg, RegAt};
+use super::super::step;
 use super::super::vbios::{Path, Pin, Vbios};
 use super::v4_1_0_regs as r;
 
@@ -538,7 +539,11 @@ pub(crate) struct Aux<'a, P> {
 }
 
 impl<'a, P: Platform> Aux<'a, P> {
-    pub(crate) fn open(p: &'a P, ips: &IpTable, connector: &Connector) -> Result<Self, Error> {
+    pub(crate) async fn open(
+        p: &'a P,
+        ips: &IpTable,
+        connector: &Connector,
+    ) -> Result<Self, Error> {
         let line = AUX
             .index(connector.aux.into())
             .filter(|_| connector.kind == DisplayPort);
@@ -588,7 +593,7 @@ impl<'a, P: Platform> Aux<'a, P> {
         let done = r::DP_AUX0_AUX_CONTROL_AUX_RESET_DONE;
         for level in [1, 0] {
             wreg32(p, aux.control, field_set(on, reset, level));
-            if !aux.wait(aux.control, done, level, 1, AUX_RESET_POLLS) {
+            if !aux.wait(aux.control, done, level, 1, AUX_RESET_POLLS).await {
                 return Err(ErrorKind::AuxFailed.at(
                     "aux engine through its reset",
                     aux.control,
@@ -599,19 +604,20 @@ impl<'a, P: Platform> Aux<'a, P> {
         Ok(aux)
     }
 
-    fn wait(&self, reg: RegAt, field: Field, want: u32, us: u32, polls: u32) -> bool {
+    async fn wait(&self, reg: RegAt, field: Field, want: u32, us: u32, polls: u32) -> bool {
         let read = || field_get(rreg32(self.p, reg), field);
-        until(
+        step::until(
             self.p,
             Wait::Aux,
             (us, us.saturating_mul(polls)),
             read,
             |got| got == want,
         )
+        .await
         .is_ok()
     }
 
-    fn exchange(
+    async fn exchange(
         &self,
         request: &Request<'_>,
         reply: &mut [u8; MAX_DATA],
@@ -624,7 +630,10 @@ impl<'a, P: Platform> Aux<'a, P> {
             1,
         );
         wreg32(p, self.interrupt, ack);
-        if !self.wait(self.status, done, 0, AUX_POLL_US, AUX_POLLS) {
+        if !self
+            .wait(self.status, done, 0, AUX_POLL_US, AUX_POLLS)
+            .await
+        {
             return Err(Fault::Busy);
         }
 
@@ -655,7 +664,10 @@ impl<'a, P: Platform> Aux<'a, P> {
         );
         wreg32(p, self.request, go);
 
-        if !self.wait(self.status, done, 1, AUX_POLL_US, AUX_POLLS) {
+        if !self
+            .wait(self.status, done, 1, AUX_POLL_US, AUX_POLLS)
+            .await
+        {
             return Err(Fault::NoReply);
         }
         let status = rreg32(p, self.status);
@@ -698,7 +710,7 @@ impl<'a, P: Platform> Aux<'a, P> {
 }
 
 impl<P: Platform> Channel for Aux<'_, P> {
-    fn transact(
+    async fn transact(
         &mut self,
         request: &Request<'_>,
         data: &mut [u8; MAX_DATA],
@@ -716,7 +728,7 @@ impl<P: Platform> Channel for Aux<'_, P> {
         let ask = r::DP_AUX0_AUX_ARB_CONTROL_AUX_SW_USE_AUX_REG_REQ;
         wreg32(p, self.arb, field_set(rreg32(p, self.arb), ask, 1));
         let result = match owner() {
-            AUX_SOFTWARE => self.exchange(request, data),
+            AUX_SOFTWARE => self.exchange(request, data).await,
             _ => Err(Fault::Busy),
         };
         let word = field_set(rreg32(p, self.arb), ask, 0);
@@ -725,8 +737,8 @@ impl<P: Platform> Channel for Aux<'_, P> {
         result
     }
 
-    fn pause_us(&mut self, us: u32) {
-        self.p.delay_us(us);
+    async fn pause_us(&mut self, us: u32) {
+        step::pause_us(self.p, us).await;
     }
 }
 
@@ -868,12 +880,12 @@ pub(crate) fn lit_route<P: Platform>(p: &P, ips: &IpTable) -> Option<Route> {
 /// Set the lit pipe up for a memory clock that switches, which the
 /// firmware's never does: a switch may begin only where the pipe rides it
 /// out.
-pub(crate) fn adopt<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(), Error> {
+pub(crate) async fn adopt<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(), Error> {
     let block = Block { p, ips };
     let read = |reg| block.read(reg).ok();
     let Route { otg, pipe, .. } = route;
     cursor(p, ips, route, None)?;
-    rest(&block, route)?;
+    rest(&block, route).await?;
     pass_through(&block, pipe)?;
     let lit = timing(&read, otg).map(|(t, _)| t);
     let lit = lit.ok_or(ErrorKind::Unsupported.at("the lit pipe's timing", otg, 0u8))?;
@@ -907,7 +919,7 @@ pub(crate) fn gated<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<b
 /// Power `pipe`'s hub and pixel processor up, which a reset leaves gated,
 /// as `dcn32_hubp_pg_control` does, holding the gates' request line only
 /// while it asks.
-fn power_up<P: Platform>(block: &Block<'_, P>, pipe: u8) -> Result<(), Error> {
+async fn power_up<P: Platform>(block: &Block<'_, P>, pipe: u8) -> Result<(), Error> {
     let request = r::DC_IP_REQUEST_CNTL;
     let was = block.read(request)?;
     block.update(request, &[(r::DC_IP_REQUEST_CNTL_IP_REQUEST_EN, 1)])?;
@@ -915,13 +927,15 @@ fn power_up<P: Platform>(block: &Block<'_, P>, pipe: u8) -> Result<(), Error> {
         DOMAIN.nth(r::DOMAIN0_PG_CONFIG, pipe),
         &[(r::DOMAIN0_PG_CONFIG_DOMAIN_POWER_GATE, 0)],
     )?;
-    let on = block.wait(
-        DOMAIN.nth(r::DOMAIN0_PG_STATUS, pipe),
-        r::DOMAIN0_PG_STATUS_DOMAIN_PGFSM_PWR_STATUS,
-        0,
-        1,
-        1000,
-    );
+    let on = block
+        .wait(
+            DOMAIN.nth(r::DOMAIN0_PG_STATUS, pipe),
+            r::DOMAIN0_PG_STATUS_DOMAIN_PGFSM_PWR_STATUS,
+            0,
+            1,
+            1000,
+        )
+        .await;
     block.write(request, was)?;
     on
 }
@@ -992,10 +1006,10 @@ const ONE_LINE_A_LINE: u32 = 1 << 19;
 /// mode: power, clocks, and a path from the hub through the pixel processor,
 /// blender and output pipe to the timing generator, for one linear surface
 /// of 8-bit pixels, blue first, unscaled, as amdgpu sets the same.
-fn rest<P: Platform>(block: &Block<'_, P>, route: Route) -> Result<(), Error> {
+async fn rest<P: Platform>(block: &Block<'_, P>, route: Route) -> Result<(), Error> {
     let Route { otg, opp, pipe, .. } = route;
     let refused = |what| ErrorKind::Unsupported.at(what, pipe, otg);
-    power_up(block, pipe)?;
+    power_up(block, pipe).await?;
     hub(block)?;
 
     // The pipe's clock runs at the block's whole pipe clock.
@@ -2041,7 +2055,7 @@ pub(crate) fn validate_timing(route: Route, mode: &Mode) -> Result<(), Error> {
     TimingPlan::of(route, mode).map(|_| ())
 }
 
-pub(crate) fn start_timing<P: Platform>(
+pub(crate) async fn start_timing<P: Platform>(
     p: &P,
     ips: &IpTable,
     route: Route,
@@ -2051,7 +2065,7 @@ pub(crate) fn start_timing<P: Platform>(
     let plan = TimingPlan::of(route, mode)?;
     let Route { otg, opp, pipe, .. } = route;
     let hubp = on_pipe(r::HUBP0_DCHUBP_CNTL, pipe);
-    rest(&block, route)?;
+    rest(&block, route).await?;
     let control = OTG.nth(r::OTG0_OTG_CONTROL, otg);
     let vtg = VTG.nth(r::VTG0_CONTROL, otg);
 
@@ -2079,7 +2093,11 @@ pub(crate) fn start_timing<P: Platform>(
     )
 }
 
-pub(crate) fn stop_timing<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(), Error> {
+pub(crate) async fn stop_timing<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    route: Route,
+) -> Result<(), Error> {
     let block = Block { p, ips };
     let Route { otg, .. } = route;
     let control = OTG.nth(r::OTG0_OTG_CONTROL, otg);
@@ -2093,57 +2111,71 @@ pub(crate) fn stop_timing<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Re
         ],
     )?;
     block.update(vtg, &[(r::VTG0_CONTROL_VTG0_ENABLE, 0)])?;
-    block.wait(
-        control,
-        r::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE,
-        0,
-        10,
-        15_000,
-    )?;
-    block.wait(
-        OTG.nth(r::OTG0_OTG_CLOCK_CONTROL, otg),
-        r::OTG0_OTG_CLOCK_CONTROL_OTG_BUSY,
-        0,
-        1,
-        150_000,
-    )
+    block
+        .wait(
+            control,
+            r::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE,
+            0,
+            10,
+            15_000,
+        )
+        .await?;
+    block
+        .wait(
+            OTG.nth(r::OTG0_OTG_CLOCK_CONTROL, otg),
+            r::OTG0_OTG_CLOCK_CONTROL_OTG_BUSY,
+            0,
+            1,
+            150_000,
+        )
+        .await
 }
 
-pub(crate) fn blank_picture<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(), Error> {
+pub(crate) async fn blank_picture<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    route: Route,
+) -> Result<(), Error> {
     let block = Block { p, ips };
     let Route { otg, opp, pipe, .. } = route;
     let read = |reg| block.read(reg).ok();
     let (t, _) =
         timing(&read, otg).ok_or(ErrorKind::Unsupported.at("the lit pipe's timing", otg, 0u8))?;
     block.dpg_black(opp, (t.h.active.into(), t.v.active.into()))?;
-    block.wait(
-        DPG.nth(r::DPG0_DPG_STATUS, opp),
-        r::DPG0_DPG_STATUS_DPG_DOUBLE_BUFFER_PENDING,
-        0,
-        10,
-        BLANK_POLLS,
-    )?;
+    block
+        .wait(
+            DPG.nth(r::DPG0_DPG_STATUS, opp),
+            r::DPG0_DPG_STATUS_DPG_DOUBLE_BUFFER_PENDING,
+            0,
+            10,
+            BLANK_POLLS,
+        )
+        .await?;
     // Let one full black frame scan out before the stream can be cut.
     let frames = OTG.nth(r::OTG0_OTG_STATUS_FRAME_COUNT, otg);
     let count = r::OTG0_OTG_STATUS_FRAME_COUNT_OTG_FRAME_COUNT;
     let before = field_get(block.read(frames)?, count);
-    block.wait_field(
-        frames,
-        count,
-        (10, BLANK_POLLS),
-        "a display frame to complete",
-        before.wrapping_add(1),
-        |got| got != before,
-    )?;
+    block
+        .wait_field(
+            frames,
+            count,
+            (10, BLANK_POLLS),
+            "a display frame to complete",
+            before.wrapping_add(1),
+            |got| got != before,
+        )
+        .await?;
 
     let hubp = on_pipe(r::HUBP0_DCHUBP_CNTL, pipe);
-    block.wait(
-        hubp,
-        r::HUBP0_DCHUBP_CNTL_HUBP_NO_OUTSTANDING_REQ,
-        1,
-        1,
-        100_000,
-    )?;
+    block
+        .wait(
+            hubp,
+            r::HUBP0_DCHUBP_CNTL_HUBP_NO_OUTSTANDING_REQ,
+            1,
+            1,
+            100_000,
+        )
+        .await?;
     block.update(
         hubp,
         &[
@@ -2181,7 +2213,7 @@ pub(crate) fn show_picture<P: Platform>(
     block.write(dpg(r::DPG0_DPG_RAMP_CONTROL), 0)
 }
 
-pub(crate) fn start_stream<P: Platform>(
+pub(crate) async fn start_stream<P: Platform>(
     p: &P,
     ips: &IpTable,
     route: Route,
@@ -2239,9 +2271,9 @@ pub(crate) fn start_stream<P: Platform>(
     block.write(DP.nth(r::DP0_DP_VID_M, fe), plan.m)?;
     block.update(timing, &[(r::DP0_DP_VID_TIMING_DP_VID_M_N_GEN_EN, 1)])?;
 
-    block.stream_off(fe, 5_000)?;
+    block.stream_off(fe, 5_000).await?;
     let steer = DP.nth(r::DP0_DP_STEER_FIFO, fe);
-    p.delay_us(10);
+    step::pause_us(p, 10).await;
     block.update(steer, &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_RESET, 0)])?;
     block.update(steer, &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_ENABLE, 1)])?;
     let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe);
@@ -2255,7 +2287,7 @@ pub(crate) fn start_stream<P: Platform>(
             ),
         ],
     )?;
-    p.delay_us(200);
+    step::pause_us(p, 200).await;
 
     let fifo = DIG.nth(r::DIG0_DIG_FIFO_CTRL0, fe);
     block.update(
@@ -2267,23 +2299,29 @@ pub(crate) fn start_stream<P: Platform>(
     )?;
     for level in [1, 0] {
         block.update(fifo, &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET, level)])?;
-        block.wait(
-            fifo,
-            r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET_DONE,
-            level,
-            10,
-            5_000,
-        )?;
+        block
+            .wait(
+                fifo,
+                r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET_DONE,
+                level,
+                10,
+                5_000,
+            )
+            .await?;
     }
     block.update(fifo, &[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_ENABLE, 1)])?;
-    p.delay_us(100);
+    step::pause_us(p, 100).await;
     block.update(
         stream,
         &[(r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE, 1)],
     )
 }
 
-pub(crate) fn stop_stream<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Result<(), Error> {
+pub(crate) async fn stop_stream<P: Platform>(
+    p: &P,
+    ips: &IpTable,
+    route: Route,
+) -> Result<(), Error> {
     let block = Block { p, ips };
     let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, route.fe);
     if field_get(
@@ -2300,9 +2338,9 @@ pub(crate) fn stop_stream<P: Platform>(p: &P, ips: &IpTable, route: Route) -> Re
             STREAM_OFF_AT_BLANK,
         )],
     )?;
-    block.stream_off(route.fe, BLANK_POLLS)?;
+    block.stream_off(route.fe, BLANK_POLLS).await?;
     // Sinks need 60 ms on the idle pattern (`dce110_blank_stream`).
-    p.sleep_ms(STREAM_IDLE_MS);
+    step::pause_us(p, STREAM_IDLE_MS * 1000).await;
     Ok(())
 }
 
@@ -2852,7 +2890,14 @@ impl<P: Platform> Block<'_, P> {
         Ok(())
     }
 
-    fn wait(&self, reg: Reg, field: Field, want: u32, us: u32, polls: u32) -> Result<(), Error> {
+    async fn wait(
+        &self,
+        reg: Reg,
+        field: Field,
+        want: u32,
+        us: u32,
+        polls: u32,
+    ) -> Result<(), Error> {
         self.wait_field(
             reg,
             field,
@@ -2861,9 +2906,10 @@ impl<P: Platform> Block<'_, P> {
             want,
             |got| got == want,
         )
+        .await
     }
 
-    fn wait_field(
+    async fn wait_field(
         &self,
         reg: Reg,
         field: Field,
@@ -2874,13 +2920,15 @@ impl<P: Platform> Block<'_, P> {
     ) -> Result<(), Error> {
         let at = self.at(reg)?;
         let read = || field_get(rreg32(self.p, at), field);
-        match until(
+        match step::until(
             self.p,
             Wait::Display,
             (us, us.saturating_mul(polls)),
             read,
             done,
-        ) {
+        )
+        .await
+        {
             Ok(_) => Ok(()),
             Err(read) => Err(ErrorKind::DisplayTimeout
                 .at(what, at.dword(), read)
@@ -2910,7 +2958,7 @@ impl<P: Platform> Block<'_, P> {
         )
     }
 
-    fn stream_off(&self, fe: u8, polls: u32) -> Result<(), Error> {
+    async fn stream_off(&self, fe: u8, polls: u32) -> Result<(), Error> {
         let stream = DP.nth(r::DP0_DP_VID_STREAM_CNTL, fe);
         self.update(
             stream,
@@ -2922,7 +2970,8 @@ impl<P: Platform> Block<'_, P> {
             0,
             10,
             polls,
-        )?;
+        )
+        .await?;
         self.update(
             DP.nth(r::DP0_DP_STEER_FIFO, fe),
             &[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_RESET, 1)],
@@ -2960,6 +3009,7 @@ mod tests {
         DMU_LIT, DMU_PHANTOM, DMU_WIPED, MOCK_MC_BASE, MOCK_VRAM_BYTES, MockPlatform,
         NAVI48_DISCOVERY, NAVI48_VBIOS,
     };
+    use super::super::super::platform::block;
     use super::super::super::props::ConnectorKind::{DisplayPort, HdmiA};
     use super::super::super::props::DeviceProps;
     use super::*;
@@ -3002,14 +3052,18 @@ mod tests {
                 ips,
                 connector,
             } = plugged_into(read, monitor.clone());
-            let mut aux = Aux::open(&card, &ips, &connector).expect("the line is set up");
+            let mut aux =
+                block(&card, Aux::open(&card, &ips, &connector)).expect("the line is set up");
             let mut caps = [0; 12];
-            dp::aux::read(&mut aux, 0, &mut caps).unwrap();
+            block(&card, dp::aux::read(&mut aux, 0, &mut caps)).unwrap();
             assert_eq!(caps, [0x12, 0x0a, 0x84, 1, 1, 0, 1, 0x40, 2, 0, 2, 0]);
             let mut edid = [0; 4 * BLOCK];
-            assert_eq!(dp::edid::read(&mut aux, &mut edid), Ok(3 * BLOCK));
+            assert_eq!(
+                block(&card, dp::edid::read(&mut aux, &mut edid)),
+                Ok(3 * BLOCK)
+            );
             assert_eq!(edid[..3 * BLOCK], monitor.edid[..]);
-            dp::aux::write(&mut aux, 0x600, &[2]).unwrap();
+            block(&card, dp::aux::write(&mut aux, 0x600, &[2])).unwrap();
             let seen = card.sink(connector.aux.into()).unwrap();
             assert_eq!(seen.dpcd[&0x600], 2);
             assert_eq!(seen.seen[0], [0x90, 0, 0, 11]);
@@ -3024,7 +3078,7 @@ mod tests {
                 ips,
                 connector,
             } = plugged_into(read, Sink::monitor(vec![]));
-            Aux::open(&card, &ips, &connector).unwrap();
+            block(&card, Aux::open(&card, &ips, &connector)).unwrap();
             assert_eq!(card.aux_resets(connector.aux.into()), resets, "{read:.20}");
         }
     }
@@ -3042,19 +3096,23 @@ mod tests {
         sink.nacks = 2;
         sink.lost = 1;
         sink.garbled = 2;
-        fn read(aux: &mut impl Channel) -> SinkRead {
+        async fn read(aux: &mut impl Channel) -> SinkRead {
             let (mut caps, mut edid) = ([0; 12], [0; 4 * BLOCK]);
-            let len = dp::aux::read(aux, 0, &mut caps).and_then(|_| dp::edid::read(aux, &mut edid));
+            let len = match dp::aux::read(aux, 0, &mut caps).await {
+                Ok(()) => dp::edid::read(aux, &mut edid).await,
+                Err(e) => Err(e),
+            };
             SinkRead { caps, edid, len }
         }
         let mut direct = sink.clone();
-        let asked = read(&mut direct);
+        let asked = step::drive(read(&mut direct), || ());
         let Plugged {
             card,
             ips,
             connector,
         } = plugged_into(DMU_WIPED, sink);
-        let through = read(&mut Aux::open(&card, &ips, &connector).unwrap());
+        let mut aux = block(&card, Aux::open(&card, &ips, &connector)).unwrap();
+        let through = block(&card, read(&mut aux));
         assert_eq!(through, asked);
         assert_eq!(asked.len, Ok(3 * BLOCK));
         let behind = card.sink(connector.aux.into()).unwrap();
@@ -3071,12 +3129,12 @@ mod tests {
             ips,
             connector,
         } = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
-        let mut aux = Aux::open(&card, &ips, &connector).unwrap();
+        let mut aux = block(&card, Aux::open(&card, &ips, &connector)).unwrap();
         let control = AUX.nth(r::DP_AUX0_AUX_CONTROL, connector.aux);
         card.display_reg(control, |word| {
             field_set(word, r::DP_AUX0_AUX_CONTROL_AUX_EN, 0)
         });
-        let silent = dp::aux::read(&mut aux, 0, &mut [0; 1]).unwrap_err();
+        let silent = block(&card, dp::aux::read(&mut aux, 0, &mut [0; 1])).unwrap_err();
         assert_eq!(
             (silent.kind, silent.what),
             (ErrorKind::AuxFailed, "sink did not reply to an aux request")
@@ -3092,8 +3150,8 @@ mod tests {
         } = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
         let detector = HPD.nth(r::HPD0_DC_HPD_INT_STATUS, connector.hpd);
         card.display_reg(detector, |_| 0);
-        let mut aux = Aux::open(&card, &ips, &connector).unwrap();
-        let gone = dp::aux::read(&mut aux, 0, &mut [0; 1]).unwrap_err();
+        let mut aux = block(&card, Aux::open(&card, &ips, &connector)).unwrap();
+        let gone = block(&card, dp::aux::read(&mut aux, 0, &mut [0; 1])).unwrap_err();
         assert_eq!(
             (gone.kind, gone.what),
             (ErrorKind::AuxFailed, "sink unplugged")
@@ -3111,8 +3169,8 @@ mod tests {
         let arb = AUX.nth(r::DP_AUX0_AUX_ARB_CONTROL, connector.aux);
         let held = r::DP_AUX0_AUX_ARB_CONTROL_AUX_REG_RW_CNTL_STATUS;
         card.display_reg(arb, |word| field_set(word, held, AUX_OTHER));
-        let mut aux = Aux::open(&card, &ips, &connector).unwrap();
-        let busy = dp::aux::read(&mut aux, 0, &mut [0; 1]).unwrap_err();
+        let mut aux = block(&card, Aux::open(&card, &ips, &connector)).unwrap();
+        let busy = block(&card, dp::aux::read(&mut aux, 0, &mut [0; 1])).unwrap_err();
         assert_eq!(
             (busy.kind, busy.what),
             (ErrorKind::AuxFailed, "aux channel was not free")
@@ -3124,7 +3182,9 @@ mod tests {
     fn a_line_that_is_not_a_displayports_carries_no_aux() {
         let Plugged { card, ips, .. } = plugged_into(DMU_WIPED, Sink::monitor(vec![]));
         let hdmi = connectors_of(NAVI48_VBIOS).unwrap()[3];
-        let refused = Aux::open(&card, &ips, &hdmi).err().map(|e| e.kind);
+        let refused = block(&card, Aux::open(&card, &ips, &hdmi))
+            .err()
+            .map(|e| e.kind);
         assert_eq!(refused, Some(ErrorKind::Unsupported));
     }
 
@@ -3249,11 +3309,11 @@ mod tests {
         let ips = ips();
         let route = route_on(card);
         validate_timing(route, mode)?;
-        blank_picture(card, &ips, route)?;
-        stop_stream(card, &ips, route)?;
-        stop_timing(card, &ips, route)?;
-        start_timing(card, &ips, route, mode)?;
-        start_stream(card, &ips, route, mode, 2700)?;
+        block(card, blank_picture(card, &ips, route))?;
+        block(card, stop_stream(card, &ips, route))?;
+        block(card, stop_timing(card, &ips, route))?;
+        block(card, start_timing(card, &ips, route, mode))?;
+        block(card, start_stream(card, &ips, route, mode, 2700))?;
         show_picture(card, &ips, route, MOCK_MC_BASE, SHOWN.pitch_bytes)
     }
 
@@ -3947,7 +4007,7 @@ mod tests {
     fn a_pipe_that_scales_keeps_its_scaler() {
         let card = card_as(DMU_LIT);
         card.display_reg(r::DSCL0_SCL_VERT_FILTER_SCALE_RATIO, |_| RATIO_ONE / 2);
-        adopt(&card, &ips(), route_on(&card)).expect("adopted");
+        block(&card, adopt(&card, &ips(), route_on(&card))).expect("adopted");
         let mode = reg_on(&card, r::DSCL0_SCL_MODE);
         assert_ne!(field_get(mode, r::DSCL0_SCL_MODE_DSCL_MODE), SCALING_BYPASS);
     }
@@ -3963,7 +4023,7 @@ mod tests {
         };
         let card = card_as(DMU_LIT);
         assert_eq!(ttu(&card), (20_650, 0xe0));
-        adopt(&card, &ips(), route_on(&card)).expect("adopted");
+        block(&card, adopt(&card, &ips(), route_on(&card))).expect("adopted");
         assert_eq!(ttu(&card), (9629 - URGENT_CYCLES, 0xe0));
         assert_eq!(lit_on(&card), LIT, "the display otherwise as it was");
     }
@@ -3973,14 +4033,14 @@ mod tests {
         let card = scheduled();
         let ips = ips();
         let route = route_on(&card);
-        blank_picture(&card, &ips, route).expect("blanked");
-        stop_stream(&card, &ips, route).expect("stopped");
-        stop_timing(&card, &ips, route).expect("timing off");
+        block(&card, blank_picture(&card, &ips, route)).expect("blanked");
+        block(&card, stop_stream(&card, &ips, route)).expect("stopped");
+        block(&card, stop_timing(&card, &ips, route)).expect("timing off");
         assert_eq!(lit_route(&card, &ips), None);
         assert_eq!(lit_display(&card, &ips, route, MOCK_MC_BASE, VRAM), None);
-        stop_stream(&card, &ips, route).expect("nothing to stop");
-        start_timing(&card, &ips, route, &XFA240_144).expect("timing on");
-        start_stream(&card, &ips, route, &XFA240_144, 2700).expect("stream on");
+        block(&card, stop_stream(&card, &ips, route)).expect("nothing to stop");
+        block(&card, start_timing(&card, &ips, route, &XFA240_144)).expect("timing on");
+        block(&card, start_stream(&card, &ips, route, &XFA240_144, 2700)).expect("stream on");
         show_picture(&card, &ips, route, MOCK_MC_BASE, SHOWN.pitch_bytes).expect("picture on");
         assert_eq!(lit_on(&card).timing, XFA240_144.timing);
         assert_eq!(card.take_refused(), None);
@@ -3991,7 +4051,7 @@ mod tests {
         let card = scheduled();
         let ips = ips();
         let route = route_on(&card);
-        stop_stream(&card, &ips, route).expect("stream stopped");
+        block(&card, stop_stream(&card, &ips, route)).expect("stream stopped");
         assert_eq!(
             card.take_refused().as_deref(),
             Some("video stream stopped before a black frame scanned out")
@@ -3999,7 +4059,7 @@ mod tests {
 
         let card = scheduled();
         let route = route_on(&card);
-        stop_timing(&card, &ips, route).expect("timing stopped");
+        block(&card, stop_timing(&card, &ips, route)).expect("timing stopped");
         assert_eq!(
             card.take_refused().as_deref(),
             Some("timing generator stopped under an active video stream")
@@ -4070,7 +4130,7 @@ mod tests {
 
         card.display_reg(r::CM0_CM_CONTROL, |_| 1);
         card.display_reg(r::CM0_CM_GAMCOR_CONTROL, |_| 1);
-        adopt(&card, &ips(), route).expect("adopted");
+        block(&card, adopt(&card, &ips(), route)).expect("adopted");
         assert_eq!(card.take_refused(), None);
         assert_eq!(
             [
@@ -4106,7 +4166,7 @@ mod tests {
             )
         };
         assert_eq!(kept(&card), 0);
-        adopt(&card, &ips(), route_on(&card)).expect("adopted");
+        block(&card, adopt(&card, &ips(), route_on(&card))).expect("adopted");
         assert_eq!(kept(&card), 29);
     }
 }

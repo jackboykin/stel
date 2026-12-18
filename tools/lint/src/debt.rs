@@ -144,6 +144,7 @@ pub(crate) const ASKS: &[&str] = &[
     "kernel::time::delay::fsleep",
     "ktime_get_mono_fast_ns",
     "memcpy",
+    "memmove",
     "memset",
     "msleep",
     "mutex_lock",
