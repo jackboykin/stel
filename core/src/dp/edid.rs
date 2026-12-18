@@ -14,10 +14,10 @@ pub fn read<C: Channel>(ch: &mut C, into: &mut [u8]) -> Result<usize, Error> {
     let mut blocks = 1;
     let mut index = 0;
     while index < blocks {
-        let Some(block) = into.get_mut(index * BLOCK..(index + 1) * BLOCK) else {
+        let Some(block) = into.as_chunks_mut::<BLOCK>().0.get_mut(index) else {
             break;
         };
-        let mut tries = 0;
+        let mut tries = 0u32;
         while let Err(broken) = read_block(ch, index, block).and_then(|()| {
             let sum = block.iter().fold(0u8, |sum, &b| sum.wrapping_add(b));
             match sum == 0 && (index != 0 || block.starts_with(&HEADER)) {
@@ -25,7 +25,7 @@ pub fn read<C: Channel>(ch: &mut C, into: &mut [u8]) -> Result<usize, Error> {
                 false => Err(ErrorKind::SinkInvalid.at("byte sum of edid block", index, sum)),
             }
         }) {
-            tries += 1;
+            tries = tries.saturating_add(1);
             if tries >= TRIES {
                 return Err(broken);
             }
@@ -35,7 +35,7 @@ pub fn read<C: Channel>(ch: &mut C, into: &mut [u8]) -> Result<usize, Error> {
         }
         index = index.saturating_add(1);
     }
-    Ok(index * BLOCK)
+    Ok(index.saturating_mul(BLOCK))
 }
 
 fn read_block<C: Channel>(ch: &mut C, index: usize, into: &mut [u8]) -> Result<(), Error> {

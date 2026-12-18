@@ -140,8 +140,10 @@ pub fn read<C: Channel>(ch: &mut C, address: u32, into: &mut [u8]) -> Result<(),
                 &request,
             )?;
         }
-        rest[..got].copy_from_slice(&data[..got]);
-        at += got;
+        for (to, from) in rest.iter_mut().zip(data).take(got) {
+            *to = from;
+        }
+        at = at.saturating_add(got);
     }
     Ok(())
 }
@@ -275,8 +277,10 @@ fn i2c_read<C: Channel>(ch: &mut C, device: u8, into: &mut [u8]) -> Result<(), E
         } else {
             stalls = 0;
         }
-        rest[..got].copy_from_slice(&data[..got]);
-        at += got;
+        for (to, from) in rest.iter_mut().zip(data).take(got) {
+            *to = from;
+        }
+        at = at.saturating_add(got);
     }
     Ok(())
 }
