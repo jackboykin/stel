@@ -321,6 +321,27 @@ fn concurrent_closes_return_each_live_queue_once() {
 }
 
 #[test]
+fn a_failed_bring_up_after_reset_leaves_the_card_lost() {
+    let p = MockPlatform::new(false, false);
+    let card = card(&p);
+    let free = &mut Token::root();
+    assert!(card.fault());
+    assert_eq!(block(&p, card.begin_reset(&p, free, |_, _| ())), 1);
+    p.set_override_pfp_ver(Some(3189));
+    let (reset, raised) = block(
+        &p,
+        card.finish_reset(&p, free, |_| panic!("published a failed card")),
+    );
+    assert!(reset);
+    assert_eq!(raised.unwrap_err().kind, ErrorKind::UnsupportedHardware);
+    assert!(card.lost());
+    assert_eq!(
+        block(&p, open(&p, &card)).err().unwrap().kind,
+        ErrorKind::Lost
+    );
+}
+
+#[test]
 fn a_reset_ends_what_was_made_before_it() {
     let p = MockPlatform::new(false, false);
     let card = card(&p);
