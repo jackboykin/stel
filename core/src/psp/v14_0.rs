@@ -12,7 +12,7 @@ use super::super::gmc::v12_0::GmcConfig;
 use super::super::ledger::Wait;
 use super::super::mem::{BLOCK_SIZE, PAGE_SIZE, Page, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
-use super::super::platform::{Backoff, Platform, Step, rreg32, wreg32};
+use super::super::platform::{Platform, rreg32, wreg32};
 use super::super::props::{IpTable, IpVersion};
 use super::super::reg::RegAt;
 use super::super::state::{At, Block, Shown, shown};
@@ -387,23 +387,6 @@ impl PspContext<Ready> {
         self.submit_cmd(p, ips, gmc).await
     }
 
-    pub(crate) fn issue_ip_fw(
-        mut self,
-        p: &impl Platform,
-        ips: &IpTable,
-        gmc: &GmcConfig,
-        fw_type: u32,
-        bytes: &[u8],
-    ) -> Result<Pending, (Self, Error)> {
-        let issued = self
-            .prepare_ip_fw(p, gmc, fw_type, bytes)
-            .and_then(|()| self.issue_cmd(p, ips, gmc));
-        match issued {
-            Ok(command) => Ok(Pending { psp: self, command }),
-            Err(e) => Err((self, e)),
-        }
-    }
-
     fn prepare_ip_fw(
         &self,
         p: &impl Platform,
@@ -569,21 +552,6 @@ impl PspContext<Ready> {
         ips: &IpTable,
         gmc: &GmcConfig,
     ) -> Result<(), Error> {
-        let mut command = self.issue_cmd(p, ips, gmc)?;
-        loop {
-            match command.try_complete(p, self) {
-                Step::Ready(r) => break r,
-                Step::RetryAt(at) => step::rest(p, at).await,
-            }
-        }
-    }
-
-    fn issue_cmd<P: Platform>(
-        &mut self,
-        p: &P,
-        ips: &IpTable,
-        gmc: &GmcConfig,
-    ) -> Result<Command, Error> {
         let c67 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_67)?;
         let ring_size_dw = PSP_RING_SIZE / 4;
         let frame_dw = (PSP_RB_FRAME_SIZE as u32) / 4;
@@ -628,57 +596,21 @@ impl PspContext<Ready> {
         wreg32(p, c67, next_wptr);
 
         let cmd_id = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_CMD_ID));
-        Ok(Command {
-            cmd_id,
-            poll: Backoff::new(p, Wait::PspFence, (100, 2_000_000)),
-        })
-    }
-}
-
-pub(crate) struct Pending {
-    psp: PspContext,
-    command: Command,
-}
-
-pub(crate) enum Completion {
-    RetryAt(u64, Pending),
-    Done(PspContext, Result<(), Error>),
-}
-
-impl Pending {
-    pub(crate) fn try_complete(mut self, p: &impl Platform) -> Result<Completion, Error> {
-        match self.command.try_complete(p, &self.psp) {
-            Step::RetryAt(at) => Ok(Completion::RetryAt(at, self)),
-            Step::Ready(Err(e)) if e.kind == ErrorKind::PspTimeout => Err(e),
-            Step::Ready(status) => Ok(Completion::Done(self.psp, status)),
+        let read = || p.vram_read32(self.fence_vram_offset.at(0));
+        if let Err(fence) =
+            step::until(p, Wait::PspFence, (100, 2_000_000), read, |v| v == seq).await
+        {
+            return Err(ErrorKind::PspTimeout
+                .at("psp fence for command", cmd_id, fence)
+                .want(seq));
         }
-    }
-}
-
-struct Command {
-    cmd_id: u32,
-    poll: Backoff,
-}
-
-impl Command {
-    fn try_complete(&mut self, p: &impl Platform, psp: &PspContext) -> Step<Result<(), Error>> {
-        let read = || p.vram_read32(psp.fence_vram_offset.at(0));
-        match self.poll.probe(p, read, |fence| fence == psp.fence_seq) {
-            Step::RetryAt(at) => Step::RetryAt(at),
-            Step::Ready(Err(fence)) => Step::Ready(Err(ErrorKind::PspTimeout
-                .at("psp fence for command", self.cmd_id, fence)
-                .want(psp.fence_seq))),
-            Step::Ready(Ok(_)) => {
-                let status = p.vram_read32(psp.cmd_vram_offset.at(PSP_CMD_RESP_RESP_STATUS));
-                Step::Ready(if status == 0 {
-                    Ok(())
-                } else {
-                    Err(ErrorKind::PspFailed
-                        .at("psp status for command", self.cmd_id, status)
-                        .want(0u8))
-                })
-            }
+        let status = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_STATUS));
+        if status != 0 {
+            return Err(ErrorKind::PspFailed
+                .at("psp status for command", cmd_id, status)
+                .want(0u8));
         }
+        Ok(())
     }
 }
 

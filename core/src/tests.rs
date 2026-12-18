@@ -7,7 +7,7 @@ use super::dcn::micro_defs::{
 use super::dcn::v4_1_0::{Plug, Scan, Seen};
 use super::dcn::v4_1_0_regs as dcn;
 use super::dcn::v4_1_0_regs::{DCN_1_0__SRCID__DC_HPD1_INT, DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT};
-use super::device::{CURSOR_SIDE, CursorAt, Device, Found, VideoStep, Work, handoff_record};
+use super::device::{CURSOR_SIDE, CursorAt, Device, Found, Work, handoff_record};
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{DMU_HWID, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
 use super::dp::edid::{self, BLOCK};
@@ -1713,26 +1713,6 @@ fn a_display_whose_links_all_refuse_to_train_settles_back_dark() {
     dev.shutdown().unwrap();
 }
 
-fn video_file(dev: &mut Device<MockPlatform>) -> super::device::VideoFile {
-    let VideoStep::Read(file) = dev.ensure_video().unwrap() else {
-        panic!("expected cold video")
-    };
-    file
-}
-
-fn supply(dev: &mut Device<MockPlatform>, file: super::device::VideoFile) {
-    let (mut staging, len) = file.read(dev.platform_mut()).unwrap();
-    dev.supply_video_fw(&mut staging, len).unwrap();
-    dev.platform_mut().scratch_free(staging);
-}
-
-fn video_retry(dev: &mut Device<MockPlatform>) -> u64 {
-    let VideoStep::RetryAt(at) = dev.ensure_video().unwrap() else {
-        panic!("expected a pending video command")
-    };
-    at
-}
-
 fn psp_loads(mock: &MockPlatform) -> usize {
     mock.choices()
         .iter()
@@ -1741,7 +1721,7 @@ fn psp_loads(mock: &MockPlatform) -> usize {
 }
 
 #[test]
-fn two_video_creators_and_the_watch_share_both_commands() {
+fn two_video_creators_share_both_commands() {
     let mock = MockPlatform::new(false, false);
     let mut dev = Device::bring_up(mock.clone()).unwrap();
     let mut a = dev.create_address_space().unwrap();
@@ -1751,47 +1731,13 @@ fn two_video_creators_and_the_watch_share_both_commands() {
     let mut blocks = [VramBlock(0); 2];
     dev.alloc_blocks(&mut blocks, false).unwrap();
     let [x, y] = blocks;
-    let step = |dev: &mut Device<MockPlatform>, space: &mut AddressSpace, block| {
-        dev.try_create_video_queue_with_block(space, block).unwrap()
-    };
     mock.delay_psp_fences(5000);
-    let VideoStep::Read(first) = step(&mut dev, &mut a, x) else {
-        panic!()
-    };
-    let VideoStep::Read(second) = step(&mut dev, &mut b, y) else {
-        panic!()
-    };
-    supply(&mut dev, second);
-    supply(&mut dev, first);
-    for command in 1..=2 {
-        let now = mock.now_us();
-        let VideoStep::RetryAt(at) = step(&mut dev, &mut a, x) else {
-            panic!()
-        };
-        assert!(matches!(step(&mut dev, &mut b, y), VideoStep::RetryAt(t) if t == at));
-        assert!(at > now);
-        assert!(dev.watch_video(u32::MAX).unwrap());
-        assert_eq!(mock.now_us(), now);
-        assert_eq!(psp_loads(&mock), before + command);
-        assert!(!a.has_video_queues() && !b.has_video_queues());
-        assert_eq!(
-            dev.free_vram_bytes(),
-            free - (command as u64 + 1) * BLOCK_SIZE
-        );
-        let mut gfx = Ring::new(dev.create_gfx_queue(&mut a, 0).unwrap());
-        dev.submit(&mut gfx, &[]).unwrap();
-        mock.run_gpu();
-        assert!(!dev.watch(&mut gfx, 1).unwrap());
-        dev.destroy_gfx_queue(gfx.into_queue(), &mut a).unwrap();
-        mock.delay_us(5000);
-        assert!(dev.watch_video(u32::MAX).unwrap());
-    }
-    let VideoStep::Ready(qa) = step(&mut dev, &mut a, x) else {
-        panic!()
-    };
-    let VideoStep::Ready(qb) = step(&mut dev, &mut b, y) else {
-        panic!()
-    };
+    let began = mock.now_us();
+    let qa = dev.create_video_queue_with_block(&mut a, x).unwrap();
+    assert!(mock.now_us() >= began + 2 * 5000);
+    assert_eq!(psp_loads(&mock), before + 2);
+    assert!(a.has_video_queues() && !b.has_video_queues());
+    let qb = dev.create_video_queue_with_block(&mut b, y).unwrap();
     assert!(a.has_video_queues() && b.has_video_queues());
     assert_eq!(dev.free_vram_bytes(), free - 3 * BLOCK_SIZE);
     assert_eq!(psp_loads(&mock), before + 2);
@@ -1804,24 +1750,29 @@ fn two_video_creators_and_the_watch_share_both_commands() {
     assert_eq!(dev.free_vram_bytes(), free);
 }
 
-fn pending_video(ram: bool, delay: u64) -> Device<MockPlatform> {
+/// A device whose video block is off: cold, or with its firmware loaded
+/// when `ram`, so that the next command its start gives the psp is the
+/// ram's.
+fn video_off(ram: bool) -> Device<MockPlatform> {
     let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
-    dev.platform().delay_psp_fences(delay);
-    let file = video_file(&mut dev);
-    supply(&mut dev, file);
     if ram {
-        dev.platform().delay_us(delay as u32);
+        dev.ensure_video().unwrap();
+        assert!(dev.watch_video(0).unwrap());
+        assert!(!dev.watch_video(VIDEO_IDLE_MS).unwrap());
     }
-    video_retry(&mut dev);
     dev
 }
 
 #[test]
-fn a_pending_video_command_belongs_to_the_retiring_generation() {
+fn a_video_command_in_flight_belongs_to_the_retiring_generation() {
     for ram in [false, true] {
         for handoff in [false, true] {
-            let dev = pending_video(ram, 5000);
+            let mut dev = video_off(ram);
             let mock = dev.platform().clone();
+            // Answered long after the core has given up and the next
+            // generation is up, were it still the psp's to answer.
+            mock.delay_psp_fences(60_000_000);
+            assert_eq!(dev.ensure_video().unwrap_err().kind, ErrorKind::PspTimeout);
             let resets = mock.smu_mode1_resets();
             if handoff {
                 assert!(dev.handoff().is_err());
@@ -1839,48 +1790,50 @@ fn a_pending_video_command_belongs_to_the_retiring_generation() {
 }
 
 #[test]
-fn a_late_video_fence_is_checked_before_timeout_but_never_reused_after_it() {
+fn a_late_video_fence_is_never_reused_after_the_timeout() {
     for ram in [false, true] {
-        let mut dev = pending_video(ram, 2_000_100);
+        let mut dev = video_off(ram);
         let mock = dev.platform().clone();
-        let held = dev.free_vram_bytes();
+        let free = dev.free_vram_bytes();
         let loads = psp_loads(&mock);
-        mock.delay_us(1_999_999);
-        video_retry(&mut dev);
-        mock.delay_us(1);
-        assert_eq!(dev.watch_video(1).unwrap_err().kind, ErrorKind::PspTimeout);
+        mock.delay_psp_fences(2_000_100);
+        let began = mock.now_us();
+        assert_eq!(dev.ensure_video().unwrap_err().kind, ErrorKind::PspTimeout);
+        assert_eq!(mock.now_us(), began + 2_000_000);
         assert!(dev.ended());
         mock.delay_us(100);
         assert!(matches!(dev.ensure_video(), Err(e) if e.kind == ErrorKind::Lost));
-        assert_eq!(dev.free_vram_bytes(), held);
-        assert_eq!(psp_loads(&mock), loads);
+        assert_eq!(dev.free_vram_bytes(), free - u64::from(ram) * BLOCK_SIZE);
+        assert_eq!(psp_loads(&mock), loads + 1);
     }
-    let mut dev = pending_video(true, 5000);
-    dev.platform().delay_us(2_000_100);
-    assert!(dev.watch_video(u32::MAX).unwrap());
-    assert!(dev.watch_video(0).unwrap());
-    assert!(!dev.watch_video(VIDEO_IDLE_MS).unwrap());
 }
 
 #[test]
 fn video_command_rejection_releases_the_block_and_only_retries_the_failed_load() {
-    for ram in [false, true] {
+    // The psp's two loads as a sound start numbers them: the firmware's,
+    // then the ram's.
+    let load = What::Firmware("psp", GFX_CMD_ID_LOAD_IP_FW);
+    let sound = MockPlatform::new(false, false);
+    let mut dev = Device::bring_up(sound.clone()).unwrap();
+    let _space = dev.create_address_space().unwrap();
+    let up = sound.choices_made();
+    dev.ensure_video().unwrap();
+    let numbered = (0..).zip(sound.choices()).skip(up as usize);
+    let loads: Vec<u64> = numbered
+        .filter(|(_, choice)| choice.what == load)
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(loads.len(), 2);
+
+    for refused in loads {
         let mock = MockPlatform::new(false, false);
         let mut dev = Device::bring_up(mock.clone()).unwrap();
         let mut space = dev.create_address_space().unwrap();
         let free = dev.free_vram_bytes();
         let loads = psp_loads(&mock);
-        let file = video_file(&mut dev);
-        let refuse =
-            || mock.otherwise(Which::Next(What::Firmware("psp", GFX_CMD_ID_LOAD_IP_FW)), 1);
-        if !ram {
-            refuse();
-        }
-        supply(&mut dev, file);
-        if ram {
-            refuse();
-        }
+        mock.otherwise(Which::Number(refused), 1);
         assert!(matches!(dev.ensure_video(), Err(e) if e.kind == ErrorKind::PspFailed));
+        assert_eq!(mock.went_otherwise().map(|choice| choice.what), Some(load));
         assert_eq!(dev.free_vram_bytes(), free);
         assert!(!dev.ended());
         let q = dev.create_video_queue(&mut space).unwrap();

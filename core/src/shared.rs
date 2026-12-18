@@ -232,9 +232,27 @@ fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
     p.assert_never_violated();
 }
 
-/// Clients that each open, map, queue, submit, wait, unmap and close,
-/// stepped in every order a seed draws: each sees its own work through,
-/// and the card is left with all it began with.
+#[test]
+fn an_answer_that_came_in_time_is_found_by_a_host_that_comes_back_late() {
+    let p = MockPlatform::new(false, false);
+    let card = card(&p);
+    let open = block(&p, open(&p, &card)).unwrap();
+    let ring = block(&p, block_of(&p, &card)).unwrap();
+    p.delay_psp_fences(5000);
+    let mut free = Token::root();
+    let create = card.create_queue(&p, &mut free, &open, Engine::Video, ring, |_, _| ());
+    step::drive(create, || p.delay_us(2_000_100)).expect("a video queue");
+
+    block(&p, card.close(&p, &mut Token::root(), &open, |_, _| ()));
+    let idle = async |whole: &mut Whole, v: &mut Parts<'_, level::Whole, Solo>, _| {
+        whole.watch_video(&p, v, 1000).await
+    };
+    while block(&p, card.ask(&p, &mut Token::root(), Op::Watch, idle)).unwrap() {}
+    block(&p, give_back(&p, &card, ring));
+    assert!(!card.lost());
+    assert_eq!(p.errors(), Vec::<std::string::String>::new());
+}
+
 #[test]
 fn clients_in_any_order_each_see_their_work_through() {
     for seed in 0..48u64 {

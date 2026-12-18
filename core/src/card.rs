@@ -1151,7 +1151,7 @@ impl<R: RawLock> Card<R> {
     ) -> Result<(Result<(), Error>, Option<Scan>), Error> {
         self.pipe.with(free, |pipe, _| *pipe = None);
         self.turn_live(p, free, Op::Settle, async |cx| {
-            let settled = (cx.whole).settle_display(p, &mut cx.parts, shown).await;
+            let settled = (cx.whole).settle_display(p, shown).await;
             let lit = cx.whole.pipe().ok();
             self.pipe.with(cx.parts.held, |pipe, _| *pipe = lit);
             Ok((settled.map(|_| ()), cx.whole.scan()))

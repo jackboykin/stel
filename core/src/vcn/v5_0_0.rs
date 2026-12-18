@@ -12,7 +12,7 @@ use super::super::platform::{
 use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE, Stood};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_VCN0_RAM;
-use super::super::psp::v14_0::{Pending, PspContext};
+use super::super::psp::v14_0::PspContext;
 use super::super::reg::{Reg, RegAt};
 use super::super::smu::v14_0_2::SmuState;
 use super::super::smu::v14_0_2_defs::{PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN};
@@ -406,18 +406,17 @@ impl VcnPowered {
         }
     }
 
-    pub(crate) fn load_ram(
+    pub(crate) async fn load_ram<P: Platform>(
         &self,
-        p: &impl Platform,
+        p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
-        psp: PspContext,
+        psp: &mut PspContext,
         gb_addr_config: u32,
-    ) -> Result<Pending, (PspContext, Error)> {
-        match self.ram(p, ips, gmc, gb_addr_config) {
-            Ok(sram) => psp.issue_ip_fw(p, ips, gmc, GFX_FW_TYPE_VCN0_RAM, &sram),
-            Err(e) => Err((psp, e)),
-        }
+    ) -> Result<(), Error> {
+        let sram = self.ram(p, ips, gmc, gb_addr_config)?;
+        psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_VCN0_RAM, &sram)
+            .await
     }
 
     pub(crate) fn start_ring(

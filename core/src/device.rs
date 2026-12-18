@@ -49,7 +49,6 @@ use super::psp::gfx_if_defs::{
 use super::psp::v14_0::{self as psp14, FwReserveRegion, PspBacking, PspContext};
 use super::smu::v14_0_2::{self as smu14, DisplayClock, SmuMetrics, SmuState};
 use super::state::{self, QueueState, State};
-use super::step;
 use super::vbios::{self, Vbios};
 use super::vcn::v5_0_0::{
     self as vcn5, Job, MAX_VIDEO_QUEUES, Pumped, VIDEO_IDLE_MS, VcnPowered, VideoDoor, VideoRing,
@@ -347,37 +346,9 @@ impl Pipe {
 /// The PSP retains the firmware across video power cycles.
 enum Video {
     Cold(PspContext),
-    Loading(Load, psp14::Pending),
     Off(PspContext),
     On(PspContext),
     Lost,
-}
-
-enum Load {
-    Firmware,
-    Ram(VcnPowered),
-}
-
-pub enum VideoStep<T = ()> {
-    Read(VideoFile),
-    RetryAt(u64),
-    Ready(T),
-}
-
-pub struct VideoFile(FwName);
-
-impl VideoFile {
-    /// The host frees the staging buffer after `supply_video_fw`.
-    pub fn read(self, p: &impl Platform) -> Result<(ScratchBuf, usize), Error> {
-        let mut staging = p.scratch_alloc(FW_STAGING_BYTES)?;
-        match load_fw_into(p, &mut staging, self.0.as_str()) {
-            Ok(len) => Ok((staging, len)),
-            Err(e) => {
-                p.scratch_free(staging);
-                Err(e)
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -760,7 +731,6 @@ impl Whole {
     async fn settle_pipe<P: Platform>(
         &mut self,
         p: &P,
-        v: &mut impl VideoDoor,
         connector: Connector,
         route: Route,
         target: Option<(&Target, Scanout)>,
@@ -778,7 +748,6 @@ impl Whole {
         let mut pipe = DisplayPipe {
             dev: self,
             p,
-            v,
             connector,
             route,
             surface: target.map(|(_, scanout)| scanout),
@@ -802,7 +771,6 @@ impl Whole {
     pub async fn settle_display<P: Platform>(
         &mut self,
         p: &P,
-        v: &mut impl VideoDoor,
         shown: Option<(&Mode, Scanout)>,
     ) -> Result<bool, Error> {
         self.live()?;
@@ -810,7 +778,7 @@ impl Whole {
         let connector = self.core.connector(self.display_connector()?)?;
         let plugged = dcn4::plugged(p, &self.core.props.ips, &connector)?;
         let Some((mode, scanout)) = shown.filter(|_| plugged) else {
-            self.settle_pipe(p, v, connector, route, None).await?;
+            self.settle_pipe(p, connector, route, None).await?;
             self.core.refresh_display(p);
             return Ok(false);
         };
@@ -839,7 +807,7 @@ impl Whole {
                 mode: *mode,
             };
             match self
-                .settle_pipe(p, v, connector, route, Some((&target, scanout)))
+                .settle_pipe(p, connector, route, Some((&target, scanout)))
                 .await
             {
                 Ok(()) => {
@@ -857,7 +825,7 @@ impl Whole {
                 }
             }
         }
-        if let Err(err) = self.settle_pipe(p, v, connector, route, None).await {
+        if let Err(err) = self.settle_pipe(p, connector, route, None).await {
             p.log(
                 LogLevel::Warn,
                 format_args!("display dark after link failure: {err}"),
@@ -941,69 +909,51 @@ impl Whole {
         &mut self,
         p: &P,
         v: &mut impl VideoDoor,
-    ) -> Result<VideoStep, Error> {
+    ) -> Result<(), Error> {
         self.live()?;
-        loop {
-            let ips = &self.core.props.ips;
-            match core::mem::replace(&mut self.video, Video::Lost) {
-                Video::Cold(psp) => {
+        match core::mem::replace(&mut self.video, Video::Lost) {
+            Video::Cold(mut psp) => match self.load_video(p, &mut psp).await {
+                Ok(()) => self.power_video(p, v, psp).await,
+                Err(e) if e.kind == ErrorKind::PspTimeout => Err(self.end(e)),
+                Err(e) => {
                     self.video = Video::Cold(psp);
-                    let version =
-                        ips.version(UVD_HWID, 0)
-                            .ok_or(ErrorKind::UnsupportedHardware.at(
-                                "ip block in discovery",
-                                UVD_HWID,
-                                0u8,
-                            ))?;
-                    return Ok(VideoStep::Read(VideoFile(FwName::format(
-                        "vcn", version, None,
-                    )?)));
+                    Err(e)
                 }
-                Video::Off(psp) => self.power_video(p, psp).await?,
-                Video::Loading(load, cmd) => {
-                    let (psp, status) = match cmd.try_complete(p) {
-                        Err(e) => return Err(self.end(e)),
-                        Ok(psp14::Completion::RetryAt(at, cmd)) => {
-                            self.video = Video::Loading(load, cmd);
-                            return Ok(VideoStep::RetryAt(at));
-                        }
-                        Ok(psp14::Completion::Done(psp, status)) => (psp, status),
-                    };
-                    match load {
-                        Load::Firmware => {
-                            if let Err(e) = status {
-                                self.video = Video::Cold(psp);
-                                return Err(e);
-                            }
-                            self.video = Video::Off(psp);
-                        }
-                        Load::Ram(powered) => {
-                            if let Err(e) = status {
-                                return Err(self.rollback_video(p, psp, powered, e).await);
-                            }
-                            match powered.start_ring(p, ips, &self.core.gmc) {
-                                Ok(vcn) => {
-                                    v.ring(|ring| ring.start(vcn));
-                                    self.video = Video::On(psp);
-                                    self.video_idle = Stood::UNSEEN;
-                                }
-                                Err((powered, e)) => {
-                                    return Err(self.rollback_video(p, psp, powered, e).await);
-                                }
-                            }
-                        }
-                    }
-                }
-                on @ Video::On(..) => {
-                    self.video = on;
-                    return Ok(VideoStep::Ready(()));
-                }
-                Video::Lost => return Err(self.end(ErrorKind::Lost.at("video block", 0u8, 0u8))),
+            },
+            Video::Off(psp) => self.power_video(p, v, psp).await,
+            on @ Video::On(..) => {
+                self.video = on;
+                Ok(())
             }
+            Video::Lost => Err(self.end(ErrorKind::Lost.at("video block", 0u8, 0u8))),
         }
     }
 
-    async fn power_video<P: Platform>(&mut self, p: &P, psp: PspContext) -> Result<(), Error> {
+    async fn load_video<P: Platform>(&self, p: &P, psp: &mut PspContext) -> Result<(), Error> {
+        let ips = &self.core.props.ips;
+        let version = ips
+            .version(UVD_HWID, 0)
+            .ok_or(ErrorKind::UnsupportedHardware.at("ip block in discovery", UVD_HWID, 0u8))?;
+        let name = FwName::format("vcn", version, None)?;
+        let mut staging = p.scratch_alloc(FW_STAGING_BYTES)?;
+        let loaded = async {
+            let len = load_fw_into(p, &mut staging, name.as_str())?;
+            let blob = staging.as_mut_slice(len)?;
+            let firmware = CommonHeader::parse(blob)?.payload(blob)?;
+            psp.load_ip_fw(p, ips, &self.core.gmc, GFX_FW_TYPE_VCN, firmware)
+                .await
+        }
+        .await;
+        p.scratch_free(staging);
+        loaded
+    }
+
+    async fn power_video<P: Platform>(
+        &mut self,
+        p: &P,
+        v: &mut impl VideoDoor,
+        mut psp: PspContext,
+    ) -> Result<(), Error> {
         let block = match self.core.vram.alloc_block() {
             Ok(block) => block,
             Err(e) => {
@@ -1017,17 +967,22 @@ impl Whole {
             Ok(powered) => powered,
             Err((powered, e)) => return Err(self.rollback_video(p, psp, powered, e).await),
         };
-        match powered.load_ram(
-            p,
-            ips,
-            &self.core.gmc,
-            psp,
-            self.core.props.gc.gb_addr_config,
-        ) {
-            Ok(cmd) => self.video = Video::Loading(Load::Ram(powered), cmd),
-            Err((psp, e)) => return Err(self.rollback_video(p, psp, powered, e).await),
+        let gb_addr_config = self.core.props.gc.gb_addr_config;
+        let ram = powered.load_ram(p, ips, &self.core.gmc, &mut psp, gb_addr_config);
+        match ram.await {
+            Ok(()) => {}
+            Err(e) if e.kind == ErrorKind::PspTimeout => return Err(self.end(e)),
+            Err(e) => return Err(self.rollback_video(p, psp, powered, e).await),
         }
-        Ok(())
+        match powered.start_ring(p, ips, &self.core.gmc) {
+            Ok(vcn) => {
+                v.ring(|ring| ring.start(vcn));
+                self.video = Video::On(psp);
+                self.video_idle = Stood::UNSEEN;
+                Ok(())
+            }
+            Err((powered, e)) => Err(self.rollback_video(p, psp, powered, e).await),
+        }
     }
 
     async fn rollback_video<P: Platform>(
@@ -1045,34 +1000,6 @@ impl Whole {
         }
         self.video = Video::Off(psp);
         e
-    }
-
-    pub fn supply_video_fw<P: Platform>(
-        &mut self,
-        p: &P,
-        staging: &mut ScratchBuf,
-        len: usize,
-    ) -> Result<(), Error> {
-        self.live()?;
-        let blob = staging.as_mut_slice(len)?;
-        let firmware = CommonHeader::parse(blob)?.payload(blob)?;
-        match core::mem::replace(&mut self.video, Video::Lost) {
-            Video::Cold(psp) => match psp.issue_ip_fw(
-                p,
-                &self.core.props.ips,
-                &self.core.gmc,
-                GFX_FW_TYPE_VCN,
-                firmware,
-            ) {
-                Ok(cmd) => self.video = Video::Loading(Load::Firmware, cmd),
-                Err((psp, e)) => {
-                    self.video = Video::Cold(psp);
-                    return Err(e);
-                }
-            },
-            other => self.video = other,
-        }
-        Ok(())
     }
 
     async fn stop_video<P: Platform>(
@@ -1107,21 +1034,12 @@ impl Whole {
         }
     }
 
-    pub async fn start_micro<P: Platform>(
-        &mut self,
-        p: &P,
-        v: &mut impl VideoDoor,
-    ) -> Result<(), Error> {
+    pub async fn start_micro<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
         self.live()?;
         if self.micro.is_some() {
             return Ok(());
         }
         // The display controller boots through the PSP too.
-        while matches!(self.video, Video::Loading(..)) {
-            if let VideoStep::RetryAt(at) = self.ensure_video(p, v).await? {
-                step::rest(p, at).await;
-            }
-        }
         let (Video::Cold(psp) | Video::Off(psp) | Video::On(psp)) = &mut self.video else {
             return Err(ErrorKind::Lost.at("idle psp", 0u8, 0u8));
         };
@@ -1195,35 +1113,7 @@ impl Whole {
         space: &mut AddressSpace,
         block: VramBlock,
     ) -> Result<VideoQueue, Error> {
-        loop {
-            match self
-                .try_create_video_queue_with_block(p, v, space, block)
-                .await?
-            {
-                VideoStep::Ready(queue) => return Ok(queue),
-                VideoStep::RetryAt(at) => step::rest(p, at).await,
-                VideoStep::Read(file) => {
-                    let (mut staging, len) = file.read(p)?;
-                    let r = self.supply_video_fw(p, &mut staging, len);
-                    p.scratch_free(staging);
-                    r?;
-                }
-            }
-        }
-    }
-
-    pub async fn try_create_video_queue_with_block<P: Platform>(
-        &mut self,
-        p: &P,
-        v: &mut impl VideoDoor,
-        space: &mut AddressSpace,
-        block: VramBlock,
-    ) -> Result<VideoStep<VideoQueue>, Error> {
-        match self.ensure_video(p, v).await? {
-            VideoStep::Read(file) => return Ok(VideoStep::Read(file)),
-            VideoStep::RetryAt(at) => return Ok(VideoStep::RetryAt(at)),
-            VideoStep::Ready(()) => {}
-        }
+        self.ensure_video(p, v).await?;
         if self.video_queues >= MAX_VIDEO_QUEUES {
             return Err(ErrorKind::QueueFull
                 .at("video queues on the card", 0u8, self.video_queues)
@@ -1249,11 +1139,11 @@ impl Whole {
         p.vram_zero(block.at(OFF_FENCE), PAGE_SIZE as usize);
         self.core.hdp.flush(p);
         space.note_video_queue_added(context);
-        Ok(VideoStep::Ready(VideoQueue {
+        Ok(VideoQueue {
             block,
             seq: 0,
             context,
-        }))
+        })
     }
 
     /// A context no space holds, pointed at the tables at `root`.
@@ -1326,10 +1216,6 @@ impl Whole {
         elapsed_ms: u32,
     ) -> Result<bool, Error> {
         self.live()?;
-        if matches!(self.video, Video::Loading(..)) {
-            self.ensure_video(p, v).await?;
-            return Ok(true);
-        }
         if matches!(self.video, Video::On(..)) && self.video_queues == 0 {
             if self.video_idle.watched((), elapsed_ms) < VIDEO_IDLE_MS {
                 return Ok(true);
@@ -1540,7 +1426,7 @@ impl Whole {
     /// Reading moves the command processor's packet logs on, so a host reads
     /// it where it would show it, not to look.
     pub fn state<P: Platform>(&self, p: &P) -> State {
-        let blocks = if matches!(self.video, Video::On(..) | Video::Loading(Load::Ram(_), _)) {
+        let blocks = if matches!(self.video, Video::On(..)) {
             state::VCN_POWERED
         } else {
             state::GC_POWERED
@@ -2168,8 +2054,7 @@ impl<P: Host> Device<P> {
     pub fn settle_display(&mut self, shown: Option<(&Mode, Scanout)>) -> Result<bool, Error> {
         block(
             &self.platform,
-            self.whole
-                .settle_display(&self.platform, &mut self.video, shown),
+            self.whole.settle_display(&self.platform, shown),
         )
     }
 
@@ -2192,22 +2077,15 @@ impl<P: Host> Device<P> {
         block(&self.platform, self.whole.read_metrics(&self.platform))
     }
 
-    pub fn ensure_video(&mut self) -> Result<VideoStep, Error> {
+    pub fn ensure_video(&mut self) -> Result<(), Error> {
         block(
             &self.platform,
             self.whole.ensure_video(&self.platform, &mut self.video),
         )
     }
 
-    pub fn supply_video_fw(&mut self, staging: &mut ScratchBuf, len: usize) -> Result<(), Error> {
-        self.whole.supply_video_fw(&self.platform, staging, len)
-    }
-
     pub fn start_micro(&mut self) -> Result<(), Error> {
-        block(
-            &self.platform,
-            self.whole.start_micro(&self.platform, &mut self.video),
-        )
+        block(&self.platform, self.whole.start_micro(&self.platform))
     }
 
     pub fn stop_micro(&mut self) -> Result<(), Error> {
@@ -2235,22 +2113,6 @@ impl<P: Host> Device<P> {
             &self.platform,
             self.whole
                 .create_video_queue_with_block(&self.platform, &mut self.video, space, block),
-        )
-    }
-
-    pub fn try_create_video_queue_with_block(
-        &mut self,
-        space: &mut AddressSpace,
-        block: VramBlock,
-    ) -> Result<VideoStep<VideoQueue>, Error> {
-        super::platform::block(
-            &self.platform,
-            self.whole.try_create_video_queue_with_block(
-                &self.platform,
-                &mut self.video,
-                space,
-                block,
-            ),
         )
     }
 
@@ -3659,25 +3521,23 @@ impl Whole {
     async fn with_micro<P: Platform, R>(
         &mut self,
         p: &P,
-        v: &mut impl VideoDoor,
         f: impl AsyncFnOnce(&P, &IpTable, &mut Micro) -> Result<R, Error>,
     ) -> Result<R, Error> {
-        self.start_micro(p, v).await?;
+        self.start_micro(p).await?;
         let micro = require_micro(&mut self.micro)?;
         f(p, &self.core.props.ips, micro).await
     }
 }
 
-struct DisplayPipe<'a, P: Platform, V: VideoDoor> {
+struct DisplayPipe<'a, P: Platform> {
     dev: &'a mut Whole,
     p: &'a P,
-    v: &'a mut V,
     connector: Connector,
     route: Route,
     surface: Option<Scanout>,
 }
 
-impl<P: Platform, V: VideoDoor> DisplayBlock for DisplayPipe<'_, P, V> {
+impl<P: Platform> DisplayBlock for DisplayPipe<'_, P> {
     type Aux<'a>
         = Aux<'a, P>
     where
@@ -3716,7 +3576,7 @@ impl<P: Platform, V: VideoDoor> DisplayBlock for DisplayPipe<'_, P, V> {
     /// as amdgpu boots it first, so it starts before the pipe powers up.
     async fn start_timing(&mut self, mode: &Mode) -> Result<(), Error> {
         if dcn4::gated(self.p, &self.dev.core.props.ips, self.route)? {
-            self.dev.start_micro(self.p, self.v).await?;
+            self.dev.start_micro(self.p).await?;
         }
         dcn4::start_timing(self.p, &self.dev.core.props.ips, self.route, mode).await
     }
@@ -3752,7 +3612,7 @@ impl<P: Platform, V: VideoDoor> DisplayBlock for DisplayPipe<'_, P, V> {
     async fn enable_phy(&mut self, link: Link) -> Result<(), Error> {
         let c = self.connector;
         self.dev
-            .with_micro(self.p, self.v, async |p, ips, micro| {
+            .with_micro(self.p, async |p, ips, micro| {
                 link::enable(p, ips, micro, &c, link).await
             })
             .await
@@ -3761,7 +3621,7 @@ impl<P: Platform, V: VideoDoor> DisplayBlock for DisplayPipe<'_, P, V> {
     async fn disable_phy(&mut self) -> Result<(), Error> {
         let (c, route) = (self.connector, self.route);
         self.dev
-            .with_micro(self.p, self.v, async |p, ips, micro| {
+            .with_micro(self.p, async |p, ips, micro| {
                 link::disable(p, ips, micro, &c).await?;
                 dcn4::disable_stream_encoder(p, ips, route)
             })
@@ -3771,7 +3631,7 @@ impl<P: Platform, V: VideoDoor> DisplayBlock for DisplayPipe<'_, P, V> {
     async fn train_link(&mut self, caps: &Caps, link: Link) -> Result<(), Error> {
         let c = self.connector;
         self.dev
-            .with_micro(self.p, self.v, async |p, ips, micro| {
+            .with_micro(self.p, async |p, ips, micro| {
                 let mut aux = Aux::open(p, ips, &c).await?;
                 link::train(p, ips, micro, &c, &mut aux, caps, link)
                     .await
