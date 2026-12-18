@@ -99,7 +99,10 @@ impl Micro {
     ) -> Result<Self, Error> {
         let regs = Block { p, ips };
         Self::stop(p, ips)?;
-        psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_DMUB, image.code)?;
+        super::super::platform::block(
+            p,
+            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_DMUB, image.code),
+        )?;
 
         let align = |n: u64, step: u64| n.saturating_add(step - 1) & !(step - 1);
         let mut end = 0u64;

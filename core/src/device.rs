@@ -2465,11 +2465,14 @@ impl<P: Platform> Core<P> {
         };
 
         self.props.psp_sos_version = fw.psp_ucode_version;
-        let reserves = psp.query_fw_reserves_for_ver(
+        let reserves = block(
             &self.platform,
-            &self.props.ips,
-            &self.gmc,
-            fw.psp_sos_version,
+            psp.query_fw_reserves_for_ver(
+                &self.platform,
+                &self.props.ips,
+                &self.gmc,
+                fw.psp_sos_version,
+            ),
         )?;
         subs.video.write(Video::Cold(psp));
         self.handoff_hash = fw.hash;
@@ -2544,7 +2547,10 @@ impl<P: Platform> Core<P> {
             &mut hasher,
         )?;
         self.handoff_hash = hasher.finish();
-        psp.autoload_rlc(&self.platform, &self.props.ips, &self.gmc)?;
+        block(
+            &self.platform,
+            psp.autoload_rlc(&self.platform, &self.props.ips, &self.gmc),
+        )?;
         load_psp_reg_list(
             &self.platform,
             staging,
@@ -2975,7 +2981,10 @@ fn boot_psp_package<P: Platform>(
     hasher.mix_blob(sos_name.as_str(), blob);
     let pkg = PspPackage::parse(blob)?;
     props.psp_sos_version = pkg.common.ucode_version;
-    let (psp, reserves) = PspContext::start(p, &props.ips, gmc, arena.psp_backing(), blob, &pkg)?;
+    let (psp, reserves) = block(
+        p,
+        PspContext::start(p, &props.ips, gmc, arena.psp_backing(), blob, &pkg),
+    )?;
     reserve_fw_regions(vram, arena, reserves)?;
     Ok((psp, sos_name))
 }
@@ -2992,7 +3001,7 @@ fn load_psp_reg_list<P: Platform>(
     let sos_len = load_fw_into(p, staging, sos_name)?;
     let sos_slice = staging.as_mut_slice(sos_len)?;
     let sos_pkg = PspPackage::parse(sos_slice)?;
-    psp.load_reg_list(p, ips, gmc, sos_slice, &sos_pkg)
+    block(p, psp.load_reg_list(p, ips, gmc, sos_slice, &sos_pkg))
 }
 
 #[inline(never)]
@@ -3013,13 +3022,16 @@ fn load_ip_firmware_table<P: Platform>(
         let len = load_fw_into(p, staging, name.as_str())?;
         let blob = staging.as_mut_slice(len)?;
         hasher.mix_blob(name.as_str(), blob);
-        dispatch_fw_step(p, &props.ips, gmc, psp, step.kind, blob, &mut out)?;
+        block(
+            p,
+            dispatch_fw_step(p, &props.ips, gmc, psp, step.kind, blob, &mut out),
+        )?;
     }
 
     Ok(out)
 }
 
-fn dispatch_fw_step<P: Platform>(
+async fn dispatch_fw_step<P: Platform>(
     p: &P,
     ips: &IpTable,
     gmc: &GmcConfig,
@@ -3032,15 +3044,19 @@ fn dispatch_fw_step<P: Platform>(
         FwKind::Smc => {
             let img = SmcImage::parse(blob)?;
             psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_SMU, img.payload)
+                .await
         }
         FwKind::Sdma => {
             let img = SdmaImage::parse(blob)?;
             psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_SDMA_UCODE_TH0, img.th0)
+                .await
         }
         FwKind::Imu => {
             let img = ImuImage::parse(blob)?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_IMU_I, img.iram)?;
+            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_IMU_I, img.iram)
+                .await?;
             psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_IMU_D, img.dram)
+                .await
         }
         FwKind::Rlc => {
             let img = RlcImage::parse(blob)?;
@@ -3053,7 +3069,7 @@ fn dispatch_fw_step<P: Platform>(
             ];
             for (fw_type, slice) in parts {
                 if let Some(bytes) = slice {
-                    psp.load_ip_fw(p, ips, gmc, fw_type, bytes)?;
+                    psp.load_ip_fw(p, ips, gmc, fw_type, bytes).await?;
                 }
             }
             Ok(())
@@ -3062,23 +3078,30 @@ fn dispatch_fw_step<P: Platform>(
             let img = GfxRs64Image::parse(blob)?;
             require_fw_version("pfp", img.common.ucode_version, MIN_PFP_USERQ_VERSION)?;
             out.rs64.pfp = img.ucode_start_addr;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_PFP, img.code)?;
+            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_PFP, img.code)
+                .await?;
             psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_PFP_P0_STACK, img.data)
+                .await
         }
         FwKind::Rs64Me => {
             let img = GfxRs64Image::parse(blob)?;
             require_fw_version("me", img.common.ucode_version, MIN_ME_USERQ_VERSION)?;
             out.rs64.me = img.ucode_start_addr;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_ME, img.code)?;
+            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_ME, img.code)
+                .await?;
             psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_ME_P0_STACK, img.data)
+                .await
         }
         FwKind::Rs64Mec => {
             let img = GfxRs64Image::parse(blob)?;
             require_fw_version("mec", img.common.ucode_version, MIN_MEC_USERQ_VERSION)?;
             out.rs64.mec = img.ucode_start_addr;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_MEC, img.code)?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_MEC_P0_STACK, img.data)?;
+            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_MEC, img.code)
+                .await?;
+            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_MEC_P0_STACK, img.data)
+                .await?;
             psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_MEC_P1_STACK, img.data)
+                .await
         }
         FwKind::UniMes => {
             let img = MesImage::parse(blob)?;
@@ -3087,10 +3110,14 @@ fn dispatch_fw_step<P: Platform>(
                 img.mes_ucode_version & AMDGPU_MES_VERSION_MASK,
                 MIN_UNI_MES_USERQ_VERSION,
             )?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_CP_MES, img.code)?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_MES_STACK, img.data)?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_CP_MES_KIQ, img.code)?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_MES_KIQ_STACK, img.data)?;
+            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_CP_MES, img.code)
+                .await?;
+            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_MES_STACK, img.data)
+                .await?;
+            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_CP_MES_KIQ, img.code)
+                .await?;
+            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_MES_KIQ_STACK, img.data)
+                .await?;
             out.mes_uc_start = img.ucode_start_addr;
             Ok(())
         }

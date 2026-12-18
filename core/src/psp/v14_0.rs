@@ -12,10 +12,11 @@ use super::super::gmc::v12_0::GmcConfig;
 use super::super::ledger::Wait;
 use super::super::mem::{BLOCK_SIZE, PAGE_SIZE, Page, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
-use super::super::platform::{Backoff, Platform, Step, drive, rreg32, until, wreg32};
+use super::super::platform::{Backoff, Platform, Step, rreg32, wreg32};
 use super::super::props::{IpTable, IpVersion};
 use super::super::reg::RegAt;
 use super::super::state::{At, Block, Shown, shown};
+use super::super::step;
 use super::gfx_if_defs::{
     GFX_CMD_ID_AUTOLOAD_RLC, GFX_CMD_ID_FB_FW_RESERV_ADDR, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR,
     GFX_CMD_ID_LOAD_IP_FW, GFX_CMD_ID_LOAD_TOC, GFX_CTRL_CMD_ID_DESTROY_RINGS,
@@ -150,7 +151,7 @@ impl PspContext<Allocated> {
         Self::from_backing(backing, 0)
     }
 
-    fn boot_sos_if_needed<P: Platform>(
+    async fn boot_sos_if_needed<P: Platform>(
         self,
         p: &P,
         ips: &IpTable,
@@ -159,12 +160,12 @@ impl PspContext<Allocated> {
         pkg: &PspPackage,
     ) -> Result<PspContext<SosReady>, Error> {
         if !is_sos_alive(p, ips)? {
-            self.boot_sos_chain(p, ips, gmc, sos_blob, pkg)?;
+            self.boot_sos_chain(p, ips, gmc, sos_blob, pkg).await?;
         }
         Ok(self.into_state())
     }
 
-    fn boot_sos_chain<P: Platform>(
+    async fn boot_sos_chain<P: Platform>(
         &self,
         p: &P,
         ips: &IpTable,
@@ -186,17 +187,17 @@ impl PspContext<Allocated> {
 
         for &(fw_type, bl_cmd) in &STAGES {
             if let Some(bytes) = pkg.entry_bytes(sos_blob, fw_type)? {
-                self.bootloader_load(p, ips, gmc, bytes, bl_cmd)?;
+                self.bootloader_load(p, ips, gmc, bytes, bl_cmd).await?;
             }
         }
 
         let sos = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_SOS)?.ok_or(
             ErrorKind::FirmwareMalformed.at("sos entry in psp package", 0u8, PSP_FW_TYPE_PSP_SOS),
         )?;
-        self.bootloader_load_sos(p, ips, gmc, sos)
+        self.bootloader_load_sos(p, ips, gmc, sos).await
     }
 
-    fn bootloader_load<P: Platform>(
+    async fn bootloader_load<P: Platform>(
         &self,
         p: &P,
         ips: &IpTable,
@@ -213,7 +214,8 @@ impl PspContext<Allocated> {
             c35,
             MBOX_READY_FLAG,
             MBOX_READY_FLAG,
-        )?;
+        )
+        .await?;
         self.stage(p, "bootloader stage size", bl_cmd, bytes)?;
         flush_hdp(p, ips)?;
 
@@ -228,9 +230,10 @@ impl PspContext<Allocated> {
             MBOX_READY_FLAG,
             MBOX_READY_FLAG | MBOX_STATUS_MASK,
         )
+        .await
     }
 
-    fn bootloader_load_sos<P: Platform>(
+    async fn bootloader_load_sos<P: Platform>(
         &self,
         p: &P,
         ips: &IpTable,
@@ -247,7 +250,8 @@ impl PspContext<Allocated> {
             c35,
             MBOX_READY_FLAG,
             MBOX_READY_FLAG,
-        )?;
+        )
+        .await?;
         self.stage(p, "sos size", PSP_BL__LOAD_SOSDRV, sos)?;
         flush_hdp(p, ips)?;
 
@@ -255,14 +259,16 @@ impl PspContext<Allocated> {
         let mc_mb = (gmc.vram_to_mc(self.fw_pri_block.offset()) >> 20) as u32;
         wreg32(p, c36, mc_mb);
         wreg32(p, c35, PSP_BL__LOAD_SOSDRV);
-        p.sleep_ms(20);
+        step::pause_us(p, 20 * 1000).await;
 
         let read = || (rreg32(p, c35), rreg32(p, c81));
         let failed = |bl: u32| (bl & MBOX_READY_FLAG) != 0 && (bl & MBOX_STATUS_MASK) != 0;
         let alive = |now: u32| now != before && now != 0;
-        match until(p, Wait::PspBoot, (1000, 5_000_000), read, |(bl, now)| {
+        match step::until(p, Wait::PspBoot, (1000, 5_000_000), read, |(bl, now)| {
             failed(bl) || alive(now)
-        }) {
+        })
+        .await
+        {
             Ok((bl, _)) if failed(bl) => {
                 Err(ErrorKind::PspFailed.at("psp sos load status (C2PMSG_35)", c35, bl))
             }
@@ -275,7 +281,7 @@ impl PspContext<Allocated> {
 }
 
 impl PspContext<SosReady> {
-    fn create_km_ring<P: Platform>(
+    async fn create_km_ring<P: Platform>(
         self,
         p: &P,
         ips: &IpTable,
@@ -289,14 +295,15 @@ impl PspContext<SosReady> {
         // If an earlier KM ring was left active on sOS, destroy it before re-creating.
         if rreg32(p, c71) != 0 {
             wreg32(p, c64, GFX_CTRL_CMD_ID_DESTROY_RINGS);
-            p.sleep_ms(20);
+            step::pause_us(p, 20 * 1000).await;
             wait_mbox_ok(
                 p,
                 "psp destroy stale ring",
                 c64,
                 MBOX_TOS_RESP_FLAG,
                 MBOX_TOS_RESP_MASK,
-            )?;
+            )
+            .await?;
         }
 
         wait_mbox_ok(
@@ -305,13 +312,14 @@ impl PspContext<SosReady> {
             c64,
             MBOX_TOS_READY_FLAG,
             MBOX_TOS_READY_MASK,
-        )?;
+        )
+        .await?;
         let ring_mc = gmc.vram_to_mc(self.ring_vram_offset.offset());
         wreg32(p, c69, ring_mc as u32);
         wreg32(p, c70, (ring_mc >> 32) as u32);
         wreg32(p, c71, PSP_RING_SIZE);
         wreg32(p, c64, PSP_RING_TYPE__KM << 16);
-        p.sleep_ms(20);
+        step::pause_us(p, 20 * 1000).await;
 
         wait_mbox_ok(
             p,
@@ -319,7 +327,8 @@ impl PspContext<SosReady> {
             c64,
             MBOX_TOS_RESP_FLAG,
             MBOX_TOS_RESP_MASK,
-        )?;
+        )
+        .await?;
         Ok(self.into_state())
     }
 }
@@ -344,7 +353,7 @@ impl PspContext<Ready> {
         )))
     }
 
-    pub(crate) fn start<P: Platform>(
+    pub(crate) async fn start<P: Platform>(
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
@@ -353,17 +362,20 @@ impl PspContext<Ready> {
         pkg: &PspPackage,
     ) -> Result<(Self, Option<[FwReserveRegion; 2]>), Error> {
         let mut ctx = PspContext::<Allocated>::new(p, backing)
-            .boot_sos_if_needed(p, ips, gmc, sos_blob, pkg)?
-            .create_km_ring(p, ips, gmc)?;
-        let reserves =
-            ctx.query_fw_reserves_for_ver(p, ips, gmc, Self::sos_fw_version(pkg, sos_blob))?;
+            .boot_sos_if_needed(p, ips, gmc, sos_blob, pkg)
+            .await?
+            .create_km_ring(p, ips, gmc)
+            .await?;
+        let reserves = ctx
+            .query_fw_reserves_for_ver(p, ips, gmc, Self::sos_fw_version(pkg, sos_blob))
+            .await?;
         if let Some(toc) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_TOC)? {
-            ctx.load_toc(p, ips, gmc, toc)?;
+            ctx.load_toc(p, ips, gmc, toc).await?;
         }
         Ok((ctx, reserves))
     }
 
-    pub(crate) fn load_ip_fw<P: Platform>(
+    pub(crate) async fn load_ip_fw<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -372,7 +384,7 @@ impl PspContext<Ready> {
         bytes: &[u8],
     ) -> Result<(), Error> {
         self.prepare_ip_fw(p, gmc, fw_type, bytes)?;
-        self.submit_cmd(p, ips, gmc)
+        self.submit_cmd(p, ips, gmc).await
     }
 
     pub(crate) fn issue_ip_fw(
@@ -421,18 +433,18 @@ impl PspContext<Ready> {
         Ok(())
     }
 
-    pub(crate) fn autoload_rlc<P: Platform>(
+    pub(crate) async fn autoload_rlc<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
     ) -> Result<(), Error> {
         self.prepare_cmd(p, GFX_CMD_ID_AUTOLOAD_RLC);
-        self.submit_cmd(p, ips, gmc)
+        self.submit_cmd(p, ips, gmc).await
     }
 
     /// Load the PSP register list (`RL`) after RLC autoload (`amdgpu_psp.c:3627`).
-    pub(crate) fn load_reg_list<P: Platform>(
+    pub(crate) async fn load_reg_list<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -441,7 +453,8 @@ impl PspContext<Ready> {
         pkg: &PspPackage,
     ) -> Result<(), Error> {
         if let Some(rl) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_RL)? {
-            self.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_REG_LIST, rl)?;
+            self.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_REG_LIST, rl)
+                .await?;
         }
         Ok(())
     }
@@ -458,7 +471,7 @@ impl PspContext<Ready> {
     /// a secure os older than the query (`amdgpu_psp.c:1077-1090`). A query
     /// that fails ends bring-up, as it does in `psp_hw_start`: going on
     /// would hand the firmware's memory out.
-    pub(crate) fn query_fw_reserves_for_ver<P: Platform>(
+    pub(crate) async fn query_fw_reserves_for_ver<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -482,12 +495,14 @@ impl PspContext<Ready> {
             return Ok(None);
         }
         Ok(Some([
-            self.query_one_fw_reserve(p, ips, gmc, GFX_CMD_ID_FB_FW_RESERV_ADDR)?,
-            self.query_one_fw_reserve(p, ips, gmc, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR)?,
+            self.query_one_fw_reserve(p, ips, gmc, GFX_CMD_ID_FB_FW_RESERV_ADDR)
+                .await?,
+            self.query_one_fw_reserve(p, ips, gmc, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR)
+                .await?,
         ]))
     }
 
-    fn query_one_fw_reserve<P: Platform>(
+    async fn query_one_fw_reserve<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -495,7 +510,7 @@ impl PspContext<Ready> {
         cmd_id: u32,
     ) -> Result<FwReserveRegion, Error> {
         self.prepare_cmd(p, cmd_id);
-        self.submit_cmd(p, ips, gmc)?;
+        self.submit_cmd(p, ips, gmc).await?;
 
         let hi = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_FW_RESERV_HI)) as u64;
         let lo = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_FW_RESERV_LO)) as u64;
@@ -514,7 +529,7 @@ impl PspContext<Ready> {
         Ok(FwReserveRegion { vram_offset, size })
     }
 
-    fn load_toc<P: Platform>(
+    async fn load_toc<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -537,7 +552,7 @@ impl PspContext<Ready> {
             self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_TOC_SIZE),
             toc.len() as u32,
         );
-        self.submit_cmd(p, ips, gmc)?;
+        self.submit_cmd(p, ips, gmc).await?;
 
         Ok(p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_TMR_SIZE)))
     }
@@ -548,14 +563,19 @@ impl PspContext<Ready> {
         p.vram_write32(self.cmd_vram_offset.at(PSP_CMD_RESP_CMD_ID), cmd_id);
     }
 
-    fn submit_cmd<P: Platform>(
+    async fn submit_cmd<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
     ) -> Result<(), Error> {
         let mut command = self.issue_cmd(p, ips, gmc)?;
-        drive(p, || command.try_complete(p, self))
+        loop {
+            match command.try_complete(p, self) {
+                Step::Ready(r) => break r,
+                Step::RetryAt(at) => step::rest(p, at).await,
+            }
+        }
     }
 
     fn issue_cmd<P: Platform>(
@@ -662,7 +682,7 @@ impl Command {
     }
 }
 
-fn wait_mbox_ok<P: Platform>(
+async fn wait_mbox_ok<P: Platform>(
     p: &P,
     what: &'static str,
     reg: RegAt,
@@ -671,9 +691,11 @@ fn wait_mbox_ok<P: Platform>(
 ) -> Result<(), Error> {
     let status_mask = mask & !ready_flag;
     let read = || rreg32(p, reg);
-    match until(p, Wait::PspBoot, (1000, 5_000_000), read, |val| {
+    match step::until(p, Wait::PspBoot, (1000, 5_000_000), read, |val| {
         (val & ready_flag) == ready_flag
-    }) {
+    })
+    .await
+    {
         Ok(val) if val & status_mask == 0 => Ok(()),
         Ok(val) => Err(ErrorKind::PspFailed.at(what, reg, val)),
         Err(val) => Err(ErrorKind::PspTimeout.at(what, reg, val).want(ready_flag)),
