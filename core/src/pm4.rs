@@ -836,13 +836,14 @@ pub struct QueueCtx<'a, P: Platform> {
 }
 
 impl GfxQueue {
-    pub fn create<P: Platform>(
+    pub async fn create<P: Platform>(
         ctx: &mut QueueCtx<'_, P>,
         space: &mut AddressSpace,
         queue_slot: u32,
     ) -> Result<Self, Error> {
         let mem_block = ctx.vram.alloc_block()?;
         Self::create_with_block(ctx, space, queue_slot, mem_block)
+            .await
             .inspect_err(|_| ctx.vram.free_block(mem_block))
     }
 
@@ -850,7 +851,7 @@ impl GfxQueue {
     /// and register the queue with MES 12. Refused, it leaves nothing
     /// behind and `mem_block` is the caller's as before. Past that it fails
     /// only as the device ends.
-    pub fn create_with_block<P: Platform>(
+    pub async fn create_with_block<P: Platform>(
         ctx: &mut QueueCtx<'_, P>,
         space: &mut AddressSpace,
         queue_slot: u32,
@@ -892,7 +893,7 @@ impl GfxQueue {
         space
             .map_table(ctx.p, base_va, ptb, MemType::Uc, pages)
             .inspect_err(|e| ctx.mes.end(*e))?;
-        register_queue(ctx, space, &q)?;
+        register_queue(ctx, space, &q).await?;
         space.note_queue_added();
         Ok(q)
     }
@@ -935,17 +936,19 @@ impl GfxQueue {
         self.mem_block.at(OFF_FENCE)
     }
 
-    pub fn remove<P: Platform>(
+    pub async fn remove<P: Platform>(
         self,
         ctx: &mut QueueCtx<'_, P>,
         space: &mut AddressSpace,
     ) -> Result<GfxQueue<Removed>, Error> {
-        ctx.mes.remove_gfx_queue(
-            ctx.p,
-            ctx.gmc,
-            self.doorbell_dword(),
-            ctx.gmc.vram_to_mc(self.gang_ctx.offset()),
-        )?;
+        ctx.mes
+            .remove_gfx_queue(
+                ctx.p,
+                ctx.gmc,
+                self.doorbell_dword(),
+                ctx.gmc.vram_to_mc(self.gang_ctx.offset()),
+            )
+            .await?;
         space.note_queue_removed();
         Ok(GfxQueue {
             mem_block: self.mem_block,
@@ -967,7 +970,7 @@ impl GfxQueue<Removed> {
     }
 }
 
-fn register_queue<P: Platform>(
+async fn register_queue<P: Platform>(
     ctx: &mut QueueCtx<'_, P>,
     space: &AddressSpace,
     q: &GfxQueue,
@@ -991,7 +994,7 @@ fn register_queue<P: Platform>(
         queue_size_dwords: (GFX_RING_BYTES / 4) as u32,
         vm_context_cntl: ctx.gmc.vm_cntx_cntl,
     };
-    ctx.mes.add_gfx_queue(ctx.p, ctx.gmc, &params)
+    ctx.mes.add_gfx_queue(ctx.p, ctx.gmc, &params).await
 }
 
 fn init_gfx_mqd<P: Platform>(p: &P, gmc: &GmcConfig, q: &GfxQueue) {

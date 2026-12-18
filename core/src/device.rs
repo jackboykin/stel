@@ -906,8 +906,11 @@ impl<P: Platform> Device<P> {
             watched => return watched,
         };
         let doorbell = ring.queue().doorbell_dword();
-        self.mes
-            .reset_gfx_queue(&self.core.platform, &self.core.gmc, doorbell)?;
+        block(
+            &self.core.platform,
+            self.mes
+                .reset_gfx_queue(&self.core.platform, &self.core.gmc, doorbell),
+        )?;
         Err(hung)
     }
 
@@ -1886,7 +1889,8 @@ impl<P: Platform> Device<P> {
         space: &mut AddressSpace,
         slot: u32,
     ) -> Result<GfxQueue, Error> {
-        GfxQueue::create(&mut self.queue_ctx()?, space, slot)
+        let mut ctx = self.queue_ctx()?;
+        block(ctx.p, GfxQueue::create(&mut ctx, space, slot))
     }
 
     pub fn create_gfx_queue_with_block(
@@ -1895,7 +1899,11 @@ impl<P: Platform> Device<P> {
         slot: u32,
         mem_block: VramBlock,
     ) -> Result<GfxQueue, Error> {
-        GfxQueue::create_with_block(&mut self.queue_ctx()?, space, slot, mem_block)
+        let mut ctx = self.queue_ctx()?;
+        block(
+            ctx.p,
+            GfxQueue::create_with_block(&mut ctx, space, slot, mem_block),
+        )
     }
 
     pub fn fault_held(&self) -> bool {
@@ -1917,7 +1925,8 @@ impl<P: Platform> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
-        let removed = queue.remove(&mut self.queue_ctx()?, space)?;
+        let mut ctx = self.queue_ctx()?;
+        let removed = block(ctx.p, queue.remove(&mut ctx, space))?;
         self.unmap(space, removed.base_va, 1)?;
         Ok(removed.release(&mut self.queue_ctx()?))
     }
@@ -2635,12 +2644,15 @@ impl<P: Platform> Core<P> {
         mes_slot: &mut MaybeUninit<MesContext>,
     ) -> Result<(), Error> {
         let p = &self.platform;
-        let mes = MesContext::init(
+        let mes = block(
             p,
-            &self.props.ips,
-            &self.gmc,
-            arena.mes_pipes(),
-            fw_out.mes_uc_start,
+            MesContext::init(
+                p,
+                &self.props.ips,
+                &self.gmc,
+                arena.mes_pipes(),
+                fw_out.mes_uc_start,
+            ),
         )?;
         self.props.mes_sched_version = mes.sched_version;
         self.props.mes_kiq_version = mes.kiq_version;

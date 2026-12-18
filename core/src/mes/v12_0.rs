@@ -41,12 +41,11 @@ use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
 };
-use super::super::platform::{
-    Backoff, Platform, Step, drive, field_set, ring_doorbell, rreg32, wreg32,
-};
+use super::super::platform::{Backoff, Platform, Step, field_set, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::Reg;
 use super::super::state::{At, Block, Shown, shown};
+use super::super::step;
 use super::super::vm::MAX_VM_PFN;
 use super::v12_api_defs::{
     AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_API_STATUS,
@@ -251,7 +250,7 @@ impl MesContext {
         Ok(Some(ctx))
     }
 
-    pub fn init<P: Platform>(
+    pub async fn init<P: Platform>(
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
@@ -265,18 +264,18 @@ impl MesContext {
                 init_pipe(p, kiq, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1),
             ],
         )?;
-        ctx.init_pipes(p, ips, gmc, ucode_start_addr)?;
+        ctx.init_pipes(p, ips, gmc, ucode_start_addr).await?;
         Ok(ctx)
     }
 
-    fn init_pipes<P: Platform>(
+    async fn init_pipes<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
         gmc: &GmcConfig,
         ucode_start_addr: u64,
     ) -> Result<(), Error> {
-        enable_mes_pipes(p, ips, false, ucode_start_addr)?;
+        enable_mes_pipes(p, ips, false, ucode_start_addr).await?;
 
         // Configure `RLC_CP_SCHEDULERS` BEFORE enabling MES pipes (`mes_v12_0.c:1961-1985`).
         let sched_reg = ips.reg_offset(GC_HWID, RLC_CP_SCHEDULERS)?;
@@ -284,27 +283,27 @@ impl MesContext {
         sched_val |= (3 << 5) | (1 << 3) | 0x80;
         wreg32(p, sched_reg, sched_val);
 
-        enable_mes_pipes(p, ips, true, ucode_start_addr)?;
+        enable_mes_pipes(p, ips, true, ucode_start_addr).await?;
 
         init_pipe_mqd(p, gmc, &self.pipes[Pipe::Kiq as usize]);
         init_kiq_hqd_regs(p, ips, &self.pipes[Pipe::Kiq as usize])?;
         self.kiq_version = read_mes_version(p, ips, Pipe::Kiq as u32)?;
 
-        self.set_hw_resources(p, ips, gmc, Pipe::Kiq)?;
-        self.set_hw_resources_1(p, gmc, Pipe::Kiq)?;
+        self.set_hw_resources(p, ips, gmc, Pipe::Kiq).await?;
+        self.set_hw_resources_1(p, gmc, Pipe::Kiq).await?;
         enable_unmapped_doorbell(p, ips, true)?;
 
         init_pipe_mqd(p, gmc, &self.pipes[Pipe::Sched as usize]);
-        self.map_sched_pipe(p, gmc)?;
+        self.map_sched_pipe(p, gmc).await?;
         self.sched_version = read_mes_version(p, ips, Pipe::Sched as u32)?;
 
-        self.set_hw_resources(p, ips, gmc, Pipe::Sched)?;
-        self.set_hw_resources_1(p, gmc, Pipe::Sched)?;
+        self.set_hw_resources(p, ips, gmc, Pipe::Sched).await?;
+        self.set_hw_resources_1(p, gmc, Pipe::Sched).await?;
         init_aggregated_doorbells(p, ips, &self.aggregated_doorbells)?;
-        self.query_scheduler_status(p, gmc, Pipe::Sched)
+        self.query_scheduler_status(p, gmc, Pipe::Sched).await
     }
 
-    pub fn add_gfx_queue<P: Platform>(
+    pub async fn add_gfx_queue<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -348,9 +347,10 @@ impl MesContext {
             params.vm_context_cntl.to_le_bytes(),
         );
         self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_ADD_QUEUE_API_STATUS)
+            .await
     }
 
-    pub fn remove_gfx_queue<P: Platform>(
+    pub async fn remove_gfx_queue<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -371,12 +371,13 @@ impl MesContext {
             MES_QUEUE_TYPE_GFX.to_le_bytes(),
         );
         self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_REMOVE_QUEUE_API_STATUS)
+            .await
     }
 
     /// Take one graphics queue off the card whatever it is running, the
     /// others left as they are (`mes_userq_reset`). The queue is still the
     /// scheduler's to remove.
-    pub fn reset_gfx_queue<P: Platform>(
+    pub async fn reset_gfx_queue<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -388,6 +389,7 @@ impl MesContext {
         pkt.put(MES_RESET_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
         pkt.put(MES_RESET_QUEUE_TYPE, MES_QUEUE_TYPE_GFX.to_le_bytes());
         self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_RESET_API_STATUS)
+            .await
     }
 
     /// Suspend one gang (or all gangs when `gang_context_mc == 0`).
@@ -447,7 +449,7 @@ impl MesContext {
         self.issue(p, gmc, Pipe::Kiq, pkt, MES_INV_TLBS_API_STATUS)
     }
 
-    fn map_sched_pipe<P: Platform>(&mut self, p: &P, gmc: &GmcConfig) -> Result<(), Error> {
+    async fn map_sched_pipe<P: Platform>(&mut self, p: &P, gmc: &GmcConfig) -> Result<(), Error> {
         let sched = self.pipes[Pipe::Sched as usize];
         // Pipe 0's queue 0, which a frame of zeros names.
         let mut pkt = Frame::new(MES_SCH_API_ADD_QUEUE);
@@ -463,9 +465,10 @@ impl MesContext {
         let legacy = field_set(0, MES_ADD_QUEUE_MAP_LEGACY_KQ, 1);
         pkt.put(MES_ADD_QUEUE_MAP_LEGACY_KQ_WORD, legacy.to_le_bytes());
         self.submit_and_poll(p, gmc, Pipe::Kiq, pkt, MES_ADD_QUEUE_API_STATUS)
+            .await
     }
 
-    fn set_hw_resources<P: Platform>(
+    async fn set_hw_resources<P: Platform>(
         &mut self,
         p: &P,
         ips: &IpTable,
@@ -518,9 +521,10 @@ impl MesContext {
         pkt.put(MES_SET_HW_RSRC_FLAGS, flags.to_le_bytes());
         pkt.put(MES_SET_HW_RSRC_OVERSUBSCRIPTION_TIMER, 50u32.to_le_bytes());
         self.submit_and_poll(p, gmc, pipe, pkt, MES_SET_HW_RSRC_API_STATUS)
+            .await
     }
 
-    fn set_hw_resources_1<P: Platform>(
+    async fn set_hw_resources_1<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -537,9 +541,10 @@ impl MesContext {
             fence.to_le_bytes(),
         );
         self.submit_and_poll(p, gmc, pipe, pkt, MES_SET_HW_RSRC_1_API_STATUS)
+            .await
     }
 
-    fn query_scheduler_status<P: Platform>(
+    async fn query_scheduler_status<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -547,9 +552,10 @@ impl MesContext {
     ) -> Result<(), Error> {
         let pkt = Frame::new(MES_SCH_API_QUERY_SCHEDULER_STATUS);
         self.submit_and_poll(p, gmc, pipe, pkt, MES_QUERY_STATUS_API_STATUS)
+            .await
     }
 
-    fn submit_and_poll<P: Platform>(
+    async fn submit_and_poll<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -558,7 +564,12 @@ impl MesContext {
         api_status: usize,
     ) -> Result<(), Error> {
         self.issue(p, gmc, pipe, frame, api_status)?;
-        drive(p, || self.poll(p))
+        loop {
+            match self.poll(p) {
+                Step::Ready(r) => break r,
+                Step::RetryAt(at) => step::rest(p, at).await,
+            }
+        }
     }
 
     fn issue<P: Platform>(
@@ -702,7 +713,7 @@ fn init_pipe<P: Platform>(p: &P, pages: [Page; PIPE_PAGES], doorbell_dword: u32)
     pipe_from_pages(pages, doorbell_dword)
 }
 
-fn enable_mes_pipes<P: Platform>(
+async fn enable_mes_pipes<P: Platform>(
     p: &P,
     ips: &IpTable,
     enable: bool,
@@ -745,7 +756,7 @@ fn enable_mes_pipes<P: Platform>(
         wreg32(p, cntl_reg, active);
     }
     grbm_select(p, ips, 0, 0, 0, 0)?;
-    p.delay_us(500);
+    step::pause_us(p, 500).await;
     Ok(())
 }
 
