@@ -8,12 +8,11 @@ use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_GFX_RING0, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END,
     AMDGPU_NAVI10_DOORBELL_KIQ, AMDGPU_NAVI10_DOORBELL_USERQUEUE_END,
 };
-use super::super::platform::{
-    Platform, field_get, field_set, flush_mmio_read, rreg32, until, wreg32,
-};
+use super::super::platform::{Platform, field_get, field_set, flush_mmio_read, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::{Reg, RegAt};
 use super::super::state::{At, Block, Shown, shown};
+use super::super::step;
 use super::v12_0_regs as r;
 use super::v12_0_regs::{
     CP_GFX_ERROR, CP_ME_CNTL, CP_ME_CNTL_ME_HALT, CP_ME_CNTL_ME_PIPE0_RESET, CP_ME_CNTL_PFP_HALT,
@@ -41,7 +40,7 @@ use super::v12_0_regs::{
 /// Without it the RLC reports gfx busy while GRBM is idle, and the smu holds
 /// gfxclk near its top at full voltage: about 270 W at idle on the card.
 /// `two_sdma` says whether SDMA1 exists. The numeric values are amdgpu's.
-pub(crate) fn enable_clock_gating<P: Platform>(
+pub(crate) async fn enable_clock_gating<P: Platform>(
     p: &P,
     ips: &IpTable,
     two_sdma: bool,
@@ -54,13 +53,15 @@ pub(crate) fn enable_clock_gating<P: Platform>(
         field_set(r::RLC_SAFE_MODE_CMD.mask(), r::RLC_SAFE_MODE_MESSAGE, 1),
     );
     let entered = |got| field_get(got, r::RLC_SAFE_MODE_CMD) == 0;
-    if let Err(got) = until(
+    if let Err(got) = step::until(
         p,
         Wait::RlcSafeMode,
         (1, 10_000),
         || rreg32(p, safe_mode),
         entered,
-    ) {
+    )
+    .await
+    {
         return Err(ErrorKind::GcTimeout.at(
             "rlc safe mode entry (RLC_SAFE_MODE.CMD)",
             safe_mode,
@@ -199,7 +200,7 @@ pub(crate) fn grbm_select<P: Platform>(
     Ok(())
 }
 
-pub(crate) fn wait_rlc_autoload<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+pub(crate) async fn wait_rlc_autoload<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let cp_stat_reg = ips.reg_offset(GC_HWID, CP_STAT)?;
     let boot_reg = ips.reg_offset(GC_HWID, RLC_RLCS_BOOTLOAD_STATUS)?;
 
@@ -207,7 +208,9 @@ pub(crate) fn wait_rlc_autoload<P: Platform>(p: &P, ips: &IpTable) -> Result<(),
     let done = |(cp_stat, boot)| {
         cp_stat == 0 && field_get(boot, RLC_RLCS_BOOTLOAD_STATUS_BOOTLOAD_COMPLETE) == 1
     };
-    let Err((cp_stat, boot)) = until(p, Wait::RlcAutoload, (100, 2_000_000), read, done) else {
+    let Err((cp_stat, boot)) =
+        step::until(p, Wait::RlcAutoload, (100, 2_000_000), read, done).await
+    else {
         return Ok(());
     };
     if cp_stat != 0 {
@@ -386,7 +389,7 @@ pub(crate) fn config_rs64<P: Platform>(
     Ok(())
 }
 
-pub(crate) fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+pub(crate) async fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let srm_reg = ips.reg_offset(GC_HWID, RLC_SRM_CNTL)?;
     let mut srm = rreg32(p, srm_reg);
     srm = field_set(srm, RLC_SRM_CNTL_AUTO_INCR_ADDR, 1);
@@ -444,10 +447,10 @@ pub(crate) fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error
             | r::CP_INT_CNTL_RING0_GENERIC0_INT_ENABLE.mask(),
     );
 
-    unhalt_cp(p, ips)
+    unhalt_cp(p, ips).await
 }
 
-fn unhalt_cp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+async fn unhalt_cp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let me_reg = ips.reg_offset(GC_HWID, CP_ME_CNTL)?;
     let mut me = rreg32(p, me_reg);
     me = field_set(me, CP_ME_CNTL_PFP_HALT, 0);
@@ -463,7 +466,7 @@ fn unhalt_cp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_PIPE3_ACTIVE, 1);
     mec = field_set(mec, CP_MEC_RS64_CNTL_MEC_HALT, 0);
     wreg32(p, mec_reg, mec);
-    p.delay_us(50);
+    step::pause_us(p, 50).await;
     Ok(())
 }
 

@@ -2561,7 +2561,10 @@ impl<P: Platform> Core<P> {
         self.props.smu_version = smu_init.version;
         self.props.clocks = smu_init.clocks;
 
-        gc12::wait_rlc_autoload(&self.platform, &self.props.ips)?;
+        block(
+            &self.platform,
+            gc12::wait_rlc_autoload(&self.platform, &self.props.ips),
+        )?;
         Ok(AlwaysOnOut {
             fw_out,
             arena,
@@ -2592,7 +2595,7 @@ impl<P: Platform> Core<P> {
             own.vmid0_pt,
             self.dummy_dma.device_addr,
         )?;
-        gc12::finish_init(p, &self.props.ips)?;
+        block(p, gc12::finish_init(p, &self.props.ips))?;
         self.start_interrupts(arena, plugs, irq_slot)
     }
 
@@ -2638,10 +2641,13 @@ impl<P: Platform> Core<P> {
         mes_slot.write(mes);
 
         // amdgpu gates gfx clocks at late init, once every engine is up.
-        gc12::enable_clock_gating(
+        block(
             p,
-            &self.props.ips,
-            self.props.ips.find(SDMA1_HWID, 0).is_some(),
+            gc12::enable_clock_gating(
+                p,
+                &self.props.ips,
+                self.props.ips.find(SDMA1_HWID, 0).is_some(),
+            ),
         )
     }
 }
