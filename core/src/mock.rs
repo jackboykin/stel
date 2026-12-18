@@ -491,7 +491,100 @@ pub fn vram_at(offset: u64) -> VramAt {
 }
 
 impl MockPlatform {
-    /// Let `us` pass on the card's clock.
+    pub fn dma_alloc(&self, size: usize, align: usize) -> Result<DmaBuf, Error> {
+        self.fault("dma_alloc", size as u64)?;
+        let align = align.max(4096);
+        let alloc_size = size
+            .div_ceil(4096)
+            .max(1)
+            .checked_mul(4096)
+            .ok_or(ErrorKind::InvalidArgument.at("mock dma size", size, align))?;
+        let layout = Layout::from_size_align(alloc_size, align)
+            .ok()
+            .filter(|l| l.align() <= BLOCK_SIZE as usize)
+            .ok_or(ErrorKind::InvalidArgument.at("mock dma layout", size, align))?;
+        // SAFETY: fresh anonymous pages, page aligned and zero, unmapped in
+        // `dma_free` by the size kept beside the address.
+        let cpu_ptr = unsafe {
+            mmap(
+                core::ptr::null_mut(),
+                layout.size(),
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if cpu_ptr as isize == -1 {
+            return Err(ErrorKind::OutOfMemory.at("mock dma alloc", 0u8, size));
+        }
+        let mut st = self.state.borrow_mut();
+        let iova = st.next_iova.div_ceil(align as u64) * align as u64;
+        st.next_iova = iova + layout.size() as u64;
+        st.dma.insert(iova, (cpu_ptr, layout));
+        Ok(DmaBuf {
+            cpu_ptr,
+            device_addr: iova,
+            size: layout.size(),
+        })
+    }
+
+    pub fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error> {
+        self.fault("scratch_alloc", size as u64)?;
+        let alloc_size = size
+            .div_ceil(4096)
+            .max(1)
+            .checked_mul(4096)
+            .ok_or(ErrorKind::InvalidArgument.at("mock scratch size", 0u8, size))?;
+        // SAFETY: fresh anonymous pages, unmapped in `scratch_free` by the
+        // size recorded beside the pointer.
+        let ptr = unsafe {
+            mmap(
+                core::ptr::null_mut(),
+                alloc_size,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if ptr as isize == -1 {
+            return Err(ErrorKind::OutOfMemory.at("mock scratch alloc", 0u8, size));
+        }
+        self.state
+            .borrow_mut()
+            .scratch
+            .insert(ptr as usize, alloc_size);
+        // SAFETY: `ptr` owns `alloc_size >= size` bytes until `scratch_free`.
+        Ok(unsafe { ScratchBuf::from_raw(ptr, size) })
+    }
+
+    pub fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
+        self.fault("load_firmware", name.len() as u64)?;
+        let pfp_ver = self.state.borrow().override_pfp_ver.unwrap_or(3220);
+        let blob = match name {
+            "psp_14_0_3_sos.bin" => firmware::psp_package(),
+            "smu_14_0_3.bin" => firmware::smc(),
+            "sdma_7_0_1.bin" => firmware::sdma_v3(),
+            "vcn_5_0_0.bin" => firmware::vcn(),
+            "dcn_4_0_1_dmcub.bin" => firmware::micro(),
+            "gc_12_0_1_imu.bin" => firmware::imu(),
+            "gc_12_0_1_rlc.bin" => firmware::rlc(),
+            "gc_12_0_1_pfp.bin" => firmware::rs64(pfp_ver, 0x0000_2000),
+            "gc_12_0_1_me.bin" => firmware::rs64(3110, 0x0000_2000),
+            "gc_12_0_1_mec.bin" => firmware::rs64(3490, 0x0000_2000),
+            "gc_12_0_1_uni_mes.bin" => firmware::uni_mes(0x0097),
+            _ => return Err(ErrorKind::FirmwareMissing.at("mock firmware", 0u8, 0u8)),
+        };
+        if blob.len() > dst.len() {
+            return Err(ErrorKind::FirmwareMalformed
+                .at("firmware fits staging", 0u8, blob.len())
+                .want(dst.len()));
+        }
+        dst[..blob.len()].copy_from_slice(&blob);
+        Ok(blob.len())
+    }
+
     pub fn delay_us(&self, us: u32) {
         let mut st = self.state.borrow_mut();
         st.wait(u64::from(us));
@@ -1629,42 +1722,8 @@ impl Platform for MockPlatform {
         self.state.borrow_mut().staging.barrier();
     }
 
-    fn dma_alloc(&self, size: usize, align: usize) -> Result<DmaBuf, Error> {
-        self.fault("dma_alloc", size as u64)?;
-        let align = align.max(4096);
-        let alloc_size = size
-            .div_ceil(4096)
-            .max(1)
-            .checked_mul(4096)
-            .ok_or(ErrorKind::InvalidArgument.at("mock dma size", size, align))?;
-        let layout = Layout::from_size_align(alloc_size, align)
-            .ok()
-            .filter(|l| l.align() <= BLOCK_SIZE as usize)
-            .ok_or(ErrorKind::InvalidArgument.at("mock dma layout", size, align))?;
-        // SAFETY: fresh anonymous pages, page aligned and zero, unmapped in
-        // `dma_free` by the size kept beside the address.
-        let cpu_ptr = unsafe {
-            mmap(
-                core::ptr::null_mut(),
-                layout.size(),
-                PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if cpu_ptr as isize == -1 {
-            return Err(ErrorKind::OutOfMemory.at("mock dma alloc", 0u8, size));
-        }
-        let mut st = self.state.borrow_mut();
-        let iova = st.next_iova.div_ceil(align as u64) * align as u64;
-        st.next_iova = iova + layout.size() as u64;
-        st.dma.insert(iova, (cpu_ptr, layout));
-        Ok(DmaBuf {
-            cpu_ptr,
-            device_addr: iova,
-            size: layout.size(),
-        })
+    async fn dma_alloc(&self, size: usize, align: usize) -> Result<DmaBuf, Error> {
+        Self::dma_alloc(self, size, align)
     }
 
     fn dma_free(&self, buf: DmaBuf) {
@@ -1686,34 +1745,8 @@ impl Platform for MockPlatform {
         }
     }
 
-    fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error> {
-        self.fault("scratch_alloc", size as u64)?;
-        let alloc_size = size
-            .div_ceil(4096)
-            .max(1)
-            .checked_mul(4096)
-            .ok_or(ErrorKind::InvalidArgument.at("mock scratch size", 0u8, size))?;
-        // SAFETY: fresh anonymous pages, unmapped in `scratch_free` by the
-        // size recorded beside the pointer.
-        let ptr = unsafe {
-            mmap(
-                core::ptr::null_mut(),
-                alloc_size,
-                PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if ptr as isize == -1 {
-            return Err(ErrorKind::OutOfMemory.at("mock scratch alloc", 0u8, size));
-        }
-        self.state
-            .borrow_mut()
-            .scratch
-            .insert(ptr as usize, alloc_size);
-        // SAFETY: `ptr` owns `alloc_size >= size` bytes until `scratch_free`.
-        Ok(unsafe { ScratchBuf::from_raw(ptr, size) })
+    async fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error> {
+        Self::scratch_alloc(self, size)
     }
 
     fn scratch_free(&self, buf: ScratchBuf) {
@@ -1735,30 +1768,8 @@ impl Platform for MockPlatform {
         self.state.borrow().now_us
     }
 
-    fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
-        self.fault("load_firmware", name.len() as u64)?;
-        let pfp_ver = self.state.borrow().override_pfp_ver.unwrap_or(3220);
-        let blob = match name {
-            "psp_14_0_3_sos.bin" => firmware::psp_package(),
-            "smu_14_0_3.bin" => firmware::smc(),
-            "sdma_7_0_1.bin" => firmware::sdma_v3(),
-            "vcn_5_0_0.bin" => firmware::vcn(),
-            "dcn_4_0_1_dmcub.bin" => firmware::micro(),
-            "gc_12_0_1_imu.bin" => firmware::imu(),
-            "gc_12_0_1_rlc.bin" => firmware::rlc(),
-            "gc_12_0_1_pfp.bin" => firmware::rs64(pfp_ver, 0x0000_2000),
-            "gc_12_0_1_me.bin" => firmware::rs64(3110, 0x0000_2000),
-            "gc_12_0_1_mec.bin" => firmware::rs64(3490, 0x0000_2000),
-            "gc_12_0_1_uni_mes.bin" => firmware::uni_mes(0x0097),
-            _ => return Err(ErrorKind::FirmwareMissing.at("mock firmware", 0u8, 0u8)),
-        };
-        if blob.len() > dst.len() {
-            return Err(ErrorKind::FirmwareMalformed
-                .at("firmware fits staging", 0u8, blob.len())
-                .want(dst.len()));
-        }
-        dst[..blob.len()].copy_from_slice(&blob);
-        Ok(blob.len())
+    async fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
+        Self::load_firmware(self, name, dst)
     }
 
     fn ledger(&self) -> &Ledger {

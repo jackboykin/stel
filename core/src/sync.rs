@@ -68,6 +68,22 @@
 //! }
 //! ```
 //!
+//! Asking the host for what it may sleep to give, under a lock:
+//!
+//! ```compile_fail,E0277
+//! # use stel_core::sync::{Before, Free, Level, Lock, RawLock, Token};
+//! # use stel_core::{error::Error, platform::Platform};
+//! # struct A;
+//! # impl Level for A {}
+//! # impl Before<A> for Free {}
+//! fn f<P: Platform, R: RawLock>(p: &P, a: &Lock<A, u8, R>, free: &mut Token<Free>) {
+//!     _ = a.with(free, |_, _| -> Result<(), Error> {
+//!         p.scratch_free(p.scratch_alloc(64)?);
+//!         Ok(())
+//!     });
+//! }
+//! ```
+//!
 //! Sharing a held turn whose value cannot be shared:
 //!
 //! ```compile_fail,E0277

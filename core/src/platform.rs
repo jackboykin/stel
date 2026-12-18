@@ -268,10 +268,13 @@ pub trait Platform {
     /// a doorbell or MMIO trigger write.
     fn write_barrier(&self);
 
-    fn dma_alloc(&self, size: usize, align: usize) -> Result<DmaBuf, Error>;
+    /// What the host may sleep to give is asked for as a task, as a wait
+    /// is: so it is not asked for under a lock, whose closure cannot await
+    /// (`sync.rs`).
+    fn dma_alloc(&self, size: usize, align: usize) -> impl Future<Output = Result<DmaBuf, Error>>;
     fn dma_free(&self, buf: DmaBuf);
 
-    fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error>;
+    fn scratch_alloc(&self, size: usize) -> impl Future<Output = Result<ScratchBuf, Error>>;
     fn scratch_free(&self, buf: ScratchBuf);
 
     /// A clock that never goes back, in µs.
@@ -284,7 +287,11 @@ pub trait Platform {
     /// Read firmware `name` into `dst`, giving its length. A file longer
     /// than `dst` is malformed ("firmware fits staging"): the staging holds
     /// every firmware the core loads.
-    fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error>;
+    fn load_firmware(
+        &self,
+        name: &str,
+        dst: &mut [u8],
+    ) -> impl Future<Output = Result<usize, Error>>;
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>);
 

@@ -261,7 +261,7 @@ impl Platform for Kp {
         fence(Ordering::SeqCst);
     }
 
-    fn dma_alloc(&self, size: usize, align: usize) -> Result<DmaBuf, Error> {
+    async fn dma_alloc(&self, size: usize, align: usize) -> Result<DmaBuf, Error> {
         let mut handle: bindings::dma_addr_t = 0;
         // SAFETY: the device is bound and its dma mask set by glue.c.
         let cpu = unsafe {
@@ -294,7 +294,7 @@ impl Platform for Kp {
         };
     }
 
-    fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error> {
+    async fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error> {
         let layout = Layout::from_size_align(size, 1)
             .map_err(|_| ErrorKind::InvalidArgument.at("scratch layout", 0u8, size))?;
         let slice = Vmalloc::alloc(layout, GFP_KERNEL, NumaNode::NO_NODE)
@@ -323,7 +323,7 @@ impl Platform for Kp {
         unsafe { bindings::ktime_get_mono_fast_ns() }
     }
 
-    fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
+    async fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
         let path = FwPath::new(name)?;
         // SAFETY: `pdev` is bound, so its device is live.
         let dev = unsafe { Device::from_raw(self.dev()) };

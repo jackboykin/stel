@@ -935,9 +935,9 @@ impl Whole {
             .version(UVD_HWID, 0)
             .ok_or(ErrorKind::UnsupportedHardware.at("ip block in discovery", UVD_HWID, 0u8))?;
         let name = FwName::format("vcn", version, None)?;
-        let mut staging = p.scratch_alloc(FW_STAGING_BYTES)?;
+        let mut staging = p.scratch_alloc(FW_STAGING_BYTES).await?;
         let loaded = async {
-            let len = load_fw_into(p, &mut staging, name.as_str())?;
+            let len = load_fw_into(p, &mut staging, name.as_str()).await?;
             let blob = staging.as_mut_slice(len)?;
             let firmware = CommonHeader::parse(blob)?.payload(blob)?;
             psp.load_ip_fw(p, ips, &self.core.gmc, GFX_FW_TYPE_VCN, firmware)
@@ -1045,11 +1045,11 @@ impl Whole {
         };
         let ips = &self.core.props.ips;
         let block = self.core.vram.alloc_block()?;
-        let started = match p.scratch_alloc(FW_STAGING_BYTES) {
+        let started = match p.scratch_alloc(FW_STAGING_BYTES).await {
             Ok(mut staging) => {
                 let name = micro::FIRMWARE;
                 let started = async {
-                    let len = load_fw_into(p, &mut staging, name)?;
+                    let len = load_fw_into(p, &mut staging, name).await?;
                     let whole = staging.as_mut_slice(FW_STAGING_BYTES)?;
                     let (blob, rest) = whole.split_at_mut_checked(len).ok_or(
                         ErrorKind::InvalidArgument
@@ -2606,11 +2606,11 @@ impl<'a, P: Platform> BringUp<'a, P, Discovery> {
         subs: Subsystems<'_>,
     ) -> Result<BringUp<'a, P, MesStarted>, FailedBringUp<'a>> {
         let p = self.p;
-        let mut staging = match p.scratch_alloc(FW_STAGING_BYTES) {
+        let mut staging = match p.scratch_alloc(FW_STAGING_BYTES).await {
             Ok(s) => s,
             Err(e) => return Err(self.fail(e)),
         };
-        let dummy_dma = match p.dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize) {
+        let dummy_dma = match p.dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize).await {
             Ok(d) => d,
             Err(e) => {
                 p.scratch_free(staging);
@@ -2723,7 +2723,7 @@ impl<'a, P: Platform> BringUp<'a, P, AlwaysOn> {
             Ok(None) => return Ok(AdoptOutcome::Cold(self, subs)),
             Err(e) => return Err(self.fail(e)),
         };
-        let fw = match hash_bring_up_firmware(p, staging, &self.core.props) {
+        let fw = match hash_bring_up_firmware(p, staging, &self.core.props).await {
             Ok(fw) => fw,
             Err(_) => return Ok(AdoptOutcome::Cold(self, subs)),
         };
@@ -3288,14 +3288,14 @@ struct HashedFirmware {
 }
 
 #[inline(never)]
-fn hash_bring_up_firmware<P: Platform>(
+async fn hash_bring_up_firmware<P: Platform>(
     p: &P,
     staging: &mut ScratchBuf,
     props: &DeviceProps,
 ) -> Result<HashedFirmware, Error> {
     let mut hasher = HandoffHasher::for_layout(props.vram_size_bytes);
     let sos_name = sos_name(&props.ips)?;
-    let sos_len = load_fw_into(p, staging, sos_name.as_str())?;
+    let sos_len = load_fw_into(p, staging, sos_name.as_str()).await?;
     let (psp_ucode_version, psp_sos_version) = {
         let blob = staging.as_mut_slice(sos_len)?;
         hasher.mix_blob(sos_name.as_str(), blob);
@@ -3310,7 +3310,7 @@ fn hash_bring_up_firmware<P: Platform>(
         let Some(name) = step.name(&props.ips)? else {
             continue;
         };
-        let len = load_fw_into(p, staging, name.as_str())?;
+        let len = load_fw_into(p, staging, name.as_str()).await?;
         let blob = staging.as_mut_slice(len)?;
         hasher.mix_blob(name.as_str(), blob);
     }
@@ -3352,7 +3352,7 @@ async fn boot_psp_package<P: Platform>(
     hasher: &mut HandoffHasher,
 ) -> Result<(PspContext, FwName), Error> {
     let sos_name = sos_name(&props.ips)?;
-    let sos_len = load_fw_into(p, staging, sos_name.as_str())?;
+    let sos_len = load_fw_into(p, staging, sos_name.as_str()).await?;
     let blob = staging.as_mut_slice(sos_len)?;
     hasher.mix_blob(sos_name.as_str(), blob);
     let pkg = PspPackage::parse(blob)?;
@@ -3371,7 +3371,7 @@ async fn load_psp_reg_list<P: Platform>(
     psp: &mut PspContext,
     sos_name: &str,
 ) -> Result<(), Error> {
-    let sos_len = load_fw_into(p, staging, sos_name)?;
+    let sos_len = load_fw_into(p, staging, sos_name).await?;
     let sos_slice = staging.as_mut_slice(sos_len)?;
     let sos_pkg = PspPackage::parse(sos_slice)?;
     psp.load_reg_list(p, ips, gmc, sos_slice, &sos_pkg).await
@@ -3391,7 +3391,7 @@ async fn load_ip_firmware_table<P: Platform>(
         let Some(name) = step.name(&props.ips)? else {
             continue;
         };
-        let len = load_fw_into(p, staging, name.as_str())?;
+        let len = load_fw_into(p, staging, name.as_str()).await?;
         let blob = staging.as_mut_slice(len)?;
         hasher.mix_blob(name.as_str(), blob);
         dispatch_fw_step(p, &props.ips, gmc, psp, step.kind, blob, &mut out).await?;
@@ -3500,10 +3500,14 @@ fn require_fw_version(what: &'static str, have: u32, min: u32) -> Result<(), Err
     Ok(())
 }
 
-fn load_fw_into<P: Platform>(p: &P, staging: &mut ScratchBuf, name: &str) -> Result<usize, Error> {
+async fn load_fw_into<P: Platform>(
+    p: &P,
+    staging: &mut ScratchBuf,
+    name: &str,
+) -> Result<usize, Error> {
     let len = staging.len();
     let dst = staging.as_mut_slice(len)?;
-    let res = p.load_firmware(name, dst);
+    let res = p.load_firmware(name, dst).await;
     if let Err(e) = res {
         // The error cannot hold a name; the log can.
         p.log(LogLevel::Error, format_args!("firmware {name}: {e}"));

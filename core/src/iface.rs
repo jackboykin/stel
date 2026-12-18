@@ -323,10 +323,8 @@ impl<P: Host> Interface for Local<P> {
             // fragmented refuses, and the queue that wanted it is not made.
             // The card reaches host pages through its own tables, so the
             // runs need not be one.
-            let dma = self
-                .dev
-                .platform_mut()
-                .dma_alloc(alloc_bytes, BLOCK_SIZE as usize)?;
+            let p = self.dev.platform();
+            let dma = block(p, p.dma_alloc(alloc_bytes, BLOCK_SIZE as usize))?;
             let runs = [BusRun::new(dma.device_addr, pages)];
             match self
                 .dev
