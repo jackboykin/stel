@@ -278,6 +278,11 @@ impl Platform for Kp {
         unsafe { bindings::msleep(ms) };
     }
 
+    fn now_us(&self) -> u64 {
+        // SAFETY: reads a clock; callable from any context.
+        unsafe { bindings::ktime_get_mono_fast_ns() / 1000 }
+    }
+
     fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
         let path = FwPath::new(name)?;
         // SAFETY: `pdev` is bound, so its device is live.

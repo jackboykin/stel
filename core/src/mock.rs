@@ -247,6 +247,7 @@ struct OracleState {
     mmio_after_lost_reset: bool,
     override_pfp_ver: Option<u32>,
     gpu_clock: u64,
+    now_us: u64,
     pixel_pipe_enable: u32,
 }
 
@@ -414,6 +415,7 @@ impl Default for OracleState {
             mmio_after_lost_reset: false,
             override_pfp_ver: None,
             gpu_clock: 0,
+            now_us: 0,
             pixel_pipe_enable: 0,
         }
     }
@@ -1693,6 +1695,10 @@ impl Platform for MockPlatform {
 
     fn delay_us(&self, us: u32) {
         self.state.borrow_mut().wait(u64::from(us));
+    }
+
+    fn now_us(&self) -> u64 {
+        self.state.borrow().now_us
     }
 
     fn sleep_ms(&self, ms: u32) {

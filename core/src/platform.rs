@@ -274,6 +274,8 @@ pub trait Platform {
 
     fn delay_us(&self, us: u32);
     fn sleep_ms(&self, ms: u32);
+    /// A clock that never goes back, in µs.
+    fn now_us(&self) -> u64;
 
     /// Read firmware `name` into `dst`, giving its length. A file longer
     /// than `dst` is malformed ("firmware fits staging"): the staging holds
@@ -296,9 +298,11 @@ pub fn until<P: Platform, T: Copy>(
     done: impl Fn(T) -> bool,
 ) -> Result<T, T> {
     let most = every_us.max(1);
-    let (mut waited, mut pause) = (0u32, 1u32);
+    let began = p.now_us();
+    let mut pause = 1u32;
     loop {
         let got = read();
+        let waited = u32::try_from(p.now_us().saturating_sub(began)).unwrap_or(u32::MAX);
         if done(got) {
             p.ledger().waited(wait, waited, true);
             return Ok(got);
@@ -308,7 +312,6 @@ pub fn until<P: Platform, T: Copy>(
             return Err(got);
         }
         p.delay_us(pause);
-        waited = waited.saturating_add(pause);
         pause = pause.saturating_mul(2).min(most);
     }
 }

@@ -785,6 +785,7 @@ impl OracleState {
     /// firmware always, the queues unless they are held, and timing
     /// generator 0 if it is lit.
     pub(super) fn wait(&mut self, us: u64) {
+        self.now_us = self.now_us.saturating_add(us);
         self.scan(us);
         if self.aux_replying {
             self.aux_tick();
