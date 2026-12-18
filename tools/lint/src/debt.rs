@@ -29,6 +29,7 @@ pub(crate) const UNSAFE: List = List {
 };
 pub(crate) const UNSAFE_FILES: &[&str] = &[
     "conform/src/vk.rs",
+    "core/src/card.rs",
     "core/src/device.rs",
     "core/src/iface.rs",
     "core/src/mock.rs",

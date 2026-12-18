@@ -262,6 +262,12 @@ impl VideoRing {
         self.vcn = Some(vcn);
     }
 
+    /// Hand nothing more, whatever waits: the card this ring is on is
+    /// over.
+    pub(crate) fn end(&mut self) {
+        self.waiting = const { VideoRing::new() }.waiting;
+    }
+
     /// The ring, taken out to power the block down: nothing is handed to
     /// it from here on.
     pub(crate) const fn stop(&mut self) -> Option<Vcn> {

@@ -1,4 +1,5 @@
 pub mod bits;
+pub mod card;
 pub mod device;
 pub mod discovery;
 pub mod edid;
@@ -131,5 +132,7 @@ pub mod mock;
 mod schedule;
 #[cfg(test)]
 mod seams;
+#[cfg(test)]
+mod shared;
 #[cfg(test)]
 mod tests;

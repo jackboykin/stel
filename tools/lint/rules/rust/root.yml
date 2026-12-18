@@ -7,12 +7,8 @@ message: >-
   take a `&mut Token` from the caller instead
 ignores:
   - core/src/sync.rs
-  - core/src/device.rs
-  - core/src/iface.rs
-  - core/src/tests.rs
-  - core/src/schedule.rs
+  - core/src/shared.rs
   - hosts/linux/card.rs
-  - hosts/linux/ioctl.rs
 rule:
   kind: call_expression
   has:

@@ -673,6 +673,10 @@ impl Whole {
         self.core.hdp.flush(p);
     }
 
+    pub(crate) const fn hdp(&self) -> Hdp {
+        self.core.hdp
+    }
+
     pub fn pipe(&self) -> Result<Pipe, Error> {
         self.live()?;
         Ok(Pipe {
