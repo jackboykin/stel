@@ -10,6 +10,8 @@ use kernel::bindings;
 use kernel::device::Device;
 use kernel::firmware::Firmware;
 use kernel::str::CStr;
+use kernel::time::Delta;
+use kernel::time::delay::fsleep;
 
 use super::stel::error::{Error, ErrorKind};
 use super::stel::ih::v7_0::IrqIo;
@@ -72,6 +74,9 @@ pub(crate) struct Kp {
     pub(crate) bars: Bars,
     pub(crate) ledger: *const Ledger,
 }
+
+/// A late wake can cost more than a short MES command.
+const SPIN_US: u32 = 64;
 
 // SAFETY: the pci device outlives the card, and every call into it here is
 // one the kernel allows from any thread.
@@ -269,8 +274,12 @@ impl Platform for Kp {
     }
 
     fn delay_us(&self, us: u32) {
-        // SAFETY: busy-waiting has no preconditions.
-        unsafe { bindings::udelay(us as usize) };
+        if us < SPIN_US {
+            // SAFETY: busy-waiting has no preconditions.
+            unsafe { bindings::udelay(us as usize) };
+        } else {
+            fsleep(Delta::from_micros(us.into()));
+        }
     }
 
     fn sleep_ms(&self, ms: u32) {
