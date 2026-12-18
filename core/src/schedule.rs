@@ -892,7 +892,7 @@ impl World {
         for _ in 0..self.video_budget() {
             self.pump(step).await;
         }
-        self.book.borrow_mut().log += &format!("{step}: {ms} ms pass\n");
+        self.book.borrow_mut().log += &format!("{step}: pass {ms} ms\n");
         let (mut video_moved, mut video_outstanding) = (false, false);
         let live = self.book.borrow().live();
         for c in live {
