@@ -1,16 +1,15 @@
-//! The card behind its mutex, the opens of its device file, and the C
-//! entries glue.c calls (`stel.h`).
+//! The card's kernel half: the C entries glue.c calls (`stel.h`), each a
+//! task of the core's `Card` run to its end on the caller's thread.
 //!
-//! The control half of the core takes `&mut`; here that is the card's one
-//! mutex, which every entry takes except the interrupt's and the lock-free
-//! generation/fault probes. An open's state is touched only under that mutex
-//! too. The interrupt half is a copy of the core's `IrqHandler`, `Plugs` and
-//! the bars, owned by the interrupt handler alone (replaced only while the
-//! irq is disabled during mode1 recovery), and the lit display's `Scan`, which any
-//! context reads: glue.c lets none change what blanks it watches while the
-//! interrupt handler runs. A reset wipes the display, so the scan the
-//! firmware's display had is the only one there is, and it ends where the
-//! first reset shuts the card down.
+//! Who may touch what, and in what order, is the core's to say
+//! (`core/src/card.rs`): nothing here takes a lock of its own making. What
+//! this adds is the interrupt half: a copy of the core's `IrqHandler`,
+//! `Plugs` and the bars, owned by the interrupt handler alone (replaced only
+//! while the irq is disabled during mode1 recovery), and the lit display's
+//! `Scan`, which any context reads: glue.c lets none change what blanks it
+//! watches while the interrupt handler runs. A reset wipes the display, so
+//! the scan the firmware's display had is the only one there is, and it ends
+//! where the first reset shuts the card down.
 //!
 //! A call's error goes back to its caller, and is logged only for debugging,
 //! so no caller can fill the log.
@@ -18,29 +17,29 @@
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::fmt::{self, Write};
+use core::future::Future;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use kernel::bindings;
 use kernel::prelude::*;
-use kernel::sync::{Mutex, MutexGuard};
-use pin_init::PinInit;
 
-use super::platform::{Bars, Kp, Show};
-use super::stel::bits::Bits;
+use super::platform::{Bars, KLock, Kp, Show};
+use super::stel::card::{self, level};
 use super::stel::dcn::v4_1_0::{Scan, Seen};
-use super::stel::device::{CURSOR_SIDE, CursorAt, Device, Pipe, Plug, Plugs, VideoStep, Work};
+use super::stel::device::{CURSOR_SIDE, CursorAt, Plug, Plugs};
+use super::stel::edid::Mode;
 use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::{Engine, MAX_QUEUES};
 use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
+use super::stel::ledger::{Event, Ledger, Op};
 use super::stel::mem::{BLOCK_SIZE, VramBlock};
-use super::stel::platform::{Bar, Platform, Step, pause_until};
-use super::stel::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, OFF_FENCE, Ring};
-use super::stel::edid::Mode;
-use super::stel::props::{Axis, DeviceProps, IpTable, Scanout, Timing};
-use super::stel::vm::{AddressSpace, BusRun, MemType, PagePerms, VA_WINDOW_BYTES};
-use super::stel::ledger::{Event, Holder, Ledger, Op};
+use super::stel::platform::{Bar, Platform, block};
+use super::stel::pm4::{IndirectBuffer, OFF_FENCE};
+use super::stel::props::{Axis, DeviceProps, Scanout, Timing};
 use super::stel::step::Resume;
+use super::stel::sync::{Before, Free, Lock, Token, Turn};
+use super::stel::vm::{BusRun, MemType, PagePerms, VA_WINDOW_BYTES};
 
 const STEL_IRQ_FENCE: u32 = 1 << 0;
 const STEL_IRQ_FLIP: u32 = 1 << 1;
@@ -65,7 +64,10 @@ pub(crate) struct DrmFile {
 
 unsafe extern "C" {
     fn stel_glue_watch(dev: *mut DrmDevice);
-    fn stel_glue_schedule_reset(dev: *mut DrmDevice);
+    pub(crate) fn stel_glue_schedule_reset(dev: *mut DrmDevice);
+    pub(crate) fn stel_glue_changed(dev: *mut DrmDevice);
+    pub(crate) fn stel_glue_changes(dev: *mut DrmDevice) -> u64;
+    pub(crate) fn stel_glue_rest(dev: *mut DrmDevice, seen: u64);
     fn stel_glue_fence_bo_create(
         file: *mut DrmFile,
         block_out: *mut u32,
@@ -121,105 +123,8 @@ static STEL_BLANKS: u32 = Scan::BLANKS;
 #[unsafe(export_name = "stel_cursor_side")]
 static STEL_CURSOR_SIDE: u32 = CURSOR_SIDE as u32;
 
-/// The card's queue slots, free and taken. Those past the last there is
-/// are taken from the start.
-type Slots = Bits<2>;
-const _: () = assert!(MAX_GFX_QUEUE_SLOTS <= 2 * 64);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CardState {
-    Down,
-    Live,
-    Dead,
-    Resetting,
-    Failed,
-}
-
-impl CardState {
-    const fn has_dev(self) -> bool {
-        matches!(self, Self::Live | Self::Dead | Self::Resetting)
-    }
-}
-
-struct Inner {
-    /// Initialized in place by `Device::bring_up_in_place` and torn down in
-    /// place at shutdown/reset so the several-KiB device never lives on the stack.
-    dev: MaybeUninit<Device<Kp>>,
-    state: CardState,
-    /// Monotonic generation bumped on every mode1 reset; pre-reset opens and
-    /// BOs see a mismatch and never touch the new generation's hardware state.
-    epoch: u64,
-    queue_slots: Slots,
-    last_end: KVec<u8>,
-}
-
-impl Inner {
-    /// Shut a live device down, which resets the card. Whether the card was
-    /// reset, or was down already, and so reaches no host memory.
-    fn shut_down(&mut self) -> bool {
-        if !self.state.has_dev() {
-            return true;
-        }
-        self.state = CardState::Down;
-        // SAFETY: `dev` was initialized by `bring_up_in_place` while `state.has_dev()`.
-        match unsafe { Device::shutdown_in_place(&mut self.dev) } {
-            Ok(()) => true,
-            Err(e) => {
-                pr_err!("shutdown: {}\n", Show(e));
-                false
-            }
-        }
-    }
-    fn hand_off(&mut self) -> bool {
-        if self.state != CardState::Live {
-            return self.shut_down();
-        }
-        self.state = CardState::Down;
-        // SAFETY: `dev` was initialized by `bring_up_in_place` while `state.has_dev()`.
-        match unsafe { Device::handoff_in_place(&mut self.dev) } {
-            Ok(()) => true,
-            Err(e) => {
-                pr_err!("handoff, so a shutdown: {}\n", Show(e));
-                false
-            }
-        }
-    }
-    fn halt(&mut self) {
-        if !self.state.has_dev() {
-            return;
-        }
-        // SAFETY: `dev` is initialized while `state.has_dev()` is true.
-        if let Err(e) = unsafe { self.dev.assume_init_mut() }.halt() {
-            pr_err!("halt: {}\n", Show(e));
-        }
-        self.state = CardState::Dead;
-    }
-}
-
-impl Drop for Inner {
-    fn drop(&mut self) {
-        if self.state.has_dev() {
-            self.state = CardState::Down;
-            // SAFETY: `dev` is initialized while `state.has_dev()` is true.
-            unsafe { core::ptr::drop_in_place(self.dev.as_mut_ptr()) };
-        }
-    }
-}
-
-#[pin_data]
 pub(crate) struct Card {
-    #[pin]
-    inner: Lock<Inner>,
-    /// Serializes scheduler users across card lock releases.
-    /// Taken before the card, never with the display lock or across a BO put.
-    /// The watch helps under the card lock alone; reset never waits here.
-    #[pin]
-    admission: Lock<()>,
-    /// Take before the card lock. Withdraw the pipe before modeset or reset.
-    #[pin]
-    display: Lock<Option<Pipe>>,
-    live_gen: AtomicU64,
-    fault_pending: AtomicBool,
+    core: card::Card<KLock>,
     /// Populated once during initial bring-up before `Card` is published; immutable
     /// thereafter so `INFO` reads it without copying onto the stack or locking.
     props: UnsafeCell<MaybeUninit<DeviceProps>>,
@@ -229,16 +134,19 @@ pub(crate) struct Card {
     /// only while `scanning`.
     scan: UnsafeCell<Option<Scan>>,
     scanning: AtomicBool,
+    /// What the last reset found, as debugfs shows it. A turn, as its
+    /// holder grows it.
+    last_end: Turn<level::Part, KVec<u8>>,
     pdev: *mut bindings::pci_dev,
     drm: *mut DrmDevice,
     bars: Bars,
     ledger: Ledger,
 }
 
-// SAFETY: `inner` is behind its mutex; `irq` and `plugs` are touched only by the interrupt
-// handler (or while the irq is disabled during reset); `props` and `scan` are
-// written once before publication and read-only afterward; `live_gen`,
-// `fault_pending` and `scanning` are atomics.
+// SAFETY: `core` and `last_end` keep themselves; `irq` and `plugs` are touched
+// only by the interrupt handler (or while the irq is disabled during reset);
+// `props` and `scan` are written once before publication and read-only
+// afterward; `scanning` is an atomic.
 unsafe impl Sync for Card {}
 // SAFETY: as above; nothing here is tied to a thread.
 unsafe impl Send for Card {}
@@ -249,60 +157,52 @@ struct Mapping {
     count: u32,
 }
 
-struct LiveQueue {
-    work: Work,
-    fence_bo: *mut c_void,
-}
+/// A queue's fence block, with the reference its queue holds on it.
+#[derive(Clone, Copy)]
+struct FenceBo(*mut c_void);
 
-impl LiveQueue {
-    fn end(
-        self,
-        dev: &mut Device<Kp>,
-        slots: &mut Slots,
-        space: &mut AddressSpace,
-    ) -> Result<(), Error> {
-        match self.work {
-            Work::Graphics(ring) => {
-                let card_slot = ring.queue().slot.into();
-                dev.destroy_gfx_queue_unmapped(ring.into_queue(), space)?;
-                slots.clear(card_slot);
-            }
-            Work::Video(q) => _ = dev.destroy_video_queue_unmapped(q, space)?,
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SpaceState {
-    Absent,
-    Live,
-}
-
-struct OpenState {
-    space: MaybeUninit<AddressSpace>,
-    state: SpaceState,
-    epoch: u64,
-    queues: [Option<LiveQueue>; MAX_QUEUES],
-    maps: KVec<Mapping>,
-}
-
-impl OpenState {
-    /// Whether the space may be worked on: not once the card has reset
-    /// since the space was made, which never turns back.
-    fn usable(&self, epoch: u64) -> bool {
-        self.state == SpaceState::Live && self.epoch == epoch
-    }
-}
-
-struct OpenParts<'a> {
-    space: &'a mut AddressSpace,
-    queues: &'a mut [Option<LiveQueue>; MAX_QUEUES],
-    maps: &'a mut KVec<Mapping>,
-}
+// SAFETY: a counted reference to a gem object, which any thread may hold.
+unsafe impl Send for FenceBo {}
 
 pub(crate) struct Open {
-    st: UnsafeCell<OpenState>,
+    core: card::Open<KVec<Mapping>>,
+    /// Each queue's fence block, by the queue's id: there from before the
+    /// id names a queue until after it no longer does.
+    fences: Lock<level::Part, [FenceBo; MAX_QUEUES], KLock>,
+}
+
+impl Open {
+    fn take_fence<K: Before<level::Part>>(&self, id: u32, held: &mut Token<K>) -> FenceBo {
+        self.fences.with(held, |fences, _| {
+            let none = FenceBo(core::ptr::null_mut());
+            fences.get_mut(id as usize).map_or(none, |at| core::mem::replace(at, none))
+        })
+    }
+}
+
+/// The fence blocks a call took out of an open, released once it holds
+/// nothing of the card.
+struct Released([FenceBo; MAX_QUEUES]);
+
+impl Released {
+    const fn new() -> Self {
+        Self([FenceBo(core::ptr::null_mut()); MAX_QUEUES])
+    }
+
+    fn note(&mut self, id: u32, bo: FenceBo) {
+        if let Some(at) = self.0.get_mut(id as usize) {
+            *at = bo;
+        }
+    }
+
+    fn release(self, file: *mut DrmFile) {
+        for bo in self.0 {
+            if !bo.0.is_null() {
+                // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
+                unsafe { stel_glue_fence_bo_release(file, bo.0) };
+            }
+        }
+    }
 }
 
 pub(crate) enum SubmitTry {
@@ -324,25 +224,23 @@ impl Card {
         unsafe { &*self.scan.get() }.as_ref()
     }
 
-    fn lock(&self, op: Op) -> Held<'_, Inner> {
-        self.inner.take(&self.ledger, op)
-    }
-
-    fn admit(&self, op: Op) -> Held<'_, ()> {
-        self.admission.take(&self.ledger, op)
-    }
-
     fn kp(&self) -> Kp {
         Kp {
             pdev: self.pdev,
+            drm: self.drm,
             bars: self.bars,
             ledger: &raw const self.ledger,
             resume: Resume::new(),
         }
     }
 
-    fn pipe(&self, op: Op) -> Held<'_, Option<Pipe>> {
-        self.display.take(&self.ledger, op)
+    /// Run a task of the card to its end on this thread: it sleeps where
+    /// the task gives way. Each entry is one task, and holds nothing as it
+    /// begins.
+    fn run<T>(&self, task: impl AsyncFnOnce(&Kp, &mut Token<Free>) -> T) -> T {
+        let kp = self.kp();
+        let mut free = Token::root();
+        block(&kp, task(&kp, &mut free))
     }
 
     fn watch_soon(&self) {
@@ -350,112 +248,14 @@ impl Card {
         unsafe { stel_glue_watch(self.drm) };
     }
 
-    fn on_pipe<R>(
-        &self,
-        op: Op,
-        f: impl FnOnce(&Pipe, &Kp, &IpTable) -> Result<R, Error>,
-    ) -> Result<R, Error> {
-        let shown = self.pipe(op);
-        let pipe = (*shown).ok_or(ErrorKind::Unsupported.at("a lit pipe", 0u8, 0u8))?;
-        f(&pipe, &self.kp(), &props_ref(self).ips)
-    }
-
-    fn with<R>(
-        &self,
-        op: Op,
-        f: impl FnOnce(&mut Device<Kp>, &mut Slots, u64) -> Result<R, Error>,
-    ) -> Result<R, Error> {
-        let mut g = self.lock(op);
-        let Inner {
-            dev,
-            state,
-            epoch,
-            queue_slots,
-            ..
-        } = &mut *g;
-        if matches!(state, CardState::Resetting | CardState::Dead | CardState::Failed)
-            || self.fault_pending.load(Ordering::Acquire)
-        {
-            return Err(ErrorKind::Lost.at("card healthy", 0u8, 0u8));
-        }
-        if *state == CardState::Down {
-            return Err(ErrorKind::InvalidArgument.at("card is up", 0u8, 0u8));
-        }
-        // SAFETY: `dev` is initialized while `state` is `CardState::Live`.
-        let dev = unsafe { dev.assume_init_mut() };
-        let r = f(dev, queue_slots, *epoch);
-        self.ended(state, dev.ended());
-        r
-    }
-
-    /// Once the core's device has ended (`Device::ended`), this generation
-    /// of the card is asked nothing more and a reset is scheduled.
-    fn ended(&self, state: &mut CardState, ended: bool) {
-        if ended && *state == CardState::Live {
-            *state = CardState::Dead;
-            self.fault_pending.store(true, Ordering::Release);
-            // SAFETY: `self.drm` outlives `Card`.
-            unsafe { stel_glue_schedule_reset(self.drm) };
-        }
-    }
-
-    /// GEM holds the BO across retries. Publish the VA only after invalidation.
-    fn change_vm(
-        &self,
-        op: Op,
-        o: &Open,
-        begin: impl FnOnce(&mut Device<Kp>, &mut AddressSpace, u64) -> Result<Option<Mapping>, Error>,
-    ) -> Result<(), Error> {
-        let mut start = Some(begin);
-        let mut publish = None;
-        let full = |_| ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8);
-        loop {
-            let first = start.is_some();
-            let step = self.with_open(op, o, |dev, _, epoch, OpenParts { space, maps, .. }| {
-                if let Some(f) = start.take() {
-                    if matches!(op, Op::Map) {
-                        maps.reserve(1, GFP_KERNEL).map_err(full)?;
-                    }
-                    publish = f(dev, space, epoch)?;
-                }
-                let step = dev.poll_vm(space)?;
-                if matches!(step, Step::Ready(())) && let Some(m) = publish.take() {
-                    maps.push(m, GFP_KERNEL).map_err(full)?;
-                }
-                Ok(step)
-            })?;
-            let Step::RetryAt(at) = step else { return Ok(()) };
-            if first {
-                self.watch_soon();
-            }
-            pause_until(&self.kp(), at);
-        }
-    }
-
-    fn with_open<R>(
-        &self,
-        op: Op,
-        open: &Open,
-        f: impl FnOnce(&mut Device<Kp>, &mut Slots, u64, OpenParts<'_>) -> Result<R, Error>,
-    ) -> Result<R, Error> {
-        self.with(op, |dev, slots, epoch| {
-            // SAFETY: an open's state is reached only here, under the card's mutex.
-            let st = unsafe { &mut *open.st.get() };
-            if st.state == SpaceState::Absent {
-                return Err(ErrorKind::InvalidArgument.at("open address space live", 0u8, 0u8));
-            }
-            if !st.usable(epoch) {
-                return Err(ErrorKind::Lost.at("open address space", st.epoch, epoch));
-            }
-            // SAFETY: `st.space` is initialized while the space is live.
-            let space = unsafe { st.space.assume_init_mut() };
-            let parts = OpenParts {
-                space,
-                queues: &mut st.queues,
-                maps: &mut st.maps,
-            };
-            f(dev, slots, epoch, parts)
-        })
+    /// What bring-up found, for the interrupt half.
+    ///
+    /// # Safety
+    /// The interrupt handler is not running: the card is not yet published,
+    /// or its irq is disabled across a reset.
+    unsafe fn hear(&self, whole: &super::stel::device::Whole) {
+        // SAFETY: the caller's.
+        unsafe { (*self.irq.get(), *self.plugs.get()) = (Some(whole.irq_handler()), Some(whole.plugs())) };
     }
 }
 
@@ -506,35 +306,6 @@ fn open<'a>(p: *mut Open) -> &'a Open {
     unsafe { &*p }
 }
 
-struct BroughtUp {
-    irq: IrqHandler,
-    scan: Option<Scan>,
-    pipe: Option<Pipe>,
-    plugs: Plugs,
-}
-
-#[inline(never)]
-fn bring_up_into(
-    inner: &mut Inner,
-    props_out: Option<*mut DeviceProps>,
-    kp: Kp,
-) -> Result<BroughtUp, Error> {
-    Device::bring_up_in_place(&mut inner.dev, kp)?;
-    inner.state = CardState::Live;
-    // SAFETY: `inner.dev` was just initialized by `bring_up_in_place`.
-    let dev = unsafe { inner.dev.assume_init_ref() };
-    if let Some(out) = props_out {
-        // SAFETY: `out` points to `Card.props`, exclusive before initial publication.
-        unsafe { core::ptr::copy_nonoverlapping(dev.props(), out, 1) };
-    }
-    Ok(BroughtUp {
-        irq: dev.irq_handler(),
-        scan: dev.scan(),
-        pipe: dev.pipe().ok(),
-        plugs: dev.plugs(),
-    })
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_bring_up(
     pdev: *mut bindings::pci_dev,
@@ -552,56 +323,43 @@ extern "C" fn stel_card_bring_up(
             vram: Bar::new(b.vram, b.vram_len as usize),
         }
     };
-    let init = pin_init!(Card {
-        display <- Lock::new(kernel::new_mutex!(None)),
-        admission <- Lock::new(kernel::new_mutex!(())),
-        inner <- Lock::new(kernel::new_mutex!(Inner {
-            dev: MaybeUninit::uninit(),
-            state: CardState::Down,
-            epoch: 1,
-            queue_slots: Slots::clear_below(MAX_GFX_QUEUE_SLOTS),
-            last_end: KVec::new(),
-        })),
-        live_gen: AtomicU64::new(1),
-        fault_pending: AtomicBool::new(false),
-        props: UnsafeCell::new(MaybeUninit::uninit()),
-        irq: UnsafeCell::new(None),
-        plugs: UnsafeCell::new(None),
-        scan: UnsafeCell::new(None),
-        scanning: AtomicBool::new(false),
-        pdev,
-        drm,
-        bars,
-        ledger <- pin_init::init_zeroed(),
-    });
-    let Ok(boxed) = KBox::pin_init(init, GFP_KERNEL) else {
+    let Ok(boxed) = KBox::<Card>::new_uninit(GFP_KERNEL) else {
         pr_err!("no memory for the card\n");
         return core::ptr::null_mut();
     };
-    // SAFETY: the card is never moved out of its box; C holds it by pointer.
-    let p = KBox::into_raw(unsafe { Pin::into_inner_unchecked(boxed) });
+    let p = KBox::into_raw(boxed).cast::<Card>();
+    // SAFETY: each field is written in its place, which the card never
+    // leaves: C holds it by pointer. A `Ledger` of zeros is
+    // `Ledger::default()`: atomics, all zero.
+    unsafe {
+        card::Card::make(&raw mut (*p).core);
+        (&raw mut (*p).props).write(UnsafeCell::new(MaybeUninit::uninit()));
+        (&raw mut (*p).irq).write(UnsafeCell::new(None));
+        (&raw mut (*p).plugs).write(UnsafeCell::new(None));
+        (&raw mut (*p).scan).write(UnsafeCell::new(None));
+        (&raw mut (*p).scanning).write(AtomicBool::new(false));
+        (&raw mut (*p).last_end).write(Turn::new(KVec::new()));
+        (&raw mut (*p).pdev).write(pdev);
+        (&raw mut (*p).drm).write(drm);
+        (&raw mut (*p).bars).write(bars);
+        (&raw mut (*p).ledger).write_bytes(0, 1);
+    }
     let c = card(p);
-    // SAFETY: `props` is exclusive before `Card` is published.
-    let props_ptr = unsafe { (*c.props.get()).as_mut_ptr() };
-    let up = bring_up_into(&mut c.lock(Op::BringUp), Some(props_ptr), c.kp());
-    match up {
-        Ok(BroughtUp {
-            irq,
-            scan,
-            pipe,
-            plugs,
-        }) => {
-            *c.pipe(Op::Publish) = pipe;
-            // SAFETY: the interrupt is not requested until this returns, and
-            // the card is not yet published.
+    let up = c.run(async |kp, free| {
+        let found = |whole: &super::stel::device::Whole| {
+            // SAFETY: the interrupt is not requested until this returns,
+            // and the card is not yet published.
             unsafe {
-                *c.irq.get() = Some(irq);
-                *c.scan.get() = scan;
-                *c.plugs.get() = Some(plugs);
-            };
-            c.scanning.store(scan.is_some(), Ordering::Release);
-            p
-        }
+                core::ptr::copy_nonoverlapping(whole.props(), (*c.props.get()).as_mut_ptr(), 1);
+                *c.scan.get() = whole.scan();
+                c.hear(whole);
+            }
+            c.scanning.store(whole.scan().is_some(), Ordering::Release);
+        };
+        c.core.bring_up(kp, free, found).await
+    });
+    match up {
+        Ok(()) => p,
         Err(_) => {
             stel_card_free(p);
             core::ptr::null_mut()
@@ -611,83 +369,58 @@ extern "C" fn stel_card_bring_up(
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_gen(p: *mut Card) -> u64 {
-    card(p).live_gen.load(Ordering::Acquire)
+    card(p).core.epoch()
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_faulting(p: *mut Card) -> bool {
-    card(p).fault_pending.load(Ordering::Acquire)
+    card(p).core.lost()
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_begin_reset(p: *mut Card) -> u64 {
     let c = card(p);
-    let mut pipe = c.pipe(Op::Empty);
-    let mut g = c.lock(Op::Reset);
-    let faulted = c.fault_pending.load(Ordering::Acquire);
-    if !g.state.has_dev() || (g.state != CardState::Dead && !faulted) {
-        return 0;
-    }
-    // Refuse flips now: reset removes the blank that would signal completion.
-    *pipe = None;
-    let Inner {
-        dev,
-        state: card_state,
-        last_end,
-        ..
-    } = &mut *g;
-    // SAFETY: `dev` is initialized while `card_state.has_dev()` is true.
-    let dev = unsafe { dev.assume_init_ref() };
-    let state = dev.state();
-    let why = match (state.cause, *card_state == CardState::Dead) {
-        (Some(e), _) => Why::EndedBy(e),
-        (None, false) => Why::Fault,
-        (None, true) => Why::Ended,
-    };
-    dev.log_state(format_args!("reset: {why}"), &state);
-    last_end.clear();
-    let mut text = Text(last_end);
-    _ = writeln!(text, "reset: {why}");
-    for line in state.lines() {
-        _ = writeln!(text, "{line}");
-    }
-    _ = write!(text, "{}", c.ledger);
-
-    let retired = g.epoch;
-    g.epoch = g.epoch.wrapping_add(1);
-    c.live_gen.store(g.epoch, Ordering::Release);
-    g.state = CardState::Resetting;
-    retired
+    c.run(async |kp, free| {
+        let mut text = KVec::new();
+        let note = |whole: &super::stel::device::Whole, ended: bool| {
+            let state = whole.state(kp);
+            let why = match (state.cause, ended) {
+                (Some(e), _) => Why::EndedBy(e),
+                (None, false) => Why::Fault,
+                (None, true) => Why::Ended,
+            };
+            whole.log_state(kp, format_args!("reset: {why}"), &state);
+            let mut out = Text(&mut text);
+            _ = writeln!(out, "reset: {why}");
+            for line in state.lines() {
+                _ = writeln!(out, "{line}");
+            }
+            _ = write!(out, "{}", c.ledger);
+        };
+        let over = c.core.begin_reset(kp, free, note).await;
+        if over != 0 {
+            *c.last_end.take(kp, free).await = text;
+        }
+        over
+    })
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_finish_reset(p: *mut Card, reset_ok: *mut bool) -> c_int {
     let c = card(p);
-    let mut g = c.lock(Op::Reset);
-    if g.state != CardState::Resetting {
-        // SAFETY: glue.c passes a writable `reset_ok`.
-        unsafe { reset_ok.write(false) };
-        return EINVAL.to_errno();
-    }
     // Shutting the card down resets it, which wipes the display: its scan
     // ends here, for good.
     c.scanning.store(false, Ordering::Release);
-    let ok = g.shut_down();
+    let (reset, raised) = c.run(async |kp, free| {
+        // SAFETY: caller disabled the card's IRQ line across reset.
+        let found = |whole: &super::stel::device::Whole| unsafe { c.hear(whole) };
+        c.core.finish_reset(kp, free, found).await
+    });
     // SAFETY: glue.c passes a writable `reset_ok`.
-    unsafe { reset_ok.write(ok) };
-    g.queue_slots = Slots::clear_below(MAX_GFX_QUEUE_SLOTS);
-    match bring_up_into(&mut g, None, c.kp()) {
-        Ok(BroughtUp { irq, plugs, .. }) => {
-            // SAFETY: caller disabled the card's IRQ line across reset.
-            unsafe { (*c.irq.get(), *c.plugs.get()) = (Some(irq), Some(plugs)) };
-            c.fault_pending.store(false, Ordering::Release);
-            0
-        }
-        Err(e) => {
-            g.state = CardState::Failed;
-            c.fault_pending.store(false, Ordering::Release);
-            errno(&e)
-        }
+    unsafe { reset_ok.write(reset) };
+    match raised {
+        Ok(()) => 0,
+        Err(e) => errno(&e),
     }
 }
 
@@ -695,24 +428,21 @@ extern "C" fn stel_card_finish_reset(p: *mut Card, reset_ok: *mut bool) -> c_int
 extern "C" fn stel_card_shut_down(p: *mut Card) -> bool {
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
-    *c.pipe(Op::Empty) = None;
-    c.lock(Op::ShutDown).shut_down()
+    c.run(async |kp, free| c.core.shut_down(kp, free).await)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_hand_off(p: *mut Card) -> bool {
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
-    *c.pipe(Op::Empty) = None;
-    c.lock(Op::ShutDown).hand_off()
+    c.run(async |kp, free| c.core.hand_off(kp, free).await)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_halt(p: *mut Card) {
     let c = card(p);
     c.scanning.store(false, Ordering::Release);
-    *c.pipe(Op::Empty) = None;
-    c.lock(Op::ShutDown).halt();
+    c.run(async |kp, free| c.core.halt(kp, free).await);
 }
 
 #[unsafe(no_mangle)]
@@ -794,7 +524,7 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
             }
             if ev.is_gfx_vm_fault() {
                 _ = card.ledger.befell(Event::Fault);
-                if !card.fault_pending.swap(true, Ordering::AcqRel) {
+                if card.core.fault() {
                     pr_err!(
                         "irq: gfx vm fault pasid={} vmid={} va={:#x} flags={:#x}; scheduling mode1 reset\n",
                         ev.pasid,
@@ -888,7 +618,11 @@ fn mode_of(m: &CMode) -> Option<Mode> {
 extern "C" fn stel_card_edid(p: *mut Card, buf: *mut u8, len: usize) -> c_int {
     // SAFETY: glue.c passes `len` writable bytes.
     let into = unsafe { core::slice::from_raw_parts_mut(buf, len) };
-    match card(p).with(Op::Edid, |dev, _, _| dev.edid(into)) {
+    let c = card(p);
+    let read = c.run(async |kp, free| {
+        (c.core.ask(kp, free, Op::Edid, async |whole, _, _| whole.edid(kp, into).await)).await
+    });
+    match read {
         Ok(n) => n as c_int,
         Err(e) => errno(&e),
     }
@@ -896,7 +630,14 @@ extern "C" fn stel_card_edid(p: *mut Card, buf: *mut u8, len: usize) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_plugged(p: *mut Card) -> c_int {
-    match card(p).with(Op::Plugged, |dev, _, _| dev.plugged(dev.display_connector()?)) {
+    let c = card(p);
+    let plugged = c.run(async |kp, free| {
+        let ask = c.core.ask(kp, free, Op::Plugged, async |whole, _, _| {
+            whole.plugged(kp, whole.display_connector()?)
+        });
+        ask.await
+    });
+    match plugged {
         Ok(up) => up.into(),
         Err(e) => errno(&e),
     }
@@ -908,7 +649,11 @@ extern "C" fn stel_card_takes(p: *mut Card, m: *const CMode) -> c_int {
     let Some(mode) = mode_of(unsafe { &*m }) else {
         return EINVAL.to_errno();
     };
-    match card(p).with(Op::Takes, |dev, _, _| dev.takes(&mode)) {
+    let c = card(p);
+    let takes = c.run(async |kp, free| {
+        (c.core.ask(kp, free, Op::Takes, async |whole, _, _| whole.takes(kp, &mode).await)).await
+    });
+    match takes {
         Ok(()) => 0,
         Err(e) => errno(&e),
     }
@@ -916,40 +661,24 @@ extern "C" fn stel_card_takes(p: *mut Card, m: *const CMode) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
-    struct SettleWant {
-        mode: Mode,
-        fb_offset: u64,
-        pitch_bytes: u32,
-    }
     // SAFETY: glue.c passes a readable mode, or none for off.
     let want = match unsafe { m.as_ref() } {
         None => None,
         Some(m) => match mode_of(m) {
-            Some(mode) => Some(SettleWant {
-                mode,
-                fb_offset: m.fb_offset,
-                pitch_bytes: m.pitch_bytes,
-            }),
+            Some(mode) => {
+                let scanout = Scanout {
+                    vram_offset: m.fb_offset,
+                    pitch_bytes: m.pitch_bytes,
+                };
+                Some((mode, scanout))
+            }
             None => return EINVAL.to_errno(),
         },
     };
     let c = card(p);
-    let mut shown_pipe = c.pipe(Op::Publish);
-    *shown_pipe = None;
     c.scanning.store(false, Ordering::Release);
-    let r = c.with(Op::Settle, |dev, _, _| {
-        let shown = want.as_ref().map(|w| {
-            let scanout = Scanout {
-                vram_offset: w.fb_offset,
-                pitch_bytes: w.pitch_bytes,
-            };
-            (&w.mode, scanout)
-        });
-        let done = dev.settle_display(shown).map(|_| ());
-        *shown_pipe = dev.pipe().ok();
-        Ok((done, dev.scan()))
-    });
-    let (done, scan) = match r {
+    let shown = want.as_ref().map(|(mode, scanout)| (mode, *scanout));
+    let (done, scan) = match settle(c, shown) {
         Ok(pair) => pair,
         Err(e) => return errno(&e),
     };
@@ -966,13 +695,39 @@ extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
     }
 }
 
+fn settle(
+    c: &Card,
+    shown: Option<(&Mode, Scanout)>,
+) -> Result<(Result<(), Error>, Option<Scan>), Error> {
+    let kp = c.kp();
+    let task = far(&kp, Token::root(), |kp, mut free| async move {
+        c.core.settle(kp, &mut free, shown).await
+    })?;
+    block(&kp, task)
+}
+
+/// Begin a task whose state is too large to leave on a kernel stack beside
+/// what it calls: the display's settling is the deepest conversation there
+/// is. Its state goes to the heap, and is built in this frame, which is
+/// gone before the task takes a step.
+#[inline(never)]
+fn far<'a, F: Future + 'a>(
+    kp: &'a Kp,
+    free: Token<Free>,
+    task: impl FnOnce(&'a Kp, Token<Free>) -> F,
+) -> Result<Pin<KBox<F>>, Error> {
+    KBox::pin(task(kp, free), GFP_KERNEL)
+        .map_err(|_| ErrorKind::OutOfMemory.at("a conversation's state", 0u8, size_of::<F>()))
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_flip(p: *mut Card, vram_offset: u64, pitch_bytes: u32) -> c_int {
     let c = card(p);
-    let r = c.on_pipe(Op::Flip, |pipe, kp, ips| {
-        pipe.flip(kp, ips, vram_offset, pitch_bytes)
+    let (kp, ips) = (c.kp(), &props_ref(c).ips);
+    let flip = c.core.on_pipe(&kp, &mut Token::root(), Op::Flip, |pipe| {
+        pipe.flip(&kp, ips, vram_offset, pitch_bytes)
     });
-    match r {
+    match flip {
         Ok(()) => 0,
         Err(e) => errno(&e),
     }
@@ -995,7 +750,12 @@ extern "C" fn stel_card_cursor(
     y: i32,
 ) -> c_int {
     let at = shown.then_some(CursorAt { vram_offset, x, y });
-    match card(p).on_pipe(Op::Cursor, |pipe, kp, ips| pipe.cursor(kp, ips, at)) {
+    let c = card(p);
+    let (kp, ips) = (c.kp(), &props_ref(c).ips);
+    let moved = c.core.on_pipe(&kp, &mut Token::root(), Op::Cursor, |pipe| {
+        pipe.cursor(&kp, ips, at)
+    });
+    match moved {
         Ok(()) => 0,
         Err(e) => errno(&e),
     }
@@ -1003,47 +763,33 @@ extern "C" fn stel_card_cursor(
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_new(p: *mut Card) -> *mut Open {
-    let card = card(p);
-    let Ok(mut boxed) = KBox::<Open>::new_uninit(GFP_KERNEL) else {
+    let c = card(p);
+    let Ok(boxed) = KBox::<Open>::new_uninit(GFP_KERNEL) else {
         return core::ptr::null_mut();
     };
-    let ptr = boxed.as_mut_ptr();
-    // SAFETY: initialize `Open` fields in place inside the heap allocation so
-    // `AddressSpace` and the 8 `Ring` slots never sit on the kernel stack.
-    unsafe {
-        let st = (&raw mut (*ptr).st).cast::<OpenState>();
-        (&raw mut (*st).state).write(SpaceState::Absent);
-        (&raw mut (*st).epoch).write(0);
-        for slot in &mut (*st).queues {
-            (slot as *mut Option<LiveQueue>).write(None);
+    let o = KBox::into_raw(boxed);
+    let at = o.cast::<Open>();
+    let made = c.run(async |kp, free| {
+        // SAFETY: the open is made in its place in the heap, as its address
+        // space is too large for a kernel stack, and it stays there: C
+        // holds it by pointer.
+        unsafe {
+            Lock::make(&raw mut (*at).fences).write([FenceBo(core::ptr::null_mut()); MAX_QUEUES]);
+            c.core.open(kp, free, &raw mut (*at).core, KVec::new()).await
         }
-        (&raw mut (*st).maps).write(KVec::new());
-    }
-    // SAFETY: every field of `Open` is now initialized (`space` is `MaybeUninit`).
-    let boxed = unsafe { boxed.assume_init() };
-    let created = card.with(Op::Open, |dev, _, epoch| {
-        // SAFETY: `boxed` is exclusively owned here before publication.
-        let st = unsafe { &mut *boxed.st.get() };
-        dev.create_address_space_in_place(&mut st.space)?;
-        st.epoch = epoch;
-        st.state = SpaceState::Live;
-        Ok(())
     });
-    match created {
-        Ok(()) => KBox::into_raw(boxed),
+    match made {
+        Ok(()) => at,
         Err(e) => {
             pr_debug!("open: {}\n", Show(e));
-            drop(boxed);
+            // SAFETY: `o` came from `KBox::into_raw` above, and holds
+            // nothing to drop.
+            drop(unsafe { KBox::from_raw(o) });
             core::ptr::null_mut()
         }
     }
 }
 
-/// Tell the open's queues `elapsed_ms` passed since they were last watched
-/// (`Device::watch`): whether any still has work outstanding. A queue that
-/// hung is taken off the card and destroyed here, the card's other queues
-/// left running. Where the card does not give it up the device has ended,
-/// and the reset is scheduled as for any end.
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_watch(
     p: *mut Card,
@@ -1051,125 +797,64 @@ extern "C" fn stel_open_watch(
     file: *mut DrmFile,
     elapsed_ms: u32,
 ) -> bool {
-    let mut hung: [Option<*mut c_void>; MAX_QUEUES] = [None; MAX_QUEUES];
-    let watched = card(p).with_open(Op::Watch, open(o), |dev, slots, _, parts| {
-        let OpenParts { space, queues, .. } = parts;
-        if let Step::RetryAt(_) = dev.poll_vm(space)? {
-            return Ok(true);
-        }
-        let mut busy = false;
-        for (slot, bo) in queues.iter_mut().zip(&mut hung) {
-            let Some(Work::Graphics(ring)) = slot.as_mut().map(|lq| &mut lq.work) else {
-                continue;
-            };
-            match dev.watch(ring, elapsed_ms) {
-                Ok(outstanding) => busy |= outstanding,
-                Err(e) if e.kind == ErrorKind::QueueTimeout => {
-                    pr_err!("queue hung, and is taken off the card: {}\n", Show(e));
-                    let lq = slot.take().ok_or(e)?;
-                    *bo = Some(lq.fence_bo);
-                    lq.end(dev, slots, space)?;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(busy)
+    let (c, o) = (card(p), open(o));
+    let mut hung = Released::new();
+    let watched = c.run(async |kp, free| {
+        let forgot = |id, held: &mut Token<level::Whole>| hung.note(id, o.take_fence(id, held));
+        c.core.watch(kp, free, &o.core, elapsed_ms, forgot).await
     });
-    for bo in hung.into_iter().flatten() {
-        // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
-        unsafe { stel_glue_fence_bo_release(file, bo) };
-    }
+    hung.release(file);
     watched.unwrap_or(false)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_watch(p: *mut Card, elapsed_ms: u32) -> bool {
-    (card(p).with(Op::Watch, |dev, _, _| dev.watch_video(elapsed_ms))).unwrap_or(false)
+    let c = card(p);
+    let watched = c.run(async |kp, free| {
+        let ask = c.core.ask(kp, free, Op::Watch, async |whole, parts, _| {
+            whole.watch_video(kp, parts, elapsed_ms).await
+        });
+        ask.await
+    });
+    watched.unwrap_or(false)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_pump(p: *mut Card) {
-    if let Err(e) = card(p).with(Op::Pump, |dev, _, _| dev.pump_video()) {
+    let c = card(p);
+    if let Err(e) = c.run(async |kp, free| c.core.pump(kp, free).await) {
         pr_debug!("video ring: {}\n", Show(e));
     }
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) {
-    let mut release: [Option<*mut c_void>; MAX_QUEUES] = [None; MAX_QUEUES];
-    {
-        let c = card(p);
-        let _admission = c.admit(Op::AdmitClose);
-        let mut g = c.lock(Op::Close);
-        // SAFETY: an open's state is reached only under the card's mutex.
-        let st = unsafe { &mut *open(o).st.get() };
-        let same_gen = g.state == CardState::Live
-            && !c.fault_pending.load(Ordering::Acquire)
-            && st.usable(g.epoch);
-        if same_gen {
-            let Inner {
-                dev,
-                state,
-                queue_slots,
-                ..
-            } = &mut *g;
-            // SAFETY: `dev` is live and `st.space` is live.
-            let dev = unsafe { dev.assume_init_mut() };
-            let space = unsafe { st.space.assume_init_mut() };
-            for (i, slot) in st.queues.iter_mut().enumerate() {
-                if let Some(lq) = slot.take() {
-                    release[i] = Some(lq.fence_bo);
-                    if let Err(e) = lq.end(dev, queue_slots, space) {
-                        pr_debug!("close queue: {}\n", Show(e));
-                        c.ended(state, dev.ended());
-                    }
-                }
-            }
-        } else {
-            for (i, slot) in st.queues.iter_mut().enumerate() {
-                if let Some(lq) = slot.take() {
-                    release[i] = Some(lq.fence_bo);
-                }
-            }
-        }
-    }
-    for bo in release.into_iter().flatten() {
-        // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
-        unsafe { stel_glue_fence_bo_release(file, bo) };
-    }
-    card(p).watch_soon();
+    let (c, o) = (card(p), open(o));
+    let mut gone = Released::new();
+    c.run(async |kp, free| {
+        let forgot = |id, held: &mut Token<level::Whole>| gone.note(id, o.take_fence(id, held));
+        c.core.quiesce(kp, free, &o.core, forgot).await;
+    });
+    gone.release(file);
+    c.watch_soon();
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_free(p: *mut Card, o: *mut Open, file: *mut DrmFile) {
-    stel_open_quiesce(p, o, file);
+    let c = card(p);
+    let mut gone = Released::new();
+    {
+        let o = open(o);
+        c.run(async |kp, free| {
+            let forgot = |id, held: &mut Token<level::Whole>| gone.note(id, o.take_fence(id, held));
+            c.core.close(kp, free, &o.core, forgot).await;
+        });
+    }
+    gone.release(file);
+    c.watch_soon();
     // SAFETY: `o` came from `KBox::into_raw` in `stel_open_new`, and glue.c
     // calls this once, after every handle of the file is closed.
-    let boxed = unsafe { KBox::from_raw(o) };
-    // SAFETY: no other thread can reach `boxed` during postclose.
-    let st = unsafe { &mut *boxed.st.get() };
-    for slot in &mut st.queues {
-        if let Some(lq) = slot.take() {
-            // SAFETY: `fence_bo` came from `stel_glue_fence_bo_create` on `file`.
-            unsafe { stel_glue_fence_bo_release(file, lq.fence_bo) };
-        }
-    }
-    if st.state == SpaceState::Live {
-        let c = card(p);
-        let mut g = c.lock(Op::Close);
-        if g.state == CardState::Live
-            && !c.fault_pending.load(Ordering::Acquire)
-            && st.usable(g.epoch)
-        {
-            // SAFETY: `g.dev` is live and `st.space` is live in the same generation.
-            let dev = unsafe { g.dev.assume_init_mut() };
-            if let Err(e) = dev.destroy_address_space_in_place(unsafe { st.space.assume_init_mut() }) {
-                pr_err!("close: {}\n", Show(e));
-            }
-        }
-        st.state = SpaceState::Absent;
-    }
-    drop(boxed);
+    drop(unsafe { KBox::from_raw(o) });
 }
 
 fn blocks_of<'a>(blocks: *const u32, count: u32) -> &'a [VramBlock] {
@@ -1188,10 +873,15 @@ extern "C" fn stel_blocks_alloc(
     // SAFETY: glue.c passes room for `count` blocks; `VramBlock` is a `u32`.
     let out =
         unsafe { core::slice::from_raw_parts_mut(blocks.cast::<VramBlock>(), count as usize) };
-    match card(p).with(Op::Alloc, |dev, _, epoch| {
-        dev.alloc_blocks(out, contiguous)?;
-        Ok(epoch)
-    }) {
+    let c = card(p);
+    let made = c.run(async |kp, free| {
+        let ask = c.core.ask(kp, free, Op::Alloc, async |whole, _, epoch| {
+            whole.alloc_blocks(out, contiguous)?;
+            Ok(epoch)
+        });
+        ask.await
+    });
+    match made {
         Ok(epoch) => {
             // SAFETY: glue.c passes a writable `gen_out`.
             unsafe { gen_out.write(epoch) };
@@ -1204,14 +894,22 @@ extern "C" fn stel_blocks_alloc(
 #[unsafe(no_mangle)]
 extern "C" fn stel_blocks_free(p: *mut Card, blocks: *const u32, count: u32, epoch: u64) {
     let c = card(p);
-    let mut g = c.lock(Op::Free);
-    // A fault can interrupt a revoke. Leave those blocks to reset, which
-    // replaces the allocator once the card can no longer reach them.
-    if g.state == CardState::Live && g.epoch == epoch && !c.fault_pending.load(Ordering::Acquire) {
-        // SAFETY: `g.dev` is live and `blocks` belong to this generation's allocator.
-        let dev = unsafe { g.dev.assume_init_mut() };
-        dev.free_blocks(blocks_of(blocks, count));
-    }
+    // A card that is not live, or not the one the blocks are of, keeps
+    // them: a fault can interrupt a revoke, and the reset replaces the
+    // allocator once the card can no longer reach them.
+    _ = c.run(async |kp, free| {
+        let ask = c.core.ask(kp, free, Op::Free, async |whole, _, now| {
+            if now == epoch {
+                whole.free_blocks(blocks_of(blocks, count));
+            }
+            Ok(())
+        });
+        ask.await
+    });
+}
+
+fn full(_: kernel::alloc::AllocError) -> Error {
+    ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8)
 }
 
 #[unsafe(no_mangle)]
@@ -1225,16 +923,20 @@ extern "C" fn stel_open_map(
     uncached: bool,
 ) -> c_int {
     let mtype = if uncached { MemType::Uc } else { MemType::Nc };
-    let c = card(p);
-    let _admission = c.admit(Op::AdmitMap);
-    let r = c.change_vm(Op::Map, open(o), |dev, space, epoch| {
-        if bo_gen != epoch {
-            return Err(ErrorKind::Lost.at("bo generation", bo_gen, epoch));
-        }
-        let va = dev.begin_map(space, blocks_of(blocks, count), mtype)?;
-        Ok(Some(Mapping { key, va, count }))
+    let (c, o) = (card(p), open(o));
+    let mapped = c.run(async |kp, free| {
+        let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, parts, room| {
+            if bo_gen != o.core.epoch() {
+                return Err(ErrorKind::Lost.at("bo generation", bo_gen, o.core.epoch()));
+            }
+            room.kept.reserve(1, GFP_KERNEL).map_err(full)?;
+            let blocks = blocks_of(blocks, count);
+            let va = whole.map(kp, parts, &mut room.space, blocks, mtype).await?;
+            room.kept.push(Mapping { key, va, count }, GFP_KERNEL).map_err(full)
+        });
+        enter.await
     });
-    match r {
+    match mapped {
         Ok(()) => 0,
         Err(e) => {
             pr_debug!("map: {}\n", Show(e));
@@ -1266,17 +968,25 @@ extern "C" fn stel_open_map_bus(
         PagePerms::Ro
     };
     let mtype = if uncached { MemType::Uc } else { MemType::Nc };
+    let (c, o) = (card(p), open(o));
+    // The card this may have shown the pages to: a map refused leaves
+    // nothing behind, and past that it fails only as the card ends.
     let mut exposed = 0;
-    let c = card(p);
-    let _admission = c.admit(Op::AdmitMap);
-    let r = c.change_vm(Op::Map, open(o), |dev, space, epoch| {
-        let r = dev.begin_map_bus(space, runs, perms, mtype);
-        if r.is_ok() || dev.ended() {
-            exposed = epoch;
-        }
-        Ok(Some(Mapping { key, va: r?, count: slots }))
+    let mapped = c.run(async |kp, free| {
+        let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, parts, room| {
+            room.kept.reserve(1, GFP_KERNEL).map_err(full)?;
+            let map = whole.map_bus(kp, parts, &mut room.space, runs, perms, mtype);
+            let va = map.await.inspect_err(|_| {
+                if whole.ended() {
+                    exposed = o.core.epoch();
+                }
+            })?;
+            let count = slots;
+            room.kept.push(Mapping { key, va, count }, GFP_KERNEL).map_err(full)
+        });
+        enter.await
     });
-    match r {
+    match mapped {
         Ok(()) => 0,
         Err(e) => {
             // SAFETY: glue.c supplies a writable generation for a failed open.
@@ -1292,36 +1002,32 @@ extern "C" fn stel_open_map_bus(
 /// finish before that is so.
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> u64 {
-    let c = card(p);
-    let o = open(o);
-    let _admission = c.admit(Op::AdmitUnmap);
-    let (mapping, epoch) = {
-        let _guard = c.lock(Op::Unmap);
-        // SAFETY: an open's state is reached only under the card's mutex.
-        let st = unsafe { &mut *o.st.get() };
-        let Some(i) = st.maps.iter().position(|m| m.key == key) else {
+    let (c, o) = (card(p), open(o));
+    c.run(async |kp, free| {
+        let record = c.core.kept(kp, free, &o.core, |maps| {
+            let i = maps.iter().position(|m| m.key == key)?;
+            let last = maps.len() - 1;
+            maps.swap(i, last);
+            maps.pop()
+        });
+        let Ok(Some(m)) = record.await else {
             return 0;
         };
-        let last = st.maps.len() - 1;
-        st.maps.swap(i, last);
-        (st.maps.pop(), st.epoch)
-    };
-    let Some(m) = mapping else { return 0 };
-    let r = c.change_vm(Op::Unmap, o, |dev, space, _| {
-        dev.begin_unmap(space, m.va, m.count)?;
-        Ok(None)
-    });
-    match r {
-        Ok(()) => 0,
-        Err(e) => {
-            pr_debug!("unmap: {}\n", Show(e));
-            epoch
+        let enter = c.core.enter(kp, free, Op::Unmap, &o.core, async |whole, parts, room| {
+            whole.unmap(kp, parts, &mut room.space, m.va, m.count).await
+        });
+        match enter.await {
+            Ok(()) => 0,
+            Err(e) => {
+                pr_debug!("unmap: {}\n", Show(e));
+                o.core.epoch()
+            }
         }
-    }
+    })
 }
 
 pub(crate) fn queue_create(
-    card: &Card,
+    c: &Card,
     o: &Open,
     file: *mut DrmFile,
     engine: Engine,
@@ -1334,126 +1040,65 @@ pub(crate) fn queue_create(
     if ret != 0 {
         return Err(from_errno("queue backing block", ret));
     }
-    let create = || card.with_open(Op::QueueCreate, o, |dev, slots, _, OpenParts { space, queues, .. }| {
-        let slot = queues
-            .iter()
-            .position(Option::is_none)
-            .ok_or(ErrorKind::QueueFull.at("queues per open", 0u8, MAX_QUEUES))?;
-        let block = VramBlock(block);
-        let work = match engine {
-            Engine::Graphics => {
-                let card_slot = slots.first_clear(0, MAX_GFX_QUEUE_SLOTS).ok_or(
-                    ErrorKind::QueueFull.at("card queue slots", 0u8, MAX_GFX_QUEUE_SLOTS),
-                )?;
-                let q = dev.create_gfx_queue_with_block(space, card_slot, block)?;
-                slots.set(card_slot);
-                Work::Graphics(Ring::new(q))
-            }
-            Engine::Video => match dev.try_create_video_queue_with_block(space, block)? {
-                VideoStep::Ready(queue) => Work::Video(queue),
-                VideoStep::Read(file) => return Ok(VideoStep::Read(file)),
-                VideoStep::RetryAt(at) => return Ok(VideoStep::RetryAt(at)),
-            },
-        };
-        queues[slot] = Some(LiveQueue {
-            work,
-            fence_bo: bo_ptr,
-        });
-        Ok(VideoStep::Ready((slot as u32, map_offset)))
-    });
-    let res = loop {
-        let step = {
-            let _admission = card.admit(Op::AdmitCreate);
-            create()
-        };
-        match step {
-            Err(e) => break Err(e),
-            Ok(VideoStep::Ready(queue)) => break Ok(queue),
-            Ok(VideoStep::Read(file)) => {
-                let kp = card.kp();
-                let (mut staging, len) = match file.read(&kp) {
-                    Ok(image) => image,
-                    Err(e) => break Err(e),
-                };
-                let supplied = card.with_open(Op::QueueCreate, o, |dev, _, _, _| {
-                    dev.supply_video_fw(&mut staging, len)
-                });
-                kp.scratch_free(staging);
-                if let Err(e) = supplied {
-                    break Err(e);
+    let bo = FenceBo(bo_ptr);
+    let made = c.run(async |kp, free| {
+        let named = |id: u32, held: &mut Token<level::Whole>| {
+            o.fences.with(held, |fences, _| {
+                if let Some(at) = fences.get_mut(id as usize) {
+                    *at = bo;
                 }
-                card.watch_soon();
-            }
-            Ok(VideoStep::RetryAt(at)) => {
-                card.watch_soon();
-                pause_until(&card.kp(), at);
-            }
+            });
+        };
+        (c.core).create_queue(kp, free, &o.core, engine, VramBlock(block), named).await
+    });
+    // The video block is powered down by a watch that finds it idle.
+    c.watch_soon();
+    match made {
+        Ok(id) => Ok((id, map_offset)),
+        Err(e) => {
+            // SAFETY: `bo_ptr` came from `stel_glue_fence_bo_create` on `file`.
+            unsafe { stel_glue_fence_bo_release(file, bo_ptr) };
+            Err(e)
         }
-    };
-    if res.is_err() {
-        // SAFETY: `bo_ptr` came from `stel_glue_fence_bo_create` on `file`.
-        unsafe { stel_glue_fence_bo_release(file, bo_ptr) };
     }
-    res
 }
 
 pub(crate) fn queue_destroy(
-    card: &Card,
+    c: &Card,
     o: &Open,
     file: *mut DrmFile,
     id: u32,
 ) -> Result<(), Error> {
-    let admission = card.admit(Op::AdmitDestroy);
-    let outcome = card.with_open(
-        Op::QueueDestroy,
-        o,
-        |dev,
-         slots,
-         _,
-         OpenParts { space, queues, .. }| {
-            let lq = queues
-                .get_mut(id as usize)
-                .and_then(Option::take)
-                .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
-            let bo = lq.fence_bo;
-            Ok((bo, lq.end(dev, slots, space).err()))
-        },
-    )?;
-    drop(admission);
-    let (bo, err) = outcome;
-    // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
-    unsafe { stel_glue_fence_bo_release(file, bo) };
-    card.watch_soon();
-    match err {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    let mut gone = Released::new();
+    let destroyed = c.run(async |kp, free| {
+        let forgot = |held: &mut Token<level::Whole>| gone.note(id, o.take_fence(id, held));
+        c.core.destroy_queue(kp, free, &o.core, id, forgot).await
+    });
+    gone.release(file);
+    c.watch_soon();
+    destroyed
 }
 
 pub(crate) fn queue_try_submit(
-    card: &Card,
+    c: &Card,
     o: &Open,
     id: u32,
     ibs: &[IndirectBuffer],
 ) -> Result<SubmitTry, Error> {
-    card.with_open(Op::Submit, o, |dev, _, _, OpenParts { queues, .. }| {
-        let lq = queues
-            .get_mut(id as usize)
-            .and_then(Option::as_mut)
-            .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
-        match dev.submit_work(&mut lq.work, ibs) {
-            Ok(seq) => Ok(SubmitTry::Submitted(seq)),
-            Err(err) if err.kind == ErrorKind::QueueFull => {
-                let done = lq.work.completed(dev.platform());
-                Ok(SubmitTry::Full {
-                    fence: Fence::of(lq),
-                    want_seq: done.saturating_add(1),
-                    err,
-                })
-            }
-            Err(e) => Err(e),
+    let kp = c.kp();
+    match c.core.submit(&kp, &mut Token::root(), &o.core, id, ibs) {
+        Ok(seq) => Ok(SubmitTry::Submitted(seq)),
+        Err(err) if err.kind == ErrorKind::QueueFull => {
+            let fence = queue_fence(c, o, id)?;
+            let done = kp.vram_read64(fence.at);
+            Ok(SubmitTry::Full {
+                fence,
+                want_seq: done.saturating_add(1),
+                err,
+            })
         }
-    })
+        Err(e) => Err(e),
+    }
 }
 
 /// A queue's fence word, with a reference on the block that holds it: the
@@ -1462,64 +1107,68 @@ pub(crate) struct Fence {
     pub(crate) bo: *mut c_void,
     pub(crate) vram: u64,
     pub(crate) submitted: u64,
-}
-
-impl Fence {
-    fn of(lq: &LiveQueue) -> Self {
-        // SAFETY: a live queue's `fence_bo` holds a reference until released.
-        unsafe { stel_glue_fence_bo_get(lq.fence_bo) };
-        Self {
-            bo: lq.fence_bo,
-            vram: lq.work.fence_vram().offset(),
-            submitted: lq.work.submitted(),
-        }
-    }
+    at: super::stel::mem::VramAt,
 }
 
 impl Drop for Fence {
     fn drop(&mut self) {
-        // SAFETY: `of` took this reference.
+        // SAFETY: `queue_fence` took this reference.
         unsafe { stel_glue_fence_bo_put(self.bo) };
     }
 }
 
-pub(crate) fn queue_fence(card: &Card, o: &Open, id: u32) -> Result<Fence, Error> {
-    card.with_open(Op::Fence, o, |_, _, _, OpenParts { queues, .. }| {
-        queues
-            .get(id as usize)
-            .and_then(Option::as_ref)
-            .map(Fence::of)
-            .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))
-    })
+pub(crate) fn queue_fence(c: &Card, o: &Open, id: u32) -> Result<Fence, Error> {
+    let free = &mut Token::root();
+    let bo = o.fences.with(free, |fences, _| {
+        let bo = fences.get(id as usize).filter(|bo| !bo.0.is_null())?.0;
+        // SAFETY: the queue holds a reference while its block is here, and
+        // gives it up only after taking the block out under this lock.
+        unsafe { stel_glue_fence_bo_get(bo) };
+        Some(bo)
+    });
+    let bo = bo.ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
+    let mut fence = Fence {
+        bo,
+        vram: 0,
+        submitted: 0,
+        at: VramBlock(0).at(0),
+    };
+    let at = c.core.queue(free, &o.core, id)?;
+    fence.vram = at.fence.offset();
+    fence.submitted = at.submitted;
+    fence.at = at.fence;
+    Ok(fence)
 }
 
-pub(crate) fn flush_hdp(card: &Card) -> Result<(), Error> {
-    card.with(Op::FlushHdp, |dev, _, _| {
-        dev.flush_hdp();
-        Ok(())
-    })
+pub(crate) fn flush_hdp(c: &Card) -> Result<(), Error> {
+    c.core.flush_hdp(&c.kp(), &mut Token::root())
 }
 
-pub(crate) fn mapping_va(card: &Card, o: &Open, key: u64) -> Result<u64, Error> {
-    card.with_open(Op::Look, o, |_, _, _, OpenParts { maps, .. }| {
-        maps.iter()
-            .find(|m| m.key == key)
-            .map(|m| m.va)
-            .ok_or(ErrorKind::InvalidArgument.at("handle mapped in this open", 0u8, 0u8))
-    })
+pub(crate) fn mapping_va(c: &Card, o: &Open, key: u64) -> Result<u64, Error> {
+    if c.core.lost() || o.core.epoch() != c.core.epoch() {
+        return Err(ErrorKind::Lost.at("open address space", o.core.epoch(), c.core.epoch()));
+    }
+    let found = c.run(async |kp, free| {
+        let look = |maps: &mut KVec<Mapping>| maps.iter().find(|m| m.key == key).map(|m| m.va);
+        c.core.kept(kp, free, &o.core, look).await
+    });
+    found?.ok_or(ErrorKind::InvalidArgument.at("handle mapped in this open", 0u8, 0u8))
 }
 
-pub(crate) fn ledger(card: &Card) -> &Ledger {
-    &card.ledger
+pub(crate) fn ledger(c: &Card) -> &Ledger {
+    &c.ledger
 }
 
-pub(crate) fn props_ref(card: &Card) -> &DeviceProps {
+pub(crate) fn props_ref(c: &Card) -> &DeviceProps {
     // SAFETY: initialized once in `stel_card_bring_up` before `Card` is shared.
-    unsafe { (*card.props.get()).assume_init_ref() }
+    unsafe { (*c.props.get()).assume_init_ref() }
 }
 
-pub(crate) fn free_vram(card: &Card) -> Result<u64, Error> {
-    card.with(Op::Look, |dev, _, _| Ok(dev.free_vram_bytes()))
+pub(crate) fn free_vram(c: &Card) -> Result<u64, Error> {
+    c.run(async |kp, free| {
+        let ask = c.core.ask(kp, free, Op::Look, async |whole, _, _| Ok(whole.free_vram_bytes()));
+        ask.await
+    })
 }
 
 pub(crate) fn from_c<'a>(p: *mut Card) -> &'a Card {
@@ -1532,76 +1181,62 @@ pub(crate) fn open_from_c<'a>(p: *mut Open) -> &'a Open {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_note_end(p: *mut Card, o: *mut Open) {
-    let mut g = card(p).lock(Op::Reset);
-    if g.state != CardState::Resetting {
-        return;
-    }
-    // SAFETY: an open's state is reached only under the card's mutex.
-    let st = unsafe { &*open(o).st.get() };
-    if st.state != SpaceState::Live {
-        return;
-    }
-    // SAFETY: `g.dev` is initialized until the reset finishes; `st.space` while the space is live.
-    let (dev, space) = unsafe { (g.dev.assume_init_ref(), st.space.assume_init_ref()) };
-    let mut noted = KVec::<u8>::new();
-    for lq in st.queues.iter().flatten() {
-        let q = dev.queue_state(space, &lq.work);
-        if q.done < q.submitted {
-            pr_err!("reset: {}\n", Show(q));
-        }
-        _ = writeln!(Text(&mut noted), "{q}");
-    }
-    _ = g.last_end.extend_from_slice(&noted, GFP_KERNEL);
+    let (c, o) = (card(p), open(o));
+    c.run(async |kp, free| {
+        let mut noted = KVec::<u8>::new();
+        c.core.queue_states(kp, free, &o.core, |q| {
+            if q.done < q.submitted {
+                pr_err!("reset: {}\n", Show(q));
+            }
+            _ = writeln!(Text(&mut noted), "{q}");
+        });
+        _ = (c.last_end.take(kp, free).await).extend_from_slice(&noted, GFP_KERNEL);
+    });
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
     let c = card(p);
     let mut out = Seq(m);
-    show_device(&mut c.lock(Op::Show), &mut out);
+    c.run(async |kp, free| {
+        let show = async |whole: Option<&mut super::stel::device::Whole>| {
+            let Some(whole) = whole else {
+                _ = writeln!(out, "down");
+                return;
+            };
+            _ = writeln!(out, "{}", whole.state(kp));
+            match whole.read_metrics(kp).await {
+                Ok(s) => _ = writeln!(
+                    out,
+                    "gfxclk {} MHz (average {} before deep sleep, {} after), uclk {} MHz, fclk {} MHz, gfx {}% busy, {} W",
+                    s.gfxclk_mhz, s.gfxclk_pre_ds_mhz, s.gfxclk_post_ds_mhz, s.uclk_mhz, s.fclk_mhz,
+                    s.gfx_activity_pct, s.socket_power_w,
+                ),
+                Err(e) => _ = writeln!(out, "smu metrics unread: {e}"),
+            }
+        };
+        c.core.look(kp, free, show).await;
+    });
     _ = write!(out, "{}", c.ledger);
-}
-
-fn show_device(g: &mut Inner, out: &mut Seq) {
-    if !matches!(g.state, CardState::Live | CardState::Dead) {
-        _ = writeln!(out, "down");
-        return;
-    }
-    // SAFETY: `g.dev` is initialized while the card is live or dead.
-    let dev = unsafe { g.dev.assume_init_mut() };
-    _ = writeln!(out, "{}", dev.state());
-    match dev.read_metrics() {
-        Ok(s) => _ = writeln!(
-            out,
-            "gfxclk {} MHz (average {} before deep sleep, {} after), uclk {} MHz, fclk {} MHz, gfx {}% busy, {} W",
-            s.gfxclk_mhz, s.gfxclk_pre_ds_mhz, s.gfxclk_post_ds_mhz, s.uclk_mhz, s.fclk_mhz,
-            s.gfx_activity_pct, s.socket_power_w,
-        ),
-        Err(e) => _ = writeln!(out, "smu metrics unread: {e}"),
-    }
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_show(p: *mut Card, o: *mut Open, m: *mut c_void) {
-    let g = card(p).lock(Op::Show);
-    // SAFETY: an open's state is reached only under the card's mutex.
-    let st = unsafe { &*open(o).st.get() };
-    if !matches!(g.state, CardState::Live | CardState::Dead) || !st.usable(g.epoch) {
-        return;
-    }
-    // SAFETY: `g.dev` is initialized while `g.live` is true; `st.space` while the space is usable.
-    let (dev, space) = unsafe { (g.dev.assume_init_ref(), st.space.assume_init_ref()) };
+    let (c, o) = (card(p), open(o));
     let mut out = Seq(m);
-    for lq in st.queues.iter().flatten() {
-        _ = writeln!(out, "{}", dev.queue_state(space, &lq.work));
-    }
+    c.core.queue_states(&c.kp(), &mut Token::root(), &o.core, |q| {
+        _ = writeln!(out, "{q}");
+    });
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_show_last_end(p: *mut Card, m: *mut c_void) {
-    let g = card(p).lock(Op::Show);
-    // SAFETY: `m` is the seq_file debugfs is showing.
-    unsafe { stel_glue_seq_write(m, g.last_end.as_ptr(), g.last_end.len()) };
+    let c = card(p);
+    c.run(async |kp, free| {
+        let text = c.last_end.take(kp, free).await;
+        // SAFETY: `m` is the seq_file debugfs is showing.
+        unsafe { stel_glue_seq_write(m, text.as_ptr(), text.len()) };
+    });
 }
 
 enum Why {
@@ -1638,78 +1273,4 @@ impl fmt::Write for Seq {
         unsafe { stel_glue_seq_write(self.0, s.as_ptr(), s.len()) };
         Ok(())
     }
-}
-
-// SAFETY: a `Ledger` of zeros is `Ledger::default()`: atomics, all zero.
-unsafe impl pin_init::Zeroable for Ledger {}
-
-#[pin_data]
-struct Lock<T> {
-    #[pin]
-    mutex: Mutex<T>,
-    holder: Holder,
-}
-
-impl<T> Lock<T> {
-    fn new(mutex: impl PinInit<Mutex<T>>) -> impl PinInit<Self> {
-        pin_init!(Self {
-            mutex <- mutex,
-            holder: Holder::default(),
-        })
-    }
-
-    fn take<'a>(&'a self, ledger: &'a Ledger, op: Op) -> Held<'a, T> {
-        let behind = self.holder.get();
-        let asked = now_ns();
-        let guard = self.mutex.lock();
-        let got = now_ns();
-        self.holder.set(Some(op));
-        Held {
-            guard,
-            holder: &self.holder,
-            ledger,
-            op,
-            behind,
-            waited_ns: got.saturating_sub(asked),
-            got,
-        }
-    }
-}
-
-struct Held<'a, T> {
-    guard: MutexGuard<'a, T>,
-    holder: &'a Holder,
-    ledger: &'a Ledger,
-    op: Op,
-    behind: Option<Op>,
-    waited_ns: u64,
-    got: u64,
-}
-
-impl<T> core::ops::Deref for Held<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.guard
-    }
-}
-
-impl<T: Unpin> core::ops::DerefMut for Held<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.guard
-    }
-}
-
-impl<T> Drop for Held<'_, T> {
-    fn drop(&mut self) {
-        let held = now_ns().saturating_sub(self.got);
-        // Clear before unlocking so we never clear the next holder.
-        self.holder.set(None);
-        self.ledger.locked(self.op, self.behind, self.waited_ns, held);
-    }
-}
-
-fn now_ns() -> u64 {
-    // SAFETY: reads a clock; callable from any context.
-    unsafe { bindings::ktime_get_mono_fast_ns() }
 }

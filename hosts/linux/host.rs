@@ -1,7 +1,7 @@
 //! stel as a Linux drm driver: the core, and the kernel as its platform.
 //!
-//! `stel-drm ledger` reads the card's ledger without root or the card's
-//! lock; debugfs's `stel_state` prints it too. ftrace and kprobes reach
+//! `stel-drm ledger` reads the card's ledger without root, and takes
+//! nothing of the card; debugfs's `stel_state` prints it too. ftrace and kprobes reach
 //! only the C here, not the Rust.
 
 #[path = "../../core/src/mod.rs"]

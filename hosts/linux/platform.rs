@@ -9,17 +9,53 @@ use kernel::alloc::{Allocator, NumaNode};
 use kernel::bindings;
 use kernel::device::Device;
 use kernel::firmware::Firmware;
-use kernel::str::CStr;
+use kernel::str::{CStr, CStrExt};
 use kernel::time::Delta;
 use kernel::time::delay::fsleep;
+use kernel::types::Opaque;
 
 use super::stel::error::{Error, ErrorKind};
 use super::stel::ih::v7_0::IrqIo;
 use super::stel::mem::VramAt;
-use super::stel::platform::{Bar, Barrier, DmaBuf, LogLevel, Platform, ScratchBuf};
+use super::stel::platform::{Bar, Barrier, DmaBuf, Host, LogLevel, Platform, ScratchBuf};
 use super::stel::reg::RegAt;
 use super::stel::ledger::Ledger;
 use super::stel::step::Resume;
+use super::stel::sync::RawLock;
+use super::card::{
+    DrmDevice, stel_glue_changed, stel_glue_changes, stel_glue_rest, stel_glue_schedule_reset,
+};
+
+/// A kernel mutex, made where it stays. Every lock of the card is of one
+/// class: none is taken with another held (`level::Part` comes before
+/// nothing), which lockdep then checks as the types do.
+pub(crate) struct KLock(Opaque<bindings::mutex>);
+
+// SAFETY: a `struct mutex` is locked and unlocked from any thread.
+unsafe impl Send for KLock {}
+// SAFETY: as above.
+unsafe impl Sync for KLock {}
+
+// SAFETY: a kernel mutex has one holder, from `mutex_lock` returning to
+// `mutex_unlock`.
+unsafe impl RawLock for KLock {
+    unsafe fn make(at: *mut Self) {
+        let class = kernel::static_lock_class!();
+        // SAFETY: the caller's: `at` is writable, and where the mutex stays.
+        unsafe {
+            bindings::__mutex_init(at.cast(), c"stel part".as_char_ptr(), class.as_ptr());
+        }
+    }
+
+    fn locked<U>(&self, f: impl FnOnce() -> U) -> U {
+        // SAFETY: `make` initialized the mutex, and it has not moved.
+        unsafe { bindings::mutex_lock(self.0.get()) };
+        let out = f();
+        // SAFETY: this thread took it above.
+        unsafe { bindings::mutex_unlock(self.0.get()) };
+        out
+    }
+}
 
 /// The card's bars, mapped while the card is bound. Plain views, so the
 /// interrupt half holds its own copy and takes no lock.
@@ -70,8 +106,11 @@ impl<T: fmt::Display> kernel::fmt::Display for Show<T> {
     }
 }
 
+/// The kernel as the core's platform, for one task: each entry makes its
+/// own, so the time its task asks to rest until is its own too.
 pub(crate) struct Kp {
     pub(crate) pdev: *mut bindings::pci_dev,
+    pub(crate) drm: *mut DrmDevice,
     pub(crate) bars: Bars,
     pub(crate) ledger: *const Ledger,
     pub(crate) resume: Resume,
@@ -275,23 +314,13 @@ impl Platform for Kp {
         unsafe { Vmalloc::free(ptr, layout) };
     }
 
-    fn delay_us(&self, us: u32) {
-        if us < SPIN_US {
-            // SAFETY: busy-waiting has no preconditions.
-            unsafe { bindings::udelay(us as usize) };
-        } else {
-            fsleep(Delta::from_micros(us.into()));
-        }
-    }
-
-    fn sleep_ms(&self, ms: u32) {
-        // SAFETY: the core sleeps only in process context, under the card's mutex.
-        unsafe { bindings::msleep(ms) };
-    }
-
     fn now_us(&self) -> u64 {
+        self.now_ns() / 1000
+    }
+
+    fn now_ns(&self) -> u64 {
         // SAFETY: reads a clock; callable from any context.
-        unsafe { bindings::ktime_get_mono_fast_ns() / 1000 }
+        unsafe { bindings::ktime_get_mono_fast_ns() }
     }
 
     fn load_firmware(&self, name: &str, dst: &mut [u8]) -> Result<usize, Error> {
@@ -321,9 +350,15 @@ impl Platform for Kp {
         &self.resume
     }
 
-    // No task waits for a turn here yet: each call still runs to its end
-    // under the card's mutex.
-    fn changed(&self) {}
+    fn changed(&self) {
+        // SAFETY: as in `wait`.
+        unsafe { stel_glue_changed(self.drm) };
+    }
+
+    fn ended(&self) {
+        // SAFETY: as in `wait`.
+        unsafe { stel_glue_schedule_reset(self.drm) };
+    }
 
     fn log(&self, level: LogLevel, args: fmt::Arguments<'_>) {
         match level {
@@ -332,5 +367,30 @@ impl Platform for Kp {
             LogLevel::Info => kernel::pr_info!("{}\n", args),
             LogLevel::Debug => kernel::pr_debug!("{}\n", args),
         }
+    }
+}
+
+impl Host for Kp {
+    fn wait(&self, at: u64, seen: u64) {
+        if at == Resume::CHANGE {
+            // SAFETY: `drm` outlives the card and so every task of it.
+            unsafe { stel_glue_rest(self.drm, seen) };
+            return;
+        }
+        let left = u32::try_from(at.saturating_sub(self.now_us())).unwrap_or(u32::MAX);
+        if left == 0 {
+            return;
+        }
+        if left < SPIN_US {
+            // SAFETY: busy-waiting has no preconditions.
+            unsafe { bindings::udelay(left as usize) };
+        } else {
+            fsleep(Delta::from_micros(left.into()));
+        }
+    }
+
+    fn changes(&self) -> u64 {
+        // SAFETY: as in `wait`.
+        unsafe { stel_glue_changes(self.drm) }
     }
 }

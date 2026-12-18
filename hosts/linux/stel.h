@@ -5,10 +5,10 @@
  * display); host.rs holds the card. Functions named stel_card_*, stel_open_*
  * and stel_blocks_* are Rust's; stel_glue_* are C's, for Rust to call.
  *
- * Locking: every Rust entry but stel_card_irq, stel_card_gen and
- * stel_card_faulting takes the card's mutex itself. stel_card_irq is called
- * only from the interrupt handler, never concurrently with itself, and takes
- * nothing.
+ * A Rust entry may sleep, but for those said here to be callable from any
+ * context: stel_card_irq (only from the interrupt handler, never
+ * concurrently with itself), stel_card_gen, stel_card_faulting and the
+ * scan's.
  */
 #ifndef STEL_H
 #define STEL_H
@@ -97,11 +97,10 @@ u32 stel_card_irq(struct stel_card *card);
 u64 stel_card_gen(struct stel_card *card);
 bool stel_card_faulting(struct stel_card *card);
 /*
- * Mode1 recovery in two halves so glue.c can zap CPU mappings between them
- * without holding the card mutex: the first refuses every call and returns
- * the generation it ends, or 0 where no reset was needed; the second shuts
- * the card down, sets *reset_ok if the reset went through, and brings it up
- * again.
+ * Mode1 recovery in two halves so glue.c can zap CPU mappings between them:
+ * the first refuses every call and returns the generation it ends, or 0
+ * where no reset was needed; the second shuts the card down, sets *reset_ok
+ * if the reset went through, and brings it up again.
  */
 u64 stel_card_begin_reset(struct stel_card *card);
 int stel_card_finish_reset(struct stel_card *card, bool *reset_ok);
@@ -199,6 +198,12 @@ struct stel_card *stel_glue_card(struct drm_device *dev);
 struct stel_open *stel_glue_open(struct drm_file *file);
 u64 stel_glue_host_bytes(struct drm_device *dev);
 void stel_glue_schedule_reset(struct drm_device *dev);
+/* A turn of the card was given up: wake those waiting for one. */
+void stel_glue_changed(struct drm_device *dev);
+/* How many times so far. */
+u64 stel_glue_changes(struct drm_device *dev);
+/* Sleep until that is no longer seen. */
+void stel_glue_rest(struct drm_device *dev, u64 seen);
 /* Watch every open's queues soon, and on until none has work outstanding. */
 void stel_glue_watch(struct drm_device *dev);
 int stel_glue_bo_create(struct drm_file *file, u64 bytes, bool host, bool contiguous, bool uncached,

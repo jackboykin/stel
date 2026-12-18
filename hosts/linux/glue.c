@@ -58,6 +58,12 @@ struct stel_device {
 	struct stel_card *card;
 	struct stel_bars bars;
 	wait_queue_head_t fence_wq;
+	/*
+	 * Where a task waits for a turn another has: each turn given up counts
+	 * one and wakes them all, and each looks whether it is its own.
+	 */
+	wait_queue_head_t turn_wq;
+	atomic64_t turns;
 	spinlock_t points_lock;
 	struct list_head points;
 	u64 host_limit_pages;
@@ -766,6 +772,32 @@ void stel_glue_schedule_reset(struct drm_device *dev)
 
 	stel_wake(sd);
 	schedule_work(&sd->reset_work);
+}
+
+void stel_glue_changed(struct drm_device *dev)
+{
+	struct stel_device *sd = to_sd(dev);
+
+	atomic64_inc(&sd->turns);
+	wake_up_all(&sd->turn_wq);
+}
+
+u64 stel_glue_changes(struct drm_device *dev)
+{
+	return atomic64_read(&to_sd(dev)->turns);
+}
+
+/*
+ * Sleep until the count is no longer the one seen. The task counted before
+ * it looked, so a turn given up since has already moved the count on. Not
+ * interruptible: a task that asked for a turn takes it, or those behind it
+ * would never be served.
+ */
+void stel_glue_rest(struct drm_device *dev, u64 seen)
+{
+	struct stel_device *sd = to_sd(dev);
+
+	wait_event(sd->turn_wq, atomic64_read(&sd->turns) != seen);
 }
 
 /* A hang is judged within this of the time the core allows. */
@@ -2007,6 +2039,8 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (IS_ERR(sd))
 		return PTR_ERR(sd);
 	init_waitqueue_head(&sd->fence_wq);
+	init_waitqueue_head(&sd->turn_wq);
+	atomic64_set(&sd->turns, 0);
 	spin_lock_init(&sd->points_lock);
 	spin_lock_init(&sd->blank_lock);
 	spin_lock_init(&sd->retire_lock);
