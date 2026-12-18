@@ -311,10 +311,8 @@ pub trait Platform {
 /// Proof that `write_barrier` has just run.
 pub struct Barrier(());
 
-/// A platform that can wait: what runs a task has it, and the task does
-/// not. The core's operations ask for a `Platform`, so none of them, and
-/// no closure a lock runs in them, can wait or run a task that does.
-pub trait Host: Platform {
+/// What runs a task can wait. The task itself gets just a `Platform`.
+pub trait Driver {
     /// Wait until the time comes or the given waiter is called. A turn
     /// may already have moved on if `changes` no longer reads `seen`.
     fn wait(&self, until: Until, seen: u64);
@@ -323,17 +321,12 @@ pub trait Host: Platform {
     fn changes(&self) -> u64;
 }
 
-/// Run `task` to its end on this thread, waiting where it gives way.
-///
-/// The changes are counted before each step: a turn that moves on after
-/// the task looked, and before the thread sleeps, has moved the count, and
-/// the wait ends at once.
+/// A standalone platform that also drives its own tasks.
+pub trait Host: Platform + Driver {}
+impl<P: Platform + Driver> Host for P {}
+
 pub fn block<P: Host, T>(p: &P, task: impl Future<Output = T>) -> T {
-    let mut seen = p.changes();
-    step::drive(task, || {
-        p.wait(p.resume().take(), seen);
-        seen = p.changes();
-    })
+    step::run(p, p.resume(), task)
 }
 
 /// Ring a doorbell. The gpu acts on the ring as soon as it sees the write, so

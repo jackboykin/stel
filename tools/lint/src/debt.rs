@@ -189,7 +189,7 @@ pub(crate) const PANIC_SITES: &[(&str, usize)] = &[
 ];
 
 /// What the compiler puts at the head of every `async fn`, for one polled
-/// again after it ended. `step::drive` is the one place a future is polled,
+/// again after it ended. `step::poll_to_end` is the one place a future is polled,
 /// which the `poll` rule keeps, and it polls none again, so no site of this
 /// is reached and none is counted.
 pub(crate) const RESUME_GUARD: &str = "core::panicking::panic_const::panic_const_async_fn_resumed";

@@ -2,7 +2,7 @@
 //!
 //! An operation that has to wait for the card is an `async fn`. Where it
 //! would wait it says until when and gives way (`rest`); whoever runs it
-//! (`drive`) decides what waiting is, and comes back. So the core holds no
+//! (`run`) decides what waiting is, and comes back. So the core holds no
 //! clock to sleep by and no thread to park: a kernel sleeps between two
 //! steps, the model moves its time on or runs another client's step first.
 //!
@@ -11,7 +11,7 @@
 //! `.await` is no expression there.
 //!
 //! `Rest` is the one future written by hand, and a future is polled only
-//! here (`drive`, and `interleave` for the model), so none is polled again
+//! here (`poll_to_end`, and `interleave` for the model), so none is polled again
 //! once it has ended.
 
 use core::cell::Cell;
@@ -20,7 +20,7 @@ use core::pin::{Pin, pin};
 use core::task::{Context, Poll, Waker};
 
 use super::ledger::Wait;
-use super::platform::Platform;
+use super::platform::{Driver, Platform};
 
 /// A time in the platform's µs, or the key of one waiter.
 #[derive(Clone, Copy)]
@@ -128,7 +128,22 @@ pub(crate) async fn until_async<P: Platform, T: Copy>(
     }
 }
 
-pub fn drive<T>(task: impl Future<Output = T>, mut wait: impl FnMut()) -> T {
+/// Count changes before polling, so that a handoff between looking and
+/// sleeping ends the wait at once.
+pub fn run<T>(driver: &impl Driver, resume: &Resume, task: impl Future<Output = T>) -> T {
+    let mut seen = driver.changes();
+    poll_to_end(task, || {
+        driver.wait(resume.take(), seen);
+        seen = driver.changes();
+    })
+}
+
+#[cfg(test)]
+pub(super) fn drive<T>(task: impl Future<Output = T>, wait: impl FnMut()) -> T {
+    poll_to_end(task, wait)
+}
+
+fn poll_to_end<T>(task: impl Future<Output = T>, mut wait: impl FnMut()) -> T {
     let mut task = pin!(task);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
@@ -136,6 +151,34 @@ pub fn drive<T>(task: impl Future<Output = T>, mut wait: impl FnMut()) -> T {
             Poll::Ready(out) => return out,
             Poll::Pending => wait(),
         }
+    }
+}
+
+/// Run every task to its end, one step of one task at a time: `pick`, told
+/// the indices still running, says which of them steps next. This is how
+/// the model plays several threads from a seed, since a task can only be
+/// overtaken where it gives way.
+#[cfg(any(test, feature = "mock"))]
+pub fn interleave<'a>(
+    tasks: impl IntoIterator<Item = impl Future<Output = ()> + 'a>,
+    mut pick: impl FnMut(&[usize]) -> usize,
+) {
+    use std::boxed::Box;
+    use std::vec::Vec;
+
+    let mut tasks: Vec<_> = tasks.into_iter().map(Box::pin).collect();
+    let mut running: Vec<_> = (0..tasks.len()).collect();
+    let mut cx = Context::from_waker(Waker::noop());
+    // Far more steps than tasks that move ever take: tasks that each wait
+    // for another stop here rather than turn for ever.
+    let mut steps = running.len().saturating_mul(1 << 20);
+    while !running.is_empty() {
+        let next = pick(&running) % running.len();
+        if tasks[running[next]].as_mut().poll(&mut cx).is_ready() {
+            running.swap_remove(next);
+        }
+        assert!(steps != 0, "tasks that never end");
+        steps -= 1;
     }
 }
 
@@ -167,33 +210,5 @@ mod tests {
         assert!(last.as_mut().poll(&mut cx).is_pending());
         assert!(next.as_mut().poll(&mut cx).is_ready());
         assert!(last.as_mut().poll(&mut cx).is_ready());
-    }
-}
-
-/// Run every task to its end, one step of one task at a time: `pick`, told
-/// the indices still running, says which of them steps next. This is how
-/// the model plays several threads from a seed, since a task can only be
-/// overtaken where it gives way.
-#[cfg(any(test, feature = "mock"))]
-pub fn interleave<'a>(
-    tasks: impl IntoIterator<Item = impl Future<Output = ()> + 'a>,
-    mut pick: impl FnMut(&[usize]) -> usize,
-) {
-    use std::boxed::Box;
-    use std::vec::Vec;
-
-    let mut tasks: Vec<_> = tasks.into_iter().map(Box::pin).collect();
-    let mut running: Vec<_> = (0..tasks.len()).collect();
-    let mut cx = Context::from_waker(Waker::noop());
-    // Far more steps than tasks that move ever take: tasks that each wait
-    // for another stop here rather than turn for ever.
-    let mut steps = running.len().saturating_mul(1 << 20);
-    while !running.is_empty() {
-        let next = pick(&running) % running.len();
-        if tasks[running[next]].as_mut().poll(&mut cx).is_ready() {
-            running.swap_remove(next);
-        }
-        assert!(steps != 0, "tasks that never end");
-        steps -= 1;
     }
 }

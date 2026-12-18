@@ -17,7 +17,7 @@ use kernel::types::Opaque;
 use super::stel::error::{Error, ErrorKind};
 use super::stel::ih::v7_0::IrqIo;
 use super::stel::mem::VramAt;
-use super::stel::platform::{Bar, Barrier, DmaBuf, Host, LogLevel, Platform, ScratchBuf};
+use super::stel::platform::{Bar, Barrier, DmaBuf, Driver, LogLevel, Platform, ScratchBuf};
 use super::stel::reg::RegAt;
 use super::stel::ledger::Ledger;
 use super::stel::step::{Resume, Until};
@@ -369,7 +369,7 @@ impl Platform for Kp {
     }
 }
 
-impl Host for Kp {
+impl Driver for Kp {
     fn wait(&self, until: Until, seen: u64) {
         let at = match until {
             Until::Turn(key) => {

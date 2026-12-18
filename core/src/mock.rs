@@ -14,7 +14,7 @@ use super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 use super::ledger::{Event, Ledger};
 use super::mem::{BLOCK_SIZE, VramAt, VramBlock};
 use super::nbif::v6_3_1_regs as nbif;
-use super::platform::{Barrier, DmaBuf, Host, LogLevel, Platform, ScratchBuf};
+use super::platform::{Barrier, DmaBuf, Driver, LogLevel, Platform, ScratchBuf};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
 use super::reg::{Reg, RegAt};
@@ -1793,7 +1793,7 @@ impl Platform for MockPlatform {
     }
 }
 
-impl Host for MockPlatform {
+impl Driver for MockPlatform {
     fn wait(&self, until: Until, _seen: u64) {
         let Until::Time(at) = until else {
             panic!("a task waits for a turn no other task is there to give up");

@@ -18,7 +18,7 @@ use super::mes::v12_api_defs::{
     MES_SCH_API_SUSPEND,
 };
 use super::mock::{MockPlatform, draw};
-use super::platform::{Host, Platform, block};
+use super::platform::{Driver, Platform, block};
 use super::step::{self, Until};
 use super::sync::{Solo, Token};
 use super::vm::MemType;

@@ -5,7 +5,7 @@ language: rust
 severity: error
 message: >-
   a future is polled, and written by hand, only in core/src/step.rs, so none is polled after it
-  ends: write an `async fn` over `step::rest`, and run it with `step::drive`
+  ends: write an `async fn` over `step::rest`, and run it with `platform::block`
 ignores:
   - core/src/step.rs
 rule:

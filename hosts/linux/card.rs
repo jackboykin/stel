@@ -38,7 +38,7 @@ use super::stel::platform::{Bar, Platform, block};
 use super::stel::pm4::{IndirectBuffer, OFF_FENCE};
 use super::stel::props::{Axis, DeviceProps, Scanout, Timing};
 use super::stel::step::Resume;
-use super::stel::sync::{Before, Free, Lock, Token, Turn};
+use super::stel::sync::{Before, Free, Lock, Token, Turn, enter};
 use super::stel::vm::{BusRun, MemType, PagePerms, VA_WINDOW_BYTES};
 
 const STEL_IRQ_FENCE: u32 = 1 << 0;
@@ -238,9 +238,12 @@ impl Card {
     /// the task gives way. Each entry is one task, and holds nothing as it
     /// begins.
     fn run<T>(&self, task: impl AsyncFnOnce(&Kp, &mut Token<Free>) -> T) -> T {
-        let kp = self.kp();
-        let mut free = Token::root();
-        block(&kp, task(&kp, &mut free))
+        self.now(|kp, free| block(kp, task(kp, free)))
+    }
+
+    /// An entry that cannot wait, as a task of its own.
+    fn now<T>(&self, entry: impl FnOnce(&Kp, &mut Token<Free>) -> T) -> T {
+        enter(&mut self.kp(), entry)
     }
 
     fn watch_soon(&self) {
@@ -699,11 +702,12 @@ fn settle(
     c: &Card,
     shown: Option<(&Mode, Scanout)>,
 ) -> Result<(Result<(), Error>, Option<Scan>), Error> {
-    let kp = c.kp();
-    let task = far(&kp, Token::root(), |kp, mut free| async move {
-        c.core.settle(kp, &mut free, shown).await
-    })?;
-    block(&kp, task)
+    c.now(|kp, free| {
+        let task = far(kp, free, |kp, free| async move {
+            c.core.settle(kp, free, shown).await
+        })?;
+        block(kp, task)
+    })
 }
 
 /// Begin a task whose state is too large to leave on a kernel stack beside
@@ -713,8 +717,8 @@ fn settle(
 #[inline(never)]
 fn far<'a, F: Future + 'a>(
     kp: &'a Kp,
-    free: Token<Free>,
-    task: impl FnOnce(&'a Kp, Token<Free>) -> F,
+    free: &'a mut Token<Free>,
+    task: impl FnOnce(&'a Kp, &'a mut Token<Free>) -> F,
 ) -> Result<Pin<KBox<F>>, Error> {
     KBox::pin(task(kp, free), GFP_KERNEL)
         .map_err(|_| ErrorKind::OutOfMemory.at("a conversation's state", 0u8, size_of::<F>()))
@@ -723,9 +727,9 @@ fn far<'a, F: Future + 'a>(
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_flip(p: *mut Card, vram_offset: u64, pitch_bytes: u32) -> c_int {
     let c = card(p);
-    let (kp, ips) = (c.kp(), &props_ref(c).ips);
-    let flip = c.core.on_pipe(&kp, &mut Token::root(), Op::Flip, |pipe| {
-        pipe.flip(&kp, ips, vram_offset, pitch_bytes)
+    let ips = &props_ref(c).ips;
+    let flip = c.now(|kp, free| {
+        (c.core).on_pipe(kp, free, Op::Flip, |pipe| pipe.flip(kp, ips, vram_offset, pitch_bytes))
     });
     match flip {
         Ok(()) => 0,
@@ -751,9 +755,9 @@ extern "C" fn stel_card_cursor(
 ) -> c_int {
     let at = shown.then_some(CursorAt { vram_offset, x, y });
     let c = card(p);
-    let (kp, ips) = (c.kp(), &props_ref(c).ips);
-    let moved = c.core.on_pipe(&kp, &mut Token::root(), Op::Cursor, |pipe| {
-        pipe.cursor(&kp, ips, at)
+    let ips = &props_ref(c).ips;
+    let moved = c.now(|kp, free| {
+        (c.core).on_pipe(kp, free, Op::Cursor, |pipe| pipe.cursor(kp, ips, at))
     });
     match moved {
         Ok(()) => 0,
@@ -1085,12 +1089,11 @@ pub(crate) fn queue_try_submit(
     id: u32,
     ibs: &[IndirectBuffer],
 ) -> Result<SubmitTry, Error> {
-    let kp = c.kp();
-    match c.core.submit(&kp, &mut Token::root(), &o.core, id, ibs) {
+    match c.now(|kp, free| c.core.submit(kp, free, &o.core, id, ibs)) {
         Ok(seq) => Ok(SubmitTry::Submitted(seq)),
         Err(err) if err.kind == ErrorKind::QueueFull => {
             let fence = queue_fence(c, o, id)?;
-            let done = kp.vram_read64(fence.at);
+            let done = c.kp().vram_read64(fence.at);
             Ok(SubmitTry::Full {
                 fence,
                 want_seq: done.saturating_add(1),
@@ -1118,7 +1121,10 @@ impl Drop for Fence {
 }
 
 pub(crate) fn queue_fence(c: &Card, o: &Open, id: u32) -> Result<Fence, Error> {
-    let free = &mut Token::root();
+    c.now(|_, free| fence_of(c, o, id, free))
+}
+
+fn fence_of(c: &Card, o: &Open, id: u32, free: &mut Token<Free>) -> Result<Fence, Error> {
     let bo = o.fences.with(free, |fences, _| {
         let bo = fences.get(id as usize).filter(|bo| !bo.0.is_null())?.0;
         // SAFETY: the queue holds a reference while its block is here, and
@@ -1141,7 +1147,7 @@ pub(crate) fn queue_fence(c: &Card, o: &Open, id: u32) -> Result<Fence, Error> {
 }
 
 pub(crate) fn flush_hdp(c: &Card) -> Result<(), Error> {
-    c.core.flush_hdp(&c.kp(), &mut Token::root())
+    c.now(|kp, free| c.core.flush_hdp(kp, free))
 }
 
 pub(crate) fn mapping_va(c: &Card, o: &Open, key: u64) -> Result<u64, Error> {
@@ -1224,8 +1230,8 @@ extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
 extern "C" fn stel_open_show(p: *mut Card, o: *mut Open, m: *mut c_void) {
     let (c, o) = (card(p), open(o));
     let mut out = Seq(m);
-    c.core.queue_states(&c.kp(), &mut Token::root(), &o.core, |q| {
-        _ = writeln!(out, "{q}");
+    c.now(|kp, free| {
+        (c.core).queue_states(kp, free, &o.core, |q| _ = writeln!(out, "{q}"));
     });
 }
 

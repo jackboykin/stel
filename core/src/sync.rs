@@ -125,7 +125,7 @@ use core::cell::{Cell, UnsafeCell};
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 
-use super::platform::Platform;
+use super::platform::{Driver, Platform};
 use super::step;
 
 /// A place in the order.
@@ -168,10 +168,15 @@ impl<L: Level> Token<L> {
     }
 }
 
+/// Lend the entry's token. No second task can start on this driver until
+/// the first has returned it.
+pub fn enter<D: Driver, T>(driver: &mut D, task: impl FnOnce(&D, &mut Token<Free>) -> T) -> T {
+    task(driver, &mut Token::made())
+}
+
+#[cfg(test)]
 impl Token<Free> {
-    /// The token of a task that holds nothing: one for each task, made
-    /// where a host begins one (the `root` rule keeps it there).
-    pub const fn root() -> Self {
+    pub(super) const fn root() -> Self {
         Self::made()
     }
 }
@@ -661,7 +666,7 @@ mod tests {
             let task = async |id: u32| {
                 let mut free = Token::root();
                 step::rest(&p, 0).await;
-                if id % 2 == 0 {
+                if id.is_multiple_of(2) {
                     let kept = share.keep(&p, &mut free).await;
                     assert_eq!(seeing.get(), 0, "kept while seen");
                     kept.set(id);
