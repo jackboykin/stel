@@ -653,6 +653,9 @@ impl OracleState {
             self.written = false;
             self.tlb.reset();
             self.user_queues.clear();
+            self.mes_pipe_ring = [0; 2];
+            self.mes_suspended = false;
+            self.mes_hung = false;
         }
         self.regs.insert(
             reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),

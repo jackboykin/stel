@@ -34,7 +34,7 @@ use super::mem::{
 use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
-use super::platform::{DmaBuf, LogLevel, Platform, ScratchBuf, pause_until};
+use super::platform::{DmaBuf, LogLevel, Platform, ScratchBuf, Step, pause_until};
 use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring, Stood};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
@@ -364,6 +364,31 @@ impl VideoFile {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Revoke {
+    va: u64,
+    left: u32,
+}
+
+impl Revoke {
+    fn batch(self) -> usize {
+        (self.left as usize).min(FREE_BATCH)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum After {
+    Publish,
+    Clear(Revoke),
+    Resume(Revoke),
+    Release(Revoke),
+}
+
+struct Change {
+    pasid: u16,
+    after: After,
+}
+
 /// Live control-half GPU device state.
 ///
 /// Constructed in place in caller storage by `Device::bring_up_in_place` (or
@@ -376,6 +401,8 @@ pub struct Device<P: Platform> {
     plugs: Plugs,
     irq: IrqHandler,
     mes: MesContext,
+    change: Option<Change>,
+    retired: List<Page, FREE_BATCH>,
     micro: Option<Micro>,
     video_jobs: Waiting,
     video_queues: u32,
@@ -602,6 +629,8 @@ impl<P: Platform> Device<P> {
             (&raw mut (*ptr).micro).write(None);
             (&raw mut (*ptr).video_queues).write(0);
             (&raw mut (*ptr).video_idle).write(Stood::UNSEEN);
+            (&raw mut (*ptr).change).write(None);
+            (&raw mut (*ptr).retired).write(List::new(Page::holding(0)));
             (&raw mut (*ptr).sink).write(None);
             (&raw mut (*ptr).pasids).write(PasidMap::new());
         }
@@ -869,6 +898,9 @@ impl<P: Platform> Device<P> {
     /// scheduler that does not take it ends the device.
     pub fn watch(&mut self, ring: &mut Ring, elapsed_ms: u32) -> Result<bool, Error> {
         self.live()?;
+        if self.change.is_some() {
+            return Ok(true);
+        }
         let hung = match ring.watch(&self.core.platform, elapsed_ms) {
             Err(e) if e.kind == ErrorKind::QueueTimeout => e,
             watched => return watched,
@@ -1436,7 +1468,7 @@ impl<P: Platform> Device<P> {
 
     /// What a queue is made and unmade with, of a device that has not ended.
     fn queue_ctx(&mut self) -> Result<QueueCtx<'_, P>, Error> {
-        self.live()?;
+        self.scheduler_idle()?;
         Ok(QueueCtx {
             p: &self.core.platform,
             gmc: &self.core.gmc,
@@ -1461,7 +1493,7 @@ impl<P: Platform> Device<P> {
         contiguous: bool,
         mtype: MemType,
     ) -> Result<u64, Error> {
-        self.live()?;
+        self.scheduler_idle()?;
         let va = space.reserve_va(count as usize)?;
         let run = match self.reserve_blocks(space, va, count, contiguous) {
             Ok(run) => run,
@@ -1486,6 +1518,7 @@ impl<P: Platform> Device<P> {
                 .map_err(|e| self.end(e))?;
         }
         self.show_mappings(space)?;
+        self.finish_vm(space)?;
         Ok(va)
     }
 
@@ -1521,7 +1554,12 @@ impl<P: Platform> Device<P> {
     fn show_mappings(&mut self, space: &AddressSpace) -> Result<(), Error> {
         self.core.hdp.flush(&self.core.platform);
         self.mes
-            .invalidate_tlbs(&self.core.platform, &self.core.gmc, space.pasid)
+            .begin_invalidate(&self.core.platform, &self.core.gmc, space.pasid)?;
+        self.change = Some(Change {
+            pasid: space.pasid,
+            after: After::Publish,
+        });
+        Ok(())
     }
 
     /// Unmap and free `count` blocks mapped from `va`, which the page tables
@@ -1593,7 +1631,19 @@ impl<P: Platform> Device<P> {
         blocks: &[VramBlock],
         mtype: MemType,
     ) -> Result<u64, Error> {
-        self.live()?;
+        let va = self.begin_map(space, blocks, mtype)?;
+        self.finish_vm(space)?;
+        Ok(va)
+    }
+
+    /// Keep the blocks and the VA private until `poll_vm` returns ready.
+    pub fn begin_map(
+        &mut self,
+        space: &mut AddressSpace,
+        blocks: &[VramBlock],
+        mtype: MemType,
+    ) -> Result<u64, Error> {
+        self.scheduler_idle()?;
         let va = space.reserve_va(blocks.len())?;
         let tables = space.ensure_tables(
             &self.core.platform,
@@ -1620,7 +1670,6 @@ impl<P: Platform> Device<P> {
         Ok(va)
     }
 
-    /// fails only as the device ends.
     /// Map the host pages `runs` names, in order, at one new va. The core
     /// owns none of this memory: the caller keeps every page backed until
     /// `unmap` returns or a reset finishes.
@@ -1631,7 +1680,20 @@ impl<P: Platform> Device<P> {
         perms: PagePerms,
         mtype: MemType,
     ) -> Result<u64, Error> {
-        self.live()?;
+        let va = self.begin_map_bus(space, runs, perms, mtype)?;
+        self.finish_vm(space)?;
+        Ok(va)
+    }
+
+    /// As `begin_map`, with host pages backed through unmap or reset.
+    pub fn begin_map_bus(
+        &mut self,
+        space: &mut AddressSpace,
+        runs: &[BusRun],
+        perms: PagePerms,
+        mtype: MemType,
+    ) -> Result<u64, Error> {
+        self.scheduler_idle()?;
         let (slots, ptbs_needed) = validate_bus_runs(runs)?;
         let va = space.reserve_va(slots)?;
         let ready = space
@@ -1681,44 +1743,140 @@ impl<P: Platform> Device<P> {
     }
 
     pub fn unmap(&mut self, space: &mut AddressSpace, va: u64, count: u32) -> Result<(), Error> {
+        self.begin_unmap(space, va, count)?;
+        self.finish_vm(space)
+    }
+
+    fn scheduler_idle(&self) -> Result<(), Error> {
         self.live()?;
+        if let Some(change) = &self.change {
+            return Err(ErrorKind::QueueFull.at("pending address space change", change.pasid, 0u8));
+        }
+        Ok(())
+    }
+
+    fn finish_vm(&mut self, space: &mut AddressSpace) -> Result<(), Error> {
+        while let Step::RetryAt(at) = self.poll_vm(space)? {
+            pause_until(&self.core.platform, at);
+        }
+        Ok(())
+    }
+
+    /// Keep the backing alive through `poll_vm` or the reset that retires
+    /// this device. The VA stays reserved even after its entries are clear.
+    pub fn begin_unmap(
+        &mut self,
+        space: &mut AddressSpace,
+        va: u64,
+        count: u32,
+    ) -> Result<(), Error> {
+        self.scheduler_idle()?;
         check_block_span(va, count as usize)?;
-        let mut done = 0u32;
-        while done < count {
-            let batch = count.saturating_sub(done).min(FREE_BATCH as u32);
-            let from = va.wrapping_add(u64::from(done) * BLOCK_SIZE);
-            // A table is read before its entry is cleared, and freed only
-            // once both hubs have forgotten it.
-            let mut ptbs = List::<Page, FREE_BATCH>::new(Page::holding(0));
-            for i in 0..batch {
-                if let Some(ptb) = space
-                    .mapped_ptb(
+        if count == 0 {
+            return Ok(());
+        }
+        self.revoke(space, Revoke { va, left: count })
+            .map_err(|e| self.end(e))
+    }
+
+    fn revoke(&mut self, space: &AddressSpace, range: Revoke) -> Result<(), Error> {
+        if space.has_active_queues() {
+            self.mes
+                .begin_suspend(&self.core.platform, &self.core.gmc, 0, 0)?;
+            self.change = Some(Change {
+                pasid: space.pasid,
+                after: After::Clear(range),
+            });
+            Ok(())
+        } else {
+            self.clear_mappings(space, range, false)
+        }
+    }
+
+    fn clear_mappings(
+        &mut self,
+        space: &AddressSpace,
+        range: Revoke,
+        suspended: bool,
+    ) -> Result<(), Error> {
+        let p = &self.core.platform;
+        for i in 0..range.batch() {
+            if let Some(ptb) = space.mapped_ptb(p, range.va.wrapping_add(i as u64 * BLOCK_SIZE))? {
+                self.retired.push(ptb);
+            }
+        }
+        space.clear_entries(p, range.va, range.batch())?;
+        self.core.hdp.flush(p);
+        self.mes.begin_invalidate(p, &self.core.gmc, space.pasid)?;
+        let after = if suspended {
+            After::Resume(range)
+        } else {
+            After::Release(range)
+        };
+        self.change = Some(Change {
+            pasid: space.pasid,
+            after,
+        });
+        Ok(())
+    }
+
+    /// Only the owner loops here, with the space that began the change.
+    /// A watch visits every space once: on another PASID, `RetryAt` tells
+    /// it to keep watching, not to wait for a command it cannot advance.
+    pub fn poll_vm(&mut self, space: &mut AddressSpace) -> Result<Step, Error> {
+        self.live()?;
+        while let Some(change) = &self.change {
+            if change.pasid != space.pasid {
+                return Ok(Step::RetryAt(self.core.platform.now_us().saturating_add(1)));
+            }
+            match self.mes.poll(&self.core.platform) {
+                Step::RetryAt(at) => return Ok(Step::RetryAt(at)),
+                Step::Ready(r) => r?,
+            }
+            let after = change.after;
+            self.change = None;
+            self.advance_vm(space, after).map_err(|e| self.end(e))?;
+        }
+        Ok(Step::Ready(()))
+    }
+
+    fn advance_vm(&mut self, space: &mut AddressSpace, after: After) -> Result<(), Error> {
+        match after {
+            After::Publish => (),
+            After::Clear(range) => self.clear_mappings(space, range, true)?,
+            After::Resume(range) => {
+                self.mes
+                    .begin_resume(&self.core.platform, &self.core.gmc, 0, 0)?;
+                self.change = Some(Change {
+                    pasid: space.pasid,
+                    after: After::Release(range),
+                });
+            }
+            After::Release(range) => {
+                if let Some(context) = space.video_context() {
+                    self.settle_video()?;
+                    gmc12::flush_mmhub_tlb(
                         &self.core.platform,
-                        from.wrapping_add(u64::from(i) * BLOCK_SIZE),
-                    )
-                    .map_err(|e| self.end(e))?
-                {
-                    ptbs.push(ptb);
+                        &self.core.props.ips,
+                        context.mask(),
+                    )?;
+                }
+                for &ptb in self.retired.as_slice() {
+                    self.core.carver.free_page(&mut self.core.vram, ptb);
+                }
+                self.retired.clear();
+                space.release_va(range.va, range.batch());
+                let left = range.left - range.batch() as u32;
+                if left != 0 {
+                    self.revoke(
+                        space,
+                        Revoke {
+                            va: range.va.wrapping_add(range.batch() as u64 * BLOCK_SIZE),
+                            left,
+                        },
+                    )?;
                 }
             }
-            self.mes
-                .revoke(
-                    &self.core.platform,
-                    &self.core.gmc,
-                    space,
-                    from,
-                    batch as usize,
-                )
-                .map_err(|e| self.end(e))?;
-            if let Some(context) = space.video_context() {
-                self.settle_video()?;
-                gmc12::flush_mmhub_tlb(&self.core.platform, &self.core.props.ips, context.mask())
-                    .map_err(|e| self.end(e))?;
-            }
-            for &ptb in ptbs.as_slice() {
-                self.core.carver.free_page(&mut self.core.vram, ptb);
-            }
-            done = done.wrapping_add(batch);
         }
         Ok(())
     }
@@ -1778,6 +1936,14 @@ impl<P: Platform> Device<P> {
         &mut self,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
+        if self
+            .change
+            .as_ref()
+            .is_some_and(|change| change.pasid == space.pasid)
+            && !self.ended()
+        {
+            return Err(ErrorKind::QueueFull.at("pending address space change", space.pasid, 0u8));
+        }
         if (space.has_active_queues() || space.has_video_queues()) && !self.ended() {
             return Err(ErrorKind::InvalidArgument.at(
                 "queues of the address space",
@@ -1879,7 +2045,7 @@ impl<P: Platform> Device<P> {
 
     #[inline(never)]
     fn handoff_body(&mut self) -> Result<(), Error> {
-        self.live()?;
+        self.scheduler_idle()?;
         self.stop_video()?;
         if self.micro.is_some() {
             self.stop_micro()?;

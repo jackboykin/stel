@@ -362,8 +362,6 @@ impl AddressSpace {
         Ok(USER_VA_BASE + first.offset())
     }
 
-    /// Give back `num_blocks` of address from `va` that were reserved and
-    /// never mapped.
     pub(super) fn release_va(&mut self, va: u64, num_blocks: usize) {
         let Some(first) = va.checked_sub(USER_VA_BASE) else {
             return;
@@ -489,13 +487,23 @@ impl AddressSpace {
         va: u64,
         num_blocks: usize,
     ) -> Result<(), Error> {
+        self.clear_entries(p, va, num_blocks)?;
+        self.release_va(va, num_blocks);
+        Ok(())
+    }
+
+    pub(super) fn clear_entries(
+        &self,
+        p: &impl Platform,
+        va: u64,
+        num_blocks: usize,
+    ) -> Result<(), Error> {
         check_block_span(va, num_blocks)?;
         for i in 0..num_blocks {
             let cur_va = va + (i as u64) * BLOCK_SIZE;
             if let Some(entry) = self.entry_of(p, cur_va)? {
                 p.vram_write64(entry, 0);
             }
-            self.release_va(cur_va, 1);
         }
         Ok(())
     }

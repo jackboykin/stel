@@ -30,7 +30,7 @@ use super::mock::{
     MICRO_CAPS, MICRO_VERSION, MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform,
     NAVI48_DISCOVERY, What, Which, vram_at,
 };
-use super::platform::{Bar, Platform, rreg32, wreg32};
+use super::platform::{Bar, Platform, Step, rreg32, wreg32};
 use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
 use super::props::{Axis, ConnectorKind, DeviceProps, IpVersion, Scanout, Timing};
 use super::psp::gfx_if_defs::{
@@ -3123,6 +3123,116 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     dev.unmap_and_free(&mut space, client_va, 1).unwrap();
     dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();
+}
+
+fn vm_retry(dev: &mut Device<MockPlatform>, space: &mut AddressSpace) -> u64 {
+    let now = dev.platform().now_us();
+    let Step::RetryAt(at) = dev.poll_vm(space).unwrap() else {
+        panic!("expected pending MES fence")
+    };
+    assert!(at > now);
+    assert_eq!(dev.platform().now_us(), now);
+    at
+}
+
+#[test]
+fn unmap_reserves_the_va_and_scheduler_but_not_submissions() {
+    let p = MockPlatform::new(false, false);
+    let mut dev = Device::bring_up(p.clone()).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let mut other = dev.create_address_space().unwrap();
+    let mut ring = Ring::new(dev.create_gfx_queue(&mut space, 0).unwrap());
+    let mut beside = Ring::new(dev.create_gfx_queue(&mut other, 1).unwrap());
+    let mut blocks = [VramBlock(0)];
+    dev.alloc_blocks(&mut blocks, false).unwrap();
+    let va = dev.begin_map(&mut space, &blocks, MemType::Uc).unwrap();
+    vm_retry(&mut dev, &mut space);
+    p.delay_us(1);
+    assert!(matches!(dev.poll_vm(&mut space), Ok(Step::Ready(()))));
+    let before = p.mes_opcodes().len();
+    dev.begin_unmap(&mut space, va, 1).unwrap();
+    for stage in 0..3 {
+        let at = vm_retry(&mut dev, &mut space);
+        assert_eq!(vm_retry(&mut dev, &mut other), at);
+        assert_eq!(vm_retry(&mut dev, &mut space), at);
+        assert_eq!(
+            dev.begin_map(&mut other, &blocks, MemType::Uc)
+                .unwrap_err()
+                .kind,
+            ErrorKind::QueueFull
+        );
+        assert!(dev.create_gfx_queue(&mut other, 2).is_err());
+        let next = space.reserve_va(1).unwrap();
+        assert_ne!(next, va);
+        space.release_va(next, 1);
+        assert_eq!(space.mapped_block(&p, va).unwrap().is_some(), stage == 0);
+        for q in [&mut ring, &mut beside] {
+            dev.submit(q, &[]).unwrap();
+            assert!(dev.watch(q, u32::MAX).unwrap());
+        }
+        p.delay_us(1);
+        if stage != 2 {
+            assert_eq!(beside.completed(&p), 0);
+        }
+    }
+    assert!(matches!(dev.poll_vm(&mut space), Ok(Step::Ready(()))));
+    for q in [&ring, &beside] {
+        assert_eq!(q.completed(&p), q.submitted());
+    }
+    let query = MES_SCH_API_QUERY_SCHEDULER_STATUS;
+    assert_eq!(
+        &p.mes_opcodes()[before..],
+        &[
+            (0, MES_SCH_API_SUSPEND),
+            (0, query),
+            (1, MES_SCH_API_INV_TLBS),
+            (1, query),
+            (0, MES_SCH_API_RESUME),
+            (0, query)
+        ]
+    );
+    assert_eq!(dev.map(&mut space, &blocks, MemType::Uc).unwrap(), va);
+    dev.unmap_and_free(&mut space, va, 1).unwrap();
+    dev.destroy_gfx_queue(ring.into_queue(), &mut space)
+        .unwrap();
+    dev.destroy_gfx_queue(beside.into_queue(), &mut other)
+        .unwrap();
+    p.assert_never_violated();
+}
+
+#[test]
+fn a_new_scheduler_runs_after_reset_during_each_unmap_fence() {
+    for (stage, hung) in [(0, false), (1, false), (2, false), (1, true)] {
+        let mock = MockPlatform::new(false, false);
+        let mut dev = Device::bring_up(mock.clone()).unwrap();
+        let mut space = dev.create_address_space().unwrap();
+        let _queue = dev.create_gfx_queue(&mut space, 0).unwrap();
+        let va = dev
+            .alloc_and_map(&mut space, 1, false, MemType::Uc)
+            .unwrap();
+        dev.begin_unmap(&mut space, va, 1).unwrap();
+        for _ in 0..stage {
+            vm_retry(&mut dev, &mut space);
+            mock.delay_us(1);
+        }
+        vm_retry(&mut dev, &mut space);
+        if hung {
+            mock.otherwise(Which::Next(What::Scheduler(MES_SCH_API_INV_TLBS)), 3);
+            mock.delay_us(2_000_000);
+            assert!(matches!(dev.poll_vm(&mut space), Err(e) if e.kind == ErrorKind::MesTimeout));
+            assert!(dev.ended());
+        }
+        let resets = mock.smu_mode1_resets();
+        assert!(dev.handoff().is_err());
+        assert_eq!(mock.smu_mode1_resets(), resets + 1);
+        let mut next = Device::bring_up(mock.clone()).unwrap();
+        let mut fresh = next.create_address_space().unwrap();
+        let mut ring = Ring::new(next.create_gfx_queue(&mut fresh, 0).unwrap());
+        let seq = next.submit(&mut ring, &[]).unwrap();
+        mock.run_gpu();
+        assert_eq!(ring.completed(&mock), seq, "reset at step {stage}");
+        mock.assert_never_violated();
+    }
 }
 
 #[test]

@@ -41,11 +41,13 @@ use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
 };
-use super::super::platform::{Platform, field_set, ring_doorbell, rreg32, until, wreg32};
+use super::super::platform::{
+    Platform, Poll, Step, drive, field_set, ring_doorbell, rreg32, wreg32,
+};
 use super::super::props::IpTable;
 use super::super::reg::Reg;
 use super::super::state::{At, Block, Shown, shown};
-use super::super::vm::{AddressSpace, MAX_VM_PFN, check_block_span};
+use super::super::vm::MAX_VM_PFN;
 use super::v12_api_defs::{
     AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_API_STATUS,
     MES_ADD_QUEUE_DOORBELL_OFFSET, MES_ADD_QUEUE_GANG_CONTEXT_ADDR,
@@ -154,11 +156,21 @@ pub struct AddGfxQueueParams {
     pub vm_context_cntl: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+enum State {
+    Idle,
+    Pending {
+        fence_vram: Page,
+        status_vram: Page,
+        seq: u64,
+        poll: Poll,
+    },
+    Ended(Error),
+}
+
 pub struct MesContext {
     pipes: [MesPipeState; 2],
     hdp: Hdp,
-    ended: Option<Error>,
+    state: State,
     aggregated_doorbells: [u32; 5],
     pub sched_version: u32,
     pub kiq_version: u32,
@@ -179,15 +191,20 @@ impl MesContext {
     }
 
     pub(crate) const fn cause(&self) -> Option<Error> {
-        self.ended
+        match self.state {
+            State::Ended(e) => Some(e),
+            _ => None,
+        }
     }
 
     pub(crate) const fn ended(&self) -> bool {
-        self.ended.is_some()
+        self.cause().is_some()
     }
 
     pub(crate) fn end(&mut self, e: Error) {
-        self.ended.get_or_insert(e);
+        if !self.ended() {
+            self.state = State::Ended(e);
+        }
     }
 
     fn new(ips: &IpTable, pipes: [MesPipeState; 2]) -> Result<Self, Error> {
@@ -198,7 +215,7 @@ impl MesContext {
         Ok(Self {
             pipes,
             hdp: Hdp::find(ips)?,
-            ended: None,
+            state: State::Idle,
             aggregated_doorbells,
             sched_version: 0,
             kiq_version: 0,
@@ -369,7 +386,7 @@ impl MesContext {
     }
 
     /// Suspend one gang (or all gangs when `gang_context_mc == 0`).
-    pub fn suspend_gang<P: Platform>(
+    pub(crate) fn begin_suspend<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -385,11 +402,11 @@ impl MesContext {
         pkt.put(MES_SUSPEND_SUSPEND_ALL_GANGS_WORD, all.to_le_bytes());
         pkt.put(MES_SUSPEND_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
         pkt.put(MES_SUSPEND_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
-        self.submit_and_poll(p, gmc, PIPE_SCHED, pkt, MES_SUSPEND_API_STATUS)
+        self.issue(p, gmc, PIPE_SCHED, pkt, MES_SUSPEND_API_STATUS)
     }
 
     /// Resume one gang (or all gangs when `gang_context_mc == 0`).
-    pub fn resume_gang<P: Platform>(
+    pub(crate) fn begin_resume<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -405,13 +422,13 @@ impl MesContext {
         pkt.put(MES_RESUME_RESUME_ALL_GANGS_WORD, all.to_le_bytes());
         pkt.put(MES_RESUME_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
         pkt.put(MES_RESUME_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
-        self.submit_and_poll(p, gmc, PIPE_SCHED, pkt, MES_RESUME_API_STATUS)
+        self.issue(p, gmc, PIPE_SCHED, pkt, MES_RESUME_API_STATUS)
     }
 
     /// Ask MES to invalidate TLBs for `pasid` on GFXHUB (`hub_id = 0`).
     ///
     /// Submitted on `PIPE_KIQ` (pipe 1), matching `mes_v12_0.c:1204`.
-    pub fn invalidate_tlbs<P: Platform>(
+    pub(crate) fn begin_invalidate<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -422,31 +439,7 @@ impl MesContext {
         // heavyweight
         pkt.put(MES_INV_TLBS_FLUSH_TYPE, [2u8]);
         pkt.put(MES_INV_TLBS_INV_SEL_ID, pasid.to_le_bytes());
-        self.submit_and_poll(p, gmc, PIPE_KIQ, pkt, MES_INV_TLBS_API_STATUS)
-    }
-
-    pub fn revoke<P: Platform>(
-        &mut self,
-        p: &P,
-        gmc: &GmcConfig,
-        space: &mut AddressSpace,
-        va: u64,
-        count: usize,
-    ) -> Result<(), Error> {
-        check_block_span(va, count)?;
-        let suspended = space.has_active_queues();
-        if suspended {
-            self.suspend_gang(p, gmc, 0, 0)?;
-        }
-        space
-            .unmap_blocks(p, va, count)
-            .inspect_err(|e| self.end(*e))?;
-        self.hdp.flush(p);
-        self.invalidate_tlbs(p, gmc, space.pasid)?;
-        if suspended {
-            self.resume_gang(p, gmc, 0, 0)?;
-        }
-        Ok(())
+        self.issue(p, gmc, PIPE_KIQ, pkt, MES_INV_TLBS_API_STATUS)
     }
 
     fn map_sched_pipe<P: Platform>(&mut self, p: &P, gmc: &GmcConfig) -> Result<(), Error> {
@@ -556,11 +549,23 @@ impl MesContext {
         p: &P,
         gmc: &GmcConfig,
         pipe: usize,
+        frame: Frame,
+        api_status: usize,
+    ) -> Result<(), Error> {
+        self.issue(p, gmc, pipe, frame, api_status)?;
+        drive(p, || self.poll(p))
+    }
+
+    fn issue<P: Platform>(
+        &mut self,
+        p: &P,
+        gmc: &GmcConfig,
+        pipe: usize,
         mut frame: Frame,
         api_status: usize,
     ) -> Result<(), Error> {
-        if self.ended() {
-            return Err(ErrorKind::Lost.at("card, which ended earlier", pipe, 0u8));
+        if !matches!(self.state, State::Idle) {
+            return Err(ErrorKind::Lost.at("idle scheduler", pipe, 0u8));
         }
         let ps = &mut self.pipes[pipe];
         let status_mc = gmc.vram_to_mc(ps.status_vram.offset());
@@ -589,32 +594,52 @@ impl MesContext {
         ps.wptr_dw = wptr;
         ps.fence_seq = seq;
 
-        // From here the firmware has the command, and the device has ended
-        // unless it answers, and answers well. An answer is the very word
-        // asked for: a card that has gone reads all ones, which is neither.
-        let answer = answer(p, seq, ps.fence_vram, ps.status_vram);
-        self.ended = answer.err();
-        answer
+        self.state = State::Pending {
+            fence_vram: ps.fence_vram,
+            status_vram: ps.status_vram,
+            seq,
+            poll: Poll::new(p, Wait::MesFence, (100, 2_000_000)),
+        };
+        Ok(())
     }
-}
 
-fn answer<P: Platform>(p: &P, seq: u64, fence_vram: Page, status_vram: Page) -> Result<(), Error> {
-    let read = || p.vram_read64(fence_vram.at(0));
-    until(p, Wait::MesFence, (100, 2_000_000), read, |fence| {
-        fence == seq
-    })
-    .map_err(|fence| {
-        ErrorKind::MesTimeout
-            .at("mes fence in vram", fence_vram.offset(), fence)
-            .want(seq)
-    })?;
-    let status = p.vram_read64(status_vram.at(0));
-    if (status as u32) != 1 {
-        return Err(ErrorKind::MesFailed
-            .at("mes api status in vram", status_vram.offset(), status)
-            .want(1u8));
+    pub(crate) fn poll(&mut self, p: &impl Platform) -> Step<Result<(), Error>> {
+        let State::Pending {
+            fence_vram,
+            status_vram,
+            seq,
+            poll,
+        } = &mut self.state
+        else {
+            return Step::Ready(Err(ErrorKind::Lost.at(
+                "pending scheduler command",
+                0u8,
+                0u8,
+            )));
+        };
+        let read = || p.vram_read64(fence_vram.at(0));
+        let result = match poll.probe(p, read, |fence| fence == *seq) {
+            Step::RetryAt(at) => return Step::RetryAt(at),
+            Step::Ready(Err(fence)) => Err(ErrorKind::MesTimeout
+                .at("mes fence in vram", fence_vram.offset(), fence)
+                .want(*seq)),
+            Step::Ready(Ok(_)) => {
+                let status = p.vram_read64(status_vram.at(0));
+                if status as u32 == 1 {
+                    Ok(())
+                } else {
+                    Err(ErrorKind::MesFailed
+                        .at("mes api status in vram", status_vram.offset(), status)
+                        .want(1u8))
+                }
+            }
+        };
+        self.state = match result {
+            Ok(()) => State::Idle,
+            Err(e) => State::Ended(e),
+        };
+        Step::Ready(result)
     }
-    Ok(())
 }
 
 /// Write a frame at dword `at_dw` of a pipe's ring. The ring is one page,
