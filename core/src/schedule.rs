@@ -1178,7 +1178,9 @@ impl World {
                 break;
             }
             if let Err(e) = self.watch_video(ms).await {
-                self.book.borrow_mut().refused(None, e);
+                let mut b = self.book.borrow_mut();
+                b.refused(None, e);
+                b.log += &format!("{steps}: video watched: {:?}\n", e.kind);
             }
             self.book.borrow_mut().observe_bus();
         }
