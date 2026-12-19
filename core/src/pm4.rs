@@ -26,7 +26,7 @@ use super::nbif::v6_3_1_regs::{
 };
 use super::platform::{Platform, field_set, ring_doorbell};
 use super::pm4_defs::{
-    BOTTOM_OF_PIPE_TS, CACHE_FLUSH_AND_INV_TS_EVENT, CS_PARTIAL_FLUSH, PACKET_TYPE3,
+    BOTTOM_OF_PIPE_TS, CACHE_FLUSH_AND_INV_TS_EVENT, CS_DONE, CS_PARTIAL_FLUSH, PACKET_TYPE3,
     PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_CMD_RAW_WAIT, PACKET3_DMA_DATA_CP_SYNC,
     PACKET3_DMA_DATA_DST_SEL_SHIFT, PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_DRAW_INDEX_2,
     PACKET3_DRAW_INDEX_AUTO, PACKET3_DRAW_INDEX_INDIRECT_MULTI, PACKET3_DRAW_INDIRECT_MULTI,
@@ -38,15 +38,17 @@ use super::pm4_defs::{
     WR_CONFIRM,
 };
 use super::pm4_fields::{
-    PFP_ACQUIRE_MEM_PWS_COUNTER_SEL, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_TS_SELECT,
-    PFP_ACQUIRE_MEM_PWS_ENA, PFP_ACQUIRE_MEM_PWS_ENA2, PFP_ACQUIRE_MEM_PWS_STAGE_SEL,
+    PFP_ACQUIRE_MEM_PWS_COUNTER_SEL, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_CS_SELECT,
+    PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_TS_SELECT, PFP_ACQUIRE_MEM_PWS_ENA, PFP_ACQUIRE_MEM_PWS_ENA2,
+    PFP_ACQUIRE_MEM_PWS_STAGE_SEL, PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_ME,
     PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP, PFP_DRAW_INDIRECT_MULTI_COUNT_INDIRECT_ENABLE,
     PFP_EVENT_WRITE_EVENT_INDEX, PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID,
     PFP_RELEASE_MEM_DATA_SEL, PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA,
     PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER, PFP_RELEASE_MEM_DST_SEL,
     PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER, PFP_RELEASE_MEM_EVENT_INDEX,
-    PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE, PFP_RELEASE_MEM_EVENT_TYPE, PFP_RELEASE_MEM_GLK_INV,
-    PFP_RELEASE_MEM_INT_SEL, PFP_RELEASE_MEM_INT_SEL_SEND_DATA_AND_WRITE_CONFIRM,
+    PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE, PFP_RELEASE_MEM_EVENT_INDEX_SHADER_DONE,
+    PFP_RELEASE_MEM_EVENT_TYPE, PFP_RELEASE_MEM_GLK_INV, PFP_RELEASE_MEM_INT_SEL,
+    PFP_RELEASE_MEM_INT_SEL_SEND_DATA_AND_WRITE_CONFIRM,
     PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM, PFP_RELEASE_MEM_PWS_ENABLE,
 };
 use super::pm4_gcr_defs::{
@@ -314,15 +316,61 @@ impl<'a> Pm4Builder<'a> {
         GLI_ALL,
     );
 
-    /// Waits for the compute waves before (`CS_PARTIAL_FLUSH`), then drops the
-    /// l0 caches (`ac_gfx10_emit_barrier` for GFX12). The l2 is kept: the cp's
-    /// dma, the one writer past it, keeps it in step itself (`cp_dma`).
+    /// Marks prior compute waves for PWS tracking (`RELEASE_MEM` with
+    /// `CS_DONE` and `PWS_ENABLE`). Non-blocking: upcoming shader register
+    /// writes can be processed before `compute_acquire` waits on `CS_SELECT`.
+    pub fn compute_release(&mut self) -> Result<(), Error> {
+        let mut rel_dw1 = field_set(0, PFP_RELEASE_MEM_EVENT_TYPE.1, CS_DONE);
+        rel_dw1 = field_set(
+            rel_dw1,
+            PFP_RELEASE_MEM_EVENT_INDEX.1,
+            PFP_RELEASE_MEM_EVENT_INDEX_SHADER_DONE,
+        );
+        rel_dw1 = field_set(rel_dw1, PFP_RELEASE_MEM_PWS_ENABLE.1, 1);
+        self.push(Self::type3_header(PACKET3_RELEASE_MEM, 7))?;
+        self.push(rel_dw1)?;
+        for _ in 0..6 {
+            self.push(0)?;
+        }
+        Ok(())
+    }
+
+    /// Waits in the micro-engine (`CP_ME`, without stalling the prefetch
+    /// parser) for the last `compute_release` on `CS_SELECT`, then drops the
+    /// vector and scalar L0 caches if `invalidate_l0` is set. On GFX12,
+    /// `RELEASE_MEM(CS_DONE)` ignores GCR bits, so the L0 invalidation rides
+    /// on this `ACQUIRE_MEM` instead.
+    pub fn compute_acquire(&mut self, invalidate_l0: bool) -> Result<(), Error> {
+        let mut acq_dw1 = field_set(
+            0,
+            PFP_ACQUIRE_MEM_PWS_STAGE_SEL.1,
+            PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_ME,
+        );
+        acq_dw1 = field_set(
+            acq_dw1,
+            PFP_ACQUIRE_MEM_PWS_COUNTER_SEL.1,
+            PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_CS_SELECT,
+        );
+        acq_dw1 = field_set(acq_dw1, PFP_ACQUIRE_MEM_PWS_ENA2.1, 1);
+        let acq_dw6 = field_set(0, PFP_ACQUIRE_MEM_PWS_ENA.1, 1);
+        let gcr = if invalidate_l0 { Self::LANE_CACHES } else { 0 };
+
+        self.push(Self::type3_header(PACKET3_ACQUIRE_MEM, 7))?;
+        self.push(acq_dw1)?;
+        self.push(0xffff_ffff)?;
+        self.push(0x01ff_ffff)?;
+        self.push(0)?;
+        self.push(0)?;
+        self.push(acq_dw6)?;
+        self.push(gcr)
+    }
+
+    /// Waits for prior compute waves via PWS `CS_DONE` in the micro-engine,
+    /// then drops the L0 caches (`GLK_INV | GLV_INV`). The L2 is kept: the
+    /// CP's DMA, the one writer past it, keeps it in step itself (`cp_dma`).
     pub fn compute_barrier(&mut self) -> Result<(), Error> {
-        self.event_write(
-            CS_PARTIAL_FLUSH,
-            PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
-        )?;
-        self.put(&acquire_mem_gcr(Self::LANE_CACHES))
+        self.compute_release()?;
+        self.compute_acquire(true)
     }
 
     /// The cp's dma reads and writes at system scope, past the l2

@@ -187,6 +187,7 @@ pub(crate) fn emit_dispatch(
     ds: &DispatchShader<'_>,
     st: &State,
     groups: Groups,
+    pending_acquire: Option<bool>,
 ) -> Result<(), Error> {
     let s = ds.shader;
     if s.user_data.count > MAX_COMPUTE_USER_SGPRS {
@@ -243,6 +244,9 @@ pub(crate) fn emit_dispatch(
             if base != [0; 3] {
                 set_sh(p, ips, gc::COMPUTE_START_X, &base)?;
             }
+            if let Some(inv_l0) = pending_acquire {
+                p.compute_acquire(inv_l0)?;
+            }
             p.push(Pm4Builder::type3_compute_header(PACKET3_DISPATCH_DIRECT, 4))?;
             for (b, n) in base.iter().zip(count) {
                 p.push(b + n)?;
@@ -257,6 +261,9 @@ pub(crate) fn emit_dispatch(
         // the registers of a shader that reads them, then dispatches from
         // the same three words, found at offset 0 of the base.
         Groups::At(va) => {
+            if let Some(inv_l0) = pending_acquire {
+                p.compute_acquire(inv_l0)?;
+            }
             if let Some(sgpr) = ud.grid_size {
                 let reg = ips.reg_offset(GC_HWID, user.reg0.after(sgpr.into()))?;
                 p.push(Pm4Builder::type3_header(PACKET3_LOAD_SH_REG_INDEX, 4))?;
@@ -337,6 +344,7 @@ mod tests {
             },
             &st,
             [3, 2, 1].into(),
+            None,
         )
         .unwrap();
 
@@ -410,7 +418,7 @@ mod tests {
                 push_va: None,
                 scratch: None,
             };
-            emit_dispatch(&mut pm4, &props.ips, &ds, &State::default(), groups).unwrap();
+            emit_dispatch(&mut pm4, &props.ips, &ds, &State::default(), groups, None).unwrap();
             let pk = packets(pm4.dwords());
             let initiator = *pk.last().unwrap().body.last().unwrap();
             initiator & gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask() != 0
@@ -451,6 +459,7 @@ mod tests {
                 },
                 &st,
                 groups,
+                None,
             )
             .unwrap();
             let all: Vec<(u32, Vec<u32>)> = (packets(pm4.dwords()).iter())
@@ -501,6 +510,7 @@ mod tests {
             },
             &st,
             [1, 1, 1].into(),
+            None,
         )
         .unwrap();
         let user0 = props
@@ -536,6 +546,7 @@ mod tests {
             },
             &st,
             [1, 1, 1].into(),
+            None,
         )
         .unwrap();
         let sh_off =

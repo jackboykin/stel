@@ -2649,27 +2649,38 @@ fn an_indirect_draw_is_radvs_multi_packet() {
 }
 
 #[test]
-fn compute_barrier_matches_mesas_gfx12_sequence() {
-    let mut words = [0u32; 16];
+fn compute_barrier_matches_gfx12_pws_cs_done_sequence() {
+    let mut words = [0u32; 24];
     let mut pm4 = super::pm4::Pm4Builder::new(&mut words);
     pm4.compute_barrier().unwrap();
-    // EVENT_WRITE(CS_PARTIAL_FLUSH), then ACQUIRE_MEM(ME, full range, GCR_CNTL = GLK_INV|GLV_INV).
-    // EVENT_WRITE(CS_PARTIAL_FLUSH=7, EVENT_INDEX=4) followed by
+    // RELEASE_MEM(CS_DONE=0x2f, EVENT_INDEX=shader_done(6), PWS_ENABLE=1),
+    // then ACQUIRE_MEM(PWS_STAGE_SEL=CP_ME(5), PWS_COUNTER_SEL=CS_SELECT(2),
+    // PWS_ENA2=1, PWS_ENA=1, GCR_CNTL=GLK_INV|GLV_INV).
     assert_eq!(
         pm4.dwords(),
         &[
-            0xc000_4600,
-            0x0000_0407,
+            0xc006_4900,
+            0x8000_062f,
+            0x0000_0000,
+            0x0000_0000,
+            0x0000_0000,
+            0x0000_0000,
+            0x0000_0000,
+            0x0000_0000,
             0xc006_5800,
-            0x0000_0000,
+            0x0002_a800,
             0xffff_ffff,
-            0x00ff_ffff,
+            0x01ff_ffff,
             0x0000_0000,
             0x0000_0000,
-            0x0000_000a,
+            0x8000_0000,
             0x0000_0180,
         ]
     );
+    let mut exec_only = [0u32; 8];
+    let mut pm4 = super::pm4::Pm4Builder::new(&mut exec_only);
+    pm4.compute_acquire(false).unwrap();
+    assert_eq!(pm4.dwords()[7], 0);
 }
 
 /// A submission takes as many buffers as the ring holds with its preamble

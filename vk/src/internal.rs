@@ -557,7 +557,7 @@ fn dispatch_copy(
         push_va: None,
         scratch: None,
     };
-    c.emit(|p| emit_dispatch(p, &ips, &ds, &st, groups.into()));
+    c.emit(|p| emit_dispatch(p, &ips, &ds, &st, groups.into(), None));
     Ok(())
 }
 

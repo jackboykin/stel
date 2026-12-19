@@ -32,15 +32,18 @@ use super::video::{
 };
 use super::view::ImageView;
 use super::vk_defs::{
-    VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN, VK_PIPELINE_BIND_POINT_COMPUTE,
-    VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT,
-    VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-    VK_PIPELINE_STAGE_2_COPY_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
+    VK_ACCESS_2_MEMORY_READ_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+    VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+    VK_ACCESS_2_UNIFORM_READ_BIT, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN,
+    VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+    VK_PIPELINE_STAGE_2_BLIT_BIT, VK_PIPELINE_STAGE_2_CLEAR_BIT,
+    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+    VK_PIPELINE_STAGE_2_HOST_BIT, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR, VK_SUCCESS,
-    VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR, VK_WHOLE_SIZE, VkAllocationCallbacks, VkBuffer,
-    VkBufferCopy, VkBufferMemoryBarrier, VkCommandBuffer, VkCommandBufferAllocateInfo,
+    VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR, VK_WHOLE_SIZE, VkAccessFlags2, VkAllocationCallbacks,
+    VkBuffer, VkBufferCopy, VkBufferMemoryBarrier, VkCommandBuffer, VkCommandBufferAllocateInfo,
     VkCommandBufferBeginInfo, VkCommandBufferResetFlags, VkCommandPool, VkCommandPoolCreateInfo,
     VkCommandPoolResetFlags, VkCommandPoolTrimFlags, VkCopyBufferInfo2, VkDependencyFlags,
     VkDependencyInfo, VkDescriptorSet, VkDevice, VkDeviceSize, VkEvent, VkImageMemoryBarrier,
@@ -105,6 +108,10 @@ pub(crate) struct CommandBuffer {
     ibs: Vec<IndirectBuffer>,
     pub state: State,
     pub emitted: Option<EmittedDraw>,
+    /// Pending `compute_acquire(invalidate_l0)` paired with a `compute_release`
+    /// already emitted, deferred so upcoming compute register writes overlap
+    /// with draining waves.
+    pending_compute: Option<bool>,
     upload: Vec<Chunk>,
     upload_used: u64,
     scratch: Vec<Arc<Chunk>>,
@@ -210,6 +217,7 @@ impl CommandBuffer {
         }
         self.coding = None;
         self.emitted = None;
+        self.pending_compute = None;
         self.query_writes.clear();
         self.words.clear();
         self.ibs.clear();
@@ -246,6 +254,12 @@ impl CommandBuffer {
         self.words.extend_from_slice(dwords);
     }
 
+    fn flush_pending_compute(&mut self) {
+        if let Some(inv_l0) = self.pending_compute.take() {
+            self.emit_raw(|p, _| p.compute_acquire(inv_l0));
+        }
+    }
+
     pub(crate) fn emit(
         &mut self,
         f: impl FnOnce(&mut Pm4Builder) -> Result<(), stel_core::error::Error>,
@@ -263,6 +277,14 @@ impl CommandBuffer {
     /// first failure. Room for the largest group: a draw with every target.
     /// The video block takes no packets: a command needing them there fails.
     pub(crate) fn emit_from_state(
+        &mut self,
+        f: impl FnOnce(&mut Pm4Builder, &State) -> Result<(), stel_core::error::Error>,
+    ) {
+        self.flush_pending_compute();
+        self.emit_raw(f);
+    }
+
+    fn emit_raw(
         &mut self,
         f: impl FnOnce(&mut Pm4Builder, &State) -> Result<(), stel_core::error::Error>,
     ) {
@@ -447,6 +469,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 ibs: Vec::new(),
                 state: State::default(),
                 emitted: None,
+                pending_compute: None,
                 upload: Vec::new(),
                 upload_used: 0,
                 scratch: Vec::new(),
@@ -507,6 +530,7 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
     if let Some(r) = c.error {
         return r;
     }
+    c.flush_pending_compute();
     if let Err(r) = c.flush_ib() {
         return r;
     }
@@ -679,29 +703,56 @@ pub(crate) unsafe extern "system" fn cmd_update_buffer(
     });
 }
 
-/// Emit a GFX12 pipeline barrier: fast compute barrier for pure compute/transfer
-/// synchronization, and full PWS CB/DB + L2/L0 graphics barrier whenever any
-/// graphics stage or catch-all stage is involved.
+/// Emit a GFX12 pipeline barrier: split PWS `CS_DONE` barrier for pure
+/// compute/transfer synchronization, and full PWS CB/DB + L2/L0 graphics
+/// barrier whenever any graphics stage or catch-all stage is involved.
 pub(crate) unsafe extern "system" fn cmd_pipeline_barrier(
     h: VkCommandBuffer,
     src: VkPipelineStageFlags,
     dst: VkPipelineStageFlags,
     _dep: VkDependencyFlags,
-    _nm: u32,
-    _m: *const VkMemoryBarrier,
-    _nb: u32,
-    _b: *const VkBufferMemoryBarrier,
-    _ni: u32,
-    _i: *const VkImageMemoryBarrier,
+    nm: u32,
+    m: *const VkMemoryBarrier,
+    nb: u32,
+    b: *const VkBufferMemoryBarrier,
+    ni: u32,
+    i: *const VkImageMemoryBarrier,
 ) {
-    // SAFETY: this driver's command buffer.
-    barrier(unsafe { cb(h) }, (src | dst).into());
+    // SAFETY: this driver's command buffer; barrier arrays hold their counts.
+    let (c, dst_access) = unsafe { (cb(h), barrier_dst_access(nm, m, nb, b, ni, i)) };
+    barrier(c, (src | dst).into(), dst_access);
+}
+
+/// # Safety
+/// `m`, `b`, `i` hold `nm`, `nb`, `ni` entries respectively when non-zero.
+unsafe fn barrier_dst_access(
+    nm: u32,
+    m: *const VkMemoryBarrier,
+    nb: u32,
+    b: *const VkBufferMemoryBarrier,
+    ni: u32,
+    i: *const VkImageMemoryBarrier,
+) -> VkAccessFlags2 {
+    let mut dst = 0u64;
+    // SAFETY: per the contract above.
+    unsafe {
+        for x in slice(m, nm) {
+            dst |= VkAccessFlags2::from(x.dstAccessMask);
+        }
+        for x in slice(b, nb) {
+            dst |= VkAccessFlags2::from(x.dstAccessMask);
+        }
+        for x in slice(i, ni) {
+            dst |= VkAccessFlags2::from(x.dstAccessMask);
+        }
+    }
+    dst
 }
 
 /// Everything recorded before is done and its writes seen by what follows,
-/// through the stages `stages` names. The first stage flags are the low
-/// bits of the second.
-fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags2) {
+/// through the stages `stages` names. The first stage and access flags are
+/// the low bits of the second.
+fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags2, dst_access: VkAccessFlags2) {
     const PURE_COMPUTE_OR_TRANSFER: VkPipelineStageFlags2 = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
         | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT
         | VK_PIPELINE_STAGE_2_COPY_BIT
@@ -709,39 +760,56 @@ fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags2) {
         | VK_PIPELINE_STAGE_2_RESOLVE_BIT
         | VK_PIPELINE_STAGE_2_CLEAR_BIT
         | VK_PIPELINE_STAGE_2_HOST_BIT;
-    emit_barrier(c, stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0);
+    const COMPUTE_READ_ACCESS: VkAccessFlags2 = VK_ACCESS_2_UNIFORM_READ_BIT
+        | VK_ACCESS_2_SHADER_READ_BIT
+        | VK_ACCESS_2_TRANSFER_READ_BIT
+        | VK_ACCESS_2_MEMORY_READ_BIT
+        | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+        | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    let pure_compute = stages != 0 && (stages & !PURE_COMPUTE_OR_TRANSFER) == 0;
+    let inv_l0 = (dst_access & COMPUTE_READ_ACCESS) != 0;
+    emit_barrier(c, pure_compute, inv_l0);
 }
 
 /// The video block runs its packages in order, so it needs none.
-fn emit_barrier(c: &mut CommandBuffer, pure_compute: bool) {
+fn emit_barrier(c: &mut CommandBuffer, pure_compute: bool, inv_l0: bool) {
     if c.video {
         return;
     }
     if pure_compute {
-        c.emit(|p| p.compute_barrier());
+        if let Some(pending) = &mut c.pending_compute {
+            *pending |= inv_l0;
+        } else {
+            c.emit_raw(|p, _| p.compute_release());
+            c.pending_compute = Some(inv_l0);
+        }
     } else {
         c.emit(|p| p.graphics_barrier());
     }
 }
 
-fn dep_stages(dep: &VkDependencyInfo) -> VkPipelineStageFlags2 {
+fn dep_info(dep: &VkDependencyInfo) -> (VkPipelineStageFlags2, VkAccessFlags2) {
     let mut stages = 0u64;
+    let mut dst_access = 0u64;
     // SAFETY: `dep`'s barrier arrays hold their counts.
     unsafe {
         for i in 0..dep.memoryBarrierCount as usize {
             let b = &*dep.pMemoryBarriers.add(i);
             stages |= b.srcStageMask | b.dstStageMask;
+            dst_access |= b.dstAccessMask;
         }
         for i in 0..dep.bufferMemoryBarrierCount as usize {
             let b = &*dep.pBufferMemoryBarriers.add(i);
             stages |= b.srcStageMask | b.dstStageMask;
+            dst_access |= b.dstAccessMask;
         }
         for i in 0..dep.imageMemoryBarrierCount as usize {
             let b = &*dep.pImageMemoryBarriers.add(i);
             stages |= b.srcStageMask | b.dstStageMask;
+            dst_access |= b.dstAccessMask;
         }
     }
-    stages
+    (stages, dst_access)
 }
 
 pub(crate) unsafe extern "system" fn cmd_pipeline_barrier2(
@@ -749,7 +817,9 @@ pub(crate) unsafe extern "system" fn cmd_pipeline_barrier2(
     dep: *const VkDependencyInfo,
 ) {
     // SAFETY: this driver's command buffer; valid dependency info.
-    unsafe { barrier(cb(h), dep_stages(&*dep)) };
+    let (stages, dst_access) = unsafe { dep_info(&*dep) };
+    // SAFETY: this driver's command buffer.
+    barrier(unsafe { cb(h) }, stages, dst_access);
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_pipeline(
@@ -866,7 +936,8 @@ unsafe fn dispatch(h: VkCommandBuffer, groups: Groups) {
         scratch,
     };
     c.emitted = None;
-    c.emit(|p| emit_dispatch(p, &ips, &ds, &state, groups));
+    let pending = c.pending_compute.take();
+    c.emit_raw(|p, _| emit_dispatch(p, &ips, &ds, &state, groups, pending));
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
@@ -961,21 +1032,23 @@ pub(crate) unsafe extern "system" fn cmd_wait_events(
     events: *const VkEvent,
     src: VkPipelineStageFlags,
     dst: VkPipelineStageFlags,
-    _nm: u32,
-    _m: *const VkMemoryBarrier,
-    _nb: u32,
-    _b: *const VkBufferMemoryBarrier,
-    _ni: u32,
-    _i: *const VkImageMemoryBarrier,
+    nm: u32,
+    m: *const VkMemoryBarrier,
+    nb: u32,
+    b: *const VkBufferMemoryBarrier,
+    ni: u32,
+    i: *const VkImageMemoryBarrier,
 ) {
     // SAFETY: this driver's command buffer; `events` holds `n` of its events.
     let c = unsafe { cb(h) };
-    for i in 0..n as usize {
+    for idx in 0..n as usize {
         // SAFETY: as above.
-        let va = unsafe { handle::<Event>(*events.add(i)) }.va();
+        let va = unsafe { handle::<Event>(*events.add(idx)) }.va();
         wait_event(c, va);
     }
-    barrier(c, (src | dst).into());
+    // SAFETY: barrier arrays hold their counts.
+    let dst_access = unsafe { barrier_dst_access(nm, m, nb, b, ni, i) };
+    barrier(c, (src | dst).into(), dst_access);
 }
 
 pub(crate) unsafe extern "system" fn cmd_set_event2(
@@ -1003,15 +1076,18 @@ pub(crate) unsafe extern "system" fn cmd_wait_events2(
     // SAFETY: this driver's command buffer; `events` and `deps` hold `n` entries.
     let c = unsafe { cb(h) };
     let mut stages = 0u64;
+    let mut dst_access = 0u64;
     for i in 0..n as usize {
         // SAFETY: as above.
         unsafe {
             let va = handle::<Event>(*events.add(i)).va();
             wait_event(c, va);
-            stages |= dep_stages(&*deps.add(i));
+            let (s, a) = dep_info(&*deps.add(i));
+            stages |= s;
+            dst_access |= a;
         }
     }
-    barrier(c, stages);
+    barrier(c, stages, dst_access);
 }
 
 pub(crate) unsafe extern "system" fn cmd_begin_video_coding(

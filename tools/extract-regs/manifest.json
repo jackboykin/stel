@@ -3336,6 +3336,7 @@
           "names": [
             "BOTTOM_OF_PIPE_TS",
             "CS_PARTIAL_FLUSH",
+            "CS_DONE",
             "CACHE_FLUSH_AND_INV_TS_EVENT"
           ]
         }
