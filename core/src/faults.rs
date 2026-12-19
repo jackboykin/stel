@@ -101,16 +101,10 @@ fn bring_up_and_shutdown_end_at_each_failure() {
 
 /// Writes on the video block's way that nothing notices never made, by
 /// call and register, and why that is right.
-const VIDEO_UNNOTICED: &[(&str, &str)] = &[
-    (
-        "mmio_write32 16292",
-        "the smu's argument register already read 0",
-    ),
-    (
-        "mmio_write32 7eac",
-        "start adopts UVD_RB_RPTR into UVD_RB_WPTR and wptr, so the circular ring still runs if RPTR stays where it was",
-    ),
-];
+const VIDEO_UNNOTICED: &[(&str, &str)] = &[(
+    "mmio_write32 7eac",
+    "start adopts UVD_RB_RPTR into UVD_RB_WPTR and wptr, so the circular ring still runs if RPTR stays where it was",
+)];
 
 #[test]
 fn the_video_block_ends_at_each_failure() {

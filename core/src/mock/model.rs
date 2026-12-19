@@ -745,6 +745,11 @@ impl OracleState {
                     self.finish_autoload();
                 }
             }
+            // The argument names the instance in its high half
+            // (`smu_v14_0_set_vcn_enable`), and navi 48 has one.
+            PPSMC_MSG_POWERUPVCN | PPSMC_MSG_POWERDOWNVCN if arg >> 16 != 0 => {
+                self.regs.insert(r_resp, PPSMC_RESULT_FAILED);
+            }
             PPSMC_MSG_POWERUPVCN | PPSMC_MSG_POWERDOWNVCN => {
                 self.vcn_power(msg == PPSMC_MSG_POWERUPVCN);
                 self.regs.insert(r_resp, PPSMC_RESULT_OK);
