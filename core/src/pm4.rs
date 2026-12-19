@@ -87,6 +87,7 @@ const OFF_WPTR: u64 = 0x0001_1000;
 pub const OFF_FENCE: u64 = 0x0001_2000;
 // >= 484 bytes (`MQD_FWWORKAREA_SIZE`)
 const OFF_CSA: u64 = 0x0001_3000;
+const OFF_EOP: u64 = OFF_CSA;
 // >= 73728 bytes (72 KiB, `MQD_SHADOW_BASE_SIZE`)
 const OFF_SHADOW: u64 = 0x0002_0000;
 const SHADOW_BYTES: u64 = 72 * 1024;
@@ -104,8 +105,18 @@ const _: () = assert!(COMPUTE_EOP_BYTES as u64 <= PAGE_SIZE);
 
 struct QueueRegion {
     offset: u64,
-    len: u64,
+    end: u64,
     perms: PagePerms,
+}
+
+impl QueueRegion {
+    const fn new(offset: u64, len: u64, perms: PagePerms) -> Self {
+        Self {
+            offset,
+            end: offset + len,
+            perms,
+        }
+    }
 }
 
 /// GPU permissions for each 4 KiB region of the queue's 2 MiB block.
@@ -113,37 +124,22 @@ struct QueueRegion {
 /// The ring and wptr are mapped without write permission so no indirect buffer
 /// in the process's address space can rewrite upcoming ring words or tamper
 /// with the write pointer. Unused pages stay unmapped.
-const QUEUE_REGIONS: &[QueueRegion] = &[
-    QueueRegion {
-        offset: OFF_RING,
-        len: GFX_RING_BYTES,
-        perms: PagePerms::Rx,
-    },
-    QueueRegion {
-        offset: OFF_RPTR,
-        len: PAGE_SIZE,
-        perms: PagePerms::Rw,
-    },
-    QueueRegion {
-        offset: OFF_WPTR,
-        len: PAGE_SIZE,
-        perms: PagePerms::Ro,
-    },
-    QueueRegion {
-        offset: OFF_FENCE,
-        len: PAGE_SIZE,
-        perms: PagePerms::Rw,
-    },
-    QueueRegion {
-        offset: OFF_CSA,
-        len: PAGE_SIZE,
-        perms: PagePerms::Rw,
-    },
-    QueueRegion {
-        offset: OFF_SHADOW,
-        len: SHADOW_BYTES,
-        perms: PagePerms::Rw,
-    },
+const GFX_QUEUE_REGIONS: &[QueueRegion] = &[
+    QueueRegion::new(OFF_RING, GFX_RING_BYTES, PagePerms::Rx),
+    QueueRegion::new(OFF_RPTR, PAGE_SIZE, PagePerms::Rw),
+    QueueRegion::new(OFF_WPTR, PAGE_SIZE, PagePerms::Ro),
+    QueueRegion::new(OFF_FENCE, PAGE_SIZE, PagePerms::Rw),
+    QueueRegion::new(OFF_CSA, PAGE_SIZE, PagePerms::Rw),
+    QueueRegion::new(OFF_SHADOW, SHADOW_BYTES, PagePerms::Rw),
+];
+
+const COMPUTE_QUEUE_REGIONS: &[QueueRegion] = &[
+    QueueRegion::new(OFF_RING, GFX_RING_BYTES, PagePerms::Rx),
+    QueueRegion::new(OFF_RPTR, PAGE_SIZE, PagePerms::Rw),
+    QueueRegion::new(OFF_WPTR, PAGE_SIZE, PagePerms::Ro),
+    QueueRegion::new(OFF_FENCE, PAGE_SIZE, PagePerms::Rw),
+    // The cp fetches this ring as instructions.
+    QueueRegion::new(OFF_EOP, PAGE_SIZE, PagePerms::Rwx),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -993,10 +989,14 @@ impl GfxQueue<Laid> {
         // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
         // wptr stay coherent while ring and wptr stay read-only to the GPU.
         let block = self.mem_block;
+        let regions = match self.kind {
+            QueueKind::Graphics => GFX_QUEUE_REGIONS,
+            QueueKind::Compute => COMPUTE_QUEUE_REGIONS,
+        };
         let pages = (0..BLOCK_SIZE / PAGE_SIZE).map(|page| {
             let at = page * PAGE_SIZE;
-            (QUEUE_REGIONS.iter())
-                .find(|r| (r.offset..r.offset + r.len).contains(&at))
+            (regions.iter())
+                .find(|r| (r.offset..r.end).contains(&at))
                 .map(|r| (Frame::Vram(block.offset() + at), r.perms))
         });
         space.map_table(p, self.base_va, self.state.ptb, MemType::Uc, pages)?;
@@ -1129,7 +1129,7 @@ fn init_compute_mqd<P: Platform, S>(p: &P, gmc: &GmcConfig, q: &GfxQueue<S>) {
     let ring_va = q.base_va.saturating_add(OFF_RING) >> 8;
     let rptr_va = q.base_va.saturating_add(OFF_RPTR);
     let wptr_va = q.base_va.saturating_add(OFF_WPTR);
-    let eop_va = q.base_va.saturating_add(OFF_CSA) >> 8;
+    let eop_va = q.base_va.saturating_add(OFF_EOP) >> 8;
     let fence_va = q.fence_va();
 
     let eop_cntl = field_set(

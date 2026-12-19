@@ -3270,6 +3270,66 @@ fn gpu_write_to_ring_or_wptr_is_refused() {
 }
 
 #[test]
+fn compute_eop_requires_execute_permission() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut irq = dev.irq_handler();
+    let mut space = dev.create_address_space().unwrap();
+    let queue = dev.create_compute_queue(&mut space, 0).unwrap();
+    let base_va = queue.base_va;
+    let ptb = space.mapped_ptb(dev.platform(), base_va).unwrap().unwrap();
+    let read_pte = |page: u64| dev.platform().vram_read64(ptb.at(page * 8));
+
+    let rwx = AMDGPU_PTE_VALID | AMDGPU_PTE_READABLE | AMDGPU_PTE_WRITEABLE | AMDGPU_PTE_EXECUTABLE;
+    assert_eq!(read_pte(0x13) & rwx, rwx, "compute EOP page must be rwx");
+    assert_eq!(read_pte(0x20), 0, "compute shadow pages stay unmapped");
+
+    let mut ring = Ring::new(queue);
+    let seq1 = dev.submit(&mut ring, &[]).unwrap();
+    dev.platform().run_gpu();
+    assert!(ring.completed(dev.platform()) >= seq1);
+    assert_ne!(
+        dev.platform()
+            .vram_read32(ring.queue().mem_block.at(0x1_0000)),
+        0,
+        "MEC must report updated rptr"
+    );
+
+    let mut events = [IrqEvent {
+        client_id: 0,
+        src_id: 0,
+        ring_id: 0,
+        vmid: 0,
+        pasid: 0,
+        src_data: [0; 4],
+    }; 16];
+    let _ = irq.poll(&PlatformIrqIo(dev.platform()), &mut events);
+
+    let eop_pte = read_pte(0x13);
+    dev.platform()
+        .vram_write64(ptb.at(0x13 * 8), eop_pte & !AMDGPU_PTE_EXECUTABLE);
+
+    let _seq2 = dev.submit(&mut ring, &[]).unwrap();
+    dev.platform().run_gpu();
+    assert_eq!(
+        ring.completed(dev.platform()),
+        seq1,
+        "compute queue must stall on EOP permission fault"
+    );
+    let drained = irq.poll(&PlatformIrqIo(dev.platform()), &mut events);
+    assert!(
+        events[..drained.events]
+            .iter()
+            .any(|e| e.is_gfx_vm_fault() && e.fault_va() == base_va + 0x1_3000),
+        "non-executable compute EOP page must raise UTCL2 fault at base_va + 0x13000"
+    );
+
+    dev.destroy_gfx_queue(ring.into_queue(), &mut space)
+        .unwrap();
+    dev.destroy_address_space(space).unwrap();
+    dev.shutdown().unwrap();
+}
+
+#[test]
 fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
     let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
     let mut space = dev.create_address_space().unwrap();

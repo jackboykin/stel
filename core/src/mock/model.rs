@@ -30,11 +30,11 @@ use super::super::ih::v7_0_regs::{
 };
 use super::super::mes::v12_api_defs::{
     API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL,
-    MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, MES_QUEUE_TYPE_COMPUTE, MES_QUEUE_TYPE_GFX,
-    MES_QUEUE_TYPE_SCHQ, MES_REMOVE_QUEUE_QUEUE_TYPE, MES_RESET_QUEUE_TYPE, MES_SCH_API_ADD_QUEUE,
-    MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE,
-    MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1,
-    MES_SCH_API_SUSPEND,
+    MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, MES_ADD_QUEUE_WPTR_ADDR, MES_QUEUE_TYPE_COMPUTE,
+    MES_QUEUE_TYPE_GFX, MES_QUEUE_TYPE_SCHQ, MES_REMOVE_QUEUE_QUEUE_TYPE, MES_RESET_QUEUE_TYPE,
+    MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
+    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
+    MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
 };
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::platform::field_get;
@@ -975,7 +975,7 @@ impl OracleState {
                     } else if pipe == 0
                         && (qtype == MES_QUEUE_TYPE_GFX || qtype == MES_QUEUE_TYPE_COMPUTE)
                     {
-                        ok &= self.add_user_queue(slot_off, qtype, db, mqd_off);
+                        ok &= self.add_user_queue(slot_off, qtype, db, mqd_mc);
                     }
                 }
                 // `MESAPI__RESET` of one queue, by its doorbell: it runs
@@ -1025,10 +1025,20 @@ impl OracleState {
         }
     }
 
-    fn add_user_queue(&mut self, slot_off: u64, qtype: u32, db: u32, mqd_off: u64) -> bool {
+    fn add_user_queue(&mut self, slot_off: u64, qtype: u32, db: u32, mqd_mc: u64) -> bool {
+        let Some(mqd_off) = mqd_mc.checked_sub(MOCK_MC_BASE) else {
+            return false;
+        };
+        if mqd_off + 4096 > MOCK_VRAM_BYTES as u64 {
+            return false;
+        }
         struct ParsedMqd {
             ring_va: u64,
+            rptr_va: u64,
             wptr_va: u64,
+            eop_va: u64,
+            csa_va: u64,
+            shadow_va: u64,
             valid: bool,
         }
         let db_qw = db >> 1;
@@ -1036,20 +1046,38 @@ impl OracleState {
             let in_range = (nbif::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START
                 ..=nbif::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END)
                 .contains(&db_qw);
+            let mqd_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_MQD_BASE_ADDR) as u64;
+            let mqd_hi = self.read_u32_vram(mqd_off + gc::GMQD_CP_MQD_BASE_ADDR_HI) as u64;
+            let mqd_cntl = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_MQD_CONTROL);
+            let mqd_self_ok = (mqd_lo | (mqd_hi << 32)) == (mqd_mc & !3)
+                && field_get(mqd_cntl, gc::CP_GFX_MQD_CONTROL_VMID) == 0;
             let ring_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE) as u64;
             let ring_hi = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE_HI) as u64;
+            let rptr_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_RPTR_ADDR) as u64;
+            let rptr_hi = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_RPTR_ADDR_HI) as u64;
             let wptr_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_RB_WPTR_POLL_ADDR_LO) as u64;
             let wptr_hi = self.read_u32_vram(mqd_off + gc::GMQD_CP_RB_WPTR_POLL_ADDR_HI) as u64;
+            let csa_lo = self.read_u32_vram(mqd_off + gc::GMQD_FW_WORK_AREA_BASE_LO) as u64;
+            let csa_hi = self.read_u32_vram(mqd_off + gc::GMQD_FW_WORK_AREA_BASE_HI) as u64;
+            let shadow_lo = self.read_u32_vram(mqd_off + gc::GMQD_SHADOW_BASE_LO) as u64;
+            let shadow_hi = self.read_u32_vram(mqd_off + gc::GMQD_SHADOW_BASE_HI) as u64;
             ParsedMqd {
                 ring_va: (ring_lo | (ring_hi << 32)) << 8,
+                rptr_va: rptr_lo | (rptr_hi << 32),
                 wptr_va: wptr_lo | (wptr_hi << 32),
-                valid: in_range,
+                eop_va: 0,
+                csa_va: csa_lo | (csa_hi << 32),
+                shadow_va: shadow_lo | (shadow_hi << 32),
+                valid: in_range && mqd_self_ok,
             }
         } else {
             let in_range = (nbif::AMDGPU_NAVI10_DOORBELL_USERQUEUE_START
                 ..=nbif::AMDGPU_NAVI10_DOORBELL_USERQUEUE_END)
                 .contains(&db_qw);
             let hdr = self.read_u32_vram(mqd_off + gc::CMQD_HEADER);
+            let mqd_lo = self.read_u32_vram(mqd_off + gc::CMQD_CP_MQD_BASE_ADDR_LO) as u64;
+            let mqd_hi = self.read_u32_vram(mqd_off + gc::CMQD_CP_MQD_BASE_ADDR_HI) as u64;
+            let mqd_cntl = self.read_u32_vram(mqd_off + gc::CMQD_CP_MQD_CONTROL);
             let eop_lo = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_EOP_BASE_ADDR_LO);
             let eop_hi = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_EOP_BASE_ADDR_HI);
             let eop_cntl = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_EOP_CONTROL);
@@ -1059,6 +1087,8 @@ impl OracleState {
             let active = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_ACTIVE);
             let mqd_ok = in_range
                 && hdr == 0xc031_0800
+                && (mqd_lo | (mqd_hi << 32)) == (mqd_mc & !3)
+                && field_get(mqd_cntl, gc::CP_MQD_CONTROL_VMID) == 0
                 && (eop_lo != 0 || eop_hi != 0)
                 && field_get(eop_cntl, gc::CP_HQD_EOP_CONTROL_EOP_SIZE) == 8
                 && field_get(pq_cntl, gc::CP_HQD_PQ_CONTROL_PRIV_STATE) == 0
@@ -1069,15 +1099,30 @@ impl OracleState {
                 && active == 0;
             let ring_lo = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_BASE_LO) as u64;
             let ring_hi = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_BASE_HI) as u64;
+            let rptr_lo =
+                self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_LO) as u64;
+            let rptr_hi =
+                self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_HI) as u64;
             let wptr_lo = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_LO) as u64;
             let wptr_hi = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_HI) as u64;
             ParsedMqd {
                 ring_va: (ring_lo | (ring_hi << 32)) << 8,
+                rptr_va: rptr_lo | (rptr_hi << 32),
                 wptr_va: wptr_lo | (wptr_hi << 32),
+                eop_va: ((eop_lo as u64) | ((eop_hi as u64) << 32)) << 8,
+                csa_va: 0,
+                shadow_va: 0,
                 valid: mqd_ok,
             }
         };
         if !parsed.valid {
+            return false;
+        }
+        let wptr_mc = self.read_u64_vram(slot_off + MES_ADD_QUEUE_WPTR_ADDR as u64);
+        let Some(wptr_off) = wptr_mc.checked_sub(MOCK_MC_BASE) else {
+            return false;
+        };
+        if wptr_off + 8 > MOCK_VRAM_BYTES as u64 {
             return false;
         }
         let inprocess_prio =
@@ -1101,7 +1146,11 @@ impl OracleState {
             inprocess_prio,
             global_prio,
             ring_va: parsed.ring_va,
+            rptr_va: parsed.rptr_va,
             wptr_va: parsed.wptr_va,
+            eop_va: parsed.eop_va,
+            csa_va: parsed.csa_va,
+            shadow_va: parsed.shadow_va,
             ring_dwords: q_dwords,
             doorbell_dword: db,
             root_pd_vram: root_pd,
@@ -1216,6 +1265,27 @@ impl OracleState {
         if q.rptr_dw >= q.wptr_dw {
             return;
         }
+        // The cp fetches this ring as instructions.
+        if q.qtype == MES_QUEUE_TYPE_COMPUTE {
+            let eop_need = AMDGPU_PTE_READABLE | AMDGPU_PTE_WRITEABLE | AMDGPU_PTE_EXECUTABLE;
+            if self.gpu_at(q.root_pd_vram, q.eop_va, eop_need).is_none()
+                || self
+                    .gpu_at(q.root_pd_vram, q.eop_va + 2048 - 4, eop_need)
+                    .is_none()
+            {
+                self.fault_stops.set(true);
+                return self.queue_faulted(idx);
+            }
+        } else {
+            let rw = AMDGPU_PTE_READABLE | AMDGPU_PTE_WRITEABLE;
+            let shadow_ok = (0..72 * 1024)
+                .step_by(4096)
+                .all(|off| self.gpu_at(q.root_pd_vram, q.shadow_va + off, rw).is_some());
+            if self.gpu_at(q.root_pd_vram, q.csa_va, rw).is_none() || !shadow_ok {
+                self.fault_stops.set(true);
+                return self.queue_faulted(idx);
+            }
+        }
         let mask = q.ring_dwords - 1;
         let va_of = |i: u64| q.ring_va + (i & mask) * 4;
         let mut ib_rptr = q.ib_rptr;
@@ -1229,6 +1299,11 @@ impl OracleState {
             true,
             &mut ib_rptr,
         );
+        if rptr != q.rptr_dw
+            && let Some(at) = self.gpu_at(q.root_pd_vram, q.rptr_va, AMDGPU_PTE_WRITEABLE)
+        {
+            self.write_u32_target(at, (rptr & mask) as u32);
+        }
         if let Some(ring) = q.ring_vram {
             self.torn_passed(ring, q.ring_dwords, q.rptr_dw, rptr);
         }
