@@ -2,9 +2,8 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
-use crate::opt::single_of_half;
 use crate::record::CompileError;
-use crate::spirv::{SpvConst, SpvInst, SpvModule, SpvType};
+use crate::spirv::{FloatEncoding, SpvConst, SpvInst, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -170,9 +169,18 @@ impl SpvModule {
                 } else {
                     scalars(1)?
                 };
-                let folded: Option<Vec<u64>> = (a.iter().zip(&b))
-                    .map(|(&a, &b)| fold_scalar(op, bits, a, by_bits, b, self.scalar_bits(ty)))
-                    .collect();
+                let from = (operands.first())
+                    .and_then(|&id| self.constant(id))
+                    .and_then(|c| self.form(c.ty));
+                let folded: Option<Vec<u64>> = match (op, from, self.form(ty)) {
+                    (spv::OPFCONVERT, Some(from), Some(to)) => {
+                        Some(a.iter().map(|&a| to.bits(from.value(a))).collect())
+                    }
+                    (spv::OPFCONVERT, ..) => None,
+                    _ => (a.iter().zip(&b))
+                        .map(|(&a, &b)| fold_scalar(op, bits, a, by_bits, b))
+                        .collect(),
+                };
                 let folded =
                     folded.ok_or_else(|| refuse(&format!("operation {op} is not done")))?;
                 Some(
@@ -202,12 +210,127 @@ impl SpvModule {
             _ => 32,
         }
     }
+
+    fn form(&self, ty: u32) -> Option<Form> {
+        let form = |exp, frac, ieee| Some(Form { exp, frac, ieee });
+        match self.ty(ty)? {
+            &SpvType::Vector { elem, .. } => self.form(elem),
+            SpvType::Float { bits: 8, encoding } => match encoding {
+                FloatEncoding::E4M3 => form(4, 3, false),
+                FloatEncoding::E5M2 => form(5, 2, true),
+                FloatEncoding::Ieee => None,
+            },
+            SpvType::Float { bits: 16, .. } => form(5, 10, true),
+            SpvType::Float { bits: 32, .. } => form(8, 23, true),
+            SpvType::Float { bits: 64, .. } => form(11, 52, true),
+            _ => None,
+        }
+    }
 }
 
-/// Folds `op` over `a` and `b`, of `bits` and `by_bits`, to `to` bits.
-/// What SPIR-V leaves undefined, a division by zero or a shift by the
-/// width or more, is zero.
-fn fold_scalar(op: u16, bits: u32, a: u64, by_bits: u32, b: u64, to: u32) -> Option<u64> {
+/// How a binary float is laid out: its exponent's bits and its fraction's,
+/// and whether its greatest exponent holds the infinities and the NaNs.
+/// E4M3 gives that exponent to values, but for its last code, the one NaN:
+/// what is too great for it is that NaN, as the card converts.
+#[derive(Clone, Copy)]
+struct Form {
+    exp: u32,
+    frac: u32,
+    ieee: bool,
+}
+
+const DOUBLE: Form = Form {
+    exp: 11,
+    frac: 52,
+    ieee: true,
+};
+
+impl Form {
+    fn bias(self) -> i32 {
+        (1 << (self.exp - 1)) - 1
+    }
+
+    /// The codes of an infinity and of a NaN, without their sign.
+    fn specials(self) -> (u64, u64) {
+        let top = ((1 << self.exp) - 1) << self.frac;
+        match self.ieee {
+            true => (top, top | 1 << (self.frac - 1)),
+            false => (top | ((1 << self.frac) - 1), top | ((1 << self.frac) - 1)),
+        }
+    }
+
+    fn value(self, x: u64) -> f64 {
+        let (sign, mag) = (
+            x >> (self.exp + self.frac) & 1,
+            x & ((1 << (self.exp + self.frac)) - 1),
+        );
+        let (exp, frac) = ((mag >> self.frac) as i32, mag & ((1 << self.frac) - 1));
+        let (inf, nan) = self.specials();
+        let up = DOUBLE.frac - self.frac;
+        let double = |exp: i32, frac: u64| (exp as u64) << DOUBLE.frac | frac;
+        let bits = if mag >= inf {
+            let (inf64, nan64) = DOUBLE.specials();
+            if mag == inf && inf != nan {
+                inf64
+            } else {
+                nan64
+            }
+        } else if exp != 0 {
+            double(exp - self.bias() + DOUBLE.bias(), frac << up)
+        } else if frac == 0 || self.exp == DOUBLE.exp {
+            frac
+        } else {
+            // A subnormal is its fraction at the least exponent; a double
+            // holds it as a normal, from its leading one.
+            let lead = 63 - frac.leading_zeros();
+            let exp = 1 - self.bias() - self.frac as i32 + lead as i32 + DOUBLE.bias();
+            double(exp, frac << (DOUBLE.frac - lead) & ((1 << DOUBLE.frac) - 1))
+        };
+        f64::from_bits(sign << 63 | bits)
+    }
+
+    /// The nearest code to `x`, ties to even.
+    fn bits(self, x: f64) -> u64 {
+        let b = x.to_bits();
+        if self.exp == DOUBLE.exp {
+            return b;
+        }
+        let sign = (b >> 63) << (self.exp + self.frac);
+        let (exp, frac) = ((b >> 52 & 0x7ff) as i32, b & ((1 << 52) - 1));
+        let (inf, nan) = self.specials();
+        if exp == 0x7ff {
+            return sign | if frac != 0 { nan } else { inf };
+        }
+        let e = exp - (DOUBLE.bias() - self.bias());
+        if e > (inf >> self.frac) as i32 - i32::from(self.ieee) {
+            return sign | inf;
+        }
+        let shift = if e >= 1 {
+            52 - self.frac as i32
+        } else {
+            53 - self.frac as i32 - e
+        };
+        if exp == 0 || shift > 54 {
+            return sign;
+        }
+        let m = frac | 1 << 52;
+        let kept = m >> shift;
+        let lost = m & ((1 << shift) - 1);
+        let half = 1 << (shift - 1);
+        let up = lost > half || (lost == half && kept & 1 == 1);
+        let base = if e >= 1 {
+            (e as u64 - 1) << self.frac
+        } else {
+            0
+        };
+        sign | (base + kept + u64::from(up)).min(inf)
+    }
+}
+
+/// Folds `op` over `a` and `b`, of `bits` and `by_bits`. What SPIR-V
+/// leaves undefined, a division by zero or a shift by the width or more,
+/// is zero.
+fn fold_scalar(op: u16, bits: u32, a: u64, by_bits: u32, b: u64) -> Option<u64> {
     let unsigned = |x: u64, bits: u32| x << (64 - bits) >> (64 - bits);
     let signed = |x: u64, bits: u32| (x << (64 - bits)) as i64 >> (64 - bits);
     let (sa, sb) = (signed(a, bits), signed(b, by_bits));
@@ -220,7 +343,6 @@ fn fold_scalar(op: u16, bits: u32, a: u64, by_bits: u32, b: u64, to: u32) -> Opt
         spv::OPLOGICALNOT => is(a == 0),
         spv::OPSCONVERT => sa as u64,
         spv::OPUCONVERT => a,
-        spv::OPFCONVERT => float_at(to, float_of(bits, a)),
         spv::OPIADD => a.wrapping_add(b),
         spv::OPISUB => a.wrapping_sub(b),
         spv::OPIMUL => a.wrapping_mul(b),
@@ -251,42 +373,91 @@ fn fold_scalar(op: u16, bits: u32, a: u64, by_bits: u32, b: u64, to: u32) -> Opt
     })
 }
 
-fn float_of(bits: u32, x: u64) -> f64 {
-    match bits {
-        16 => f64::from(f32::from_bits(single_of_half(x as u32))),
-        32 => f64::from(f32::from_bits(x as u32)),
-        _ => f64::from_bits(x),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::opt::single_of_half;
 
-fn float_at(bits: u32, x: f64) -> u64 {
-    match bits {
-        16 => half_of(x),
-        32 => u64::from((x as f32).to_bits()),
-        _ => x.to_bits(),
-    }
-}
+    const E4M3: Form = Form {
+        exp: 4,
+        frac: 3,
+        ieee: false,
+    };
+    const E5M2: Form = Form {
+        exp: 5,
+        frac: 2,
+        ieee: true,
+    };
+    const HALF: Form = Form {
+        exp: 5,
+        frac: 10,
+        ieee: true,
+    };
+    const SINGLE: Form = Form {
+        exp: 8,
+        frac: 23,
+        ieee: true,
+    };
 
-fn half_of(x: f64) -> u64 {
-    let b = x.to_bits();
-    let sign = b >> 48 & 0x8000;
-    let (exp, frac) = ((b >> 52 & 0x7ff) as i32, b & ((1 << 52) - 1));
-    if exp == 0x7ff {
-        return sign | 0x7c00 | if frac != 0 { 0x200 } else { 0 };
+    #[test]
+    fn every_code_of_a_small_float_is_its_values_code() {
+        for form in [E4M3, E5M2, HALF] {
+            let (inf, _) = form.specials();
+            for code in 0..1u64 << (1 + form.exp + form.frac) {
+                let mag = code & ((1 << (form.exp + form.frac)) - 1);
+                let v = form.value(code);
+                assert_eq!(
+                    v.is_nan(),
+                    mag > inf || (mag == inf && !form.ieee),
+                    "{code:#x}"
+                );
+                if !v.is_nan() {
+                    assert_eq!(form.bits(v), code, "{code:#x}");
+                }
+            }
+        }
     }
-    let e = exp - 1008;
-    if e >= 31 {
-        return sign | 0x7c00;
+
+    #[test]
+    fn a_half_and_a_single_are_read_as_the_host_reads_them() {
+        for h in 0..=u16::MAX {
+            let want = f32::from_bits(single_of_half(u32::from(h)));
+            let got = HALF.value(u64::from(h));
+            assert!(
+                got == f64::from(want) || (got.is_nan() && want.is_nan()),
+                "{h:#x}"
+            );
+        }
+        let mut x = 0x1234_5678u32;
+        for _ in 0..100_000 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let f = f32::from_bits(x);
+            let d = SINGLE.value(u64::from(x));
+            assert!(d == f64::from(f) || (d.is_nan() && f.is_nan()), "{x:#x}");
+            // A double between two singles rounds as the host's cast does.
+            let between = f64::from_bits(f64::from(f).to_bits() ^ u64::from(x >> 3) << 3);
+            if !between.is_nan() {
+                assert_eq!(SINGLE.bits(between), u64::from((between as f32).to_bits()));
+            }
+        }
     }
-    let shift = if e >= 1 { 42 } else { 43 - e };
-    if exp == 0 || shift > 54 {
-        return sign;
+
+    #[test]
+    fn a_small_float_rounds_to_even_and_overflows_as_its_form_does() {
+        assert_eq!(E4M3.bits(2.0), 0x40);
+        assert_eq!(E5M2.bits(2.0), 0x40);
+        assert_eq!(E4M3.bits(-1.0), 0xb8);
+        // 1.0625 lies halfway between 1.0 and 1.125: to the even code.
+        assert_eq!(E4M3.bits(1.0625), 0x38);
+        assert_eq!(E4M3.bits(1.1875), 0x3a);
+        // The greatest E4M3 is 448; past it there is only the NaN.
+        assert_eq!(E4M3.bits(448.0), 0x7e);
+        assert_eq!(E4M3.bits(1.0e3), 0x7f);
+        assert_eq!(E4M3.bits(f64::INFINITY), 0x7f);
+        assert_eq!(E5M2.bits(1.0e9), 0x7c);
+        assert_eq!(E5M2.bits(f64::NAN) & 0x7f, 0x7e);
+        // The least subnormal, and half of it, which is a tie with zero.
+        assert_eq!(E4M3.bits(1.0 / 512.0), 0x01);
+        assert_eq!(E4M3.bits(1.0 / 1024.0), 0x00);
     }
-    let m = frac | 1 << 52;
-    let kept = m >> shift;
-    let lost = m & ((1 << shift) - 1);
-    let half = 1 << (shift - 1);
-    let up = lost > half || (lost == half && kept & 1 == 1);
-    let base = if e >= 1 { (e as u64 - 1) << 10 } else { 0 };
-    sign | (base + kept + u64::from(up))
 }
