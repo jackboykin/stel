@@ -1143,6 +1143,10 @@ impl MockPlatform {
             None,
             "the card read vram the driver had written and not yet flushed to it"
         );
+        assert!(
+            !st.vcn_wedged(),
+            "the video block wedged: gated, or out of dynamic gating, while it could work"
+        );
         assert_eq!(
             st.dma_freed_dead, None,
             "dma memory freed that was not live"

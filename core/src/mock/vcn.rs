@@ -88,6 +88,10 @@ impl OracleState {
         (off.saturating_add(vcn::FW_SHARED_SIZE) <= self.vram.len() as u64).then_some(off)
     }
 
+    pub(super) const fn vcn_wedged(&self) -> bool {
+        self.vcn.wedged
+    }
+
     pub(super) fn vcn_power(&mut self, on: bool) {
         if on {
             self.vcn.powered = true;
