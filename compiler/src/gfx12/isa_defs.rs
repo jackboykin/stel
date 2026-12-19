@@ -326,6 +326,19 @@ VOP3P {
     OP_V_DOT4_U32_U8 = 0x017, VDot4U32U8, "v_dot4_u32_u8", 1 [1 1 1 0] 3 0 0 0;
     OP_V_FMA_MIX_F32 = 0x020, VFmaMixF32, "v_fma_mix_f32", 1 [1 1 1 0] 3 0 0 0;
 }
+VOPDXY {
+    OP_V_DUAL_FMAC_F32 = 0x000, VDualFmacF32, "v_dual_fmac_f32", 1 [1 1 0 0] 2 0 0 0;
+    OP_V_DUAL_MUL_F32 = 0x003, VDualMulF32, "v_dual_mul_f32", 1 [1 1 0 0] 2 0 0 0;
+    OP_V_DUAL_ADD_F32 = 0x004, VDualAddF32, "v_dual_add_f32", 1 [1 1 0 0] 2 0 0 0;
+    OP_V_DUAL_SUB_F32 = 0x005, VDualSubF32, "v_dual_sub_f32", 1 [1 1 0 0] 2 0 0 0;
+    OP_V_DUAL_SUBREV_F32 = 0x006, VDualSubrevF32, "v_dual_subrev_f32", 1 [1 1 0 0] 2 0 0 0;
+    OP_V_DUAL_MOV_B32 = 0x008, VDualMovB32, "v_dual_mov_b32", 1 [1 0 0 0] 1 0 0 0;
+    OP_V_DUAL_MAX_NUM_F32 = 0x00a, VDualMaxNumF32, "v_dual_max_num_f32", 1 [1 1 0 0] 2 0 0 0;
+    OP_V_DUAL_MIN_NUM_F32 = 0x00b, VDualMinNumF32, "v_dual_min_num_f32", 1 [1 1 0 0] 2 0 0 0;
+    OP_V_DUAL_ADD_NC_U32 = 0x010, VDualAddNcU32, "v_dual_add_nc_u32", 1 [1 1 0 0] 2 0 0 0;
+    OP_V_DUAL_LSHLREV_B32 = 0x011, VDualLshlrevB32, "v_dual_lshlrev_b32", 1 [1 1 0 0] 2 0 0 0;
+    OP_V_DUAL_AND_B32 = 0x012, VDualAndB32, "v_dual_and_b32", 1 [1 1 0 0] 2 0 0 0;
+}
 VOPC {
     OP_V_CMP_EQ_I32 = 0x042, VCmpEqI32, "v_cmp_eq_i32", 0 [1 1 0 0] 2 0 0 0;
     OP_V_CMP_NE_I32 = 0x045, VCmpNeI32, "v_cmp_ne_i32", 0 [1 1 0 0] 2 0 0 0;

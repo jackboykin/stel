@@ -311,6 +311,51 @@ impl Src {
     }
 }
 
+/// One half (X or Y slot) of a GFX12 VOPD dual-issue instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VopdOp {
+    pub op: u32,
+    pub vdst: u8,
+    pub src0: Src,
+    pub vsrc1: u8,
+}
+
+/// Encodes a GFX12 VOPD (`VOPDXY`) pair if it meets hardware slot, parity,
+/// VGPR read-port bank, and literal constraints.
+pub fn vopd_words(x: VopdOp, y: VopdOp) -> Option<([u32; 3], usize)> {
+    if x.op >= 16 || y.op >= 32 || (x.vdst & 1) == (y.vdst & 1) {
+        return None;
+    }
+    if let (Src::Vgpr(a), Src::Vgpr(b)) = (x.src0, y.src0)
+        && a != b
+        && (a & 3) == (b & 3)
+    {
+        return None;
+    }
+    let uses_v1 = |op: u32| op != d::OP_V_DUAL_MOV_B32;
+    if uses_v1(x.op) && uses_v1(y.op) && x.vsrc1 != y.vsrc1 && (x.vsrc1 & 3) == (y.vsrc1 & 3) {
+        return None;
+    }
+    let lit = match (x.src0.lit(), y.src0.lit()) {
+        (Some(a), Some(b)) if a != b => return None,
+        (Some(a), _) | (_, Some(a)) => Some(a),
+        (None, None) => None,
+    };
+    let w0 = (0b110010u32 << 26)
+        | ((x.op & 0xf) << 22)
+        | ((y.op & 0x1f) << 17)
+        | (u32::from(x.vsrc1) << 9)
+        | (x.src0.enc() & 0x1ff);
+    let w1 = (u32::from(x.vdst) << 24)
+        | (u32::from(y.vdst >> 1) << 17)
+        | (u32::from(y.vsrc1) << 9)
+        | (y.src0.enc() & 0x1ff);
+    Some(match lit {
+        Some(k) => ([w0, w1, k], 3),
+        None => ([w0, w1, 0], 2),
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Label(pub usize);
 
@@ -540,6 +585,17 @@ impl Asm {
             | (self.src(src0) & 0x1ff);
         self.code.push(w);
         self.emit_lit(&[src0]);
+    }
+
+    /// VOPD (`VOPDXY`): dual-issue two wave32 VALU instructions in one cycle.
+    pub fn vopd(&mut self, x: VopdOp, y: VopdOp) {
+        self.src(x.src0);
+        self.src(y.src0);
+        if let Some((words, n)) = vopd_words(x, y) {
+            self.code.extend_from_slice(&words[..n]);
+        } else {
+            self.broken = Some("illegal VOPD pair");
+        }
     }
 
     /// The second dword of DPP16: `src0` read through the quad permute

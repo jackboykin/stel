@@ -283,6 +283,13 @@ fn collect_sgpr_reads(inst: &Inst, wave: WaveSize, out: &mut Vec<u8>) {
                     (0..dwords).for_each(|k| push(r.saturating_add(k)));
                 }
             }
+            if let Some(y) = inst.dual {
+                for &s in &y.src {
+                    if let Src::Sgpr(r) = s {
+                        push(r);
+                    }
+                }
+            }
         }
         Unit::Salu => {
             if matches!(inst.op, Op::SAddkCoI32 | Op::SMulkI32)
@@ -595,6 +602,14 @@ fn check_and_step_ldsdir_hazards(
         }
         if let Dst::Vgpr(r) = inst.dst {
             touch(r, result);
+        }
+        if let Some(y) = inst.dual {
+            for &s in &y.src {
+                if let Src::Vgpr(r) = s {
+                    touch(r, 1);
+                }
+            }
+            touch(y.dst, 1);
         }
     }
 

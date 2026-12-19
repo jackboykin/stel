@@ -243,6 +243,15 @@ impl Pending {
         {
             need.join(w);
         }
+        if let Some(y) = i.dual {
+            for &s in &y.src {
+                if let Some(reg) = src_reg(s)
+                    && let Some(w) = self.of(reg)
+                {
+                    need.join(w);
+                }
+            }
+        }
         need
     }
 
@@ -276,6 +285,9 @@ impl Pending {
             for k in 0..u16::from(result) {
                 self.wrote(VGPR0 + u16::from(r) + k, w);
             }
+        }
+        if let Some(y) = i.dual {
+            self.wrote(VGPR0 + u16::from(y.dst), w);
         }
         if i.op == Op::VSwapB32
             && let Src::Vgpr(r) = i.src[0]

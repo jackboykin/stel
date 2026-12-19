@@ -963,7 +963,46 @@ impl Wave {
         Ok(())
     }
 
+    fn valu_dual(
+        &mut self,
+        i: &Inst,
+        y: decode::Dual,
+        fp: Fp,
+        env: &mut Env,
+    ) -> Result<(), SimError> {
+        let exec = self.exec();
+        if exec == 0 {
+            return Ok(());
+        }
+        let Dst::Vgpr(dx) = i.dst else {
+            return Err(SimError::Decode("VOPD OPX has no vgpr dst".into()));
+        };
+        let n = self.lanes();
+        let mut eval_half = |op: Op, srcs: [Src; 3]| -> Result<[u64; LANES], SimError> {
+            let [a, b, c, wide] = &mut env.rows;
+            for (src, row) in srcs.into_iter().zip([&mut *a, b, c]) {
+                match src {
+                    Src::Vgpr(r) => {
+                        for (dst, &v) in row[..n].iter_mut().zip(self.row(usize::from(r), exec)?) {
+                            *dst = u64::from(v);
+                        }
+                    }
+                    s => row[..n].fill(u64::from(self.read(s, 0)?)),
+                }
+            }
+            valu::eval(op, [a, b, c], n, fp, wide)?;
+            Ok(*wide)
+        };
+        let rx = eval_half(i.op, i.src)?;
+        let ry = eval_half(y.op, y.src)?;
+        self.put_row(usize::from(dx), exec, 0, |l| rx[l] as u32)?;
+        self.put_row(usize::from(y.dst), exec, 0, |l| ry[l] as u32)
+    }
+
     fn valu(&mut self, i: &Inst, fp: Fp, env: &mut Env) -> Result<(), SimError> {
+        if let Some(y) = i.dual {
+            return self.valu_dual(i, y, fp, env);
+        }
         if let Op::VDot4I32Iu8 | Op::VDot4U32U8 = i.op {
             return self.dot4(i);
         }

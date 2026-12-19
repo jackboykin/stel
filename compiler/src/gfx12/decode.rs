@@ -16,8 +16,8 @@ use super::isa_defs as d;
 pub use super::isa_defs::{ATOMIC, LOAD, MASK, Op, STORE, Shape, TRANS};
 use super::isa_defs::{
     BRANCH, CONDITIONAL, EXEC, MATRIX, SMEM, SOP1, SOP2, SOPC, SOPK, SOPP, TERMINATOR, VBUFFER,
-    VDS, VDSDIR, VGLOBAL, VIMAGE, VINTERP, VOP1, VOP2, VOP3, VOP3_SDST, VOP3P, VOPC, VSAMPLE,
-    VSCRATCH,
+    VDS, VDSDIR, VGLOBAL, VIMAGE, VINTERP, VOP1, VOP2, VOP3, VOP3_SDST, VOP3P, VOPC, VOPDXY,
+    VSAMPLE, VSCRATCH,
 };
 use crate::WaveSize;
 
@@ -168,6 +168,14 @@ pub enum Unit {
     LdsDir,
 }
 
+/// The second (Y-slot) operation of a VOPD dual-issue VALU instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dual {
+    pub op: Op,
+    pub dst: u8,
+    pub src: [Src; 3],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inst {
     pub op: Op,
@@ -176,6 +184,7 @@ pub struct Inst {
     pub dst: Dst,
     pub sdst: Dst,
     pub src: [Src; 3],
+    pub dual: Option<Dual>,
     pub neg: u8,
     pub abs: u8,
     pub clamp: bool,
@@ -199,6 +208,7 @@ impl Inst {
             dst: Dst::None,
             sdst: Dst::None,
             src: [Src::Inline(128); 3],
+            dual: None,
             neg: 0,
             abs: 0,
             clamp: false,
@@ -305,6 +315,7 @@ pub fn decode(code: &[u32], pc: usize) -> Result<Inst, DecodeError> {
         (_, _, 0b011_1111, ..) => vop1(&w, w0),
         (_, _, 0b011_1110, ..) => vopc(&w, w0),
         (_, _, _, 0b11_0101, ..) => vop3(&w, w0),
+        (_, _, _, 0b11_0010, ..) => vopd(&w, w0),
         (_, _, _, 0b11_1101, ..) => smem(&w, w0),
         (_, _, _, 0b11_1110, ..) => exp(&w, w0),
         (_, _, _, 0b11_0001, ..) => vbuffer(&w, w0),
@@ -453,6 +464,62 @@ fn vop2(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
     if op == Op::VAddCoCiU32 {
         i.sdst = Dst::Sgpr(VCC_LO);
     }
+    Ok(i)
+}
+
+fn dual_base(op: Op, pc: usize) -> Result<Op, DecodeError> {
+    Ok(match op {
+        Op::VDualFmacF32 => Op::VFmacF32,
+        Op::VDualMulF32 => Op::VMulF32,
+        Op::VDualAddF32 => Op::VAddF32,
+        Op::VDualSubF32 => Op::VSubF32,
+        Op::VDualSubrevF32 => Op::VSubrevF32,
+        Op::VDualMovB32 => Op::VMovB32,
+        Op::VDualMaxNumF32 => Op::VMaxNumF32,
+        Op::VDualMinNumF32 => Op::VMinNumF32,
+        Op::VDualAddNcU32 => Op::VAddNcU32,
+        Op::VDualLshlrevB32 => Op::VLshlrevB32,
+        Op::VDualAndB32 => Op::VAndB32,
+        _ => {
+            return Err(DecodeError(format!(
+                "unsupported VOPD op {} at byte {:#x}",
+                op.name(),
+                pc * 4
+            )));
+        }
+    })
+}
+
+fn vopd(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
+    let opx = dual_base(find(VOPDXY, bits(w0, 25, 22), "VOPDX", w.pc)?, w.pc)?;
+    let opy = dual_base(find(VOPDXY, bits(w0, 21, 17), "VOPDY", w.pc)?, w.pc)?;
+    let w1 = w.at(1)?;
+    let mut lit = false;
+    let srcx0 = w.src(bits(w0, 8, 0), 2, &mut lit)?;
+    let srcy0 = w.src(bits(w1, 8, 0), 2, &mut lit)?;
+    let vdstx = bits(w1, 31, 24) as u8;
+    let vdsty = ((bits(w1, 23, 17) as u8) << 1) | ((vdstx & 1) ^ 1);
+    let make_src = |op: Op, s0: Src, v1: u8, vd: u8| {
+        let s1 = if op == Op::VMovB32 {
+            Src::Inline(128)
+        } else {
+            Src::Vgpr(v1)
+        };
+        let s2 = if op == Op::VFmacF32 {
+            Src::Vgpr(vd)
+        } else {
+            Src::Inline(128)
+        };
+        [s0, s1, s2]
+    };
+    let mut i = Inst::new(opx, Unit::Valu, 2 + u8::from(lit));
+    i.dst = Dst::Vgpr(vdstx);
+    i.src = make_src(opx, srcx0, bits(w0, 16, 9) as u8, vdstx);
+    i.dual = Some(Dual {
+        op: opy,
+        dst: vdsty,
+        src: make_src(opy, srcy0, bits(w1, 16, 9) as u8, vdsty),
+    });
     Ok(i)
 }
 
@@ -1185,6 +1252,36 @@ mod tests {
     type Check = fn(&Inst) -> bool;
 
     const FIELDS: &[(&str, Check)] = &[
+        (
+            "v_dual_fmac_f32 v2, v4, v8 :: v_dual_add_nc_u32 v3, v5, v9",
+            |i| {
+                i.op == Op::VFmacF32
+                    && i.dst == Dst::Vgpr(2)
+                    && i.src == [Src::Vgpr(4), Src::Vgpr(8), Src::Vgpr(2)]
+                    && i.words == 2
+                    && i.dual
+                        == Some(Dual {
+                            op: Op::VAddNcU32,
+                            dst: 3,
+                            src: [Src::Vgpr(5), Src::Vgpr(9), Src::Inline(128)],
+                        })
+            },
+        ),
+        (
+            "v_dual_mov_b32 v2, 0 :: v_dual_and_b32 v3, 0x7070707, v9",
+            |i| {
+                i.op == Op::VMovB32
+                    && i.dst == Dst::Vgpr(2)
+                    && i.src[0] == Src::Inline(128)
+                    && i.words == 3
+                    && i.dual
+                        == Some(Dual {
+                            op: Op::VAndB32,
+                            dst: 3,
+                            src: [Src::Lit(0x0707_0707), Src::Vgpr(9), Src::Inline(128)],
+                        })
+            },
+        ),
         ("v_fma_f32 v5, -v7, |s9|, 0x40490fdb", |i| {
             i.dst == Dst::Vgpr(5)
                 && i.src == [Src::Vgpr(7), Src::Sgpr(9), Src::Lit(0x4049_0fdb)]

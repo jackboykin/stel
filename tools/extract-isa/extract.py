@@ -107,7 +107,7 @@ def shape(ins, enc):
     the operands and the groups AMD gives it in `enc`."""
     name = ins.findtext("InstructionName")
     forms = [e for e in ins.find("InstructionEncodings") if e.findtext("EncodingName") == enc]
-    if len(forms) != 1:
+    if not forms or (len(forms) > 1 and enc != "VOPDXY"):
         raise SystemExit(f"{name} has {len(forms)} forms named {enc}")
     operands = [
         {
@@ -127,7 +127,7 @@ def shape(ins, enc):
     masks = [o for o in named if o["in"] and o["type"] == "OPR_VCC"]
     if len(ins_) > 4:
         raise SystemExit(f"{name} reads {len(ins_)} operands")
-    srcs = sum(o["field"].rstrip("0123456789") in SOURCES for o in named) + len(masks)
+    srcs = sum(o["field"].rstrip("XY0123456789") in SOURCES for o in named) + len(masks)
     group = ins.find("FunctionalGroup")
     subgroups = {s.text for s in group.iter("Subgroup")}
     out = outs[0] if outs else 0

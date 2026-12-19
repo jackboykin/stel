@@ -299,6 +299,13 @@ pub(super) fn collect_reads_writes(
                     push_dst(reads, inst.dst, 1);
                     push_src(writes, inst.src[0], 1);
                 }
+                if let Some(y) = inst.dual {
+                    let (_, ysrc) = y.op.dwords_in(wave);
+                    for (&s, &dwords) in y.src.iter().zip(&ysrc) {
+                        push_src(reads, s, dwords);
+                    }
+                    push_dst(writes, Dst::Vgpr(y.dst), 1);
+                }
             }
         }
         Unit::Buffer => collect_buffer_rw(inst, reads, writes),

@@ -1389,11 +1389,15 @@ impl<'a> Emitter<'a> {
                 let sc = self.src_of(c)?;
                 let d = Self::need_dst(dst, "VFma")?;
                 let vd = self.vdst_of(d)?;
-                let op = match self.func.info(d).width {
-                    2 => d::OP_V_FMA_F64,
-                    _ => d::OP_V_FMA_F32,
-                };
-                self.emit_vop3(op, vd, sa, sb, sc, Vop3Mods::default());
+                if self.func.info(d).width == 2 {
+                    self.emit_vop3(d::OP_V_FMA_F64, vd, sa, sb, sc, Vop3Mods::default());
+                } else if sc.vgpr_index() == Some(vd)
+                    && (sb.vgpr_index().is_some() || sa.vgpr_index().is_some())
+                {
+                    self.emit_valu_bin(d::OP_V_FMAC_F32, vd, sa, sb, true);
+                } else {
+                    self.emit_vop3(d::OP_V_FMA_F32, vd, sa, sb, sc, Vop3Mods::default());
+                }
             }
             Op::VFmaMix { src, f16, hi } => {
                 let srcs = [
