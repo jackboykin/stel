@@ -9,7 +9,7 @@ use stel_core::pm4::{DmaCopy, FenceSignal, MAX_IB_DWORDS, Pm4Builder, release_me
 use super::decode::{self, Coded, Coding, Decode, Parameters, Picture, VideoSession};
 use super::descriptor::{self, Set};
 use super::device::Device;
-use super::draw::{DrawState, Rendering};
+use super::draw::{Draw, DrawState, Rendering};
 use super::event::Event;
 use super::gfx12::dispatch::{DispatchShader, Grid, Groups, ScratchRing, emit_dispatch};
 use super::gfx12::draw::EmittedDraw;
@@ -18,10 +18,12 @@ use super::handle::{
     new_dispatchable, new_handle, slice, slice_mut,
 };
 use super::instance::find_in_chain;
+use super::internal::{ClearSpec, clear_attachments};
 use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES, VIDEO_FAMILY};
-use super::query::{QueryTrack, QueryWrite};
+use super::query::{QueryTrack, QueryWrite, end_occlusion};
+use super::render::record_draw_on;
 use super::resource::{Buffer, Image};
 use super::shader::{ComputePipeline, GraphicsPipeline, Pipeline};
 use super::state_defs::MAX_VBS;
@@ -34,8 +36,9 @@ use super::view::ImageView;
 use super::vk_defs::{
     VK_ACCESS_2_MEMORY_READ_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
     VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
-    VK_ACCESS_2_UNIFORM_READ_BIT, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_UNKNOWN,
-    VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+    VK_ACCESS_2_UNIFORM_READ_BIT, VK_COMMAND_BUFFER_LEVEL_SECONDARY,
+    VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT, VK_ERROR_FEATURE_NOT_PRESENT,
+    VK_ERROR_UNKNOWN, VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
     VK_PIPELINE_STAGE_2_BLIT_BIT, VK_PIPELINE_STAGE_2_CLEAR_BIT,
     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
     VK_PIPELINE_STAGE_2_HOST_BIT, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
@@ -43,13 +46,14 @@ use super::vk_defs::{
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR,
     VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR, VK_SUCCESS,
     VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR, VK_WHOLE_SIZE, VkAccessFlags2, VkAllocationCallbacks,
-    VkBuffer, VkBufferCopy, VkBufferMemoryBarrier, VkCommandBuffer, VkCommandBufferAllocateInfo,
-    VkCommandBufferBeginInfo, VkCommandBufferResetFlags, VkCommandPool, VkCommandPoolCreateInfo,
-    VkCommandPoolResetFlags, VkCommandPoolTrimFlags, VkCopyBufferInfo2, VkDependencyFlags,
-    VkDependencyInfo, VkDescriptorSet, VkDevice, VkDeviceSize, VkEvent, VkImageMemoryBarrier,
-    VkMemoryBarrier, VkPipeline, VkPipelineBindPoint, VkPipelineLayout, VkPipelineStageFlags,
-    VkPipelineStageFlags2, VkResult, VkShaderStageFlags, VkVideoBeginCodingInfoKHR,
-    VkVideoCodingControlInfoKHR, VkVideoDecodeAV1PictureInfoKHR, VkVideoDecodeH264DpbSlotInfoKHR,
+    VkBuffer, VkBufferCopy, VkBufferMemoryBarrier, VkClearRect, VkCommandBuffer,
+    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandBufferResetFlags,
+    VkCommandPool, VkCommandPoolCreateInfo, VkCommandPoolResetFlags, VkCommandPoolTrimFlags,
+    VkCopyBufferInfo2, VkDependencyFlags, VkDependencyInfo, VkDescriptorSet, VkDevice,
+    VkDeviceSize, VkEvent, VkImageMemoryBarrier, VkMemoryBarrier, VkPipeline, VkPipelineBindPoint,
+    VkPipelineLayout, VkPipelineStageFlags, VkPipelineStageFlags2, VkQueryPool, VkResult,
+    VkShaderStageFlags, VkVideoBeginCodingInfoKHR, VkVideoCodingControlInfoKHR,
+    VkVideoDecodeAV1PictureInfoKHR, VkVideoDecodeH264DpbSlotInfoKHR,
     VkVideoDecodeH264PictureInfoKHR, VkVideoDecodeInfoKHR, VkVideoEndCodingInfoKHR,
     VkVideoPictureResourceInfoKHR, VkVideoReferenceSlotInfoKHR,
 };
@@ -77,6 +81,12 @@ pub(crate) struct State {
     pub active_occlusion_queries: u32,
 }
 
+// SAFETY: plain data; what it points at is only read, and outlives the
+// recordings that name it.
+unsafe impl Send for State {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for State {}
+
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -101,15 +111,74 @@ const IB_CHUNK_DWORDS: usize = {
     if block < hw { block } else { hw }
 };
 
+/// A command that reads the rendering it is in.
+#[derive(Clone, Copy)]
+pub(crate) enum InRendering {
+    Draw(Draw),
+    Clear(VkClearRect, ClearSpec),
+    EndQuery(VkQueryPool, u32),
+}
+
+impl InRendering {
+    fn record(self, c: &mut CommandBuffer) {
+        match self {
+            Self::Draw(draw) => record_draw_on(c, draw),
+            Self::Clear(rect, clear) => clear_attachments(c, &rect, &clear),
+            Self::EndQuery(pool, query) => end_occlusion(c, pool, query),
+        }
+    }
+}
+
+/// A command a secondary could not record, for want of the rendering: the
+/// state bound when it came, and how many of the buffers come before it.
+struct Late {
+    after: usize,
+    state: Arc<State>,
+    op: InRendering,
+}
+
+/// The state bound, and the copy the last late command kept of it, which
+/// serves the next ones until something is bound again.
+#[derive(Default)]
+pub(crate) struct Tracked {
+    state: State,
+    kept: Option<Arc<State>>,
+}
+
+impl Tracked {
+    fn keep(&mut self) -> Arc<State> {
+        Arc::clone(self.kept.get_or_insert_with(|| Arc::new(self.state)))
+    }
+}
+
+impl core::ops::Deref for Tracked {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+
+impl core::ops::DerefMut for Tracked {
+    fn deref_mut(&mut self) -> &mut State {
+        self.kept = None;
+        &mut self.state
+    }
+}
+
 pub(crate) struct CommandBuffer {
     device: *const Device,
     pub video: bool,
+    secondary: bool,
+    /// A secondary all inside a pass or a rendering that the primary
+    /// executing it began.
+    continues: bool,
+    late: Vec<Late>,
     words: Vec<u32>,
     ibs: Vec<IndirectBuffer>,
     /// The memory of `ibs`, apart from `upload`, whose last piece is
     /// still being filled.
     ib_memory: Vec<Chunk>,
-    pub state: State,
+    pub state: Tracked,
     pub emitted: Option<EmittedDraw>,
     /// Pending `compute_acquire(invalidate_l0)` paired with a `compute_release`
     /// already emitted, deferred so upcoming compute register writes overlap
@@ -131,7 +200,9 @@ unsafe impl Send for CommandBuffer {}
 /// What a recording leaves when it ends: its buffers in the order the card
 /// runs them, and what they read. One that executed others holds them, with
 /// their buffers among its own, so a recording is executed as it is
-/// submitted: by its buffers taking their place in the order.
+/// submitted: by its buffers taking their place in the order. Between them
+/// go the commands of a secondary that waited for the rendering, which the
+/// primary records as its own.
 pub(crate) struct Ended {
     device: *const Device,
     pub ibs: Vec<IndirectBuffer>,
@@ -139,6 +210,7 @@ pub(crate) struct Ended {
     scratch: Vec<Arc<Chunk>>,
     query_writes: Vec<QueryWrite>,
     executed: Vec<Arc<Ended>>,
+    late: Vec<Late>,
     last: Mutex<Option<Point>>,
 }
 
@@ -238,9 +310,11 @@ impl CommandBuffer {
         self.pending_compute = None;
         self.query_writes.clear();
         self.executed.clear();
+        self.late.clear();
+        self.continues = false;
         self.words.clear();
         self.ibs.clear();
-        self.state = State::default();
+        *self.state = State::default();
         self.error = None;
     }
 
@@ -287,9 +361,42 @@ impl CommandBuffer {
         self.emitted = None;
     }
 
+    /// What a pass that began here hands a secondary is the rendering and
+    /// the queries counting; everything else bound is the secondary's own.
     fn execute(&mut self, e: Arc<Ended>) {
-        self.splice(&e.ibs);
+        let mut from = 0;
+        for l in &e.late {
+            self.splice(&e.ibs[from..l.after]);
+            from = l.after;
+            let queries = self.state.active_occlusion_queries;
+            let st = State {
+                rendering: self.state.rendering,
+                pass: self.state.pass,
+                active_occlusion_queries: queries + l.state.active_occlusion_queries,
+                ..*l.state
+            };
+            self.with_state(st, |c| c.in_rendering(l.op));
+        }
+        self.splice(&e.ibs[from..]);
         self.executed.push(e);
+    }
+
+    /// Record a command that reads the rendering. A secondary that
+    /// continues a pass has none until a primary executes it: it keeps the
+    /// command, and the primary records it then.
+    pub(crate) fn in_rendering(&mut self, op: InRendering) {
+        if !self.continues {
+            return op.record(self);
+        }
+        self.flush_pending_compute();
+        if let Err(r) = self.flush_ib() {
+            return self.fail(r, "no memory for indirect buffer");
+        }
+        self.late.push(Late {
+            after: self.ibs.len(),
+            state: self.state.keep(),
+            op,
+        });
     }
 
     fn flush_pending_compute(&mut self) {
@@ -306,9 +413,9 @@ impl CommandBuffer {
     }
 
     pub(crate) fn with_state(&mut self, st: State, f: impl FnOnce(&mut Self)) {
-        let bound = core::mem::replace(&mut self.state, st);
+        let bound = core::mem::replace(&mut *self.state, st);
         f(self);
-        self.state = bound;
+        *self.state = bound;
     }
 
     /// Append the packets `f` builds from the current state, recording the
@@ -503,10 +610,13 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
             let b = new_dispatchable(CommandBuffer {
                 device: pool.device,
                 video: pool.video,
+                secondary: (*info).level == VK_COMMAND_BUFFER_LEVEL_SECONDARY,
+                continues: false,
+                late: Vec::new(),
                 words: Vec::new(),
                 ibs: Vec::new(),
                 ib_memory: Vec::new(),
-                state: State::default(),
+                state: Tracked::default(),
                 emitted: None,
                 pending_compute: None,
                 upload: Vec::new(),
@@ -548,10 +658,12 @@ pub(crate) unsafe extern "system" fn free_command_buffers(
 
 pub(crate) unsafe extern "system" fn begin_command_buffer(
     h: VkCommandBuffer,
-    _info: *const VkCommandBufferBeginInfo,
+    info: *const VkCommandBufferBeginInfo,
 ) -> VkResult {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).reset() };
+    // SAFETY: this driver's command buffer; valid begin info.
+    let (c, flags) = unsafe { (cb(h), (*info).flags) };
+    c.reset();
+    c.continues = c.secondary && flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT != 0;
     VK_SUCCESS
 }
 
@@ -580,6 +692,7 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
     let scratch = core::mem::take(&mut c.scratch);
     let query_writes = core::mem::take(&mut c.query_writes);
     let executed = core::mem::take(&mut c.executed);
+    let late = core::mem::take(&mut c.late);
     c.ended = Some(Arc::new(Ended {
         device: c.device,
         ibs,
@@ -587,6 +700,7 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
         scratch,
         query_writes,
         executed,
+        late,
         last: Mutex::new(None),
     }));
     VK_SUCCESS
@@ -982,7 +1096,7 @@ unsafe fn dispatch(h: VkCommandBuffer, groups: Groups) {
         Err(r) => return c.fail(r, "no memory for compute scratch ring"),
     };
     let ips = c.device().shared.props.ips;
-    let state = c.state;
+    let state = *c.state;
     let ds = DispatchShader {
         code_va: pipe.code.va,
         shader: &pipe.shader,

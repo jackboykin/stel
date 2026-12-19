@@ -2,7 +2,7 @@ use core::ptr::null;
 
 use stel_core::gc::v12_0_cb::TARGETS;
 
-use super::cmd::{CommandBuffer, cb};
+use super::cmd::{CommandBuffer, InRendering, cb};
 use super::draw::{Draw, DrawResources, Rendering, Resolve};
 use super::gfx12::draw::emit_draw;
 use super::gfx12::export::build_pixel_export_state;
@@ -153,7 +153,7 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
 
 fn record_draw(h: VkCommandBuffer, draw: Draw) {
     // SAFETY: this driver's command buffer.
-    record_draw_on(unsafe { cb(h) }, draw);
+    unsafe { cb(h) }.in_rendering(InRendering::Draw(draw));
 }
 
 pub(crate) unsafe extern "system" fn cmd_draw(

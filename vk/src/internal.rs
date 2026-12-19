@@ -9,7 +9,7 @@ use stel_core::gc::v12_0_rsrc::{self as rsrc, raw_buffer};
 use stel_core::gc::v12_0_surface::Dim;
 
 use super::blend::{Attachment, Blend};
-use super::cmd::{CommandBuffer, State, cb};
+use super::cmd::{CommandBuffer, InRendering, State, cb};
 use super::depth::{DepthStencil, StencilFace};
 use super::device::Device;
 use super::draw::{Draw, DrawState, Multisample, Rendering};
@@ -275,9 +275,6 @@ pub(crate) unsafe extern "system" fn cmd_clear_attachments(
     let c = unsafe { cb(h) };
     // SAFETY: the arrays hold their counts.
     let (attachments, rects) = unsafe { (slice(attachments, na), slice(rects, nr)) };
-    let Some(r) = c.state.rendering else {
-        return c.fail(VK_ERROR_UNKNOWN, "clearing attachments outside rendering");
-    };
     let mut clear = ClearSpec::default();
     for a in attachments {
         // SAFETY: the union's member is the one the aspect names.
@@ -296,15 +293,22 @@ pub(crate) unsafe extern "system" fn cmd_clear_attachments(
             }
         }
     }
-    for rect in rects {
-        if rect.baseArrayLayer != 0 || rect.layerCount != 1 {
-            return c.fail(
-                VK_ERROR_FEATURE_NOT_PRESENT,
-                "clearing layers past the first",
-            );
-        }
-        record_clear(c, &r, rect.rect, &clear);
+    for &rect in rects {
+        c.in_rendering(InRendering::Clear(rect, clear));
     }
+}
+
+pub(crate) fn clear_attachments(c: &mut CommandBuffer, rect: &VkClearRect, clear: &ClearSpec) {
+    let Some(r) = c.state.rendering else {
+        return c.fail(VK_ERROR_UNKNOWN, "clearing attachments outside rendering");
+    };
+    if rect.baseArrayLayer != 0 || rect.layerCount != 1 {
+        return c.fail(
+            VK_ERROR_FEATURE_NOT_PRESENT,
+            "clearing layers past the first",
+        );
+    }
+    record_clear(c, &r, rect.rect, clear);
 }
 
 fn clear_state(
@@ -420,7 +424,7 @@ fn emit_one_clear(c: &mut CommandBuffer, pipe: *const GraphicsPipeline, clear: C
         graphics: Some(pipe),
         rendering: Some(rendering),
         draw: draw_state,
-        ..c.state
+        ..*c.state
     };
     for (k, v) in push_vals.iter().enumerate() {
         st.push[k * 4..(k + 1) * 4].copy_from_slice(&v.to_bits().to_le_bytes());
@@ -544,7 +548,7 @@ fn dispatch_copy(
     let set_va = c
         .upload_words(set)
         .map_err(|r| (r, "no memory for copy descriptors"))?;
-    let mut st = c.state;
+    let mut st = *c.state;
     st.sets[0] = set_va;
     for (k, &v) in push.iter().enumerate() {
         st.push[k * 4..(k + 1) * 4].copy_from_slice(&v.to_le_bytes());

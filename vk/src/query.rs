@@ -6,7 +6,7 @@ use stel_core::pm4::DmaCopy;
 use stel_core::pm4_defs::{CS_PARTIAL_FLUSH, PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH};
 use stel_core::pm4_fields::PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP;
 
-use super::cmd::{CommandBuffer, cb};
+use super::cmd::{CommandBuffer, InRendering, cb};
 use super::device::Device;
 use super::gfx12::emit_occlusion_counting;
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
@@ -369,16 +369,27 @@ pub(crate) unsafe extern "system" fn cmd_begin_query_indexed(
 
 pub(crate) unsafe extern "system" fn cmd_end_query_indexed(
     h: VkCommandBuffer,
-    pool: VkQueryPool,
+    p: VkQueryPool,
     query: u32,
     index: u32,
 ) {
     // SAFETY: this driver's command buffer and query pool.
-    let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(pool)) };
+    let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(p)) };
     if pool.kind != VK_QUERY_TYPE_OCCLUSION || index != 0 {
         return c.fail(VK_ERROR_FEATURE_NOT_PRESENT, "unsupported query type");
     }
     c.state.active_occlusion_queries = c.state.active_occlusion_queries.saturating_sub(1);
+    c.in_rendering(InRendering::EndQuery(p, query));
+    if c.state.active_occlusion_queries == 0 {
+        set_occlusion_counting(c, false);
+    }
+}
+
+/// The end of query `query` of `p`, and under multiview one query more
+/// for each further view of the rendering.
+pub(crate) fn end_occlusion(c: &mut CommandBuffer, p: VkQueryPool, query: u32) {
+    // SAFETY: this driver's query pool, alive while it is recorded.
+    let pool = unsafe { handle::<QueryPool>(p) };
     let views = c
         .state
         .rendering
@@ -406,9 +417,6 @@ pub(crate) unsafe extern "system" fn cmd_end_query_indexed(
         Ok(())
     });
     c.note_query(&pool.track, query, views);
-    if c.state.active_occlusion_queries == 0 {
-        set_occlusion_counting(c, false);
-    }
 }
 
 pub(crate) unsafe extern "system" fn cmd_reset_query_pool(
