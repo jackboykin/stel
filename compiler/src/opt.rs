@@ -2540,6 +2540,10 @@ fn hoist_invariant(func: &mut Function) {
             }
         }
     }
+    let mut defs = Defs {
+        block: def_block,
+        konst: const_val,
+    };
 
     for lp in loops {
         if lp.blocks.iter().any(|&b| {
@@ -2556,9 +2560,25 @@ fn hoist_invariant(func: &mut Function) {
                 pre_consts.insert((func.values[d.0 as usize], *c), d);
             }
         }
-        hoist_pure_in_loop(func, &lp, &mut def_block, &mut const_val, &mut pre_consts);
-        reassociate_invariant_adds(func, &lp, &mut def_block, &mut const_val, &mut pre_consts);
-        hoist_pure_in_loop(func, &lp, &mut def_block, &mut const_val, &mut pre_consts);
+        hoist_pure_in_loop(func, &lp, &mut defs, &mut pre_consts);
+        reassociate_invariant_adds(func, &lp, &mut defs, &mut pre_consts);
+        hoist_pure_in_loop(func, &lp, &mut defs, &mut pre_consts);
+    }
+}
+
+/// The block each value is defined in and the constant it is, for every
+/// value of the function: one made while the loops are worked on comes
+/// from `make`, which tells both.
+struct Defs {
+    block: Vec<Option<usize>>,
+    konst: Vec<Option<u32>>,
+}
+
+impl Defs {
+    fn make(&mut self, func: &mut Function, info: ValInfo, at: usize, konst: Option<u32>) -> Val {
+        self.block.push(Some(at));
+        self.konst.push(konst);
+        func.new_val(info)
     }
 }
 
@@ -2567,16 +2587,13 @@ fn ensure_pre_const(
     pre: usize,
     info: ValInfo,
     c: u32,
-    def_block: &mut Vec<Option<usize>>,
-    const_val: &mut Vec<Option<u32>>,
+    defs: &mut Defs,
     pre_consts: &mut BTreeMap<(ValInfo, u32), Val>,
 ) -> Val {
     if let Some(&v) = pre_consts.get(&(info, c)) {
         return v;
     }
-    let v = func.new_val(info);
-    def_block.push(Some(pre));
-    const_val.push(Some(c));
+    let v = defs.make(func, info, pre, Some(c));
     func.blocks[pre].insts.push(Inst {
         dst: Some(v),
         op: Op::Const(c),
@@ -2588,8 +2605,7 @@ fn ensure_pre_const(
 fn hoist_pure_in_loop(
     func: &mut Function,
     lp: &NaturalLoop,
-    def_block: &mut Vec<Option<usize>>,
-    const_val: &mut Vec<Option<u32>>,
+    defs: &mut Defs,
     pre_consts: &mut BTreeMap<(ValInfo, u32), Val>,
 ) {
     let mut changed = true;
@@ -2609,8 +2625,8 @@ fn hoist_pure_in_loop(
                 }
                 let mut inv = true;
                 inst.op.visit_uses(|u| {
-                    let in_lp = def_block[u.0 as usize].is_some_and(|db| lp.body[db]);
-                    if in_lp && const_val[u.0 as usize].is_none() {
+                    let in_lp = defs.block[u.0 as usize].is_some_and(|db| lp.body[db]);
+                    if in_lp && defs.konst[u.0 as usize].is_none() {
                         inv = false;
                     }
                 });
@@ -2619,15 +2635,13 @@ fn hoist_pure_in_loop(
                     continue;
                 }
                 inst.op.map_uses(|u| {
-                    let in_lp = def_block[u.0 as usize].is_some_and(|db| lp.body[db]);
-                    if in_lp && let Some(c) = const_val[u.0 as usize] {
+                    let in_lp = defs.block[u.0 as usize].is_some_and(|db| lp.body[db]);
+                    if in_lp && let Some(c) = defs.konst[u.0 as usize] {
                         let info = func.values[u.0 as usize];
-                        *u = ensure_pre_const(
-                            func, lp.pre, info, c, def_block, const_val, pre_consts,
-                        );
+                        *u = ensure_pre_const(func, lp.pre, info, c, defs, pre_consts);
                     }
                 });
-                def_block[d.0 as usize] = Some(lp.pre);
+                defs.block[d.0 as usize] = Some(lp.pre);
                 func.blocks[lp.pre].insts.push(inst);
                 changed = true;
             }
@@ -2639,18 +2653,18 @@ fn hoist_pure_in_loop(
 fn reassociate_invariant_adds(
     func: &mut Function,
     lp: &NaturalLoop,
-    def_block: &mut Vec<Option<usize>>,
-    const_val: &mut Vec<Option<u32>>,
+    defs: &mut Defs,
     pre_consts: &mut BTreeMap<(ValInfo, u32), Val>,
 ) {
-    let mut add_in_loop: Vec<Option<(Val, Val)>> = vec![None; func.values.len()];
+    // The sums in the loop, by the value each makes.
+    let mut add_in_loop: BTreeMap<u32, (Val, Val)> = BTreeMap::new();
     for &b in &lp.blocks {
         for inst in &func.blocks[b].insts {
             if let (Some(d), Op::Bin(BinOp::Add, x, y)) = (inst.dst, &inst.op)
                 && matches!(func.values[d.0 as usize].bank, Bank::Sgpr | Bank::Vgpr)
                 && func.values[d.0 as usize].width == 1
             {
-                add_in_loop[d.0 as usize] = Some((*x, *y));
+                add_in_loop.insert(d.0, (*x, *y));
             }
         }
     }
@@ -2679,10 +2693,10 @@ fn reassociate_invariant_adds(
                     inv.clear();
                     break;
                 }
-                let in_lp = def_block[v.0 as usize].is_some_and(|db| lp.body[db]);
-                if !in_lp || const_val[v.0 as usize].is_some() {
+                let in_lp = defs.block[v.0 as usize].is_some_and(|db| lp.body[db]);
+                if !in_lp || defs.konst[v.0 as usize].is_some() {
                     inv.push(v);
-                } else if let Some((a, b)) = add_in_loop[v.0 as usize] {
+                } else if let Some(&(a, b)) = add_in_loop.get(&v.0) {
                     stack.push(b);
                     stack.push(a);
                 } else {
@@ -2702,7 +2716,7 @@ fn reassociate_invariant_adds(
             let mut const_acc = 0u32;
             let mut has_const = false;
             for u in inv {
-                if let Some(c) = const_val[u.0 as usize] {
+                if let Some(c) = defs.konst[u.0 as usize] {
                     const_acc = const_acc.wrapping_add(c);
                     has_const = true;
                 } else {
@@ -2710,15 +2724,8 @@ fn reassociate_invariant_adds(
                 }
             }
             if has_const && (const_acc != 0 || inv_mapped.is_empty()) {
-                let c_val = ensure_pre_const(
-                    func,
-                    lp.pre,
-                    ValInfo::S1,
-                    const_acc,
-                    def_block,
-                    const_val,
-                    pre_consts,
-                );
+                let c_val =
+                    ensure_pre_const(func, lp.pre, ValInfo::S1, const_acc, defs, pre_consts);
                 inv_mapped.push(c_val);
             }
             // Sort invariant non-const terms so identical bases match in share_values.
@@ -2732,10 +2739,7 @@ fn reassociate_invariant_adds(
                 } else {
                     Bank::Sgpr
                 };
-                let sum = func.new_val(ValInfo { bank, width: 1 });
-                def_block.push(Some(lp.pre));
-                const_val.push(None);
-                add_in_loop.push(None);
+                let sum = defs.make(func, ValInfo { bank, width: 1 }, lp.pre, None);
                 func.blocks[lp.pre].insts.push(Inst {
                     dst: Some(sum),
                     op: Op::Bin(BinOp::Add, acc, next),
@@ -2752,10 +2756,7 @@ fn reassociate_invariant_adds(
                 } else {
                     Bank::Vgpr
                 };
-                let tmp = func.new_val(ValInfo { bank, width: 1 });
-                def_block.push(Some(b));
-                const_val.push(None);
-                add_in_loop.push(None);
+                let tmp = defs.make(func, ValInfo { bank, width: 1 }, b, None);
                 out.push(Inst {
                     dst: Some(tmp),
                     op: Op::Bin(BinOp::Add, cur, next),
@@ -2763,7 +2764,7 @@ fn reassociate_invariant_adds(
                 cur = tmp;
             }
             inst.op = Op::Bin(BinOp::Add, cur, acc);
-            add_in_loop[d.0 as usize] = Some((cur, acc));
+            add_in_loop.insert(d.0, (cur, acc));
             out.push(inst);
         }
         func.blocks[b].insts = out;
