@@ -1,9 +1,9 @@
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use super::stage::{UserSgprs, entry_point};
+use super::stage::{Located, UserSgprs, entry_point, located};
 use super::xfb::{Capture, Source, Wave};
-use super::{LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, reach, spv_scalar_count};
+use super::{LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, reach};
 use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
 use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Term, Val, ValInfo};
 use crate::record::{
@@ -26,8 +26,8 @@ pub fn lower_vertex(
     let mut sgprs = UserSgprs::default();
     let mut uses_instance_index = false;
     let mut uses_view_index = false;
-    let mut input_locs: Vec<VertexLocSpec> = Vec::new();
-    let mut output_locs: Vec<VertexLocSpec> = Vec::new();
+    let mut input_locs: Vec<Located> = Vec::new();
+    let mut output_locs: Vec<Located> = Vec::new();
 
     for gvar in spv.globals.iter().flatten() {
         let gid = gvar.id;
@@ -48,36 +48,12 @@ pub fn lower_vertex(
                         spv::BUILTIN_VIEWINDEX => uses_view_index = true,
                         _ => {}
                     }
-                } else if let Some(loc) = dec.and_then(|d| d.location) {
-                    if loc >= 32 {
-                        return Err(CompileError::new(format!(
-                            "vertex input location {loc} exceeds max 32"
-                        )));
-                    }
-                    let comps = spv_scalar_count(spv, pointee)?;
-                    input_locs.push(VertexLocSpec {
-                        location: loc as u8,
-                        gid,
-                        comps,
-                    });
+                } else {
+                    input_locs.append(&mut located(spv, "vertex input", gid, pointee)?);
                 }
             }
-            spv::STORAGE_OUTPUT => {
-                if dec.and_then(|d| d.builtin).is_none()
-                    && let Some(loc) = dec.and_then(|d| d.location)
-                {
-                    if loc >= 32 {
-                        return Err(CompileError::new(format!(
-                            "vertex output location {loc} exceeds max 32"
-                        )));
-                    }
-                    let comps = spv_scalar_count(spv, pointee)?;
-                    output_locs.push(VertexLocSpec {
-                        location: loc as u8,
-                        gid,
-                        comps,
-                    });
-                }
+            spv::STORAGE_OUTPUT if dec.and_then(|d| d.builtin).is_none() => {
+                output_locs.append(&mut located(spv, "vertex output", gid, pointee)?);
             }
             _ => {}
         }
@@ -151,16 +127,8 @@ pub fn lower_vertex(
 }
 
 #[derive(Clone, Copy)]
-struct VertexLocSpec {
-    location: u8,
-    gid: u32,
-    comps: usize,
-}
-
-#[derive(Clone, Copy)]
 struct VertexAttrRsrc {
-    gid: u32,
-    comps: usize,
+    share: Located,
     rsrc: Val,
     step: Val,
 }
@@ -209,8 +177,8 @@ impl LowerCtx<'_> {
     fn lower_vertex_entry(
         &mut self,
         ud: &VertexUserData,
-        input_locs: &[VertexLocSpec],
-        output_locs: &[VertexLocSpec],
+        input_locs: &[Located],
+        output_locs: &[Located],
         cap: &Capture,
     ) -> Result<(), CompileError> {
         let entry = self.func.new_block();
@@ -269,13 +237,8 @@ impl LowerCtx<'_> {
         // Each location's entry: its descriptor, then how it steps.
         let mut vtx_rsrcs: Vec<VertexAttrRsrc> = Vec::with_capacity(input_locs.len());
         if let Some(vt_va) = vtx_table_va {
-            for &VertexLocSpec {
-                location: loc,
-                gid,
-                comps,
-            } in input_locs
-            {
-                let at = i32::from(loc) * VERTEX_ENTRY_DWORDS as i32 * 4;
+            for &share in input_locs {
+                let at = i32::from(share.location) * VERTEX_ENTRY_DWORDS as i32 * 4;
                 let mut load = |offset| {
                     self.func.emit(
                         entry,
@@ -292,12 +255,7 @@ impl LowerCtx<'_> {
                 };
                 let rsrc = load(at);
                 let step = load(at + 16);
-                vtx_rsrcs.push(VertexAttrRsrc {
-                    gid,
-                    comps,
-                    rsrc,
-                    step,
-                });
+                vtx_rsrcs.push(VertexAttrRsrc { share, rsrc, step });
             }
         }
 
@@ -348,13 +306,8 @@ impl LowerCtx<'_> {
             self.vs_instance_index = Some(self.func.emit(es_setup_blk, ValInfo::V1, v));
         }
 
-        for VertexAttrRsrc {
-            gid,
-            comps,
-            rsrc,
-            step,
-        } in vtx_rsrcs
-        {
+        for VertexAttrRsrc { share, rsrc, step } in vtx_rsrcs {
+            let comps = share.comps;
             let idx = match (raw_iid, base_instance_sgpr) {
                 (Some(iid), Some(base)) => {
                     self.attribute_index(es_setup_blk, step, vtx_idx, iid, base)
@@ -381,14 +334,19 @@ impl LowerCtx<'_> {
                     })
                     .collect()
             };
-            self.set_val(
-                gid,
-                LoweredVal::Ptr(Ptr::StageInput {
+            if share.whole {
+                let input = Ptr::StageInput {
                     vals,
                     comp: None,
                     interp: None,
-                }),
-            );
+                };
+                self.set_val(share.gid, LoweredVal::Ptr(input));
+                continue;
+            }
+            let slot = self.stage_var(es_setup_blk, &share, None)?;
+            for (c, v) in vals.into_iter().enumerate() {
+                self.write_var(es_setup_blk, slot, share.first + c, v);
+            }
         }
 
         let pos_slot = self.alloc_local_var(es_setup_blk, ValInfo::V1, 4, Some(0));
@@ -406,23 +364,11 @@ impl LowerCtx<'_> {
             self.vs_clip_slot = Some(self.alloc_local_var(es_setup_blk, ValInfo::V1, n, Some(0)));
         }
 
-        let mut out_slots: Vec<(usize, usize)> = Vec::with_capacity(output_locs.len());
-        for &VertexLocSpec { gid, comps, .. } in output_locs {
-            let slot = self.alloc_local_var(es_setup_blk, ValInfo::V1, comps, Some(0));
-            let pointee = match self.spv.global(gid).and_then(|g| self.spv.ty(g.ptr_ty)) {
-                Some(SpvType::Pointer { pointee, .. }) => *pointee,
-                _ => 0,
-            };
-            self.set_val(
-                gid,
-                LoweredVal::Ptr(Ptr::LocalVar {
-                    slot,
-                    base: 0,
-                    pointee_ty: pointee,
-                }),
-            );
-            self.initialize(es_setup_blk, gid, slot)?;
-            out_slots.push((slot, comps));
+        // Each location's variable, and where in it the location's scalars are.
+        let mut out_slots: Vec<(usize, Located)> = Vec::with_capacity(output_locs.len());
+        for share in output_locs {
+            let slot = self.stage_var(es_setup_blk, share, Some(0))?;
+            out_slots.push((slot, *share));
         }
 
         for gvar in self.spv.globals.iter().flatten() {
@@ -540,11 +486,11 @@ impl LowerCtx<'_> {
             );
             let zero_s = self.emit_const_s(exit, 0);
             let zero_v = self.ensure_vgpr(exit, zero_s);
-            for (param_idx, &(slot, comps)) in out_slots.iter().enumerate() {
+            for (param_idx, &(slot, share)) in out_slots.iter().enumerate() {
                 let mut vec4 = Vec::with_capacity(4);
                 for c in 0..4 {
-                    if c < comps {
-                        let v = self.read_var(exit, slot, c);
+                    if c < share.comps {
+                        let v = self.read_var(exit, slot, share.first + c);
                         vec4.push(self.ensure_vgpr(exit, v));
                     } else {
                         vec4.push(zero_v);
@@ -622,8 +568,8 @@ impl LowerCtx<'_> {
         &mut self,
         exit: BlockId,
         cap: &Capture,
-        output_locs: &[VertexLocSpec],
-        out_slots: &[(usize, usize)],
+        output_locs: &[Located],
+        out_slots: &[(usize, Located)],
     ) -> Result<Vec<Val>, CompileError> {
         let mut vals = Vec::with_capacity(cap.dwords.len());
         for d in &cap.dwords {

@@ -801,3 +801,283 @@ impl LowerCtx<'_> {
             .ok_or_else(|| CompileError::new("workgroup size overflow"))
     }
 }
+
+/// One location's share of a stage input or output: `comps` scalars of
+/// variable `gid`, from scalar `first` of the `of` it holds.
+#[derive(Clone, Copy)]
+pub(super) struct Located {
+    pub location: u8,
+    pub gid: u32,
+    pub first: usize,
+    pub comps: usize,
+    pub of: usize,
+    /// Whether the variable is a scalar or a vector, and so this is all of it.
+    pub whole: bool,
+    /// The component of the location its first scalar is (`Component`).
+    pub component: usize,
+    pub flat: bool,
+    pub no_perspective: bool,
+    pub centroid: bool,
+    pub sample: bool,
+}
+
+/// The locations variable `gid` of type `ty` takes, in the order of its
+/// scalars (the interface's location assignment): a scalar or a vector
+/// takes one, a matrix one for each column, an array its elements' in
+/// order, and a structure its members', each from the location it is
+/// decorated with, or else from the one after the member before it. None
+/// for a variable that names no location, as a block of built-ins.
+pub(super) fn located(
+    spv: &SpvModule,
+    stage: &str,
+    gid: u32,
+    ty: u32,
+) -> Result<Vec<Located>, CompileError> {
+    struct Walk<'a> {
+        spv: &'a SpvModule,
+        stage: &'a str,
+        next: Option<u32>,
+        out: Vec<Located>,
+    }
+    impl Walk<'_> {
+        fn walk(&mut self, ty: u32, mut share: Located) -> Result<(), CompileError> {
+            let spv = self.spv;
+            let many = |ctx: &mut Self, elem: u32, count: u32| {
+                (0..count).try_for_each(|_| ctx.walk(elem, share))
+            };
+            match spv.ty(ty) {
+                Some(SpvType::Struct { fields }) => {
+                    for (i, &field) in fields.iter().enumerate() {
+                        let mut share = share;
+                        if let Some(d) = spv.member_decorations.get(&(ty, i as u32)) {
+                            self.next = d.location.or(self.next);
+                            share.component = d.component.map_or(share.component, |c| c as usize);
+                            share.flat |= d.flat;
+                            share.no_perspective |= d.no_perspective;
+                            share.centroid |= d.centroid;
+                            share.sample |= d.sample;
+                        }
+                        self.walk(field, share)?;
+                    }
+                    Ok(())
+                }
+                Some(&SpvType::Array { elem, len_const }) => {
+                    let len = spv.const_u32(len_const);
+                    let len =
+                        len.ok_or_else(|| CompileError::new("array length is not a constant"))?;
+                    many(self, elem, len)
+                }
+                Some(&SpvType::Matrix { column, count }) => many(self, column, count),
+                _ => {
+                    let stage = self.stage;
+                    share.comps = spv.components(ty)?;
+                    share.first = self.out.last().map_or(0, |l| l.first + l.comps);
+                    let at = self.next.ok_or_else(|| {
+                        CompileError::new(format!(
+                            "{stage} variable {} has a member with no location",
+                            share.gid
+                        ))
+                    })?;
+                    if at >= 32 {
+                        return Err(CompileError::new(format!(
+                            "{stage} location {at} exceeds max 32"
+                        )));
+                    }
+                    if share.component + share.comps > 4 {
+                        return Err(CompileError::new(format!(
+                            "{stage} location {at} given {} components at component {}",
+                            share.comps, share.component
+                        )));
+                    }
+                    share.location = at as u8;
+                    self.next = Some(at + 1);
+                    self.out.push(share);
+                    Ok(())
+                }
+            }
+        }
+    }
+    let dec = spv.decoration(gid);
+    let members = match spv.ty(ty) {
+        Some(SpvType::Struct { fields }) => 0..fields.len() as u32,
+        _ => 0..0,
+    };
+    let member = |i| spv.member_decorations.get(&(ty, i));
+    let next = dec.and_then(|d| d.location);
+    if next.is_none()
+        && !members
+            .into_iter()
+            .any(|i| member(i).is_some_and(|d| d.location.is_some()))
+    {
+        return Ok(Vec::new());
+    }
+    let mut walk = Walk {
+        spv,
+        stage,
+        next,
+        out: Vec::new(),
+    };
+    walk.walk(
+        ty,
+        Located {
+            location: 0,
+            gid,
+            first: 0,
+            comps: 0,
+            of: spv.components(ty)?,
+            whole: !matches!(
+                spv.ty(ty),
+                Some(SpvType::Struct { .. } | SpvType::Array { .. } | SpvType::Matrix { .. })
+            ),
+            component: dec.and_then(|d| d.component).unwrap_or(0) as usize,
+            flat: dec.is_some_and(|d| d.flat),
+            no_perspective: dec.is_some_and(|d| d.no_perspective),
+            centroid: dec.is_some_and(|d| d.centroid),
+            sample: dec.is_some_and(|d| d.sample),
+        },
+    )?;
+    Ok(walk.out)
+}
+
+impl LowerCtx<'_> {
+    /// The local variable a stage variable lives in when it takes several
+    /// locations, or is written: made at its first share, `of` scalars
+    /// starting as `init`.
+    pub(super) fn stage_var(
+        &mut self,
+        blk: BlockId,
+        share: &Located,
+        init: Option<u32>,
+    ) -> Result<usize, CompileError> {
+        if let Some(LoweredVal::Ptr(Ptr::LocalVar { slot, .. })) = self.val(share.gid) {
+            return Ok(*slot);
+        }
+        let slot = self.alloc_local_var(blk, ValInfo::V1, share.of, init);
+        let pointee = match self
+            .spv
+            .global(share.gid)
+            .and_then(|g| self.spv.ty(g.ptr_ty))
+        {
+            Some(SpvType::Pointer { pointee, .. }) => *pointee,
+            _ => 0,
+        };
+        self.set_val(
+            share.gid,
+            LoweredVal::Ptr(Ptr::LocalVar {
+                slot,
+                base: 0,
+                pointee_ty: pointee,
+            }),
+        );
+        self.initialize(blk, share.gid, slot)?;
+        Ok(slot)
+    }
+}
+
+#[cfg(test)]
+mod located_tests {
+    use super::*;
+    use crate::spec::Spec;
+    use crate::tests::compile_glsl_stage;
+    use crate::{compile_pixel, compile_vertex};
+
+    const VERT: &str = "#version 450
+struct S { mat2 m; vec3 v[2]; float f; };
+layout(location = 0) in mat4 model;
+layout(location = 4) in vec2 at[2];
+layout(location = 6) in vec3 one;
+layout(location = 3) out S s;
+layout(location = 1) flat out ivec2 id;
+layout(location = 9) out Block { vec2 a; float b; layout(location = 12) vec4 c; } block;
+void main() {
+    gl_Position = model * vec4(at[0] + at[1], one.xy);
+    s.m = mat2(model);
+    s.v[gl_VertexIndex & 1] = one;
+    s.f = model[3][2];
+    id = ivec2(gl_VertexIndex);
+    block.a = at[1];
+    block.b = one.z;
+    block.c = model[2];
+}";
+
+    /// Each located variable's shares, as location, first scalar and count.
+    fn shares(spv: &[u32], storage: u32) -> Vec<Vec<[usize; 3]>> {
+        let module = SpvModule::parse(spv, &Spec::default(), crate::WaveSize::W32).unwrap();
+        let mut vars = Vec::new();
+        for g in module
+            .globals
+            .iter()
+            .flatten()
+            .filter(|g| g.storage == storage)
+        {
+            let Some(&SpvType::Pointer { pointee, .. }) = module.ty(g.ptr_ty) else {
+                continue;
+            };
+            let all = located(&module, "test", g.id, pointee).unwrap();
+            if !all.is_empty() {
+                vars.push(
+                    all.iter()
+                        .map(|l| [l.location as usize, l.first, l.comps])
+                        .collect(),
+                );
+            }
+        }
+        vars.sort();
+        vars
+    }
+
+    #[test]
+    fn a_variable_is_laid_over_the_locations_its_type_takes() {
+        let spv = compile_glsl_stage("vert", VERT);
+        assert_eq!(
+            shares(&spv, spv::STORAGE_INPUT),
+            [
+                vec![[0, 0, 4], [1, 4, 4], [2, 8, 4], [3, 12, 4]],
+                vec![[4, 0, 2], [5, 2, 2]],
+                vec![[6, 0, 3]],
+            ]
+        );
+        assert_eq!(
+            shares(&spv, spv::STORAGE_OUTPUT),
+            [
+                vec![[1, 0, 2]],
+                vec![[3, 0, 2], [4, 2, 2], [5, 4, 3], [6, 7, 3], [7, 10, 1]],
+                vec![[9, 0, 2], [10, 2, 1], [12, 3, 4]],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_vertex_shader_takes_and_gives_every_location_of_a_composite() {
+        let layout = PipelineLayoutDesc::default();
+        let spv = compile_glsl_stage("vert", VERT);
+        let vs = compile_vertex(&spv, "main", &Spec::default(), &layout).unwrap();
+        assert_eq!(vs.inputs, 0x7f);
+        assert_eq!(vs.outputs, [1, 3, 4, 5, 6, 7, 9, 10, 12]);
+    }
+
+    #[test]
+    fn a_pixel_shader_reads_composites_by_location_and_writes_an_array_of_targets() {
+        let frag = "#version 450
+struct S { mat2 m; vec3 v[2]; float f; };
+layout(location = 3) in S s;
+layout(location = 1) flat in ivec2 id;
+layout(location = 9) in Block { vec2 a; float b; layout(location = 12) flat vec4 c; } block;
+layout(location = 1) out vec4 color[2];
+void main() {
+    color[0] = vec4(s.m[1], s.v[id.x & 1].xy) + block.c;
+    color[1] = vec4(block.a, block.b, s.f);
+}";
+        let layout = PipelineLayoutDesc::default();
+        let spv = compile_glsl_stage("frag", frag);
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        let at: Vec<u8> = ps.inputs.iter().map(|i| i.location).collect();
+        assert_eq!(at, [1, 3, 4, 5, 6, 7, 9, 10, 12]);
+        let flat = ps
+            .inputs
+            .iter()
+            .filter(|i| i.mode == crate::InterpMode::Flat);
+        assert_eq!(flat.map(|i| i.location).collect::<Vec<_>>(), [1, 12]);
+        assert_eq!(ps.outputs_written, 0b110);
+    }
+}

@@ -1,10 +1,10 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::stage::{UserSgprs, entry_point};
+use super::stage::{Located, UserSgprs, entry_point, located};
 use super::{
     Interpolant, LocalVarInfo, LowerCtx, LoweredPixel, LoweredVal, Ptr, analyze, insts, need_op,
-    reach, spv_scalar_count,
+    reach,
 };
 use crate::gfx12::rsrc_defs as d;
 use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val, ValInfo};
@@ -72,34 +72,9 @@ pub fn lower_pixel(
                         spv::BUILTIN_VIEWINDEX => uses_view_index = true,
                         _ => {}
                     }
-                } else if let Some(loc) = dec.and_then(|d| d.location) {
-                    if loc >= 32 {
-                        return Err(CompileError::new(format!(
-                            "fragment input location {loc} exceeds max 32"
-                        )));
-                    }
-                    let comps = spv_scalar_count(spv, pointee)?;
-                    let mode = if dec.is_some_and(|d| d.flat) {
-                        InterpMode::Flat
-                    } else if dec.is_some_and(|d| d.no_perspective) {
-                        InterpMode::NoPerspective
-                    } else {
-                        InterpMode::Smooth
-                    };
-                    let at = if dec.is_some_and(|d| d.sample) {
-                        At::Sample
-                    } else if dec.is_some_and(|d| d.centroid) {
-                        At::Centroid
-                    } else {
-                        At::Center
-                    };
-                    ps_inputs.push(PixelInputSpec {
-                        location: loc as u8,
-                        gid,
-                        comps,
-                        mode,
-                        at,
-                    });
+                } else {
+                    let shares = located(spv, "fragment input", gid, pointee)?;
+                    ps_inputs.extend(shares.into_iter().map(PixelInputSpec::of));
                 }
             }
             spv::STORAGE_OUTPUT => {
@@ -108,39 +83,23 @@ pub fn lower_pixel(
                     z_gids[0] = Some(gid);
                 } else if builtin == Some(spv::BUILTIN_SAMPLEMASK) {
                     z_gids[1] = Some(gid);
-                } else if let Some(loc) = dec.and_then(|d| d.location) {
+                } else {
                     let index = dec.and_then(|d| d.index).unwrap_or(0);
-                    if loc >= MAX_COLOR_TARGETS as u32 || index > 1 || (index == 1 && loc != 0) {
-                        return Err(CompileError::new(format!(
-                            "unsupported fragment output location={loc} index={index}"
-                        )));
-                    }
-                    let comps = spv_scalar_count(spv, pointee)?;
-                    let first = dec.and_then(|d| d.component).unwrap_or(0) as usize;
-                    if first + comps > 4 {
-                        return Err(CompileError::new(format!(
-                            "fragment output of {comps} components at component {first}"
-                        )));
-                    }
-                    ps_outputs.push(PixelOutputSpec {
-                        location: loc as u8,
-                        index: index as u8,
-                        gid,
-                        first,
-                        comps,
-                    });
+                    let shares = located(spv, "fragment output", gid, pointee)?;
+                    let outputs = shares.into_iter().map(|s| PixelOutputSpec::of(s, index));
+                    ps_outputs.extend(outputs.collect::<Result<Vec<_>, _>>()?);
                 }
             }
             _ => {}
         }
     }
-    ps_inputs.sort_by_key(|i| i.location);
+    ps_inputs.sort_by_key(|i| i.share.location);
     let per_sample =
         uses_sample_id || uses_sample_position || ps_inputs.iter().any(|i| i.at == At::Sample);
     // A sample's position is the fraction of its coordinate, which sits on
     // the sample when the shader runs once per sample.
     uses_frag_coord |= uses_sample_position;
-    ps_outputs.sort_by_key(|o| (o.location, o.index));
+    ps_outputs.sort_by_key(|o| (o.share.location, o.index));
 
     let mut can_discard = false;
     let mut demotes = false;
@@ -325,8 +284,8 @@ pub fn lower_pixel(
             dual_src_written = true;
             max_color_slot = max_color_slot.max(2);
         } else {
-            outputs_written |= 1u8 << out.location;
-            max_color_slot = max_color_slot.max(out.location as usize + 1);
+            outputs_written |= 1u8 << out.share.location;
+            max_color_slot = max_color_slot.max(out.share.location as usize + 1);
         }
     }
     let writes_depth = z_gids[0].is_some();
@@ -379,7 +338,7 @@ pub fn lower_pixel(
     let inputs = ps_inputs
         .iter()
         .map(|i| PsInput {
-            location: i.location,
+            location: i.share.location,
             mode: i.mode,
         })
         .collect();
@@ -450,29 +409,57 @@ struct EntryVgprs {
 
 #[derive(Clone, Copy)]
 struct PixelInputSpec {
-    location: u8,
-    gid: u32,
-    comps: usize,
+    share: Located,
     mode: InterpMode,
     at: At,
 }
 
 #[derive(Clone, Copy)]
 struct PixelOutputSpec {
-    location: u8,
     index: u8,
-    gid: u32,
-    /// The target's component its first one is (`Component`).
-    first: usize,
-    comps: usize,
+    share: Located,
+}
+
+impl PixelInputSpec {
+    fn of(share: Located) -> Self {
+        let mode = if share.flat {
+            InterpMode::Flat
+        } else if share.no_perspective {
+            InterpMode::NoPerspective
+        } else {
+            InterpMode::Smooth
+        };
+        let at = if share.sample {
+            At::Sample
+        } else if share.centroid {
+            At::Centroid
+        } else {
+            At::Center
+        };
+        Self { share, mode, at }
+    }
+}
+
+impl PixelOutputSpec {
+    fn of(share: Located, index: u32) -> Result<Self, CompileError> {
+        let loc = u32::from(share.location);
+        if loc >= MAX_COLOR_TARGETS as u32 || index > 1 || (index == 1 && loc != 0) {
+            return Err(CompileError::new(format!(
+                "unsupported fragment output location={loc} index={index}"
+            )));
+        }
+        Ok(Self {
+            index: index as u8,
+            share,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
 struct ColorSlot {
     mrt_slot: u8,
     local: usize,
-    first: usize,
-    comps: usize,
+    share: Located,
 }
 
 impl LowerCtx<'_> {
@@ -573,17 +560,8 @@ impl LowerCtx<'_> {
         }
         if let Some(pm) = prim_mask {
             self.func.emit_void(entry, Op::SetM0(pm));
-            for (
-                attr_idx,
-                &PixelInputSpec {
-                    gid,
-                    comps,
-                    mode,
-                    at,
-                    ..
-                },
-            ) in ps_inputs.iter().enumerate()
-            {
+            for (attr_idx, &PixelInputSpec { share, mode, at }) in ps_inputs.iter().enumerate() {
+                let comps = share.comps;
                 let weights = barycentrics(mode, at)
                     .map(|bit| {
                         self.ps_ij[bit as usize].ok_or_else(|| {
@@ -611,12 +589,19 @@ impl LowerCtx<'_> {
                     };
                     vals.push(v);
                 }
+                if !share.whole {
+                    let slot = self.stage_var(entry, &share, None)?;
+                    for (c, v) in vals.into_iter().enumerate() {
+                        self.write_var(entry, slot, share.first + c, v);
+                    }
+                    continue;
+                }
                 let interp = weights.map(|_| Interpolant {
                     params,
                     perspective: mode == InterpMode::Smooth,
                 });
                 self.set_val(
-                    gid,
+                    share.gid,
                     LoweredVal::Ptr(Ptr::StageInput {
                         vals,
                         comp: None,
@@ -627,34 +612,11 @@ impl LowerCtx<'_> {
         }
 
         let mut color_slots: Vec<ColorSlot> = Vec::with_capacity(ps_outputs.len());
-        for &PixelOutputSpec {
-            location: loc,
-            index: idx,
-            gid,
-            first,
-            comps,
-        } in ps_outputs
-        {
-            let slot_idx = if idx == 1 { 1u8 } else { loc };
-            let local = self.alloc_local_var(entry, ValInfo::V1, comps, Some(0));
-            let pointee = match self.spv.global(gid).and_then(|g| self.spv.ty(g.ptr_ty)) {
-                Some(SpvType::Pointer { pointee, .. }) => *pointee,
-                _ => 0,
-            };
-            self.set_val(
-                gid,
-                LoweredVal::Ptr(Ptr::LocalVar {
-                    slot: local,
-                    base: 0,
-                    pointee_ty: pointee,
-                }),
-            );
-            self.initialize(entry, gid, local)?;
+        for &PixelOutputSpec { index, share } in ps_outputs {
             color_slots.push(ColorSlot {
-                mrt_slot: slot_idx,
-                local,
-                first,
-                comps,
+                mrt_slot: if index == 1 { 1 } else { share.location },
+                local: self.stage_var(entry, &share, Some(0))?,
+                share,
             });
         }
         // A mask the shader never writes keeps every sample.
@@ -698,8 +660,7 @@ impl LowerCtx<'_> {
         for ColorSlot {
             mrt_slot,
             local,
-            first,
-            comps,
+            share,
         } in color_slots
         {
             let at = match targets.iter().position(|&(slot, _)| slot == mrt_slot) {
@@ -709,9 +670,9 @@ impl LowerCtx<'_> {
                     targets.len() - 1
                 }
             };
-            for c in 0..comps {
-                let raw = self.read_var(exit, local, c);
-                targets[at].1[first + c] = self.ensure_vgpr(exit, raw);
+            for c in 0..share.comps {
+                let raw = self.read_var(exit, local, share.first + c);
+                targets[at].1[share.component + c] = self.ensure_vgpr(exit, raw);
             }
         }
         for (mrt_slot, vals) in targets {

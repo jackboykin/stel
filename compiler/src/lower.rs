@@ -306,17 +306,6 @@ impl Rows {
     }
 }
 
-fn spv_scalar_count(spv: &SpvModule, ty_id: u32) -> Result<usize, CompileError> {
-    match spv.ty(ty_id) {
-        Some(SpvType::Struct { .. } | SpvType::Array { .. } | SpvType::Matrix { .. }) => {
-            Err(CompileError::new(format!(
-                "stage input or output of type {ty_id}, which is no scalar or vector"
-            )))
-        }
-        _ => spv.components(ty_id),
-    }
-}
-
 const UNFOLDED: usize = 1 << 20;
 
 fn reach<'a>(spv: &'a SpvModule, entry: &'a SpvFunc) -> Result<Vec<&'a SpvFunc>, CompileError> {
