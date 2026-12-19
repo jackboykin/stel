@@ -811,6 +811,8 @@ void stel_glue_watch(struct drm_device *dev)
 	drm_dev_exit(idx);
 }
 
+static void stel_wake(struct stel_device *sd);
+
 /*
  * The card's video ring, then each open's queues, under the file list's lock
  * so none is freed meanwhile: a file leaves the list before the driver's
@@ -834,6 +836,8 @@ static void stel_watch_work_fn(struct work_struct *work)
 	list_for_each_entry(file, &sd->drm.filelist, lhead) busy |=
 		stel_open_watch(sd->card, file->driver_priv, file, elapsed);
 	mutex_unlock(&sd->drm.filelist_mutex);
+	/* A point may have moved and its interrupt been lost. */
+	stel_wake(sd);
 	drm_dev_exit(idx);
 	if (busy)
 		stel_glue_watch(&sd->drm);
