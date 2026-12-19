@@ -3636,6 +3636,7 @@ unsafe impl Zeroed for VkImageViewUsageCreateInfo {}
 const _: fn() = || { fn z<T: Zeroed>() {} z::<VkStructureType>(); z::<*const c_void>(); z::<VkImageUsageFlags>(); };
 pub type VkCommandPoolCreateFlagBits = u32;
 pub type VkCommandBufferUsageFlagBits = u32;
+pub type VkRenderingFlagBits = u32;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceToolProperties {
@@ -6359,6 +6360,8 @@ pub const VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE: VkStructu
 pub const VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT: VkCommandPoolCreateFlagBits = 2;
 pub const VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT: VkCommandBufferUsageFlagBits = 1;
 pub const VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT: VkCommandBufferUsageFlagBits = 2;
+pub const VK_RENDERING_SUSPENDING_BIT: VkRenderingFlagBits = 2;
+pub const VK_RENDERING_RESUMING_BIT: VkRenderingFlagBits = 4;
 pub const VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE: VkDynamicState = 1000377001;
 pub const VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE: VkDynamicState = 1000377002;
 pub const VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE: VkDynamicState = 1000377004;

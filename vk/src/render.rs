@@ -19,12 +19,12 @@ use super::vk_defs::{
     VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
     VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL,
     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL,
-    VK_RESOLVE_MODE_AVERAGE_BIT, VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
-    VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE, VkBool32, VkBuffer,
-    VkClearValue, VkCommandBuffer, VkCompareOp, VkCullModeFlags, VkDeviceSize, VkFrontFace,
-    VkImageAspectFlags, VkImageLayout, VkImageView, VkIndexType, VkPrimitiveTopology, VkRect2D,
-    VkRenderingAttachmentInfo, VkRenderingInfo, VkResolveModeFlagBits, VkStencilFaceFlags,
-    VkStencilOp, VkViewport,
+    VK_RENDERING_RESUMING_BIT, VK_RENDERING_SUSPENDING_BIT, VK_RESOLVE_MODE_AVERAGE_BIT,
+    VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_STENCIL_FACE_BACK_BIT,
+    VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE, VkBool32, VkBuffer, VkClearValue, VkCommandBuffer,
+    VkCompareOp, VkCullModeFlags, VkDeviceSize, VkFrontFace, VkImageAspectFlags, VkImageLayout,
+    VkImageView, VkIndexType, VkPrimitiveTopology, VkRect2D, VkRenderingAttachmentInfo,
+    VkRenderingInfo, VkResolveModeFlagBits, VkStencilFaceFlags, VkStencilOp, VkViewport,
 };
 use super::xfb;
 
@@ -731,6 +731,14 @@ pub(crate) unsafe fn rendering(
             )
         }
     };
+    // A rendering that resumes one suspended is that one going on: it loads
+    // nothing again, and the one suspended resolved nothing yet.
+    if info.flags & VK_RENDERING_RESUMING_BIT != 0 {
+        clear = ClearSpec::default();
+    }
+    if info.flags & VK_RENDERING_SUSPENDING_BIT != 0 {
+        resolves = [None; TARGETS + 2];
+    }
     Ok((
         Rendering {
             colors,
