@@ -544,6 +544,8 @@ const FEATURES: &[(Feature, Status)] = &[
     // A second source in an array of outputs does not compile, and some
     // blends of two sources come out wrong.
     (Feature::dualSrcBlend, Unproven),
+    // A gather with an offset, one for each texel, or a value to compare.
+    (Feature::shaderImageGatherExtended, Proven),
     (Feature::logicOp, Proven),
     (Feature::depthClamp, Proven),
     // Fragments shaded once per sample, by the pipeline's fraction or by a
@@ -802,7 +804,6 @@ mod tests {
             "shaderSampledImageArrayDynamicIndexing",
             "shaderStorageBufferArrayDynamicIndexing",
             "shaderStorageImageArrayDynamicIndexing",
-            "shaderImageGatherExtended",
             "largePoints",
             "samplerYcbcrConversion",
             "variablePointers",
