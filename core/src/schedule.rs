@@ -957,7 +957,6 @@ impl World {
             self.pump(step).await;
         }
         self.book.borrow_mut().log += &format!("{step}: pass {ms} ms\n");
-        let (mut video_moved, mut video_outstanding) = (false, false);
         let live = self.book.borrow().live();
         for c in live {
             if self.book.borrow().dead {
@@ -970,9 +969,6 @@ impl World {
                     let done = self.p.aside(|| queue.completed(&self.p));
                     let outstanding = done < queue.submitted;
                     if queue.graphics.is_none() {
-                        video_moved |= done != queue.standing.0;
-                        video_outstanding |= outstanding;
-                        queue.standing = (done, 0);
                         continue;
                     }
                     queue.standing = match queue.standing {
@@ -1025,7 +1021,20 @@ impl World {
             }
         }
         let watched = self.watch_video(ms).await;
+        // The video work as the pass leaves it: a job the card ran within
+        // the pass did not stand through it.
+        let (mut video_moved, mut video_outstanding) = (false, false);
         let b = &mut *self.book.borrow_mut();
+        b.settle();
+        for c in b.live() {
+            let queues = b.client_mut(c).queues.iter_mut();
+            for queue in queues.filter(|queue| queue.graphics.is_none()) {
+                let done = self.p.aside(|| queue.completed(&self.p));
+                video_moved |= done != queue.standing.0;
+                video_outstanding |= done < queue.submitted;
+                queue.standing = (done, 0);
+            }
+        }
         b.video_stood = match (video_outstanding, video_moved) {
             (true, false) => b.video_stood + u64::from(ms),
             (true, true) => ms.into(),
