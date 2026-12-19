@@ -960,28 +960,26 @@ impl World {
                 return;
             }
         }
-        if self.video_budget() != 0 {
-            let watched = self.watch_video(ms).await;
-            let b = &mut *self.book.borrow_mut();
-            b.video_stood = match (video_outstanding, video_moved) {
-                (true, false) => b.video_stood + u64::from(ms),
-                (true, true) => ms.into(),
-                (false, _) => 0,
-            };
-            let stood = b.video_stood;
-            if let Err(e) = watched {
-                b.refused(None, e);
-                b.hung |= b.dead && e.kind == ErrorKind::QueueTimeout;
-                if !self.p.gone() && stood < u64::from(HANG_MS) {
-                    b.broken
-                        .get_or_insert(format!("the video ring was judged hung after {stood} ms"));
-                }
-                b.log += &format!("{step}: the video ring hung: {:?}\n", e.kind);
-            } else if stood >= u64::from(3 * HANG_MS) {
-                b.broken.get_or_insert(format!(
-                    "the video ring stood {stood} ms with work outstanding"
-                ));
+        let watched = self.watch_video(ms).await;
+        let b = &mut *self.book.borrow_mut();
+        b.video_stood = match (video_outstanding, video_moved) {
+            (true, false) => b.video_stood + u64::from(ms),
+            (true, true) => ms.into(),
+            (false, _) => 0,
+        };
+        let stood = b.video_stood;
+        if let Err(e) = watched {
+            b.refused(None, e);
+            b.hung |= b.dead && e.kind == ErrorKind::QueueTimeout;
+            if video_outstanding && !self.p.gone() && stood < u64::from(HANG_MS) {
+                b.broken
+                    .get_or_insert(format!("the video ring was judged hung after {stood} ms"));
             }
+            b.log += &format!("{step}: video watched: {:?}\n", e.kind);
+        } else if stood >= u64::from(3 * HANG_MS) {
+            b.broken.get_or_insert(format!(
+                "the video ring stood {stood} ms with work outstanding"
+            ));
         }
     }
 
