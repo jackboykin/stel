@@ -18,6 +18,10 @@
 //!
 //! Whoever has the whole (`&mut`) needs neither: `get_mut`.
 //!
+//! What may wait for nothing at all, the interrupt half above all, can
+//! take neither, as a lock is waited for. It meets the tasks at a `Slot`,
+//! where nobody waits for a writer: whoever finds one there is refused.
+//!
 //! Out of order:
 //!
 //! ```compile_fail,E0277
@@ -122,8 +126,10 @@
 //! ```
 
 use core::cell::{Cell, UnsafeCell};
+use core::hint::spin_loop;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::platform::{Driver, Platform};
 use super::step;
@@ -593,6 +599,100 @@ impl<P: Platform, L: Level, T, R: RawLock> Drop for Held<'_, P, L, T, R> {
     }
 }
 
+/// `T`, seen by readers together and had by a writer alone, with no lock:
+/// a reader, or a writer that tries, is refused while a writer has it. A
+/// writer that may wait (`write`) refuses readers from then on, and waits
+/// only for those inside, who can do nothing there but read.
+pub struct Slot<T> {
+    /// The readers inside, and `WRITER` while a writer has it or waits.
+    state: AtomicU32,
+    value: UnsafeCell<T>,
+}
+
+const WRITER: u32 = 1 << 31;
+
+// SAFETY: readers share `&T` from any thread, and a writer takes `&mut T`.
+unsafe impl<T: Send + Sync> Sync for Slot<T> {}
+
+impl<T> Slot<T> {
+    pub const fn new(value: T) -> Self {
+        Self {
+            state: AtomicU32::new(0),
+            value: UnsafeCell::new(value),
+        }
+    }
+
+    pub fn read(&self) -> Option<Reading<'_, T>> {
+        if self.state.fetch_add(1, Ordering::Acquire) & WRITER != 0 {
+            self.state.fetch_sub(1, Ordering::Release);
+            return None;
+        }
+        Some(Reading(self))
+    }
+
+    pub fn try_write(&self) -> Option<Writing<'_, T>> {
+        (self.state)
+            .compare_exchange(0, WRITER, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
+        Some(Writing(self))
+    }
+
+    pub fn write(&self) -> Writing<'_, T> {
+        while self.state.fetch_or(WRITER, Ordering::Acquire) & WRITER != 0 {
+            spin_loop();
+        }
+        while self.state.load(Ordering::Acquire) != WRITER {
+            spin_loop();
+        }
+        Writing(self)
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+}
+
+pub struct Reading<'a, T>(&'a Slot<T>);
+
+impl<T> Deref for Reading<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: no writer has it until the last reader has left.
+        unsafe { &*self.0.value.get() }
+    }
+}
+
+impl<T> Drop for Reading<'_, T> {
+    fn drop(&mut self) {
+        self.0.state.fetch_sub(1, Ordering::Release);
+    }
+}
+
+pub struct Writing<'a, T>(&'a Slot<T>);
+
+impl<T> Deref for Writing<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: this writer has it, and nobody else.
+        unsafe { &*self.0.value.get() }
+    }
+}
+
+impl<T> DerefMut for Writing<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as `deref`, and `self` is borrowed whole.
+        unsafe { &mut *self.0.value.get() }
+    }
+}
+
+impl<T> Drop for Writing<'_, T> {
+    fn drop(&mut self) {
+        self.0.state.fetch_and(!WRITER, Ordering::Release);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -653,6 +753,45 @@ mod tests {
             assert_eq!(*served.borrow(), *asked.borrow(), "seed {seed}");
             assert_eq!(served.borrow().len(), 4);
         }
+    }
+
+    #[test]
+    fn a_slot_refuses_whoever_finds_a_writer_there() {
+        let slot = Slot::new(1u32);
+        {
+            let (a, b) = (slot.read(), slot.read());
+            assert_eq!(a.as_deref().zip(b.as_deref()), Some((&1, &1)));
+            assert!(slot.try_write().is_none(), "written while read");
+        }
+        let mut written = slot.write();
+        *written = 2;
+        assert!(slot.read().is_none(), "read while written");
+        assert!(slot.try_write().is_none(), "written by two");
+        drop(written);
+        assert_eq!(slot.try_write().as_deref(), Some(&2));
+    }
+
+    #[test]
+    fn a_slot_read_on_one_thread_is_never_seen_half_written() {
+        let slot = Slot::new([0u64; 32]);
+        std::thread::scope(|threads| {
+            let read = || {
+                let mut seen = 0;
+                while seen < 30_000 {
+                    if let Some(words) = slot.read() {
+                        assert!(words.iter().all(|&w| w == words[0]), "torn: {:?}", *words);
+                        seen += 1;
+                    }
+                }
+            };
+            let readers: Vec<_> = (0..3).map(|_| threads.spawn(read)).collect();
+            for n in 1.. {
+                if readers.iter().all(|reader| reader.is_finished()) {
+                    break;
+                }
+                *slot.write() = [n; 32];
+            }
+        });
     }
 
     #[test]
