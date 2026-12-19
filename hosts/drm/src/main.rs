@@ -45,7 +45,7 @@ use stel_core::iface::{
     Blocks, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue,
 };
 use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
-use stel_core::pm4::{MAX_IBS, Pm4Builder};
+use stel_core::pm4::{DmaCopy, MAX_IBS, Pm4Builder, QueueKind};
 use stel_core::wire::{
     ALLOC_FLAGS, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit,
     SyncFile, Wait, WireIb,
@@ -359,6 +359,22 @@ fn stage_open() -> Result<(), String> {
     check(copied_tail == [0x3344_5566; 4], "DMA copy tail mismatch")?;
     println!("open: CP DMA fill+copy across 2 MiB seam ok");
 
+    let cq = card
+        .create_queue(Engine::Compute)
+        .map_err(|e| format!("create_queue compute: {e}"))?;
+    check(cq.completed() == 0, "fresh compute queue completed != 0")?;
+    let cseq = card
+        .submit(&cq, &[])
+        .map_err(|e| format!("compute empty submit: {e}"))?;
+    check(
+        card.wait_ioctl(&cq, cseq, 2_000_000_000)
+            .map_err(|e| format!("compute wait_ioctl: {e}"))?,
+        "compute empty submit timed out (MEC interrupt missing?)",
+    )?;
+    card.destroy_queue(cq)
+        .map_err(|e| format!("destroy compute queue: {e}"))?;
+    println!("open: compute queue empty submit+wait_ioctl ok");
+
     let t0 = Instant::now();
     let mut last_seq = seq3;
     for _ in 0..1400 {
@@ -561,7 +577,7 @@ fn stage_hostile() -> Result<(), String> {
 
     expect_ioctl_err::<QueueCreate>(fd, EINVAL, "qcreate id", |r| r.id = 1)?;
     expect_ioctl_err::<QueueCreate>(fd, EINVAL, "qcreate off", |r| r.fence_offset = 1)?;
-    expect_ioctl_err::<QueueCreate>(fd, EINVAL, "qcreate engine", |r| r.engine = 2)?;
+    expect_ioctl_err::<QueueCreate>(fd, EINVAL, "qcreate engine", |r| r.engine = 3)?;
 
     expect_ioctl_err::<QueueDestroy>(fd, EINVAL, "qdestroy pad", |r| r.pad = 1)?;
     expect_ioctl_err::<QueueDestroy>(fd, EINVAL, "qdestroy bogus", |r| r.id = 99)?;
@@ -1088,11 +1104,14 @@ fn stage_fault() -> Result<(), String> {
 
     // Straight after bring-up, run a fresh Vulkan cooperative-matrix int8 pass
     // (4096 x 1024 * 1024 x 64 -> 262,144 int32 sums) and check every sum.
-    let dt_pass = pass::run(pass::Shape {
-        m: 4096,
-        k: 1024,
-        n: 64,
-    })?;
+    let dt_pass = pass::run(
+        pass::Shape {
+            m: 4096,
+            k: 1024,
+            n: 64,
+        },
+        Engine::Graphics,
+    )?;
     println!(
         "fault: post-recovery v_wmma pass (4096x1024x64, 262144 sums) checked clean in {dt_pass:?}"
     );
@@ -2523,18 +2542,22 @@ fn main() -> ExitCode {
         Some("video-spin") => stage_video_spin(),
         Some("decode") => stage_decode(args.get(2..).unwrap_or_default()),
         Some("pass") => {
-            let dt = pass::run(pass::Shape {
-                m: 4096,
-                k: 1024,
-                n: 64,
-            });
+            let dt = pass::run(
+                pass::Shape {
+                    m: 4096,
+                    k: 1024,
+                    n: 64,
+                },
+                Engine::Graphics,
+            );
             dt.map(|d| println!("pass: 4096x1024x64 (262144 sums) checked clean in {d:?}"))
         }
+        Some("compute") => stage_compute(),
         Some("ledger") => stage_ledger(),
         _ => {
             eprintln!(
                 "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|cursor|dpms [cycles]|\
-                 video|decode stream...|pass|ledger>"
+                 video|decode stream...|pass|compute|ledger>"
             );
             return ExitCode::FAILURE;
         }
@@ -2546,6 +2569,100 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn stage_compute() -> Result<(), String> {
+    let mut card = DrmCard::open().map_err(|e| format!("open: {e}"))?;
+    let q = card
+        .create_queue(Engine::Compute)
+        .map_err(|e| format!("create compute queue: {e}"))?;
+    check(q.completed() == 0, "fresh compute queue completed != 0")?;
+
+    let t0 = Instant::now();
+    let seq1 = card
+        .submit(&q, &[])
+        .map_err(|e| format!("compute empty submit: {e}"))?;
+    check(
+        card.wait_ioctl(&q, seq1, 2_000_000_000)
+            .map_err(|e| format!("compute wait_ioctl 1: {e}"))?,
+        "compute empty submit timed out",
+    )?;
+    println!(
+        "compute: empty submit+wait_ioctl seq={seq1} ok in {:?}",
+        t0.elapsed()
+    );
+
+    let buf = card
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
+        .map_err(|e| format!("compute alloc: {e}"))?;
+    let src_off = 0x1000usize;
+    let dst_off = 0x2000usize;
+    let ts_off = 0x3000usize;
+    let magic = [0x1357_2468, 0x9bdf_0246, 0xface_b00c, 0xc0de_1234];
+    let mut pm4_buf = [0u32; 128];
+    let mut b = Pm4Builder::new(&mut pm4_buf);
+    b.write_data(buf.va + src_off as u64, &magic, true)
+        .map_err(|e| format!("compute write_data: {e}"))?;
+    b.mec_barrier(Pm4Builder::LANE_CACHES)
+        .map_err(|e| format!("compute mec_barrier 1: {e}"))?;
+    b.cp_dma_for(
+        QueueKind::Compute,
+        [DmaCopy {
+            dst: buf.va + dst_off as u64,
+            src: buf.va + src_off as u64,
+            bytes: (magic.len() * 4) as u32,
+            fill: false,
+        }],
+    )
+    .map_err(|e| format!("compute cp_dma: {e}"))?;
+    b.mec_barrier(Pm4Builder::EVERY_CACHE)
+        .map_err(|e| format!("compute mec_barrier 2: {e}"))?;
+    b.write_timestamp(buf.va + ts_off as u64)
+        .map_err(|e| format!("compute write_timestamp: {e}"))?;
+    write_dwords(buf.cpu, 0, b.dwords());
+    card.flush_hdp()
+        .map_err(|e| format!("compute flush_hdp: {e}"))?;
+
+    let seq2 = card
+        .submit(
+            &q,
+            &[IndirectBuffer {
+                va: buf.va,
+                dwords: b.dwords().len() as u32,
+            }],
+        )
+        .map_err(|e| format!("compute ib submit: {e}"))?;
+    let sf = sync_file(&mut card, &q, seq2)?;
+    settles(&sf, 1, Duration::from_secs(2), "compute ib sync file")?;
+    let got = read_dwords(buf.cpu, dst_off, magic.len());
+    check(
+        got == magic,
+        &format!("compute DMA mismatch: got {got:#x?} want {magic:#x?}"),
+    )?;
+    let ts = read_dwords(buf.cpu, ts_off, 2);
+    check(
+        (u64::from(ts[0]) | (u64::from(ts[1]) << 32)) > 0,
+        "compute timestamp was zero",
+    )?;
+    println!("compute: WRITE_DATA + MEC barrier + CP_DMA + timestamp + sync_file ok");
+
+    card.free(buf).map_err(|e| format!("compute free: {e}"))?;
+    card.destroy_queue(q)
+        .map_err(|e| format!("compute destroy_queue: {e}"))?;
+    drop(card);
+
+    let dt = pass::run(
+        pass::Shape {
+            m: 4096,
+            k: 1024,
+            n: 64,
+        },
+        Engine::Compute,
+    )?;
+    println!(
+        "compute: Vulkan dedicated compute-queue v_wmma pass (262144 sums) checked clean in {dt:?}"
+    );
+    Ok(())
 }
 
 /// Self-contained Vulkan cooperative-matrix (`v_wmma` int8 -> int32) pass
@@ -2574,8 +2691,8 @@ mod pass {
         VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-        VK_PIPELINE_BIND_POINT_COMPUTE, VK_QUEUE_COMPUTE_BIT, VK_SHADER_STAGE_COMPUTE_BIT,
-        VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        VK_PIPELINE_BIND_POINT_COMPUTE, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT,
+        VK_SHADER_STAGE_COMPUTE_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
         VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
         VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -2601,6 +2718,8 @@ mod pass {
         VkResult, VkShaderModule, VkShaderModuleCreateInfo, VkSubmitInfo, VkWriteDescriptorSet,
         zeroed,
     };
+
+    use super::Engine;
 
     const PASS_SPV: &[u8] = include_bytes!("../shaders/pass.spv");
     const API_1_3: u32 = (1 << 22) | (3 << 12);
@@ -2876,7 +2995,7 @@ mod pass {
         }
     }
 
-    pub(super) fn run(shape: Shape) -> Result<Duration, String> {
+    pub(super) fn run(shape: Shape, engine: Engine) -> Result<Duration, String> {
         let Shape { m, k, n } = shape;
         if m == 0 || k == 0 || n == 0 || (m | k | n) & 15 != 0 {
             return Err(format!(
@@ -2898,7 +3017,7 @@ mod pass {
         })?;
         let mut pass = Pass::new(inst);
 
-        let opened = open_device(&mut pass)?;
+        let opened = open_device(&mut pass, engine)?;
         let w = pass.alloc_buf(opened.mem_type, u64::from(m) * u64::from(k))?;
         let x = pass.alloc_buf(opened.mem_type, u64::from(k) * u64::from(n))?;
         let y = pass.alloc_buf(opened.mem_type, u64::from(m) * u64::from(n) * 4)?;
@@ -2926,7 +3045,7 @@ mod pass {
         }
     }
 
-    fn open_device(pass: &mut Pass) -> Result<OpenDev, String> {
+    fn open_device(pass: &mut Pass, engine: Engine) -> Result<OpenDev, String> {
         let inst = pass.inst;
         let enum_phys = sym!(
             inst,
@@ -2960,9 +3079,14 @@ mod pass {
         let mut qprops: [VkQueueFamilyProperties; 8] = [zeroed(); 8];
         // SAFETY: valid physical device and array of length `qcount`.
         unsafe { get_qprops(phys, &mut qcount, qprops.as_mut_ptr()) };
+        let graphics = engine == Engine::Graphics;
         let family = (0..qcount)
-            .find(|&i| qprops[i as usize].queueFlags & VK_QUEUE_COMPUTE_BIT != 0)
-            .ok_or("no compute queue family")?;
+            .find(|&i| {
+                let flags = qprops[i as usize].queueFlags;
+                flags & VK_QUEUE_COMPUTE_BIT != 0
+                    && (flags & VK_QUEUE_GRAPHICS_BIT != 0) == graphics
+            })
+            .ok_or("no compute queue family of that kind")?;
 
         let mut mprops: VkPhysicalDeviceMemoryProperties = zeroed();
         // SAFETY: valid physical device and output struct.

@@ -44,6 +44,18 @@ pub(crate) fn build(env: &Env) -> Result<Vec<u32>, Error> {
     Ok(words)
 }
 
+pub(crate) fn build_compute(borders_va: u64) -> Result<Vec<u32>, Error> {
+    let mut words = Vec::new();
+    set_regs(&mut words, &with_borders(mesa::COMPUTE.regs, borders_va))?;
+    for &reg in mesa::COMPUTE.indexed {
+        debug_assert!(!reg.name.is_empty());
+        words.push(Pm4Builder::type3_header(PACKET3_SET_SH_REG, 2));
+        words.push((reg.offset - f::SI_SH_REG_OFFSET) / 4);
+        words.push(reg.value);
+    }
+    Ok(words)
+}
+
 /// Bytes of the attribute, position and primitive rings, laid out in that
 /// order, each start 64 KiB aligned (the base registers hold va >> 16).
 #[derive(Debug, PartialEq, Eq)]
@@ -342,16 +354,22 @@ mod tests {
     /// bits and what is above them (`ac_cmdbuf.c`).
     #[test]
     fn the_preamble_points_the_card_at_the_border_colours() {
-        let words = build(&Env {
+        let borders_va = 0x8012_3456_7800;
+        let graphics = build(&Env {
             gc: navi48().gc,
             rings_va: mesa::RING_VA,
-            borders_va: 0x8012_3456_7800,
-        })
-        .unwrap();
-        let (regs, _) = decode(&words);
-        for (lo, hi) in [(0x28080, 0x28084), (0x30e00, 0x30e04)] {
-            assert_eq!(regs.get(&lo), Some(&0x1234_5678));
-            assert_eq!(regs.get(&hi), Some(&0x80));
+            borders_va,
+        });
+        let (draw, dispatch) = ((0x28080, 0x28084), (0x30e00, 0x30e04));
+        for (words, pairs) in [
+            (graphics, &[draw, dispatch][..]),
+            (build_compute(borders_va), &[dispatch]),
+        ] {
+            let (regs, _) = decode(&words.unwrap());
+            for (lo, hi) in pairs {
+                assert_eq!(regs.get(lo), Some(&0x1234_5678));
+                assert_eq!(regs.get(hi), Some(&0x80));
+            }
         }
     }
 

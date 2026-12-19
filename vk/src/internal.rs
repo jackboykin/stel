@@ -539,11 +539,11 @@ pub(crate) fn dispatch_query_copy(
     let mut set = [0u32; 16];
     set[..4].copy_from_slice(&raw_buffer(src_va, src_bytes));
     set[8..12].copy_from_slice(&raw_buffer(dst_va, dst_bytes));
-    c.emit(|p| p.graphics_barrier());
+    c.emit_full_barrier();
     if let Err((r, why)) = dispatch_copy(c, Copy::Query, &set, &push, [push[0], 1, 1]) {
         return c.fail(r, why);
     }
-    c.emit(|p| p.compute_barrier());
+    c.emit_compute_barrier();
 }
 
 fn dispatch_copy(
@@ -581,7 +581,8 @@ fn dispatch_copy(
         push_va,
         scratch: None,
     };
-    c.emit(|p| emit_dispatch(p, &ips, &ds, &st, groups.into(), None));
+    let kind = c.kind.pm4_kind();
+    c.emit(|p| emit_dispatch(p, &ips, kind, &ds, &st, groups.into(), None));
     Ok(())
 }
 
@@ -596,13 +597,13 @@ fn record_regions<R>(
     if regions.is_empty() {
         return;
     }
-    c.emit(|p| p.graphics_barrier());
+    c.emit_full_barrier();
     for reg in regions {
         if let Err((r, why)) = each(c, reg) {
             return c.fail(r, why);
         }
     }
-    c.emit(|p| p.compute_barrier());
+    c.emit_compute_barrier();
 }
 
 pub(crate) unsafe extern "system" fn cmd_copy_image_to_buffer(
@@ -1086,7 +1087,7 @@ pub(crate) fn record_resolves(c: &mut CommandBuffer, r: &Rendering) {
             },
         );
     }
-    c.emit(|p| p.compute_barrier());
+    c.emit_compute_barrier();
 }
 
 pub(crate) unsafe extern "system" fn cmd_resolve_image(

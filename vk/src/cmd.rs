@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use stel_compiler::PushLoc;
 use stel_core::iface::IndirectBuffer;
 use stel_core::mem::BLOCK_SIZE;
-use stel_core::pm4::{DmaCopy, FenceSignal, MAX_IB_DWORDS, Pm4Builder, release_mem_fence64};
+use stel_core::pm4::{
+    DmaCopy, FenceSignal, MAX_IB_DWORDS, Pm4Builder, QueueKind, release_mem_fence64,
+};
 
 use super::decode::{self, Coded, Coding, Decode, Parameters, Picture, VideoSession};
 use super::descriptor::{self, Set};
@@ -21,7 +23,7 @@ use super::instance::find_in_chain;
 use super::internal::{ClearSpec, clear_attachments};
 use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
-use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES, VIDEO_FAMILY};
+use super::physical::{COMPUTE_FAMILY, MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES, VIDEO_FAMILY};
 use super::query::{QueryTrack, QueryWrite, end_occlusion, write_timestamp};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image};
@@ -60,9 +62,37 @@ use super::vk_defs::{
 use super::xfb::Xfb;
 use super::{dynamic, report};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CmdKind {
+    Graphics,
+    Compute,
+    Video,
+}
+
+impl CmdKind {
+    fn from_family(family: u32) -> Self {
+        match family {
+            COMPUTE_FAMILY => Self::Compute,
+            VIDEO_FAMILY => Self::Video,
+            _ => Self::Graphics,
+        }
+    }
+
+    pub(crate) fn is_video(self) -> bool {
+        self == Self::Video
+    }
+
+    pub(crate) fn pm4_kind(self) -> QueueKind {
+        match self {
+            Self::Compute => QueueKind::Compute,
+            Self::Graphics | Self::Video => QueueKind::Graphics,
+        }
+    }
+}
+
 pub(crate) struct CommandPool {
     device: *const Device,
-    video: bool,
+    kind: CmdKind,
     buffers: Vec<VkCommandBuffer>,
 }
 
@@ -167,7 +197,7 @@ impl core::ops::DerefMut for Tracked {
 
 pub(crate) struct CommandBuffer {
     device: *const Device,
-    pub video: bool,
+    pub kind: CmdKind,
     secondary: bool,
     /// A secondary all inside a pass or a rendering that the primary
     /// executing it began.
@@ -434,11 +464,32 @@ impl CommandBuffer {
         self.emit_raw(f);
     }
 
+    pub(crate) fn emit_full_barrier(&mut self) {
+        match self.kind {
+            CmdKind::Video => {}
+            CmdKind::Compute => self.emit(|p| p.mec_barrier(Pm4Builder::EVERY_CACHE)),
+            CmdKind::Graphics => self.emit(|p| p.graphics_barrier()),
+        }
+    }
+
+    pub(crate) fn emit_compute_barrier(&mut self) {
+        match self.kind {
+            CmdKind::Video => {}
+            CmdKind::Compute => self.emit(|p| p.mec_barrier(Pm4Builder::LANE_CACHES)),
+            CmdKind::Graphics => self.emit(|p| p.compute_barrier()),
+        }
+    }
+
+    pub(crate) fn emit_cp_dma(&mut self, copies: impl IntoIterator<Item = DmaCopy>) {
+        let kind = self.kind.pm4_kind();
+        self.emit(|p| p.cp_dma_for(kind, copies));
+    }
+
     fn emit_raw(
         &mut self,
         f: impl FnOnce(&mut Pm4Builder, &State) -> Result<(), stel_core::error::Error>,
     ) {
-        if self.video {
+        if self.kind.is_video() {
             return self.fail(
                 VK_ERROR_FEATURE_NOT_PRESENT,
                 "a command the video queue has no package for",
@@ -561,7 +612,7 @@ pub(crate) unsafe extern "system" fn create_command_pool(
     unsafe {
         *out = new_handle(CommandPool {
             device: dispatchable::<Device>(h),
-            video: (*info).queueFamilyIndex == VIDEO_FAMILY,
+            kind: CmdKind::from_family((*info).queueFamilyIndex),
             buffers: Vec::new(),
         })
     };
@@ -621,7 +672,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
         for i in 0..(*info).commandBufferCount as usize {
             let b = new_dispatchable(CommandBuffer {
                 device: pool.device,
-                video: pool.video,
+                kind: pool.kind,
                 secondary: (*info).level == VK_COMMAND_BUFFER_LEVEL_SECONDARY,
                 continues: false,
                 late: Vec::new(),
@@ -783,7 +834,7 @@ pub(crate) unsafe extern "system" fn cmd_fill_buffer(
             fill: true,
         }
     });
-    c.emit(|p| p.cp_dma(fills));
+    c.emit_cp_dma(fills);
 }
 
 pub(crate) unsafe extern "system" fn cmd_copy_buffer(
@@ -810,7 +861,7 @@ pub(crate) unsafe extern "system" fn cmd_copy_buffer(
             }
         })
     });
-    c.emit(|p| p.cp_dma(copies));
+    c.emit_cp_dma(copies);
 }
 
 pub(crate) unsafe extern "system" fn cmd_copy_buffer2(
@@ -859,14 +910,12 @@ pub(crate) unsafe extern "system" fn cmd_update_buffer(
         Err(r) => return c.fail(r, "no memory for buffer update data"),
     };
     let to = b.va + offset;
-    c.emit(|p| {
-        p.cp_dma([DmaCopy {
-            dst: to,
-            src: from,
-            bytes: size as u32,
-            fill: false,
-        }])
-    });
+    c.emit_cp_dma([DmaCopy {
+        dst: to,
+        src: from,
+        bytes: size as u32,
+        fill: false,
+    }]);
 }
 
 /// Emit a GFX12 pipeline barrier: split PWS `CS_DONE` barrier for pure
@@ -939,18 +988,28 @@ fn barrier(c: &mut CommandBuffer, stages: VkPipelineStageFlags2, dst_access: VkA
 
 /// The video block runs its packages in order, so it needs none.
 fn emit_barrier(c: &mut CommandBuffer, pure_compute: bool, inv_l0: bool) {
-    if c.video {
-        return;
-    }
-    if pure_compute {
-        if let Some(pending) = &mut c.pending_compute {
-            *pending |= inv_l0;
-        } else {
-            c.emit_raw(|p, _| p.compute_release());
-            c.pending_compute = Some(inv_l0);
+    match c.kind {
+        CmdKind::Video => {}
+        CmdKind::Compute => {
+            let gcr = if pure_compute {
+                if inv_l0 { Pm4Builder::LANE_CACHES } else { 0 }
+            } else {
+                Pm4Builder::EVERY_CACHE
+            };
+            c.emit(|p| p.mec_barrier(gcr));
         }
-    } else {
-        c.emit(|p| p.graphics_barrier());
+        CmdKind::Graphics => {
+            if pure_compute {
+                if let Some(pending) = &mut c.pending_compute {
+                    *pending |= inv_l0;
+                } else {
+                    c.emit_raw(|p, _| p.compute_release());
+                    c.pending_compute = Some(inv_l0);
+                }
+            } else {
+                c.emit(|p| p.graphics_barrier());
+            }
+        }
     }
 }
 
@@ -1112,8 +1171,9 @@ unsafe fn dispatch(h: VkCommandBuffer, groups: Groups) {
         scratch,
     };
     c.emitted = None;
+    let kind = c.kind.pm4_kind();
     let pending = c.pending_compute.take();
-    c.emit_raw(|p, _| emit_dispatch(p, &ips, &ds, &state, groups, pending));
+    c.emit_raw(|p, _| emit_dispatch(p, &ips, kind, &ds, &state, groups, pending));
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
@@ -1168,7 +1228,7 @@ pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
 fn cmd_write_event(h: VkCommandBuffer, e: VkEvent, value: u64) {
     // SAFETY: this driver's command buffer and event.
     let (c, va) = unsafe { (cb(h), handle::<Event>(e).va()) };
-    if c.video {
+    if c.kind.is_video() {
         c.push_words(&stel_core::vcn::messages::write_memory(va, value as u32));
         return;
     }
@@ -1178,7 +1238,7 @@ fn cmd_write_event(h: VkCommandBuffer, e: VkEvent, value: u64) {
 /// The video block cannot wait: it runs its packages in order, so an event
 /// set before on its queue is met, and one set elsewhere is not waited for.
 fn wait_event(c: &mut CommandBuffer, va: u64) {
-    if !c.video {
+    if !c.kind.is_video() {
         c.emit(|p| p.wait_mem_geq(va, 1, u32::MAX));
     }
 }

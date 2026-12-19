@@ -441,11 +441,9 @@ pub(crate) unsafe extern "system" fn cmd_reset_query_pool(
             fill: true,
         }
     });
-    c.emit(|p| {
-        p.graphics_barrier()?;
-        p.cp_dma(fills)?;
-        p.compute_barrier()
-    });
+    c.emit_full_barrier();
+    c.emit_cp_dma(fills);
+    c.emit_compute_barrier();
 }
 
 pub(crate) unsafe extern "system" fn cmd_write_timestamp(

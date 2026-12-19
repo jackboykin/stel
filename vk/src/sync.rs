@@ -345,9 +345,11 @@ pub(crate) unsafe extern "system" fn create_fence(
     // SAFETY: this driver's device; valid info and out pointer.
     unsafe {
         let signaled = (*info).flags & VK_FENCE_CREATE_SIGNALED_BIT != 0;
-        let done = dispatchable::<Device>(h).graphics().done();
+        let done = signaled
+            .then(|| dispatchable::<Device>(h).any_queue().map(Queue::done))
+            .flatten();
         *out = new_shared(Fence {
-            at: Mutex::new(signaled.then_some(done)),
+            at: Mutex::new(done),
         });
     }
     VK_SUCCESS
@@ -521,13 +523,16 @@ pub(crate) unsafe extern "system" fn get_semaphore_fd(
         let s = shared::<Semaphore>((*info).semaphore);
         let latest = s.awaited(None);
         let look = || match s.lies(latest) {
-            Lies::Done => Look::Found(dev.graphics().done()),
-            Lies::At(p) => Look::Found(p),
+            Lies::Done => Look::Found(dev.any_queue().map(Queue::done)),
+            Lies::At(p) => Look::Found(Some(p)),
             Lies::Unsent => Look::Wait(Vec::new(), true),
         };
-        let at = match until(dev, None, look) {
+        let Some(at) = (match until(dev, None, look) {
             Ok(at) => at,
             Err(r) => return r,
+        }) else {
+            *fd = -1;
+            return VK_SUCCESS;
         };
         let q = at.queue();
         // Bound alone, so the card is free again for the wait below.

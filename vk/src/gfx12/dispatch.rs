@@ -3,7 +3,7 @@ use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_regs as gc;
 use stel_core::platform::field_set;
-use stel_core::pm4::Pm4Builder;
+use stel_core::pm4::{Pm4Builder, QueueKind};
 use stel_core::pm4_defs::{
     PACKET3_DISPATCH_DIRECT, PACKET3_DISPATCH_INDIRECT, PACKET3_LOAD_SH_REG_INDEX,
     PACKET3_SET_BASE, PACKET3_SET_SH_REG, PACKET3_SET_SH_REG_START,
@@ -184,6 +184,7 @@ pub(crate) struct DispatchShader<'a> {
 pub(crate) fn emit_dispatch(
     p: &mut Pm4Builder,
     ips: &IpTable,
+    kind: QueueKind,
     ds: &DispatchShader<'_>,
     st: &State,
     groups: Groups,
@@ -272,20 +273,30 @@ pub(crate) fn emit_dispatch(
                 p.push(reg.dword() - PACKET3_SET_SH_REG_START)?;
                 p.push(3)?;
             }
-            p.push(Pm4Builder::type3_compute_header(PACKET3_SET_BASE, 3))?;
-            p.push(field_set(
-                0,
-                PFP_SET_BASE_BASE_INDEX.1,
-                PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
-            ))?;
-            p.push(va as u32)?;
-            p.push((va >> 32) as u32)?;
-            p.push(Pm4Builder::type3_compute_header(
-                PACKET3_DISPATCH_INDIRECT,
-                2,
-            ))?;
-            p.push(0)?;
-            p.push(initiator | from_zero)
+            if kind == QueueKind::Compute {
+                p.push(Pm4Builder::type3_compute_header(
+                    PACKET3_DISPATCH_INDIRECT,
+                    3,
+                ))?;
+                p.push(va as u32)?;
+                p.push((va >> 32) as u32)?;
+                p.push(initiator | from_zero)
+            } else {
+                p.push(Pm4Builder::type3_compute_header(PACKET3_SET_BASE, 3))?;
+                p.push(field_set(
+                    0,
+                    PFP_SET_BASE_BASE_INDEX.1,
+                    PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
+                ))?;
+                p.push(va as u32)?;
+                p.push((va >> 32) as u32)?;
+                p.push(Pm4Builder::type3_compute_header(
+                    PACKET3_DISPATCH_INDIRECT,
+                    2,
+                ))?;
+                p.push(0)?;
+                p.push(initiator | from_zero)
+            }
         }
     }
 }
@@ -336,6 +347,7 @@ mod tests {
         emit_dispatch(
             &mut pm4,
             &props.ips,
+            QueueKind::Graphics,
             &DispatchShader {
                 code_va: 0x1_0000_0000,
                 shader: &shader,
@@ -418,7 +430,16 @@ mod tests {
                 push_va: None,
                 scratch: None,
             };
-            emit_dispatch(&mut pm4, &props.ips, &ds, &State::default(), groups, None).unwrap();
+            emit_dispatch(
+                &mut pm4,
+                &props.ips,
+                QueueKind::Graphics,
+                &ds,
+                &State::default(),
+                groups,
+                None,
+            )
+            .unwrap();
             let pk = packets(pm4.dwords());
             let initiator = *pk.last().unwrap().body.last().unwrap();
             initiator & gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask() != 0
@@ -451,6 +472,7 @@ mod tests {
             emit_dispatch(
                 &mut pm4,
                 &props.ips,
+                QueueKind::Graphics,
                 &DispatchShader {
                     code_va: 1 << 32,
                     shader: &shader,
@@ -502,6 +524,7 @@ mod tests {
         emit_dispatch(
             &mut pm4,
             &props.ips,
+            QueueKind::Graphics,
             &DispatchShader {
                 code_va: 0x1_0000_0000,
                 shader: &shader,
@@ -538,6 +561,7 @@ mod tests {
         emit_dispatch(
             &mut pm4,
             &props.ips,
+            QueueKind::Graphics,
             &DispatchShader {
                 code_va: 0x1_0000_0000,
                 shader: &shader,
@@ -564,5 +588,38 @@ mod tests {
                 .any(|p| p.op == PACKET3_SET_SH_REG && p.body == [tmpring, 0x0001_0200]),
             "COMPUTE_TMPRING_SIZE"
         );
+    }
+
+    #[test]
+    fn mec_indirect_dispatch_omits_set_base_and_passes_va() {
+        let props = navi48();
+        let shader = base_shader(ComputeUserData::default());
+        let st = State::default();
+        let mut buf = [0u32; 160];
+        let mut pm4 = Pm4Builder::new(&mut buf);
+        emit_dispatch(
+            &mut pm4,
+            &props.ips,
+            QueueKind::Compute,
+            &DispatchShader {
+                code_va: 1 << 32,
+                shader: &shader,
+                push_va: None,
+                scratch: None,
+            },
+            &st,
+            Groups::At(0x2_0000_0040),
+            None,
+        )
+        .unwrap();
+        let non_sh: Vec<_> = packets(pm4.dwords())
+            .into_iter()
+            .filter(|p| p.op != PACKET3_SET_SH_REG)
+            .collect();
+        assert_eq!(non_sh.len(), 1);
+        assert_eq!(non_sh[0].op, PACKET3_DISPATCH_INDIRECT);
+        assert_eq!(non_sh[0].body.len(), 3);
+        assert_eq!(non_sh[0].body[0], 0x0000_0040);
+        assert_eq!(non_sh[0].body[1], 0x0000_0002);
     }
 }

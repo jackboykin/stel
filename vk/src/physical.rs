@@ -738,13 +738,15 @@ pub(crate) unsafe extern "system" fn get_memory_properties2(
 }
 
 pub(crate) const GRAPHICS_FAMILY: u32 = 0;
+pub(crate) const COMPUTE_FAMILY: u32 = 1;
 /// Not transfer: ffmpeg would take it for its transfer family.
-pub(crate) const VIDEO_FAMILY: u32 = 1;
+pub(crate) const VIDEO_FAMILY: u32 = 2;
+pub(crate) const QUEUE_FAMILIES: usize = 3;
 
 /// Each family by its index, with the video codecs it decodes, and how
 /// many of them are shown.
 fn queue_families() -> (
-    [(VkQueueFamilyProperties, VkVideoCodecOperationFlagsKHR); 2],
+    [(VkQueueFamilyProperties, VkVideoCodecOperationFlagsKHR); QUEUE_FAMILIES],
     usize,
 ) {
     let family = |flags, timestamp_bits| VkQueueFamilyProperties {
@@ -758,12 +760,16 @@ fn queue_families() -> (
         },
     };
     let graphics = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+    let compute = VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
     let video = (
         family(VK_QUEUE_VIDEO_DECODE_BIT_KHR, 0),
         VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR | VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR,
     );
     let shown = advert::shown(advert::VIDEO);
-    ([(family(graphics, 64), 0), video], 1 + shown as usize)
+    (
+        [(family(graphics, 64), 0), (family(compute, 64), 0), video],
+        2 + shown as usize,
+    )
 }
 
 pub(crate) unsafe extern "system" fn get_queue_family_properties(

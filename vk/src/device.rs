@@ -19,7 +19,9 @@ use super::handle::{
 use super::instance::find_in_chain;
 use super::internal::COPIES;
 use super::memory::{Chunk, Heap, Kind, PAGE, write_words};
-use super::physical::{GRAPHICS_FAMILY, PhysicalDevice, SHARE_HANDLES, VIDEO_FAMILY};
+use super::physical::{
+    COMPUTE_FAMILY, GRAPHICS_FAMILY, PhysicalDevice, QUEUE_FAMILIES, SHARE_HANDLES, VIDEO_FAMILY,
+};
 use super::pipeline_cache::PipelineCache;
 use super::shader::{ComputePipeline, GraphicsPipeline, refusing, upload_code};
 use super::sync::{self, Fence, Lies, Look, Point, Semaphore};
@@ -38,7 +40,7 @@ use super::vk_defs::{
     VkMemoryGetFdInfoKHR, VkMemoryMapFlags, VkPeerMemoryFeatureFlags, VkPhysicalDevice, VkQueue,
     VkResult, VkSemaphore, VkSubmitInfo, VkSubmitInfo2, VkTimelineSemaphoreSubmitInfo,
 };
-use super::{Shared, advert, report};
+use super::{Shared, advert};
 
 pub(crate) struct CachedTail {
     pub va: u64,
@@ -70,7 +72,7 @@ pub(crate) struct Device {
     pub shared: Arc<Shared>,
     lost: AtomicBool,
     pub heap: Mutex<Heap>,
-    pub queues: Vec<VkQueue>,
+    pub queues: [Option<VkQueue>; QUEUE_FAMILIES],
     pub rings: OnceLock<(Chunk, u32)>,
     pub scratch: Mutex<ScratchRings>,
     pub pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
@@ -84,7 +86,7 @@ impl Device {
             shared,
             lost: AtomicBool::new(false),
             heap: Mutex::new(Heap::default()),
-            queues: Vec::new(),
+            queues: [None; QUEUE_FAMILIES],
             rings: OnceLock::new(),
             scratch: Mutex::new(ScratchRings::default()),
             pixel_tails: Mutex::new(HashMap::new()),
@@ -145,34 +147,19 @@ impl Device {
     }
 }
 
-/// Give the queue its rings and run its preamble, before anything else is
-/// submitted. The rings stay for the device's life; the temporary preamble IB
-/// is freed once it finishes so it holds no memory or address space afterward.
-fn start_queue(dev: &Device) -> Result<(), VkResult> {
-    let gc = dev.shared.props.gc;
-    let ring_info = preamble::rings(&gc);
-    let rings = dev.alloc(ring_info.bytes, 64 << 10)?;
-    let rings_va = rings.va;
-    dev.rings
-        .set((rings, ring_info.bytes as u32))
-        .map_err(|_| VK_ERROR_INITIALIZATION_FAILED)?;
-    let borders_va = dev.shared.borders().va();
-    let words = preamble::build(&preamble::Env {
-        gc,
-        rings_va,
-        borders_va,
-    })
-    .map_err(|e| {
-        report("building the queue preamble", &e);
-        VK_ERROR_INITIALIZATION_FAILED
-    })?;
-    let ib = dev.alloc((words.len() * 4) as u64, PAGE)?;
-    // SAFETY: `ib` holds `words.len() * 4` bytes of live VRAM.
-    unsafe { write_words(ib.cpu, &words) };
-    super::cmd::dump_ib(&words);
-    let seq = match dev.graphics().submit(&[IndirectBuffer {
+fn init_queue(
+    dev: &Device,
+    queue: &Queue,
+    preamble: &[u32],
+    drain: &[u32],
+) -> Result<(), VkResult> {
+    let ib = dev.alloc((preamble.len() * 4) as u64, PAGE)?;
+    // SAFETY: `ib` holds `preamble.len() * 4` bytes of live VRAM.
+    unsafe { write_words(ib.cpu, preamble) };
+    super::cmd::dump_ib(preamble);
+    let seq = match queue.submit(&[IndirectBuffer {
         va: ib.va,
-        dwords: words.len() as u32,
+        dwords: preamble.len() as u32,
     }]) {
         Ok(s) => s,
         Err(r) => {
@@ -180,27 +167,64 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
             return Err(r);
         }
     };
-    if !dev.graphics().wait(seq, u64::MAX)? {
+    if !queue.wait(seq, u64::MAX)? {
+        dev.free(ib);
         return Err(VK_ERROR_DEVICE_LOST);
     }
     dev.free(ib);
 
-    let mut words = [0u32; 32];
-    let mut p = Pm4Builder::new(&mut words);
-    p.graphics_barrier().map_err(|e| {
-        report("building the drain", &e);
-        VK_ERROR_INITIALIZATION_FAILED
-    })?;
-    let drain = dev.alloc((p.dwords().len() * 4) as u64, PAGE)?;
-    // SAFETY: `drain` holds the barrier's words; it lives as the device does.
-    unsafe { write_words(drain.cpu, p.dwords()) };
-    dev.graphics()
+    let drain_mem = dev.alloc((drain.len() * 4) as u64, PAGE)?;
+    // SAFETY: `drain_mem` holds the barrier's words; it lives as the device does.
+    unsafe { write_words(drain_mem.cpu, drain) };
+    queue
         .drain
         .set(IndirectBuffer {
-            va: drain.va,
-            dwords: p.dwords().len() as u32,
+            va: drain_mem.va,
+            dwords: drain.len() as u32,
         })
         .map_err(|_| VK_ERROR_INITIALIZATION_FAILED)
+}
+
+/// Give the queue its rings and run its preamble, before anything else is
+/// submitted. The rings stay for the device's life.
+fn start_graphics_queue(dev: &Device, queue: &Queue) -> Result<(), VkResult> {
+    let gc = dev.shared.props.gc;
+    let ring_info = preamble::rings(&gc);
+    let rings = dev.alloc(ring_info.bytes, 64 << 10)?;
+    let rings_va = rings.va;
+    dev.rings
+        .set((rings, ring_info.bytes as u32))
+        .map_err(|_| VK_ERROR_INITIALIZATION_FAILED)?;
+    let words = preamble::build(&preamble::Env {
+        gc,
+        rings_va,
+        borders_va: dev.shared.borders().va(),
+    })
+    .map_err(|e| {
+        dev.shared.report("building the queue preamble", &e);
+        VK_ERROR_INITIALIZATION_FAILED
+    })?;
+    let mut drain = [0u32; 32];
+    let mut p = Pm4Builder::new(&mut drain);
+    p.graphics_barrier().map_err(|e| {
+        dev.shared.report("building the drain", &e);
+        VK_ERROR_INITIALIZATION_FAILED
+    })?;
+    init_queue(dev, queue, &words, p.dwords())
+}
+
+fn start_compute_queue(dev: &Device, queue: &Queue) -> Result<(), VkResult> {
+    let words = preamble::build_compute(dev.shared.borders().va()).map_err(|e| {
+        dev.shared.report("building the compute queue preamble", &e);
+        VK_ERROR_INITIALIZATION_FAILED
+    })?;
+    let mut drain = [0u32; 32];
+    let mut p = Pm4Builder::new(&mut drain);
+    p.mec_barrier(Pm4Builder::EVERY_CACHE).map_err(|e| {
+        dev.shared.report("building the compute drain", &e);
+        VK_ERROR_INITIALIZATION_FAILED
+    })?;
+    init_queue(dev, queue, &words, p.dwords())
 }
 
 pub(crate) struct Queue {
@@ -353,15 +377,21 @@ impl Device {
         self.heap.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn graphics(&self) -> &Queue {
+    pub(crate) fn queue(&self, family: u32) -> Option<&Queue> {
+        let q = *self.queues.get(family as usize)?;
         // SAFETY: the device's queues live as long as the device.
-        unsafe { dispatchable::<Queue>(self.queues[GRAPHICS_FAMILY as usize]) }
+        q.map(|q| unsafe { dispatchable::<Queue>(q) })
+    }
+
+    pub(crate) fn any_queue(&self) -> Option<&Queue> {
+        self.queues().next()
     }
 
     pub(crate) fn queues(&self) -> impl Iterator<Item = &Queue> {
-        // SAFETY: as in `graphics`.
+        // SAFETY: as in `queue`.
         self.queues
             .iter()
+            .flatten()
             .map(|&q| unsafe { dispatchable::<Queue>(q) })
     }
 
@@ -629,19 +659,45 @@ pub(crate) unsafe extern "system" fn create_device(
     let dev = unsafe { dispatchable_mut::<Device>(h) };
     // SAFETY: a valid create info, whose queue infos hold their count.
     let asked = unsafe { slice((*info).pQueueCreateInfos, (*info).queueCreateInfoCount) };
-    let video = asked.iter().any(|q| q.queueFamilyIndex == VIDEO_FAMILY);
-    // In the order of their families, so a queue's place is its family.
-    let engines = [Engine::Graphics, Engine::Video];
-    let mut open = |&engine: &Engine| {
+    let family_limit = 2 + advert::shown(advert::VIDEO) as u32;
+    let mut want = [false; QUEUE_FAMILIES];
+    for q in asked {
+        if q.queueFamilyIndex >= family_limit {
+            // SAFETY: freshly created handle, no work in flight.
+            unsafe { destroy_device(h, core::ptr::null()) };
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        want[q.queueFamilyIndex as usize] = true;
+    }
+    if !want.iter().any(|&w| w) {
+        want[GRAPHICS_FAMILY as usize] = true;
+    }
+    let engines = [
+        (GRAPHICS_FAMILY, Engine::Graphics),
+        (COMPUTE_FAMILY, Engine::Compute),
+        (VIDEO_FAMILY, Engine::Video),
+    ];
+    let opened = engines.iter().try_for_each(|&(family, engine)| {
+        if !want[family as usize] {
+            return Ok(());
+        }
         let handle = dev.shared.card().create_queue(engine).map_err(|e| {
             dev.shared.report("creating a queue", &e);
             VK_ERROR_INITIALIZATION_FAILED
         })?;
-        dev.queues.push(new_dispatchable(Queue::new(dev, handle)));
+        dev.queues[family as usize] = Some(new_dispatchable(Queue::new(dev, handle)));
         Ok(())
-    };
-    let opened = engines[..1 + video as usize].iter().try_for_each(&mut open);
-    if let Err(r) = opened.and_then(|()| start_queue(dev)) {
+    });
+    let started = opened.and_then(|()| {
+        if let Some(q) = dev.queue(GRAPHICS_FAMILY) {
+            start_graphics_queue(dev, q)?;
+        }
+        if let Some(q) = dev.queue(COMPUTE_FAMILY) {
+            start_compute_queue(dev, q)?;
+        }
+        Ok(())
+    });
+    if let Err(r) = started {
         // SAFETY: as above; nothing has run on a queue that needs waiting.
         unsafe { destroy_device(h, core::ptr::null()) };
         return r;
@@ -697,7 +753,7 @@ pub(crate) unsafe extern "system" fn destroy_device(
             }
         }
         drop(card);
-        for &q in &dev.queues {
+        for q in dev.queues.into_iter().flatten() {
             drop_dispatchable::<Queue>(q);
         }
         drop_dispatchable::<Device>(h);
@@ -711,7 +767,13 @@ pub(crate) unsafe extern "system" fn get_device_queue(
     out: *mut VkQueue,
 ) {
     // SAFETY: this driver's device, made with the family; valid out pointer.
-    unsafe { *out = dispatchable::<Device>(h).queues[family as usize] };
+    unsafe {
+        *out = dispatchable::<Device>(h)
+            .queues
+            .get(family as usize)
+            .and_then(|q| *q)
+            .unwrap_or(core::ptr::null_mut());
+    };
 }
 
 pub(crate) unsafe extern "system" fn get_device_queue2(
@@ -1177,6 +1239,119 @@ mod tests {
                 dev.shared.is_lost(),
                 "{trigger:?} did not mark the open lost"
             );
+        }
+    }
+
+    #[test]
+    fn compute_only_device_uses_only_compute_queue() {
+        use std::sync::Mutex as StdMutex;
+
+        use super::super::vk_defs::{
+            VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+            VkDeviceQueueCreateInfo, zeroed,
+        };
+
+        struct RecordingCard {
+            props: DeviceProps,
+            fence: Box<AtomicU64>,
+            created: Arc<StdMutex<Vec<Engine>>>,
+            backing: Vec<Box<[u8]>>,
+            next_seq: u64,
+        }
+
+        impl Interface for RecordingCard {
+            fn props(&self) -> &DeviceProps {
+                &self.props
+            }
+            fn free_vram(&mut self) -> u64 {
+                0
+            }
+            fn alloc(&mut self, bytes: u64, _b: Blocks, _m: MemType) -> Result<Memory, Error> {
+                let mut buf = vec![0u8; bytes.max(PAGE) as usize].into_boxed_slice();
+                let cpu = buf.as_mut_ptr();
+                let va = 0x10_0000 + (self.backing.len() as u64) * 0x20_0000;
+                self.backing.push(buf);
+                Ok(Memory {
+                    va,
+                    bytes: bytes.max(PAGE),
+                    cpu,
+                    handle: self.backing.len() as u64,
+                    kind: MemoryKind::Vram,
+                })
+            }
+            fn free(&mut self, _mem: Memory) -> Result<(), Error> {
+                Ok(())
+            }
+            fn create_queue(&mut self, engine: Engine) -> Result<CoreQueue, Error> {
+                self.created.lock().unwrap().push(engine);
+                // SAFETY: `self.fence` stays heap-allocated for the test's lifetime.
+                Ok(unsafe { CoreQueue::from_raw(0, self.fence.as_ptr()) })
+            }
+            fn destroy_queue(&mut self, _queue: CoreQueue) -> Result<(), Error> {
+                Ok(())
+            }
+            fn submit(&mut self, _q: &CoreQueue, _ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+                self.next_seq += 1;
+                Ok(self.next_seq)
+            }
+            fn wait(&mut self, _q: &CoreQueue, value: u64, _ns: u64) -> Result<bool, Error> {
+                self.fence.store(value, Ordering::Release);
+                Ok(true)
+            }
+            fn flush_hdp(&mut self) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+
+        let created = Arc::new(StdMutex::new(Vec::new()));
+        let card = RecordingCard {
+            props: DeviceProps::new(),
+            fence: Box::new(AtomicU64::new(0)),
+            created: Arc::clone(&created),
+            backing: Vec::new(),
+            next_seq: 0,
+        };
+        let shared = Arc::new(
+            Shared::from_card(crate::Card {
+                calls: Box::new(card),
+                sleep: None,
+            })
+            .unwrap(),
+        );
+        let phys = new_dispatchable(PhysicalDevice { shared });
+        let prio = 1.0f32;
+        let mut qci: VkDeviceQueueCreateInfo = zeroed();
+        qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        qci.queueFamilyIndex = COMPUTE_FAMILY;
+        qci.queueCount = 1;
+        qci.pQueuePriorities = &prio;
+        let mut dci: VkDeviceCreateInfo = zeroed();
+        dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+        dci.queueCreateInfoCount = 1;
+        dci.pQueueCreateInfos = &qci;
+
+        let mut dev_h: VkDevice = core::ptr::null_mut();
+        // SAFETY: valid test handles and create infos.
+        let r = unsafe { create_device(phys, &dci, core::ptr::null(), &mut dev_h) };
+        assert_eq!(r, VK_SUCCESS);
+        assert_eq!(*created.lock().unwrap(), vec![Engine::Compute]);
+
+        // SAFETY: `dev_h` is live until destroyed below.
+        let dev = unsafe { dispatchable::<Device>(dev_h) };
+        assert!(dev.queue(GRAPHICS_FAMILY).is_none());
+        assert!(dev.queue(COMPUTE_FAMILY).is_some());
+        assert!(dev.rings.get().is_none());
+        assert!(dev.queue(COMPUTE_FAMILY).unwrap().drain.get().is_some());
+
+        let mut q_h: VkQueue = core::ptr::null_mut();
+        // SAFETY: valid device and out pointer.
+        unsafe { get_device_queue(dev_h, COMPUTE_FAMILY, 0, &mut q_h) };
+        assert!(!q_h.is_null());
+
+        // SAFETY: nothing uses either handle after this.
+        unsafe {
+            destroy_device(dev_h, core::ptr::null());
+            drop_dispatchable::<PhysicalDevice>(phys);
         }
     }
 }

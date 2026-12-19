@@ -356,7 +356,7 @@ pub(crate) unsafe extern "system" fn acquire_next_image(
             shared::<Semaphore>(semaphore).signal(None);
         }
         if fence != 0 {
-            shared::<Fence>(fence).set(Some(dev.graphics().done()));
+            shared::<Fence>(fence).set(dev.any_queue().map(Queue::done));
         }
         *index = i;
         dev.signalled().err().unwrap_or(VK_SUCCESS)
