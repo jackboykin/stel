@@ -72,7 +72,6 @@ dEQP-VK.draw.renderpass.implicit_sample_shading.sample_id_static_use
 dEQP-VK.draw.renderpass.implicit_sample_shading.sample_position_static_use
 dEQP-VK.draw.renderpass.multiple_interpolation.*
 dEQP-VK.glsl.440.linkage.varying.component.vert_in.*
-dEQP-VK.glsl.440.linkage.varying.component.vert_out_frag_in.*
 dEQP-VK.glsl.builtin_var.simple.fragcoord_w
 dEQP-VK.glsl.builtin_var.simple.pointcoord
 dEQP-VK.glsl.builtin_var.simple.pointcoord_uniform_frag
