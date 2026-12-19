@@ -1,8 +1,6 @@
 //! The rules the model of the card enforces: what each register write, mailbox
 //! message and packet does. They come from linux v7.3 and real navi 48 firmware,
 //! not from what the driver assumes:
-//! Enforces independent hardware rules from Linux v7.3 and real Navi 48
-//! firmware rather than mirroring the driver's assumptions:
 //! - PSP rejects any bootloader component, TOC, or RL lacking AMD's `$PS1`
 //!   signature at byte `+16`, and returns VRAM offsets (not MC addresses) for
 //!   `FB_FW_RESERV[_EXT]_ADDR`.

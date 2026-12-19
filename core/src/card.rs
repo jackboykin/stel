@@ -2,12 +2,13 @@
 //!
 //! What a task can be kept from, and by what, is the shape of `Card`:
 //!
-//! - The card's state as a whole (`Whole`) is behind a turn. Asking the
-//!   card for something it answers is a conversation, and one is held at a
-//!   time, its waits included; the others stand in the order they came.
+//! - The card's state as a whole (`Whole`) is shared. Every conversation
+//!   sees it, and bring-up, reset and shutdown keep it, alone. Within it
+//!   each part the card is asked through has a turn of its own (`Whole`):
+//!   a conversation stands only behind those that ask the same part.
 //! - An open's address space is behind a turn of its own, taken before the
-//!   whole's: an open's conversations are in order among themselves, and
-//!   it stands behind no other open until it asks the card.
+//!   whole: an open's conversations are in order among themselves, and it
+//!   stands behind no other open until it asks the same part.
 //! - What is touched with no conversation is a part behind a lock of its
 //!   own, held for a few instructions: each graphics ring, the video ring
 //!   with its queues, the lit pipe. A submission takes the lock of its
@@ -29,7 +30,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::bits::Bits;
 use super::dcn::v4_1_0::Scan;
-use super::device::{Pipe, VideoQueue, Whole, Work};
+use super::device::{Pipe, Showing, VideoQueue, Whole, Work};
 use super::edid::Mode;
 use super::error::{Error, ErrorKind};
 use super::iface::{Engine, MAX_QUEUES};
@@ -40,14 +41,26 @@ use super::platform::{LogLevel, Platform};
 use super::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, Ring};
 use super::props::Scanout;
 use super::state::QueueState;
-use super::sync::{Before, Free, Lock, RawLock, Token, Turn};
+use super::sync::{Before, Free, Lock, RawLock, Share, Token, Turn};
 use super::vcn::v5_0_0::{self as vcn5, MAX_VIDEO_QUEUES, VideoDoor, VideoRing};
 use super::vm::AddressSpace;
 
 pub mod level {
     use super::super::sync::{Before, Free, Level, order};
 
-    order!(Space, Whole, Part);
+    order!(Space, Whole, Display, Video, Hub, Psp, Smu, Part);
+
+    /// A level before every part of the whole: what a task holds as it
+    /// begins to ask the card.
+    pub trait Outside:
+        Before<Display> + Before<Video> + Before<Hub> + Before<Psp> + Before<Smu> + Before<Part>
+    {
+    }
+
+    impl<K> Outside for K where
+        K: Before<Display> + Before<Video> + Before<Hub> + Before<Psp> + Before<Smu> + Before<Part>
+    {
+    }
 }
 
 /// The card's queue slots, free and taken. Those past the last there is
@@ -76,21 +89,31 @@ impl State {
     }
 }
 
-struct Body {
+struct Body<R: RawLock> {
     /// Brought up and ended in place, so its several KiB never pass
     /// through a stack: there while `state.has_whole()`.
-    whole: MaybeUninit<Whole>,
+    whole: MaybeUninit<Whole<R>>,
+    /// Never `Dead`: a live card whose whole has ended is.
     state: State,
-    slots: Slots,
-    /// The last queue name given.
-    serial: u64,
 }
 
-impl Body {
-    fn whole(&mut self) -> Option<&mut Whole> {
+impl<R: RawLock> Body<R> {
+    fn whole(&self) -> Option<&Whole<R>> {
         // SAFETY: `whole` is brought up before `state` says so, and ended
         // after it no longer does.
+        (self.state.has_whole()).then(|| unsafe { self.whole.assume_init_ref() })
+    }
+
+    fn whole_mut(&mut self) -> Option<&mut Whole<R>> {
+        // SAFETY: as `whole`.
         (self.state.has_whole()).then(|| unsafe { self.whole.assume_init_mut() })
+    }
+
+    fn state(&self) -> State {
+        match self.whole() {
+            Some(whole) if self.state == State::Live && whole.ended() => State::Dead,
+            _ => self.state,
+        }
     }
 }
 
@@ -196,38 +219,42 @@ pub struct QueueAt {
 }
 
 pub struct Card<R: RawLock> {
-    body: Turn<level::Whole, Body, R>,
+    body: Share<level::Whole, Body<R>, R>,
     rings: [Lock<level::Part, Slot<Ring>, R>; GFX_SLOTS],
     video: Lock<level::Part, VideoPart, R>,
     pipe: Lock<level::Part, Option<Pipe>, R>,
     hdp: Lock<level::Part, Option<Hdp>, R>,
-    /// The number of this card: one more at every reset, written under
-    /// the whole's turn.
+    slots: Lock<level::Part, Slots, R>,
+    /// The last queue name given.
+    serial: AtomicU64,
+    /// The number of this card: one more at every reset, written as the
+    /// whole is kept.
     epoch: AtomicU64,
     /// The card has ended or faulted, and no reset has brought it up
     /// since.
     lost: AtomicBool,
-    /// Which call has the whole's turn, for the ledger.
+    /// Which call keeps the whole, for the ledger.
     holder: Holder,
 }
 
-/// The card's parts, for a task whose last-taken level is `K`.
-pub struct Parts<'a, K: Before<level::Part>, R: RawLock> {
+pub struct Parts<'a, R: RawLock> {
     card: &'a Card<R>,
-    held: &'a mut Token<K>,
 }
 
-impl<K: Before<level::Part>, R: RawLock> VideoDoor for Parts<'_, K, R> {
-    fn ring<U>(&mut self, f: impl FnOnce(&mut VideoRing) -> U) -> U {
-        (self.card.video).with(self.held, |part, _| f(&mut part.ring))
+impl<R: RawLock> VideoDoor for Parts<'_, R> {
+    fn ring<K: Before<level::Part>, U>(
+        &self,
+        held: &mut Token<K>,
+        f: impl FnOnce(&mut VideoRing) -> U,
+    ) -> U {
+        (self.card.video).with(held, |part, _| f(&mut part.ring))
     }
 }
 
 struct Cx<'a, R: RawLock> {
-    whole: &'a mut Whole,
-    parts: Parts<'a, level::Whole, R>,
-    slots: &'a mut Slots,
-    serial: &'a mut u64,
+    whole: &'a Whole<R>,
+    door: Parts<'a, R>,
+    held: &'a mut Token<level::Whole>,
     epoch: u64,
 }
 
@@ -297,10 +324,8 @@ impl<R: RawLock> Card<R> {
         // SAFETY: the caller's. Each field is written in its place; the
         // body's `whole` is written by `bring_up`.
         unsafe {
-            let body = Turn::make(&raw mut (*at).body);
+            let body = Share::make(&raw mut (*at).body);
             (&raw mut (*body).state).write(State::Down);
-            (&raw mut (*body).slots).write(Slots::clear_below(MAX_GFX_QUEUE_SLOTS));
-            (&raw mut (*body).serial).write(0);
             let rings = (&raw mut (*at).rings).cast::<Lock<level::Part, Slot<Ring>, R>>();
             for i in 0..GFX_SLOTS {
                 Lock::make(rings.add(i)).write(Slot::Free);
@@ -308,6 +333,8 @@ impl<R: RawLock> Card<R> {
             Lock::make(&raw mut (*at).video).write(const { VideoPart::new() });
             Lock::make(&raw mut (*at).pipe).write(None);
             Lock::make(&raw mut (*at).hdp).write(None);
+            Lock::make(&raw mut (*at).slots).write(Slots::clear_below(MAX_GFX_QUEUE_SLOTS));
+            (&raw mut (*at).serial).write(AtomicU64::new(0));
             (&raw mut (*at).epoch).write(AtomicU64::new(1));
             (&raw mut (*at).lost).write(AtomicBool::new(false));
             (&raw mut (*at).holder).write(Holder::default());
@@ -319,16 +346,13 @@ impl<R: RawLock> Card<R> {
                 video: _,
                 pipe: _,
                 hdp: _,
+                slots: _,
+                serial: _,
                 epoch: _,
                 lost: _,
                 holder: _,
             } = &*at;
-            let Body {
-                whole: _,
-                state: _,
-                slots: _,
-                serial: _,
-            } = &*body;
+            let Body { whole: _, state: _ } = &*body;
         }
     }
 
@@ -350,22 +374,23 @@ impl<R: RawLock> Card<R> {
         !self.lost.swap(true, Ordering::AcqRel)
     }
 
-    /// Have the whole's turn for `f`, whatever state the card is in.
-    async fn turn<P: Platform, K: Before<level::Whole>, T>(
+    /// Keep the whole for `f`, whatever state the card is in: no
+    /// conversation runs beside it.
+    async fn keep<P: Platform, K: Before<level::Whole>, T>(
         &self,
         p: &P,
         held: &mut Token<K>,
         op: Op,
-        f: impl AsyncFnOnce(&mut Body, &mut Token<level::Whole>) -> T,
+        f: impl AsyncFnOnce(&mut Body<R>, &mut Token<level::Whole>) -> T,
     ) -> T {
         let behind = self.holder.get();
         let asked = p.now_ns();
-        let mut turn = self.body.take(p, held).await;
+        let mut body = self.body.keep(p, held).await;
         let got = p.now_ns();
         self.holder.set(Some(op));
-        let (body, held) = turn.parts();
+        let (body, held) = body.parts();
         let out = f(body, held).await;
-        // Before the turn moves on, so the next holder's name is not the
+        // Before the whole is let go, so the next keeper's name is not the
         // one cleared.
         self.holder.set(None);
         let kept = p.now_ns().saturating_sub(got);
@@ -373,50 +398,46 @@ impl<R: RawLock> Card<R> {
         out
     }
 
-    /// A conversation with the card, which must be live. A card found
-    /// ended as it closes is asked nothing more, and its host is told.
-    async fn turn_live<P: Platform, K: Before<level::Whole>, T>(
+    /// A conversation with the card, which must be live, beside any other
+    /// that asks other parts. A card found ended as it closes is asked
+    /// nothing more, and its host is told.
+    async fn see_live<P: Platform, K: Before<level::Whole>, T>(
         &self,
         p: &P,
         held: &mut Token<K>,
         op: Op,
         f: impl AsyncFnOnce(&mut Cx<'_, R>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.turn(p, held, op, async |body, held| {
-            if matches!(body.state, State::Resetting | State::Dead | State::Failed) || self.lost() {
-                return Err(unhealthy());
+        let behind = self.holder.get();
+        let asked = p.now_ns();
+        let mut body = self.body.see(p, held).await;
+        let got = p.now_ns();
+        let (body, held) = body.parts();
+        let out = match (body.state(), body.whole()) {
+            (State::Down, _) => Err(ErrorKind::InvalidArgument.at("card is up", 0u8, 0u8)),
+            (State::Live, Some(whole)) if !self.lost() => {
+                let mut cx = Cx {
+                    whole,
+                    door: Parts { card: self },
+                    held,
+                    epoch: self.epoch(),
+                };
+                let out = f(&mut cx).await;
+                if whole.ended() && !self.lost.swap(true, Ordering::AcqRel) {
+                    p.ended();
+                }
+                out
             }
-            if body.state == State::Down {
-                return Err(ErrorKind::InvalidArgument.at("card is up", 0u8, 0u8));
-            }
-            let Body {
-                whole,
-                state,
-                slots,
-                serial,
-            } = body;
-            let mut cx = Cx {
-                // SAFETY: the state is `Live`, so the whole is there.
-                whole: unsafe { whole.assume_init_mut() },
-                parts: Parts { card: self, held },
-                slots,
-                serial,
-                epoch: self.epoch(),
-            };
-            let out = f(&mut cx).await;
-            if cx.whole.ended() {
-                *state = State::Dead;
-                self.lost.store(true, Ordering::Release);
-                p.ended();
-            }
-            out
-        })
-        .await
+            _ => Err(unhealthy()),
+        };
+        let kept = p.now_ns().saturating_sub(got);
+        (p.ledger()).called(op, behind, got.saturating_sub(asked), kept);
+        out
     }
 
-    /// As `turn_live`, for an open, which must be of this card: its space's
-    /// turn first, then the whole's.
-    async fn turn_for<P: Platform, X, T>(
+    /// As `see_live`, for an open, which must be of this card: its space's
+    /// turn first, then the whole.
+    async fn see_for<P: Platform, X, T>(
         &self,
         p: &P,
         free: &mut Token<Free>,
@@ -426,7 +447,7 @@ impl<R: RawLock> Card<R> {
     ) -> Result<T, Error> {
         let mut room = open.room.take(p, free).await;
         let (room, held) = room.parts();
-        self.turn_live(p, held, op, async |cx| {
+        self.see_live(p, held, op, async |cx| {
             if !room.live {
                 return Err(ErrorKind::InvalidArgument.at("open address space live", 0u8, 0u8));
             }
@@ -438,17 +459,17 @@ impl<R: RawLock> Card<R> {
         .await
     }
 
-    /// Ask the live card: `f` has the whole for as long as it runs, and
-    /// is told the card's number.
+    /// Ask the live card: `f` sees the whole for as long as it runs, beside
+    /// others, and is told the card's number.
     pub async fn ask<P: Platform, T>(
         &self,
         p: &P,
         free: &mut Token<Free>,
         op: Op,
-        f: impl AsyncFnOnce(&mut Whole, &mut Parts<'_, level::Whole, R>, u64) -> Result<T, Error>,
+        f: impl AsyncFnOnce(&Whole<R>, &Parts<'_, R>, &mut Token<level::Whole>, u64) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.turn_live(p, free, op, async |cx| {
-            f(cx.whole, &mut cx.parts, cx.epoch).await
+        self.see_live(p, free, op, async |cx| {
+            f(cx.whole, &cx.door, cx.held, cx.epoch).await
         })
         .await
     }
@@ -461,13 +482,14 @@ impl<R: RawLock> Card<R> {
         op: Op,
         open: &Open<X, R>,
         f: impl AsyncFnOnce(
-            &mut Whole,
-            &mut Parts<'_, level::Whole, R>,
+            &Whole<R>,
+            &Parts<'_, R>,
+            &mut Token<level::Whole>,
             &mut Room<X>,
         ) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.turn_for(p, free, op, open, async |cx, room| {
-            f(cx.whole, &mut cx.parts, room).await
+        self.see_for(p, free, op, open, async |cx, room| {
+            f(cx.whole, &cx.door, cx.held, room).await
         })
         .await
     }
@@ -478,11 +500,25 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        f: impl AsyncFnOnce(Option<&mut Whole>) -> T,
+        f: impl AsyncFnOnce(Option<(&Whole<R>, &mut Token<level::Whole>)>) -> T,
     ) -> T {
-        self.turn(p, free, Op::Show, async |body, _| {
-            let up = matches!(body.state, State::Live | State::Dead);
-            f(body.whole().filter(|_| up)).await
+        let mut body = self.body.see(p, free).await;
+        let (body, held) = body.parts();
+        let up = matches!(body.state(), State::Live | State::Dead);
+        f(body.whole().filter(|_| up).map(|whole| (whole, held))).await
+    }
+
+    /// As `look`, with no conversation beside it.
+    #[cfg(test)]
+    pub(super) async fn look_still<P: Platform, T>(
+        &self,
+        p: &P,
+        free: &mut Token<Free>,
+        f: impl AsyncFnOnce(Option<(&Whole<R>, &mut Token<level::Whole>)>) -> T,
+    ) -> T {
+        self.keep(p, free, Op::Show, async |body, held| {
+            let up = matches!(body.state(), State::Live | State::Dead);
+            f(body.whole().filter(|_| up).map(|whole| (whole, held))).await
         })
         .await
     }
@@ -507,9 +543,9 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        up: impl FnOnce(&Whole),
+        up: impl FnOnce(&Whole<R>, Showing),
     ) -> Result<(), Error> {
-        self.turn(p, free, Op::BringUp, async |body, held| {
+        self.keep(p, free, Op::BringUp, async |body, held| {
             if body.state != State::Down {
                 return Err(ErrorKind::InvalidArgument.at("card is down", 0u8, 0u8));
             }
@@ -521,18 +557,18 @@ impl<R: RawLock> Card<R> {
     async fn raise<P: Platform>(
         &self,
         p: &P,
-        body: &mut Body,
+        body: &mut Body<R>,
         held: &mut Token<level::Whole>,
-        up: impl FnOnce(&Whole),
+        up: impl FnOnce(&Whole<R>, Showing),
     ) -> Result<(), Error> {
         Whole::bring_up_in_place(&mut body.whole, p).await?;
         body.state = State::Live;
         // SAFETY: `bring_up_in_place` filled it.
-        let whole = unsafe { body.whole.assume_init_ref() };
-        let (lit, hdp) = (whole.pipe().ok(), whole.hdp());
-        self.pipe.with(held, |pipe, _| *pipe = lit);
+        let whole = unsafe { body.whole.assume_init_mut() };
+        let (shown, hdp) = (whole.showing(), whole.hdp());
+        self.pipe.with(held, |pipe, _| *pipe = shown.pipe);
         self.hdp.with(held, |at, _| *at = Some(hdp));
-        up(whole);
+        up(whole, shown);
         Ok(())
     }
 
@@ -555,6 +591,9 @@ impl<R: RawLock> Card<R> {
         }
         self.video
             .with(held, |part, _| *part = const { VideoPart::new() });
+        (self.slots).with(held, |slots, _| {
+            *slots = Slots::clear_below(MAX_GFX_QUEUE_SLOTS);
+        });
     }
 
     /// End the whole in place by `end`. Whether the card was reset, or
@@ -562,7 +601,7 @@ impl<R: RawLock> Card<R> {
     async fn lower<P: Platform>(
         &self,
         p: &P,
-        body: &mut Body,
+        body: &mut Body<R>,
         held: &mut Token<level::Whole>,
         handoff: bool,
     ) -> bool {
@@ -570,18 +609,18 @@ impl<R: RawLock> Card<R> {
             return true;
         }
         self.end_parts(held);
-        let handoff = handoff && body.state == State::Live;
+        let handoff = handoff && body.state() == State::Live;
         body.state = State::Down;
-        let mut parts = Parts { card: self, held };
+        let door = Parts { card: self };
         // SAFETY: the whole was there, as the state said; it is not used
         // again until `raise` fills it.
         let res = unsafe {
             match handoff {
-                true => Whole::handoff_in_place(&mut body.whole, p, &mut parts).await,
-                false => Whole::shutdown_in_place(&mut body.whole, p, &mut parts).await,
+                true => Whole::handoff_in_place(&mut body.whole, p, held, &door).await,
+                false => Whole::shutdown_in_place(&mut body.whole, p, held, &door).await,
             }
         };
-        self.clear_parts(parts.held);
+        self.clear_parts(held);
         match res {
             Ok(()) => true,
             Err(e) => {
@@ -599,7 +638,7 @@ impl<R: RawLock> Card<R> {
     /// Leave the card as power-on does. False if the reset failed, and
     /// the card may still reach host memory.
     pub async fn shut_down<P: Platform>(&self, p: &P, free: &mut Token<Free>) -> bool {
-        self.turn(p, free, Op::ShutDown, async |body, held| {
+        self.keep(p, free, Op::ShutDown, async |body, held| {
             self.lower(p, body, held, false).await
         })
         .await
@@ -609,7 +648,7 @@ impl<R: RawLock> Card<R> {
     /// one that cannot be handed off is shut down instead. False if the
     /// card may still reach host memory.
     pub async fn hand_off<P: Platform>(&self, p: &P, free: &mut Token<Free>) -> bool {
-        self.turn(p, free, Op::ShutDown, async |body, held| {
+        self.keep(p, free, Op::ShutDown, async |body, held| {
             self.lower(p, body, held, true).await
         })
         .await
@@ -618,15 +657,14 @@ impl<R: RawLock> Card<R> {
     /// For a machine going down: stop the display and take the card off
     /// the bus, with no reset.
     pub async fn halt<P: Platform>(&self, p: &P, free: &mut Token<Free>) {
-        self.turn(p, free, Op::ShutDown, async |body, held| {
+        self.keep(p, free, Op::ShutDown, async |body, held| {
             self.end_parts(held);
-            let Some(whole) = body.whole() else {
+            let Some(whole) = body.whole_mut() else {
                 return;
             };
             if let Err(e) = whole.halt(p).await {
                 p.log(LogLevel::Error, format_args!("halt: {e}"));
             }
-            body.state = State::Dead;
         })
         .await;
     }
@@ -634,23 +672,23 @@ impl<R: RawLock> Card<R> {
     /// The first half of a reset, for a card that ended or faulted: end
     /// its parts, show `note` the whole as it ended and whether it ended
     /// by itself, and give the number of the card that is over. 0 where
-    /// no reset is due, as where one has begun. The host takes its own memory back from the card
-    /// between this and `finish_reset`.
+    /// no reset is due, as where one has begun. The host takes its own
+    /// memory back from the card between this and `finish_reset`.
     pub async fn begin_reset<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        note: impl FnOnce(&Whole, bool),
+        note: impl AsyncFnOnce(&Whole<R>, &mut Token<level::Whole>, bool),
     ) -> u64 {
-        self.turn(p, free, Op::Reset, async |body, held| {
-            let ended = body.state == State::Dead;
-            if !(ended || body.state == State::Live && self.lost()) {
+        self.keep(p, free, Op::Reset, async |body, held| {
+            let ended = body.state() == State::Dead;
+            if !(ended || body.state() == State::Live && self.lost()) {
                 return 0;
             }
             self.end_parts(held);
             self.lost.store(true, Ordering::Release);
             if let Some(whole) = body.whole() {
-                note(whole, ended);
+                note(whole, held, ended).await;
             }
             let over = self.epoch();
             self.epoch.store(over.wrapping_add(1), Ordering::Release);
@@ -667,15 +705,14 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        up: impl FnOnce(&Whole),
+        up: impl FnOnce(&Whole<R>, Showing),
     ) -> (bool, Result<(), Error>) {
-        self.turn(p, free, Op::Reset, async |body, held| {
+        self.keep(p, free, Op::Reset, async |body, held| {
             if body.state != State::Resetting {
                 let e = ErrorKind::InvalidArgument.at("card is resetting", 0u8, 0u8);
                 return (false, Err(e));
             }
             let reset = self.lower(p, body, held, false).await;
-            body.slots = Slots::clear_below(MAX_GFX_QUEUE_SLOTS);
             let raised = self.raise(p, body, held, up).await;
             match raised {
                 Ok(()) => self.lost.store(false, Ordering::Release),
@@ -698,14 +735,15 @@ impl<R: RawLock> Card<R> {
         at: *mut Open<X, R>,
         kept: X,
     ) -> Result<(), Error> {
-        self.turn_live(p, free, Op::Open, async |cx| {
+        self.see_live(p, free, Op::Open, async |cx| {
             // SAFETY: the caller's. The space is made in its place, as it
             // is too large to pass through a stack; it is the last that
             // can fail, so nothing is left to drop where it does.
             unsafe {
                 let room = Turn::make(&raw mut (*at).room);
                 let space = (&raw mut (*room).space).cast::<MaybeUninit<AddressSpace>>();
-                cx.whole.create_address_space_in_place(p, &mut *space)?;
+                cx.whole
+                    .create_address_space_in_place(p, cx.held, &mut *space)?;
                 (&raw mut (*room).live).write(true);
                 (&raw mut (*room).kept).write(kept);
                 (&raw mut (*at).epoch).write(cx.epoch);
@@ -745,7 +783,7 @@ impl<R: RawLock> Card<R> {
         block: VramBlock,
         named: impl FnOnce(u32, &mut Token<level::Whole>),
     ) -> Result<u32, Error> {
-        self.turn_for(p, free, Op::QueueCreate, open, async |cx, room| {
+        self.see_for(p, free, Op::QueueCreate, open, async |cx, room| {
             let full = ErrorKind::QueueFull.at("queues per open", 0u8, MAX_QUEUES);
             let none = |name: &&AtomicU64| name.load(Ordering::Acquire) == 0;
             let ids = 0..MAX_QUEUES as u32;
@@ -754,11 +792,16 @@ impl<R: RawLock> Card<R> {
                 Engine::Graphics => self.create_ring(p, cx, room, block).await?,
                 Engine::Video => self.create_video(p, cx, room, block).await?,
             };
-            named(id, cx.parts.held);
+            named(id, cx.held);
             place.store(name.pack(), Ordering::Release);
             Ok(id)
         })
         .await
+    }
+
+    /// The next queue name's serial, never given before.
+    fn serial(&self) -> u64 {
+        self.serial.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
     }
 
     async fn create_ring<P: Platform, X>(
@@ -769,16 +812,26 @@ impl<R: RawLock> Card<R> {
         block: VramBlock,
     ) -> Result<Name, Error> {
         let full = ErrorKind::QueueFull.at("card queue slots", 0u8, MAX_GFX_QUEUE_SLOTS);
-        let slot = (cx.slots.first_clear(0, MAX_GFX_QUEUE_SLOTS)).ok_or(full)?;
+        let slot = (self.slots).with(cx.held, |slots, _| {
+            let slot = slots.first_clear(0, MAX_GFX_QUEUE_SLOTS)?;
+            slots.set(slot);
+            Some(slot)
+        });
+        let slot = slot.ok_or(full)?;
         let place = self.rings.get(slot as usize).ok_or(full)?;
-        let queue = (cx.whole)
-            .create_gfx_queue_with_block(p, &mut room.space, slot, block)
-            .await?;
-        cx.slots.set(slot);
-        *cx.serial = cx.serial.saturating_add(1);
-        let serial = *cx.serial;
+        let made = (cx.whole)
+            .create_gfx_queue_with_block(p, cx.held, &mut room.space, slot, block)
+            .await;
+        let queue = match made {
+            Ok(queue) => queue,
+            Err(e) => {
+                (self.slots).with(cx.held, |slots, _| slots.clear(slot));
+                return Err(e);
+            }
+        };
+        let serial = self.serial();
         let work = Ring::new(queue);
-        place.with(cx.parts.held, |at, _| {
+        place.with(cx.held, |at, _| {
             *at = Slot::Live(Owned { serial, work });
         });
         Ok(Name {
@@ -796,11 +849,10 @@ impl<R: RawLock> Card<R> {
         block: VramBlock,
     ) -> Result<Name, Error> {
         let work = (cx.whole)
-            .create_video_queue_with_block(p, &mut cx.parts, &mut room.space, block)
+            .create_video_queue_with_block(p, cx.held, &cx.door, &mut room.space, block)
             .await?;
-        *cx.serial = cx.serial.saturating_add(1);
-        let serial = *cx.serial;
-        let put = self.video.with(cx.parts.held, |part, _| {
+        let serial = self.serial();
+        let put = self.video.with(cx.held, |part, _| {
             let free = |slot: &&mut Slot<VideoQueue>| matches!(slot, Slot::Free);
             let slots = 0..VIDEO_SLOTS as u8;
             let (at, place) = slots.zip(&mut part.queues).find(|(_, s)| free(s))?;
@@ -815,7 +867,7 @@ impl<R: RawLock> Card<R> {
             }),
             None => {
                 (cx.whole)
-                    .destroy_video_queue_unmapped(p, &mut cx.parts, work, &mut room.space)
+                    .destroy_video_queue_unmapped(p, cx.held, &cx.door, work, &mut room.space)
                     .await?;
                 Err(ErrorKind::QueueFull.at("video queues on the card", 0u8, MAX_VIDEO_QUEUES))
             }
@@ -845,19 +897,21 @@ impl<R: RawLock> Card<R> {
         room: &mut Room<X>,
         work: Work,
     ) -> Result<(), Error> {
-        let Cx { whole, parts, .. } = cx;
+        let Cx {
+            whole, door, held, ..
+        } = cx;
         match work {
             Work::Video(queue) => {
                 whole
-                    .destroy_video_queue_unmapped(p, parts, queue, &mut room.space)
+                    .destroy_video_queue_unmapped(p, *held, door, queue, &mut room.space)
                     .await?;
             }
             Work::Graphics(ring) => {
                 let slot = ring.queue().slot;
                 whole
-                    .destroy_gfx_queue_unmapped(p, parts, ring.into_queue(), &mut room.space)
+                    .destroy_gfx_queue_unmapped(p, *held, door, ring.into_queue(), &mut room.space)
                     .await?;
-                cx.slots.clear(slot.into());
+                (self.slots).with(*held, |slots, _| slots.clear(slot.into()));
             }
         }
         Ok(())
@@ -874,12 +928,12 @@ impl<R: RawLock> Card<R> {
         id: u32,
         forgot: impl FnOnce(&mut Token<level::Whole>),
     ) -> Result<(), Error> {
-        self.turn_for(p, free, Op::QueueDestroy, open, async |cx, room| {
+        self.see_for(p, free, Op::QueueDestroy, open, async |cx, room| {
             let name = open
                 .drop_name(id)
                 .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
-            forgot(cx.parts.held);
-            let work = self.take_work(cx.parts.held, name)?;
+            forgot(cx.held);
+            let work = self.take_work(cx.held, name)?;
             self.end_work(p, cx, room, work).await
         })
         .await
@@ -899,13 +953,13 @@ impl<R: RawLock> Card<R> {
         elapsed_ms: u32,
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) -> Result<bool, Error> {
-        self.turn_for(p, free, Op::Watch, open, async |cx, room| {
+        self.see_for(p, free, Op::Watch, open, async |cx, room| {
             let mut busy = false;
             for (id, name) in open.names().filter(|(_, name)| !name.video) {
                 let Some(place) = self.rings.get(usize::from(name.slot)) else {
                     continue;
                 };
-                let watched = place.with(cx.parts.held, |slot, _| {
+                let watched = place.with(cx.held, |slot, _| {
                     Some(slot.live(name.serial)?.watch(p, elapsed_ms))
                 });
                 let hung = match watched {
@@ -922,10 +976,10 @@ impl<R: RawLock> Card<R> {
                     format_args!("queue hung, and is taken off the card: {hung}"),
                 );
                 _ = open.drop_name(id);
-                forgot(id, cx.parts.held);
-                let work = self.take_work(cx.parts.held, name)?;
+                forgot(id, cx.held);
+                let work = self.take_work(cx.held, name)?;
                 if let Work::Graphics(ring) = &work {
-                    cx.whole.take_off(p, ring.queue()).await?;
+                    cx.whole.take_off(p, cx.held, ring.queue()).await?;
                 }
                 self.end_work(p, cx, room, work).await?;
             }
@@ -945,7 +999,7 @@ impl<R: RawLock> Card<R> {
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) {
         let ended = self
-            .turn_for(p, free, Op::Close, open, async |cx, room| {
+            .see_for(p, free, Op::Close, open, async |cx, room| {
                 self.end_queues(p, cx, room, open, &mut forgot).await;
                 Ok(())
             })
@@ -967,8 +1021,8 @@ impl<R: RawLock> Card<R> {
             let Some(name) = open.drop_name(id) else {
                 continue;
             };
-            forgot(id, cx.parts.held);
-            let ended = match self.take_work(cx.parts.held, name) {
+            forgot(id, cx.held);
+            let ended = match self.take_work(cx.held, name) {
                 Ok(work) => self.end_work(p, cx, room, work).await,
                 Err(e) => Err(e),
             };
@@ -986,14 +1040,13 @@ impl<R: RawLock> Card<R> {
         open: &Open<X, R>,
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) {
-        self.turn(p, held, Op::Close, async |_, held| {
-            for id in 0..MAX_QUEUES as u32 {
-                if open.drop_name(id).is_some() {
-                    forgot(id, held);
-                }
+        let mut body = self.body.see(p, held).await;
+        let (_, held) = body.parts();
+        for id in 0..MAX_QUEUES as u32 {
+            if open.drop_name(id).is_some() {
+                forgot(id, held);
             }
-        })
-        .await;
+        }
     }
 
     /// As `quiesce`, and then give the open's space back to the card. The
@@ -1006,9 +1059,9 @@ impl<R: RawLock> Card<R> {
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) {
         let closed = self
-            .turn_for(p, free, Op::Close, open, async |cx, room| {
+            .see_for(p, free, Op::Close, open, async |cx, room| {
                 self.end_queues(p, cx, room, open, &mut forgot).await;
-                let freed = (cx.whole).destroy_address_space_in_place(p, &mut room.space);
+                let freed = (cx.whole).destroy_address_space_in_place(p, cx.held, &mut room.space);
                 if let Err(e) = freed {
                     p.log(LogLevel::Error, format_args!("close: {e}"));
                 }
@@ -1155,34 +1208,25 @@ impl<R: RawLock> Card<R> {
         shown: Option<(&Mode, Scanout)>,
     ) -> Result<(Result<(), Error>, Option<Scan>), Error> {
         self.pipe.with(free, |pipe, _| *pipe = None);
-        self.turn_live(p, free, Op::Settle, async |cx| {
-            let settled = (cx.whole).settle_display(p, shown).await;
-            let lit = cx.whole.pipe().ok();
-            self.pipe.with(cx.parts.held, |pipe, _| *pipe = lit);
-            Ok((settled.map(|_| ()), cx.whole.scan()))
+        self.see_live(p, free, Op::Settle, async |cx| {
+            let (settled, now) = cx.whole.settle_display(p, cx.held, shown).await;
+            self.pipe.with(cx.held, |pipe, _| *pipe = now.pipe);
+            Ok((settled.map(|_| ()), now.scan))
         })
         .await
     }
 
     /// Hand the video ring its next job, as its interrupt asks: whether a
-    /// job runs. Takes the whole's turn only to end a card whose ring has
-    /// hung.
+    /// job runs. Ends the card whose ring has hung.
     pub async fn pump<P: Platform>(&self, p: &P, free: &mut Token<Free>) -> Result<bool, Error> {
         if self.lost() {
             return Err(unhealthy());
         }
-        let pumped = vcn5::pump(
-            p,
-            &mut Parts {
-                card: self,
-                held: free,
-            },
-        )
-        .await;
+        let pumped = vcn5::pump(p, free, &Parts { card: self }).await;
         match pumped {
             Ok(runs) => Ok(runs),
             Err(e) => {
-                self.turn_live(p, free, Op::Pump, async |cx| Err(cx.whole.end(e)))
+                self.see_live(p, free, Op::Pump, async |cx| Err(cx.whole.end(e)))
                     .await
             }
         }

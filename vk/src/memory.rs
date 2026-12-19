@@ -401,7 +401,7 @@ mod tests {
             fn props(&self) -> &DeviceProps {
                 &self.props
             }
-            fn free_vram(&self) -> u64 {
+            fn free_vram(&mut self) -> u64 {
                 0
             }
             fn alloc(

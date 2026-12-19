@@ -124,7 +124,7 @@ pub struct DrmNodes {
 
 pub trait Interface {
     fn props(&self) -> &DeviceProps;
-    fn free_vram(&self) -> u64;
+    fn free_vram(&mut self) -> u64;
     fn host_memory(&self) -> u64 {
         0
     }
@@ -306,7 +306,7 @@ impl<P: Host> Interface for Local<P> {
         self.dev.props()
     }
 
-    fn free_vram(&self) -> u64 {
+    fn free_vram(&mut self) -> u64 {
         self.dev.free_vram_bytes()
     }
 

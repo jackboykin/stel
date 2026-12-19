@@ -274,9 +274,9 @@ fn bring_up_places_its_pages_where_the_display_does_not_move_them() {
         card.display_reg(dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS, |w| {
             w.wrapping_add(surface as u32)
         });
-        let dev = Device::bring_up(card).expect("bring-up");
-        assert!(dev.props().display.lit);
-        assert_eq!(dev.props().display.surface.vram_offset, surface);
+        let mut dev = Device::bring_up(card).expect("bring-up");
+        assert!(dev.display().lit.lit);
+        assert_eq!(dev.display().lit.surface.vram_offset, surface);
         let trace = dev.platform().trace();
         let zeroed: Vec<_> = (trace.lines())
             .filter(|l| l.starts_with("z "))
@@ -293,8 +293,8 @@ fn bring_up_places_its_pages_where_the_display_does_not_move_them() {
     card.display_reg(dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS, |w| {
         w.wrapping_add(arena_start as u32)
     });
-    let err = Device::bring_up(card).expect("overlap darkens instead of failing bring-up");
-    assert!(!err.props().display.lit);
+    let mut err = Device::bring_up(card).expect("overlap darkens instead of failing bring-up");
+    assert!(!err.display().lit.lit);
     let zeroed: Vec<_> = err
         .platform()
         .trace()
@@ -320,7 +320,7 @@ fn handoff_adopts_live_card_keeps_display_lit_and_runs_pm4() {
         };
         assert_eq!(dev.found(), found, "round {round}");
         assert_eq!(dev.platform().smu_mode1_resets(), 0, "round {round}");
-        assert!(dev.props().display.lit, "round {round}");
+        assert!(dev.display().lit.lit, "round {round}");
 
         let versions = [
             dev.props().psp_sos_version,
@@ -554,7 +554,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
 #[test]
 fn the_lit_pipe_shows_what_it_is_flipped_to_from_the_next_blank() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
-    let s = dev.props().display.surface;
+    let s = dev.display().lit.surface;
     let pitch = s.pitch_bytes;
     let firmware = s.vram_offset;
     let other = (s.vram_offset + s.bytes()).next_multiple_of(BLOCK_SIZE);
@@ -675,7 +675,7 @@ fn the_lit_display_tells_of_each_blank_while_watched_and_of_each_flip() {
         assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Blank]);
     }
 
-    let s = dev.props().display.surface;
+    let s = dev.display().lit.surface;
     let other = (s.vram_offset + s.bytes()).next_multiple_of(BLOCK_SIZE);
     dev.flip(other, s.pitch_bytes).unwrap();
     assert_eq!(seen(&dev, &mut irq, &scan), [], "a flip not yet taken");
@@ -701,16 +701,17 @@ fn the_lit_display_tells_of_each_blank_while_watched_and_of_each_flip() {
     frame(&dev);
     assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Blank]);
 
-    let dark = Device::bring_up(MockPlatform::new(false, false)).expect("bring-up");
+    let mut dark = Device::bring_up(MockPlatform::new(false, false)).expect("bring-up");
     assert_eq!(dark.scan(), None);
 }
 
 #[test]
 fn the_blanks_begun_step_where_the_scan_leaves_the_active_lines() {
-    let dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
+    let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
     let scan = dev.scan().expect("a lit display has a scan");
+    let timing = dev.display().lit.timing;
     let io = PlatformIrqIo(dev.platform());
-    let (h, v) = (dev.props().display.timing.h, dev.props().display.timing.v);
+    let (h, v) = (timing.h, timing.v);
     let lead = u32::from(h.total - h.active - h.front_porch);
     let blanked = || {
         let at = scan.position(&io);
@@ -736,7 +737,7 @@ fn the_blanks_begun_step_where_the_scan_leaves_the_active_lines() {
 fn a_frames_sums_are_of_the_surface_it_showed() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
     let scan = dev.scan().expect("a lit display has a scan");
-    let s = dev.props().display.surface;
+    let s = dev.display().lit.surface;
     let mut blocks = vec![VramBlock(0); s.bytes().div_ceil(BLOCK_SIZE) as usize];
     dev.alloc_blocks(&mut blocks, true).unwrap();
     let other = blocks[0].offset();
@@ -1602,7 +1603,7 @@ fn the_display_wire_handles_retime_dpms_pulse_replug_and_link_upgrade() {
     assert_eq!(dev.display_connector().unwrap(), 2);
 
     assert!(dev.settle_display(Some((&SVGA_72, SVGA_SURFACE))).unwrap());
-    assert_eq!(dev.props().display.timing, SVGA_72.timing);
+    assert_eq!(dev.display().lit.timing, SVGA_72.timing);
     assert!(!mock.psp_loaded_fw_types().contains(&GFX_FW_TYPE_DMUB));
 
     let before = dev.platform().dal_messages().len();
@@ -1611,14 +1612,14 @@ fn the_display_wire_handles_retime_dpms_pulse_replug_and_link_upgrade() {
     assert!(!mock.psp_loaded_fw_types().contains(&GFX_FW_TYPE_DMUB));
 
     assert!(!dev.settle_display(None).unwrap());
-    assert!(!dev.props().display.lit);
+    assert!(!dev.display().lit.lit);
     assert!(dev.scan().is_none());
     assert!(!dev.phy_stands(2).unwrap());
     assert_eq!(mock.sink(0).unwrap().dpcd.get(&0x600), Some(&2));
     dev.takes(&SVGA_72).unwrap();
 
     assert!(dev.settle_display(Some((&SVGA_72, SVGA_SURFACE))).unwrap());
-    assert!(dev.props().display.lit);
+    assert!(dev.display().lit.lit);
     assert!(dev.scan().is_some());
     assert!(dev.phy_stands(2).unwrap());
     let slow = super::dp::caps::Link {
@@ -1634,7 +1635,7 @@ fn the_display_wire_handles_retime_dpms_pulse_replug_and_link_upgrade() {
         lanes: 4,
     };
     assert!(dev.link_holds(2, hbr4).unwrap());
-    assert_eq!(dev.props().display.timing, fast.timing);
+    assert_eq!(dev.display().lit.timing, fast.timing);
 
     let mut dropped = mock.sink(0).unwrap();
     dropped.dpcd.extend((0x202..).zip([0u8; 6]));
@@ -1642,11 +1643,11 @@ fn the_display_wire_handles_retime_dpms_pulse_replug_and_link_upgrade() {
     assert!(!dev.link_holds(2, hbr4).unwrap());
     assert!(dev.settle_display(Some((&fast, SVGA_SURFACE))).unwrap());
     assert!(dev.link_holds(2, hbr4).unwrap());
-    assert!(dev.props().display.lit);
+    assert!(dev.display().lit.lit);
 
     mock.plug(0, 2, None);
     assert!(!dev.settle_display(Some((&fast, SVGA_SURFACE))).unwrap());
-    assert!(!dev.props().display.lit);
+    assert!(!dev.display().lit.lit);
     assert!(!dev.phy_stands(2).unwrap());
     let mut replugged = super::mock::sink::Sink::monitor(super::mock::sink::Sink::edid_of(2));
     replugged.live_needs = Some((2, 1));
@@ -1655,7 +1656,7 @@ fn the_display_wire_handles_retime_dpms_pulse_replug_and_link_upgrade() {
     // 80 ms DisplayPort HPD connect debounce.
     dev.platform().delay_us(80_000);
     assert!(dev.settle_display(Some((&fast, SVGA_SURFACE))).unwrap());
-    assert!(dev.props().display.lit);
+    assert!(dev.display().lit.lit);
     assert!(dev.link_holds(2, hbr4).unwrap());
 
     assert_eq!(mock.take_refused(), None);
@@ -1705,7 +1706,7 @@ fn a_display_whose_links_all_refuse_to_train_settles_back_dark() {
         .settle_display(Some((&SVGA_72, SVGA_SURFACE)))
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::LinkFailed);
-    assert!(!dev.props().display.lit);
+    assert!(!dev.display().lit.lit);
     assert!(!dev.phy_stands(2).unwrap());
     assert_eq!(mock.sink(0).unwrap().dpcd.get(&0x600), Some(&2));
     assert_eq!(mock.take_refused(), None);
@@ -2042,20 +2043,23 @@ fn state_shows_vcn_only_while_powered() {
     let mock = MockPlatform::new(false, false);
     let mut dev = Device::bring_up(mock).unwrap();
     let mut space = dev.create_address_space().unwrap();
-    let has_vcn = |d: &Device<MockPlatform>| {
+    let has_vcn = |d: &mut Device<MockPlatform>| {
         d.state()
             .lines()
             .any(|line| std::format!("{line}").starts_with("vcn "))
     };
-    assert!(!has_vcn(&dev));
+    assert!(!has_vcn(&mut dev));
     let queue = dev.create_video_queue(&mut space).unwrap();
-    assert!(has_vcn(&dev));
+    assert!(has_vcn(&mut dev));
     dev.destroy_video_queue(queue, &mut space).unwrap();
-    assert!(has_vcn(&dev), "held powered a while after its last queue");
+    assert!(
+        has_vcn(&mut dev),
+        "held powered a while after its last queue"
+    );
     for ms in [0, VIDEO_IDLE_MS] {
         dev.watch_video(ms).unwrap();
     }
-    assert!(!has_vcn(&dev));
+    assert!(!has_vcn(&mut dev));
     dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();
 }
@@ -3202,11 +3206,11 @@ fn a_halted_card_is_dark_and_off_the_bus_and_was_not_reset() {
     let card = MockPlatform::new(false, true);
     card.plug(0, 2, Some(Sink::monitor(Sink::edid_of(2))));
     let mut dev = Device::bring_up(card).expect("bring-up");
-    assert!(dev.props().display.lit);
+    assert!(dev.display().lit.lit);
     let resets = dev.platform().smu_mode1_resets();
 
     dev.halt().expect("halted");
-    assert!(!dev.props().display.lit && dev.scan().is_none());
+    assert!(!dev.display().lit.lit && dev.scan().is_none());
     let sink = dev.platform().sink(0).expect("a sink");
     assert_eq!(sink.dpcd.get(&0x600), Some(&0x02));
     let command = dev
@@ -3224,7 +3228,7 @@ fn a_reset_cards_display_is_lit_from_nothing() {
     let card = MockPlatform::new(false, false);
     card.plug(0, 2, Some(Sink::monitor(Sink::edid_of(2))));
     let mut dev = Device::bring_up(card.clone()).expect("bring-up");
-    assert!(!dev.props().display.lit);
+    assert!(!dev.display().lit.lit);
     assert_eq!(dev.display_connector(), Ok(2));
 
     let vram_offset = dev.props().vram_size_bytes / 2;
@@ -3233,7 +3237,7 @@ fn a_reset_cards_display_is_lit_from_nothing() {
         pitch_bytes: SVGA_SURFACE.pitch_bytes,
     };
     assert_eq!(dev.settle_display(Some((&SVGA_72, shown))), Ok(true));
-    let lit = dev.props().display;
+    let lit = dev.display().lit;
     assert_eq!(lit.timing, SVGA_72.timing);
     assert_eq!(lit.surface.vram_offset, vram_offset);
     assert_eq!(lit.surface.width, 800);
@@ -3251,7 +3255,7 @@ fn the_lit_display_is_retimed_to_a_mode_its_link_carries() {
     card.display_reg(dcn::HUBPREQ0_REF_FREQ_TO_PIX_FREQ, |_| 176_527);
     card.display_reg(dcn::HUBPREQ0_BLANK_OFFSET_1, |_| 4488);
     let mut dev = Device::bring_up(card).expect("bring-up");
-    let lit = dev.props().display;
+    let lit = dev.display().lit;
 
     let mut wide = SVGA_72;
     wide.timing.h.active += 64;
@@ -3263,12 +3267,12 @@ fn the_lit_display_is_retimed_to_a_mode_its_link_carries() {
             .settle_display(Some((&refused, SVGA_SURFACE)))
             .map_err(|e| e.kind);
         assert_eq!(err, Err(ErrorKind::InvalidArgument));
-        assert_eq!(dev.props().display, lit);
+        assert_eq!(dev.display().lit, lit);
     }
     assert!(dev.platform().dal_messages().is_empty());
 
     assert_eq!(dev.settle_display(Some((&SVGA_72, SVGA_SURFACE))), Ok(true));
-    let now = dev.props().display;
+    let now = dev.display().lit;
     assert_eq!((now.timing, now.surface), (SVGA_72.timing, lit.surface));
     let floor = |clk: u32, mhz: u32| [DALSMC_MSG_SET_HARD_MIN_BY_FREQ, clk << 16 | mhz];
     let sent = dev.platform().dal_messages();

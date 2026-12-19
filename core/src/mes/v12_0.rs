@@ -195,16 +195,6 @@ impl MesContext {
         }
     }
 
-    pub(crate) const fn ended(&self) -> bool {
-        self.cause().is_some()
-    }
-
-    pub(crate) fn end(&mut self, e: Error) {
-        if !self.ended() {
-            self.state = State::Ended(e);
-        }
-    }
-
     fn new(ips: &IpTable, pipes: [MesPipeState; 2]) -> Result<Self, Error> {
         let mut aggregated_doorbells = [0u32; 5];
         for (i, slot) in aggregated_doorbells.iter_mut().enumerate() {

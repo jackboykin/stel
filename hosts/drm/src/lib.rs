@@ -387,7 +387,7 @@ impl Interface for DrmCard {
         &self.props
     }
 
-    fn free_vram(&self) -> u64 {
+    fn free_vram(&mut self) -> u64 {
         let mut info = zeroed_info();
         if ioctl_info_query(self.raw_fd(), &mut info).is_ok() {
             info.free_vram

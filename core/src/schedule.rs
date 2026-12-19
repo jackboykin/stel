@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::vec::Vec;
 use std::{format, panic, vec};
 
-use super::card::{Card, Open};
+use super::card::{Card, Open, level};
 use super::device::Whole;
 use super::discovery_defs::OSSSYS_HWID;
 use super::error::{Error, ErrorKind};
@@ -32,11 +32,11 @@ use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
 use super::platform::{DmaBuf, Platform, block, field_set, ring_doorbell, rreg32, wreg32};
 use super::pm4::{HANG_MS, OFF_FENCE, Pm4Builder, RING_UNITS};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
-use super::shared;
 use super::sync::{Solo, Token};
 use super::vcn::messages::{WRITE_MEMORY_WORDS, write_memory};
 use super::vcn::v5_0_0::{VIDEO_IDLE_MS, WAITING_PER_QUEUE};
 use super::vm::{BusRun, MemType, PagePerms};
+use super::{shared, step};
 
 const MAX_CLIENTS: usize = 4;
 /// Where in a block a submission's indirect buffer is written: by where on
@@ -213,15 +213,10 @@ impl World {
     fn new(seed: u64, other: Option<(Which, u64)>) -> Self {
         let p = MockPlatform::new(false, false);
         let card = Card::boxed();
-        let mut up = None;
-        block(
-            &p,
-            card.bring_up(&p, &mut Token::root(), |whole| {
-                up = Some((whole.free_vram_bytes(), whole.irq_handler()));
-            }),
-        )
-        .expect("cold bring-up");
-        let (baseline, irq) = up.unwrap();
+        let mut irq = None;
+        let up = |whole: &Whole, _| irq = Some(whole.irq_handler());
+        block(&p, card.bring_up(&p, &mut Token::root(), up)).expect("cold bring-up");
+        let (irq, baseline) = (irq.unwrap(), shared::free_vram(&p, &card));
         p.seeded(seed);
         if let Some((which, way)) = other {
             p.otherwise(which, way);
@@ -302,9 +297,16 @@ impl World {
                 &mut Token::root(),
                 Op::Map,
                 &self.open_of(c),
-                async |whole, _, room| {
+                async |whole, _, held, room| {
                     whole
-                        .alloc_and_map(&self.p, &mut room.space, blocks, adjacent, MemType::Uc)
+                        .alloc_and_map(
+                            &self.p,
+                            held,
+                            &mut room.space,
+                            blocks,
+                            adjacent,
+                            MemType::Uc,
+                        )
                         .await
                 },
             )
@@ -380,9 +382,9 @@ impl World {
                 &mut Token::root(),
                 Op::Map,
                 &self.open_of(c),
-                async |whole, _, room| {
+                async |whole, _, held, room| {
                     whole
-                        .map_bus(&self.p, &mut room.space, &runs, perms, MemType::Nc)
+                        .map_bus(&self.p, held, &mut room.space, &runs, perms, MemType::Nc)
                         .await
                 },
             )
@@ -530,11 +532,15 @@ impl World {
                 &mut Token::root(),
                 Op::Unmap,
                 &self.open_of(c),
-                async |whole, v, room| {
-                    // Drain after taking the turn: another unmap can suspend all queues.
+                async |whole, v, held, room| {
+                    // Drain with the queues running: an unmap beside this
+                    // one may hold them all still.
+                    while self.p.queues_suspended() && !self.card.lost() {
+                        step::rest(&self.p, 0).await;
+                    }
                     self.p.run_gpu();
                     for _ in 0..self.video_budget() {
-                        whole.pump_video(&self.p, v).await?;
+                        whole.pump_video(&self.p, held, v).await?;
                         self.p.run_gpu();
                     }
                     {
@@ -554,10 +560,10 @@ impl World {
                     }
                     if together && claimed.len() == blocks.len() {
                         return whole
-                            .unmap_and_free(&self.p, v, &mut room.space, va, count)
+                            .unmap_and_free(&self.p, held, v, &mut room.space, va, count)
                             .await;
                     }
-                    whole.unmap(&self.p, v, &mut room.space, va, count).await?;
+                    (whole.unmap(&self.p, held, v, &mut room.space, va, count)).await?;
                     let last: Vec<_> = {
                         let b = &mut *self.book.borrow_mut();
                         let mut last = claimed.clone();
@@ -570,7 +576,7 @@ impl World {
                         }
                         last.into_iter().map(VramBlock::holding).collect()
                     };
-                    whole.free_blocks(&last);
+                    whole.free_blocks(held, &last);
                     Ok(())
                 },
             )
@@ -610,7 +616,11 @@ impl World {
                 &mut Token::root(),
                 Op::Unmap,
                 &self.open_of(c),
-                async |whole, v, room| whole.unmap(&self.p, v, &mut room.space, va, slots).await,
+                async |whole, v, held, room| {
+                    whole
+                        .unmap(&self.p, held, v, &mut room.space, va, slots)
+                        .await
+                },
             )
             .await;
         let book = &mut *self.book.borrow_mut();
@@ -650,7 +660,7 @@ impl World {
                 &mut Token::root(),
                 Op::Map,
                 &self.open_of(to),
-                async |whole, _, room| {
+                async |whole, _, held, room| {
                     let blocks = {
                         let b = &mut *self.book.borrow_mut();
                         let Some(src) = b.clients[from].as_ref() else {
@@ -673,7 +683,7 @@ impl World {
                     };
                     let named: Vec<_> = blocks.iter().copied().map(VramBlock::holding).collect();
                     let va = whole
-                        .map(&self.p, &mut room.space, &named, MemType::Uc)
+                        .map(&self.p, held, &mut room.space, &named, MemType::Uc)
                         .await?;
                     Ok(Some(Mem { va, blocks }))
                 },
@@ -935,7 +945,7 @@ impl World {
                 &self.p,
                 &mut Token::root(),
                 Op::Watch,
-                async |whole, v, _| whole.watch_video(&self.p, v, ms).await,
+                async |whole, v, held, _| whole.watch_video(&self.p, held, v, ms).await,
             )
             .await
     }
@@ -1024,7 +1034,6 @@ impl World {
         let stood = b.video_stood;
         if let Err(e) = watched {
             b.refused(None, e);
-            b.hung |= b.dead && e.kind == ErrorKind::QueueTimeout;
             if video_outstanding && !self.p.gone() && stood < u64::from(HANG_MS) {
                 b.broken
                     .get_or_insert(format!("the video ring was judged hung after {stood} ms"));
@@ -1039,9 +1048,11 @@ impl World {
 
     async fn check(&self) -> Result<(), String> {
         self.card
-            .look(&self.p, &mut Token::root(), async |whole| {
-                self.p
-                    .aside(|| self.book.borrow_mut().invariants(whole.unwrap()))
+            .look_still(&self.p, &mut Token::root(), async |whole| {
+                self.p.aside(|| {
+                    let (whole, held) = whole.unwrap();
+                    self.book.borrow_mut().invariants(whole, held)
+                })
             })
             .await
     }
@@ -1069,8 +1080,9 @@ impl World {
             4..=8 => {
                 let most = if pick("much", 8) == 0 {
                     self.card
-                        .look(&self.p, &mut Token::root(), async |whole| {
-                            (whole.unwrap().free_vram_bytes() / BLOCK_SIZE) as usize + 2
+                        .look_still(&self.p, &mut Token::root(), async |whole| {
+                            let (whole, held) = whole.unwrap();
+                            (whole.free_vram_bytes(held) / BLOCK_SIZE) as usize + 2
                         })
                         .await
                 } else {
@@ -1238,8 +1250,9 @@ impl World {
         }
         let free = self
             .card
-            .look(&self.p, &mut Token::root(), async |whole| {
-                whole.unwrap().free_vram_bytes()
+            .look_still(&self.p, &mut Token::root(), async |whole| {
+                let (whole, held) = whole.unwrap();
+                whole.free_vram_bytes(held)
             })
             .await;
         let b = self.book.borrow();
@@ -1266,6 +1279,8 @@ impl Book {
         }
         self.ended.get_or_insert(e);
         self.dead = true;
+        // A ring judged hung, by whichever conversation waited on it.
+        self.hung |= e.kind == ErrorKind::QueueTimeout;
         if let Some(c) = c {
             self.client_mut(c).cut = true;
         }
@@ -1366,7 +1381,7 @@ impl Book {
         self.p.gpu_may_reach()
     }
 
-    fn invariants(&mut self, whole: &mut Whole) -> Result<(), String> {
+    fn invariants(&mut self, whole: &Whole, held: &mut Token<level::Whole>) -> Result<(), String> {
         if whole.ended() != self.ended.is_some() || whole.cause() != self.ended {
             return Err(format!(
                 "refused with {:?}, the device keeps {:?} as what ended it",
@@ -1380,9 +1395,9 @@ impl Book {
         self.settle();
         // A free block is reached by no translation, a cut client's included.
         // Which blocks are free is asked of the core by taking them all.
-        let mut free = vec![VramBlock(0); (whole.free_vram_bytes() / BLOCK_SIZE) as usize];
-        if whole.alloc_blocks(&mut free, false).is_ok() {
-            whole.free_blocks(&free);
+        let mut free = vec![VramBlock(0); (whole.free_vram_bytes(held) / BLOCK_SIZE) as usize];
+        if whole.alloc_blocks(held, &mut free, false).is_ok() {
+            whole.free_blocks(held, &free);
         } else {
             free.clear();
         }
@@ -1522,12 +1537,17 @@ impl Book {
             ));
         }
         // Whatever the gpu may still translate, at its worst, is what the
-        // space holds. A cut client's translations are why it is cut.
+        // space holds. A cut client's translations are why it is cut, and
+        // a card that ended may keep what a conversation beside the end
+        // gave back without flushing.
         for reach in self.reaches() {
             let whose = self.clients.iter().enumerate().find_map(|(c, client)| {
                 let client = client.as_ref()?;
                 client.walks(reach.by).then_some((c, client))
             });
+            if whose.is_none() && self.dead {
+                continue;
+            }
             let Some((c, client)) = whose else {
                 return Err(format!(
                     "no space is {:?}, and it may still reach {:x?} through {:x}",
@@ -1572,7 +1592,7 @@ impl Book {
         }
         self.written_holds(|_| true)?;
         // The core's own tables aside, vram is free unless a client holds it.
-        let free = whole.free_vram_bytes();
+        let free = whole.free_vram_bytes(held);
         let held = self.held.len() as u64 * BLOCK_SIZE;
         if free + held > self.baseline {
             return Err(format!(
@@ -1844,11 +1864,14 @@ fn held_world() -> World {
 }
 
 impl World {
-    fn change<T>(&self, f: impl FnOnce(&mut Whole) -> T) -> T {
+    fn change<T>(&self, f: impl FnOnce(&Whole, &mut Token<level::Whole>) -> T) -> T {
+        let change = async |whole: Option<(&Whole, &mut Token<level::Whole>)>| {
+            let (whole, held) = whole.unwrap();
+            f(whole, held)
+        };
         block(
             &self.p,
-            self.card
-                .look(&self.p, &mut Token::root(), async |whole| f(whole.unwrap())),
+            self.card.look_still(&self.p, &mut Token::root(), change),
         )
     }
     fn ring_write(&self, word: u32, flush: bool) {
@@ -1885,10 +1908,11 @@ impl World {
                 &mut Token::root(),
                 Op::Map,
                 &self.open_of(0),
-                async |whole, _, room| {
+                async |whole, _, held, room| {
                     whole
                         .map_bus(
                             &self.p,
+                            held,
                             &mut room.space,
                             &[BusRun::new(bus, 1)],
                             PagePerms::Rwx,
@@ -1916,7 +1940,7 @@ fn each_invariant_refuses_what_it_forbids() {
     // A block freed while it is still held: the next allocations are handed it again.
     let mut world = small_world();
     let at = world.book.get_mut().client(0).mems[0].blocks[1];
-    world.change(|whole| whole.free_blocks(&[VramBlock::holding(at)]));
+    world.change(|whole, held| whole.free_blocks(held, &[VramBlock::holding(at)]));
     for step in 0..8 {
         block(&world.p, world.alloc(0, step, 3, false));
     }
@@ -1929,7 +1953,7 @@ fn each_invariant_refuses_what_it_forbids() {
     block(&world.p, world.free(0, 4, 0, true));
     let mut taken = [VramBlock(0); 2];
     world
-        .change(|whole| whole.alloc_blocks(&mut taken, false))
+        .change(|whole, held| whole.alloc_blocks(held, &mut taken, false))
         .unwrap();
     let again = block(
         &world.p,
@@ -1938,9 +1962,9 @@ fn each_invariant_refuses_what_it_forbids() {
             &mut Token::root(),
             Op::Map,
             &world.open_of(0),
-            async |whole, _, room| {
+            async |whole, _, held, room| {
                 whole
-                    .map(&world.p, &mut room.space, &taken[..1], MemType::Uc)
+                    .map(&world.p, held, &mut room.space, &taken[..1], MemType::Uc)
                     .await
             },
         ),
@@ -1995,12 +2019,12 @@ fn each_invariant_refuses_what_it_forbids() {
     let client = world.book.get_mut().client_mut(0);
     client.cut = true;
     let at = client.mems[0].blocks[1];
-    world.change(|whole| whole.free_blocks(&[VramBlock::holding(at)]));
+    world.change(|whole, held| whole.free_blocks(held, &[VramBlock::holding(at)]));
     broken(&mut world, "is free, and Process");
 
     let mut world = with_queue(Engine::Video);
     let at = world.book.get_mut().client(0).mems[0].blocks[1];
-    world.change(|whole| whole.free_blocks(&[VramBlock::holding(at)]));
+    world.change(|whole, held| whole.free_blocks(held, &[VramBlock::holding(at)]));
     broken(&mut world, "is free, and Video");
 
     let mut world = with_queue(Engine::Video);
@@ -2073,7 +2097,7 @@ fn each_invariant_refuses_what_it_forbids() {
     // A ring that overflowed with the flag held clear.
     let mut world = small_world();
     let p = &world.p;
-    let cntl = world.change(|whole| {
+    let cntl = world.change(|whole, _| {
         whole
             .props()
             .ips

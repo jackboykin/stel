@@ -28,7 +28,9 @@ use kernel::prelude::*;
 use super::platform::{Bars, KLock, Kp, Show};
 use super::stel::card::{self, level};
 use super::stel::dcn::v4_1_0::{Scan, Seen};
-use super::stel::device::{CURSOR_SIDE, CursorAt, Plug, Plugs};
+use super::stel::device::{CURSOR_SIDE, CursorAt, Plug, Plugs, Showing};
+
+type Whole = super::stel::device::Whole<KLock>;
 use super::stel::edid::Mode;
 use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::{Engine, MAX_QUEUES};
@@ -249,7 +251,7 @@ impl Card {
     }
 
     /// What bring-up found, for the interrupt half.
-    fn hear(&self, whole: &super::stel::device::Whole) {
+    fn hear(&self, whole: &Whole) {
         let (irq, plugs) = (whole.irq_handler(), whole.plugs());
         *self.ear.write() = Some(Ear { irq, plugs });
     }
@@ -340,10 +342,10 @@ extern "C" fn stel_card_bring_up(
     }
     let c = card(p);
     let up = c.run(async |kp, free| {
-        let found = |whole: &super::stel::device::Whole| {
+        let found = |whole: &Whole, shown: Showing| {
             // SAFETY: the card is not yet published.
             unsafe { core::ptr::copy_nonoverlapping(whole.props(), (*c.props.get()).as_mut_ptr(), 1) };
-            *c.scan.write() = whole.scan();
+            *c.scan.write() = shown.scan;
             c.hear(whole);
         };
         c.core.bring_up(kp, free, found).await
@@ -372,8 +374,8 @@ extern "C" fn stel_card_begin_reset(p: *mut Card) -> u64 {
     let c = card(p);
     c.run(async |kp, free| {
         let mut text = KVec::new();
-        let note = |whole: &super::stel::device::Whole, ended: bool| {
-            let state = whole.state(kp);
+        let note = async |whole: &Whole, held: &mut Token<level::Whole>, ended: bool| {
+            let state = whole.state(kp, held).await;
             let why = match (state.cause, ended) {
                 (Some(e), _) => Why::EndedBy(e),
                 (None, false) => Why::Fault,
@@ -402,7 +404,7 @@ extern "C" fn stel_card_finish_reset(p: *mut Card, reset_ok: *mut bool) -> c_int
     // ends here, for good.
     *c.scan.write() = None;
     let (reset, raised) = c.run(async |kp, free| {
-        let found = |whole: &super::stel::device::Whole| c.hear(whole);
+        let found = |whole: &Whole, _| c.hear(whole);
         c.core.finish_reset(kp, free, found).await
     });
     // SAFETY: glue.c passes a writable `reset_ok`.
@@ -601,7 +603,7 @@ extern "C" fn stel_card_edid(p: *mut Card, buf: *mut u8, len: usize) -> c_int {
     let into = unsafe { core::slice::from_raw_parts_mut(buf, len) };
     let c = card(p);
     let read = c.run(async |kp, free| {
-        (c.core.ask(kp, free, Op::Edid, async |whole, _, _| whole.edid(kp, into).await)).await
+        (c.core.ask(kp, free, Op::Edid, async |whole, _, held, _| whole.edid(kp, held, into).await)).await
     });
     match read {
         Ok(n) => n as c_int,
@@ -613,7 +615,7 @@ extern "C" fn stel_card_edid(p: *mut Card, buf: *mut u8, len: usize) -> c_int {
 extern "C" fn stel_card_plugged(p: *mut Card) -> c_int {
     let c = card(p);
     let plugged = c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Plugged, async |whole, _, _| {
+        let ask = c.core.ask(kp, free, Op::Plugged, async |whole, _, _, _| {
             whole.plugged(kp, whole.display_connector()?)
         });
         ask.await
@@ -632,7 +634,7 @@ extern "C" fn stel_card_takes(p: *mut Card, m: *const CMode) -> c_int {
     };
     let c = card(p);
     let takes = c.run(async |kp, free| {
-        (c.core.ask(kp, free, Op::Takes, async |whole, _, _| whole.takes(kp, &mode).await)).await
+        (c.core.ask(kp, free, Op::Takes, async |whole, _, held, _| whole.takes(kp, held, &mode).await)).await
     });
     match takes {
         Ok(()) => 0,
@@ -790,8 +792,8 @@ extern "C" fn stel_open_watch(
 extern "C" fn stel_card_watch(p: *mut Card, elapsed_ms: u32) -> bool {
     let c = card(p);
     let watched = c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Watch, async |whole, parts, _| {
-            whole.watch_video(kp, parts, elapsed_ms).await
+        let ask = c.core.ask(kp, free, Op::Watch, async |whole, v, held, _| {
+            whole.watch_video(kp, held, v, elapsed_ms).await
         });
         ask.await
     });
@@ -854,8 +856,8 @@ extern "C" fn stel_blocks_alloc(
         unsafe { core::slice::from_raw_parts_mut(blocks.cast::<VramBlock>(), count as usize) };
     let c = card(p);
     let made = c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Alloc, async |whole, _, epoch| {
-            whole.alloc_blocks(out, contiguous)?;
+        let ask = c.core.ask(kp, free, Op::Alloc, async |whole, _, held, epoch| {
+            whole.alloc_blocks(held, out, contiguous)?;
             Ok(epoch)
         });
         ask.await
@@ -877,9 +879,9 @@ extern "C" fn stel_blocks_free(p: *mut Card, blocks: *const u32, count: u32, epo
     // them: a fault can interrupt a revoke, and the reset replaces the
     // allocator once the card can no longer reach them.
     _ = c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Free, async |whole, _, now| {
+        let ask = c.core.ask(kp, free, Op::Free, async |whole, _, held, now| {
             if now == epoch {
-                whole.free_blocks(blocks_of(blocks, count));
+                whole.free_blocks(held, blocks_of(blocks, count));
             }
             Ok(())
         });
@@ -904,13 +906,13 @@ extern "C" fn stel_open_map(
     let mtype = if uncached { MemType::Uc } else { MemType::Nc };
     let (c, o) = (card(p), open(o));
     let mapped = c.run(async |kp, free| {
-        let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, _, room| {
+        let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, _, held, room| {
             if bo_gen != o.core.epoch() {
                 return Err(ErrorKind::Lost.at("bo generation", bo_gen, o.core.epoch()));
             }
             room.kept.reserve(1, GFP_KERNEL).map_err(full)?;
             let blocks = blocks_of(blocks, count);
-            let va = whole.map(kp, &mut room.space, blocks, mtype).await?;
+            let va = whole.map(kp, held, &mut room.space, blocks, mtype).await?;
             room.kept.push(Mapping { key, va, count }, GFP_KERNEL).map_err(full)
         });
         enter.await
@@ -952,9 +954,9 @@ extern "C" fn stel_open_map_bus(
     // nothing behind, and past that it fails only as the card ends.
     let mut exposed = 0;
     let mapped = c.run(async |kp, free| {
-        let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, _, room| {
+        let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, _, held, room| {
             room.kept.reserve(1, GFP_KERNEL).map_err(full)?;
-            let map = whole.map_bus(kp, &mut room.space, runs, perms, mtype);
+            let map = whole.map_bus(kp, held, &mut room.space, runs, perms, mtype);
             let va = map.await.inspect_err(|_| {
                 if whole.ended() {
                     exposed = o.core.epoch();
@@ -992,8 +994,8 @@ extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> u64 {
         let Ok(Some(m)) = record.await else {
             return 0;
         };
-        let enter = c.core.enter(kp, free, Op::Unmap, &o.core, async |whole, parts, room| {
-            whole.unmap(kp, parts, &mut room.space, m.va, m.count).await
+        let enter = c.core.enter(kp, free, Op::Unmap, &o.core, async |whole, v, held, room| {
+            whole.unmap(kp, held, v, &mut room.space, m.va, m.count).await
         });
         match enter.await {
             Ok(()) => 0,
@@ -1147,7 +1149,7 @@ pub(crate) fn props_ref(c: &Card) -> &DeviceProps {
 
 pub(crate) fn free_vram(c: &Card) -> Result<u64, Error> {
     c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Look, async |whole, _, _| Ok(whole.free_vram_bytes()));
+        let ask = c.core.ask(kp, free, Op::Look, async |whole, _, held, _| Ok(whole.free_vram_bytes(held)));
         ask.await
     })
 }
@@ -1180,13 +1182,13 @@ extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
     let c = card(p);
     let mut out = Seq(m);
     c.run(async |kp, free| {
-        let show = async |whole: Option<&mut super::stel::device::Whole>| {
-            let Some(whole) = whole else {
+        let show = async |whole: Option<(&Whole, &mut Token<level::Whole>)>| {
+            let Some((whole, held)) = whole else {
                 _ = writeln!(out, "down");
                 return;
             };
-            _ = writeln!(out, "{}", whole.state(kp));
-            match whole.read_metrics(kp).await {
+            _ = writeln!(out, "{}", whole.state(kp, held).await);
+            match whole.read_metrics(kp, held).await {
                 Ok(s) => _ = writeln!(
                     out,
                     "gfxclk {} MHz (average {} before deep sleep, {} after), uclk {} MHz, fclk {} MHz, gfx {}% busy, {} W",

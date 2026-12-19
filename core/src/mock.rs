@@ -909,6 +909,12 @@ impl MockPlatform {
         st.run_queues();
     }
 
+    /// The scheduler holds every queue still, between a suspend and its
+    /// resume.
+    pub fn queues_suspended(&self) -> bool {
+        self.state.borrow().mes_suspended
+    }
+
     pub fn run_shaders(&self, shaders: std::boxed::Box<dyn Shaders>) {
         self.state.borrow_mut().shaders = Some(shaders);
     }

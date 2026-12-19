@@ -120,8 +120,8 @@ struct Locked {
     behind: [AtomicU64; Op::NAMES.len()],
 }
 
-/// Which call has the card's turn, as one that asks for it finds: its wait
-/// is put to that call, though another may have the turn before it does.
+/// Which call keeps the whole card, as one that asks for it finds: its
+/// wait is put to that call, though another may keep it before it does.
 #[derive(Default)]
 pub struct Holder(AtomicU8);
 
@@ -215,9 +215,9 @@ impl Ledger {
         self.missed[wait as usize].fetch_add(u64::from(!came), Relaxed);
     }
 
-    /// A call of `op`: how long it stood for the card's turn, behind
-    /// which call, and how long it then took. A call that takes no turn
-    /// stood for none.
+    /// A call of `op`: how long it stood for the card, behind which call
+    /// that kept it whole, and how long it then took. A call that stands
+    /// for nothing stood for none.
     pub fn called(&self, op: Op, holder: Option<Op>, waited_ns: u64, held_ns: u64) {
         let l = &self.ops[op as usize];
         l.waited.note(waited_ns);

@@ -1,3 +1,4 @@
+use super::super::card::level;
 use super::super::discovery_defs::UVD_HWID;
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::{GmcConfig, MmhubContext};
@@ -18,6 +19,7 @@ use super::super::smu::v14_0_2::SmuState;
 use super::super::smu::v14_0_2_defs::{PPSMC_MSG_POWERDOWNVCN, PPSMC_MSG_POWERUPVCN};
 use super::super::state::{At, Block, Shown, shown};
 use super::super::step;
+use super::super::sync::{Before, Token};
 use super::v5_0_0_regs::{
     AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE, AMDGPU_VCN_CONTEXT_SIZE,
     AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG, AMDGPU_VCN_STACK_SIZE, FW_QUEUE_DPG_HOLD_OFF,
@@ -210,22 +212,24 @@ pub struct VideoRing {
     stills: u32,
 }
 
-/// The way to the video ring: its owner's own, or a lock's.
+/// The way to the video ring, which a lock keeps.
 pub trait VideoDoor {
-    fn ring<U>(&mut self, f: impl FnOnce(&mut VideoRing) -> U) -> U;
-}
-
-impl VideoDoor for VideoRing {
-    fn ring<U>(&mut self, f: impl FnOnce(&mut VideoRing) -> U) -> U {
-        f(self)
-    }
+    fn ring<K: Before<level::Part>, U>(
+        &self,
+        held: &mut Token<K>,
+        f: impl FnOnce(&mut VideoRing) -> U,
+    ) -> U;
 }
 
 /// Hand the ring its next job, waiting out the end of the last where the
 /// card needs that. Whether a job runs.
-pub(crate) async fn pump<P: Platform>(p: &P, v: &mut impl VideoDoor) -> Result<bool, Error> {
+pub(crate) async fn pump<P: Platform>(
+    p: &P,
+    held: &mut Token<impl Before<level::Part>>,
+    v: &impl VideoDoor,
+) -> Result<bool, Error> {
     loop {
-        match v.ring(|ring| ring.look(p)) {
+        match v.ring(held, |ring| ring.look(p)) {
             Pumped::Draining(drain) => drain.wait(p).await?,
             Pumped::Running => return Ok(true),
             Pumped::Idle => return Ok(false),

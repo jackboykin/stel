@@ -98,7 +98,7 @@ impl Interface for Mocked {
     fn props(&self) -> &DeviceProps {
         self.card.props()
     }
-    fn free_vram(&self) -> u64 {
+    fn free_vram(&mut self) -> u64 {
         self.card.free_vram()
     }
     fn host_memory(&self) -> u64 {

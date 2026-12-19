@@ -27,7 +27,7 @@ type Task<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 
 fn card(p: &MockPlatform) -> Box<Card<Solo>> {
     let card = Card::boxed();
-    block(p, card.bring_up(p, &mut Token::root(), |_| ())).expect("bring-up");
+    block(p, card.bring_up(p, &mut Token::root(), |_, _| ())).expect("bring-up");
     card
 }
 
@@ -36,12 +36,23 @@ async fn open(p: &MockPlatform, card: &Card<Solo>) -> Result<Box<Open<()>>, Erro
 }
 
 async fn block_of(p: &MockPlatform, card: &Card<Solo>) -> Result<VramBlock, Error> {
-    card.ask(p, &mut Token::root(), Op::Alloc, async |whole, _, _| {
-        let mut blocks = [VramBlock(0)];
-        whole.alloc_blocks(&mut blocks, false)?;
-        Ok(blocks[0])
-    })
+    card.ask(
+        p,
+        &mut Token::root(),
+        Op::Alloc,
+        async |whole, _, held, _| {
+            let mut blocks = [VramBlock(0)];
+            whole.alloc_blocks(held, &mut blocks, false)?;
+            Ok(blocks[0])
+        },
+    )
     .await
+}
+
+pub(super) fn free_vram(p: &MockPlatform, card: &Card<Solo>) -> u64 {
+    let look =
+        async |whole: &Whole, _: &Parts<'_, Solo>, held: &mut _, _| Ok(whole.free_vram_bytes(held));
+    block(p, card.ask(p, &mut Token::root(), Op::Look, look)).expect("a live card")
 }
 
 pub(super) async fn give_back(
@@ -49,10 +60,15 @@ pub(super) async fn give_back(
     card: &Card<Solo>,
     block: VramBlock,
 ) -> Result<(), Error> {
-    card.ask(p, &mut Token::root(), Op::Free, async |whole, _, _| {
-        whole.free_blocks(&[block]);
-        Ok(())
-    })
+    card.ask(
+        p,
+        &mut Token::root(),
+        Op::Free,
+        async |whole, _, held, _| {
+            whole.free_blocks(held, &[block]);
+            Ok(())
+        },
+    )
     .await
 }
 
@@ -120,14 +136,20 @@ fn a_submit_lands_while_the_card_answers_another() {
         let (landed, answered) = (Cell::new(0), Cell::new(0));
 
         let talk: Task<'_> = Box::pin(async {
-            let said = (card.enter(&p, &mut Token::root(), Op::Map, &asks, async |_, _, _| {
-                talking.set(true);
-                for _ in 0..50 {
-                    step::pause_us(&p, 100).await;
-                }
-                talking.set(false);
-                Ok(())
-            }))
+            let said = (card.enter(
+                &p,
+                &mut Token::root(),
+                Op::Map,
+                &asks,
+                async |_, _, _, _| {
+                    talking.set(true);
+                    for _ in 0..50 {
+                        step::pause_us(&p, 100).await;
+                    }
+                    talking.set(false);
+                    Ok(())
+                },
+            ))
             .await;
             said.expect("the conversation");
         });
@@ -143,11 +165,17 @@ fn a_submit_lands_while_the_card_answers_another() {
             while !talking.get() {
                 step::rest(&p, 0).await;
             }
-            let free = (card.ask(&p, &mut Token::root(), Op::Look, async |whole, _, _| {
-                assert!(!talking.get(), "seed {seed}: two had the turn");
-                Ok(whole.free_vram_bytes())
-            }))
+            let free = (card.ask(
+                &p,
+                &mut Token::root(),
+                Op::Look,
+                async |whole, _, held, _| Ok(whole.free_vram_bytes(held)),
+            ))
             .await;
+            assert!(
+                talking.get(),
+                "seed {seed}: the ask waited the conversation out"
+            );
             answered.set(free.expect("an answer"));
         });
         play(&p, [talk, submit, ask], |turn, _| {
@@ -185,8 +213,8 @@ fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
             &mut Token::root(),
             Op::Map,
             &mine,
-            async |whole, _, room| {
-                let va = whole.map(&p, &mut room.space, &[mem], MemType::Uc).await?;
+            async |whole, _, held, room| {
+                let va = (whole.map(&p, held, &mut room.space, &[mem], MemType::Uc)).await?;
                 Ok((va, room.space.root_pd_addr() & !0xfff))
             },
         ))
@@ -203,9 +231,13 @@ fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
     let mut answered = Vec::new();
     let mut landed = [0; 2];
     let mut free = Token::root();
-    let unmap = card.enter(&p, &mut free, Op::Unmap, &mine, async |whole, v, room| {
-        whole.unmap(&p, v, &mut room.space, va, 1).await
-    });
+    let unmap = card.enter(
+        &p,
+        &mut free,
+        Op::Unmap,
+        &mine,
+        async |whole, v, held, room| whole.unmap(&p, held, v, &mut room.space, va, 1).await,
+    );
     step::drive(unmap, || {
         let commands = p.mes_opcodes().len() - before;
         let stands = p.gpu_sees(root, va, false).is_some();
@@ -259,8 +291,8 @@ fn an_answer_that_came_in_time_is_found_by_a_host_that_comes_back_late() {
     step::drive(create, || p.delay_us(2_000_100)).expect("a video queue");
 
     block(&p, card.close(&p, &mut Token::root(), &open, |_, _| ()));
-    let idle = async |whole: &mut Whole, v: &mut Parts<'_, level::Whole, Solo>, _| {
-        whole.watch_video(&p, v, 1000).await
+    let idle = async |whole: &Whole, v: &Parts<'_, Solo>, held: &mut Token<level::Whole>, _| {
+        whole.watch_video(&p, held, v, 1000).await
     };
     while block(&p, card.ask(&p, &mut Token::root(), Op::Watch, idle)).unwrap() {}
     block(&p, give_back(&p, &card, ring)).unwrap();
@@ -273,13 +305,7 @@ fn concurrent_closes_return_each_live_queue_once() {
     for seed in 0..48u64 {
         let p = MockPlatform::new(false, false);
         let card = card(&p);
-        let free_at_first = block(
-            &p,
-            card.ask(&p, &mut Token::root(), Op::Look, async |whole, _, _| {
-                Ok(whole.free_vram_bytes())
-            }),
-        )
-        .unwrap();
+        let free_at_first = free_vram(&p, &card);
         let client = async |n: u64| {
             let open = open(&p, &card).await.expect("open");
             let engine = match draw(seed, "engine", n) % 3 {
@@ -301,18 +327,12 @@ fn concurrent_closes_return_each_live_queue_once() {
             draw(seed, "card", turn) as usize
         });
         // The video block is powered down once it has stood idle.
-        let idle = async |whole: &mut Whole, v: &mut Parts<'_, level::Whole, Solo>, _| {
-            whole.watch_video(&p, v, 1000).await
+        let idle = async |whole: &Whole, v: &Parts<'_, Solo>, held: &mut Token<level::Whole>, _| {
+            whole.watch_video(&p, held, v, 1000).await
         };
         while block(&p, card.ask(&p, &mut Token::root(), Op::Watch, idle)).unwrap() {}
 
-        let free_at_last = block(
-            &p,
-            card.ask(&p, &mut Token::root(), Op::Look, async |whole, _, _| {
-                Ok(whole.free_vram_bytes())
-            }),
-        )
-        .unwrap();
+        let free_at_last = free_vram(&p, &card);
         assert_eq!(free_at_last, free_at_first, "seed {seed}");
         assert!(!card.lost(), "seed {seed}");
         assert_eq!(p.errors(), Vec::<std::string::String>::new(), "seed {seed}");
@@ -326,11 +346,11 @@ fn a_failed_bring_up_after_reset_leaves_the_card_lost() {
     let card = card(&p);
     let free = &mut Token::root();
     assert!(card.fault());
-    assert_eq!(block(&p, card.begin_reset(&p, free, |_, _| ())), 1);
+    assert_eq!(block(&p, card.begin_reset(&p, free, async |_, _, _| ())), 1);
     p.set_override_pfp_ver(Some(3189));
     let (reset, raised) = block(
         &p,
-        card.finish_reset(&p, free, |_| panic!("published a failed card")),
+        card.finish_reset(&p, free, |_, _| panic!("published a failed card")),
     );
     assert!(reset);
     assert_eq!(raised.unwrap_err().kind, ErrorKind::UnsupportedHardware);
@@ -353,14 +373,17 @@ fn a_reset_ends_what_was_made_before_it() {
     block(&p, reached(&p, &card, &old, id, seq));
     assert!(!card.queue(free, &old, id).unwrap().ended);
 
-    assert_eq!(block(&p, card.begin_reset(&p, free, |_, _| ())), 0);
+    assert_eq!(block(&p, card.begin_reset(&p, free, async |_, _, _| ())), 0);
     assert!(card.fault());
     assert!(!card.fault());
     let mut noted = false;
-    let over = block(&p, card.begin_reset(&p, free, |_, ended| noted = !ended));
+    let over = block(
+        &p,
+        card.begin_reset(&p, free, async |_, _, ended| noted = !ended),
+    );
     assert!(noted, "the whole is shown as a fault ended it");
     assert_eq!((over, card.epoch()), (1, 2));
-    let again = block(&p, card.begin_reset(&p, free, |_, _| ()));
+    let again = block(&p, card.begin_reset(&p, free, async |_, _, _| ()));
     assert_eq!(
         (again, card.epoch()),
         (0, 2),
@@ -379,7 +402,7 @@ fn a_reset_ends_what_was_made_before_it() {
             "ended under its own lock, not by a flag read before it"
         );
     }
-    let (reset, raised) = block(&p, card.finish_reset(&p, free, |_| ()));
+    let (reset, raised) = block(&p, card.finish_reset(&p, free, |_, _| ()));
     assert!(reset);
     raised.expect("bring-up after the reset");
     assert!(!card.lost());
@@ -390,7 +413,7 @@ fn a_reset_ends_what_was_made_before_it() {
     }
     let entered = block(
         &p,
-        card.enter(&p, free, Op::Map, &old, async |_, _, _| Ok(())),
+        card.enter(&p, free, Op::Map, &old, async |_, _, _, _| Ok(())),
     );
     assert_eq!(entered.unwrap_err().kind, ErrorKind::Lost);
     let mut forgotten = 0;
