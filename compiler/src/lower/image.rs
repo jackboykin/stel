@@ -21,6 +21,8 @@ struct Operands {
     /// The address's change across a pixel, then down one.
     grad: Option<[u32; 2]>,
     offset: Option<u32>,
+    /// An offset for each texel of a gather.
+    offsets: Option<u32>,
     sample: Option<u32>,
 }
 
@@ -111,7 +113,7 @@ impl LowerCtx<'_> {
                 Ok(())
             }
             spv::OPIMAGEFETCH => self.image_fetch(blk, inst),
-            spv::OPIMAGEGATHER => self.image_gather(blk, inst),
+            spv::OPIMAGEGATHER | spv::OPIMAGEDREFGATHER => self.image_gather(blk, inst),
             spv::OPIMAGEQUERYLOD => self.image_query_lod(blk, inst),
             spv::OPIMAGEQUERYSIZELOD | spv::OPIMAGEQUERYSIZE | spv::OPIMAGEQUERYLEVELS => {
                 self.image_query(blk, inst)
@@ -192,6 +194,7 @@ impl LowerCtx<'_> {
                 None => None,
             },
             offset: take(OFFSET)?,
+            offsets: take(spv::IMAGE_OPERANDS_CONSTOFFSETS)?,
             sample: take(spv::IMAGE_OPERANDS_SAMPLE)?,
         })
     }
@@ -333,9 +336,7 @@ impl LowerCtx<'_> {
     /// `n` components, a byte apart (`aco_select_nir.cpp`, `pack_const`).
     fn packed_offset(&mut self, blk: BlockId, id: u32, n: usize) -> Result<Val, CompileError> {
         if let Some(words) = self.spv.const_words(id) {
-            let each = words.iter().take(n).enumerate();
-            let packed = each.fold(0, |k, (i, &w)| k | (w & 0x3f) << (8 * i));
-            let packed = self.emit_const_s(blk, packed);
+            let packed = self.emit_const_s(blk, pack_offset(&words[..n.min(words.len())]));
             return Ok(self.ensure_vgpr(blk, packed));
         }
         let six = self.emit_const_s(blk, 0x3f);
@@ -368,7 +369,10 @@ impl LowerCtx<'_> {
         // The eight samples are numbered by what each is: one bit for a
         // level that is given, one for a value to compare, one for an
         // address that is projected.
-        let kind = inst.opcode - spv::OPIMAGESAMPLEIMPLICITLOD;
+        let kind = match inst.opcode.checked_sub(spv::OPIMAGESAMPLEIMPLICITLOD) {
+            Some(kind @ 0..8) => kind,
+            _ => return Err(CompileError::new("an image instruction that is no sample")),
+        };
         let [implicit, compared, projected] = [kind & 1 == 0, kind & 2 != 0, kind & 4 != 0];
         let takes =
             spv::IMAGE_OPERANDS_BIAS | spv::IMAGE_OPERANDS_LOD | spv::IMAGE_OPERANDS_GRAD | OFFSET;
@@ -466,8 +470,11 @@ impl LowerCtx<'_> {
         Ok(())
     }
 
+    /// The four texels a linear filter would weigh, of one component or
+    /// each compared with a value. Its addresses are a sample's: the
+    /// offset, the value to compare, the coordinates.
     fn image_gather(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
-        let what = "OpImageGather";
+        let what = "a gather";
         let res = need_result(inst, what)?;
         let img = self.image(blk, need_op(&inst.operands, 0, what)?)?;
         if !matches!(img.dim, 1 | CUBE | 5) {
@@ -477,19 +484,71 @@ impl LowerCtx<'_> {
             )));
         }
         let coord_id = need_op(&inst.operands, 1, what)?;
-        let comp_id = need_op(&inst.operands, 2, what)?;
-        let comp = self
-            .known(comp_id)
-            .filter(|&c| c < 4)
-            .ok_or_else(|| CompileError::new("a gather's component is not a constant 0..3"))?;
-        Self::image_operands(inst, 3, 0, "a gather")?;
+        let third = need_op(&inst.operands, 2, what)?;
+        // What is compared is the image's one component.
+        let (compare, comp) = match inst.opcode {
+            spv::OPIMAGEDREFGATHER => {
+                let with = self.get_val(blk, third)?.first()?;
+                (Some(self.ensure_vgpr(blk, with)), 0)
+            }
+            _ => match self.known(third).filter(|&c| c < 4) {
+                Some(comp) => (None, comp),
+                None => {
+                    return Err(CompileError::new(
+                        "a gather's component is not a constant 0..3",
+                    ));
+                }
+            },
+        };
+        let takes = OFFSET | spv::IMAGE_OPERANDS_CONSTOFFSETS;
+        let ops = Self::image_operands(inst, 3, takes, what)?;
         let mut coords = self.coords(blk, coord_id, address_count(img.dim, img.arrayed))?;
         if img.dim == CUBE {
             coords = self.cube_address(blk, &coords, img.arrayed, &[]).0;
         }
+        if img.dim == CUBE && ops.mask & takes != 0 {
+            return Err(CompileError::new("an offset on a gather of a cube"));
+        }
+        // An offset for each texel is a gather for each, whose last texel
+        // is the one at its offset (`nir_lower_tex`, `lower_tg4_offsets`).
+        let each: Vec<Val> = match ops.offsets.map(|id| self.spv.const_words(id)) {
+            Some(Some(words)) if words.len() == 8 => {
+                let pair = words.chunks(2).map(pack_offset);
+                pair.map(|k| self.emit_const_s(blk, k)).collect()
+            }
+            Some(_) => return Err(CompileError::new("a gather's offsets are no four pairs")),
+            None => Vec::new(),
+        };
+        let one = match ops.offset {
+            Some(id) => Some(self.packed_offset(blk, id, 2)?),
+            None => None,
+        };
+        let op = match (compare.is_some(), one.is_some() || !each.is_empty()) {
+            (false, false) => d::OP_IMAGE_GATHER4_LZ,
+            (true, false) => d::OP_IMAGE_GATHER4_C_LZ,
+            (false, true) => d::OP_IMAGE_GATHER4_LZ_O,
+            (true, true) => d::OP_IMAGE_GATHER4_C_LZ_O,
+        };
         let of = (&img, img.dim);
-        let texel = self.sample(blk, d::OP_IMAGE_GATHER4_LZ, of, coords, 1u8 << comp, 4)?;
-        self.texel(blk, res, texel);
+        let gather = |this: &mut Self, offset: Option<Val>| {
+            let at = offset
+                .into_iter()
+                .chain(compare)
+                .chain(coords.iter().copied());
+            this.sample(blk, op, of, at.collect(), 1u8 << comp, 4)
+        };
+        if each.is_empty() {
+            let texel = gather(self, one)?;
+            self.texel(blk, res, texel);
+            return Ok(());
+        }
+        let mut texels = Vec::with_capacity(4);
+        for offset in each {
+            let offset = self.ensure_vgpr(blk, offset);
+            let four = gather(self, Some(offset))?;
+            texels.push(self.func.emit(blk, ValInfo::V1, Op::Extract(four, 3)));
+        }
+        self.set_val(res, LoweredVal::Vec(texels));
         Ok(())
     }
 
@@ -941,6 +1000,13 @@ impl LowerCtx<'_> {
         self.without_helpers(blk, |this| this.func.emit_void(blk, op));
         Ok(())
     }
+}
+
+/// A constant offset as the card takes it: six bits of each component, a
+/// byte apart (`aco_select_nir.cpp`, `pack_const`).
+fn pack_offset(words: &[u32]) -> u32 {
+    let each = words.iter().enumerate();
+    each.fold(0, |k, (i, &w)| k | (w & 0x3f) << (8 * i))
 }
 
 fn address_count(dim: u8, arrayed: bool) -> usize {

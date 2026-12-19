@@ -33,7 +33,7 @@
     "OpImage", "OpImageSampleImplicitLod", "OpImageSampleExplicitLod",
     "OpImageSampleProjImplicitLod", "OpImageSampleProjExplicitLod",
     "OpImageSampleDrefImplicitLod", "OpImageSampleDrefExplicitLod",
-    "OpImageSampleProjDrefImplicitLod", "OpImageSampleProjDrefExplicitLod", "OpImageFetch", "OpImageGather",
+    "OpImageSampleProjDrefImplicitLod", "OpImageSampleProjDrefExplicitLod", "OpImageFetch", "OpImageGather", "OpImageDrefGather",
     "OpImageQuerySizeLod", "OpImageQuerySize", "OpImageQueryLod", "OpImageQueryLevels", "OpCopyMemory",
     "OpGroupNonUniformElect", "OpGroupNonUniformIAdd", "OpGroupNonUniformFAdd",
     "OpGroupNonUniformIMul", "OpGroupNonUniformFMul", "OpGroupNonUniformSMin",

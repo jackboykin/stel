@@ -659,13 +659,23 @@ fn exp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
 }
 
 pub fn image_data_dwords(op: Op, img: Img, is_store: bool) -> u8 {
-    let comps = if op == Op::ImageGather4Lz {
-        4
-    } else {
-        img.dmask.count_ones() as usize
-    };
+    let comps = image_results(op, img.dmask);
     let dwords = if img.d16 { comps.div_ceil(2) } else { comps };
     (dwords + usize::from(!is_store && img.tfe)) as u8
+}
+
+/// The values an image instruction gives or takes: one for each component
+/// its mask names, and a gather's four texels of the one it names.
+pub fn image_results(op: Op, dmask: u8) -> usize {
+    match op.name().starts_with("image_gather4") {
+        true => 4,
+        false => dmask.count_ones() as usize,
+    }
+}
+
+/// The sample instruction a code names.
+pub fn sample_op(code: u32) -> Option<Op> {
+    VSAMPLE.iter().find(|t| t.0 == code).map(|t| t.1)
 }
 
 pub fn image_reads_data(op: Op) -> bool {
@@ -1155,9 +1165,6 @@ mod tests {
             Op::ImageGetLod => one(format!(
                 "{n} v[4:5], [v1, v2], s[8:15], s[16:19] dmask:0x3 dim:SQ_RSRC_IMG_2D"
             )),
-            Op::ImageGather4Lz => one(format!(
-                "{n} v[4:7], [v1, v2], s[8:15], s[16:19] dmask:0x1 dim:SQ_RSRC_IMG_2D"
-            )),
             // A sample of a 2D image: its addresses past the third are one
             // run of registers.
             _ if VSAMPLE.iter().any(|t| t.1 == op) => {
@@ -1169,8 +1176,10 @@ mod tests {
                     _ => at.push(format!("v[10:{}]", 10 + count - 4)),
                 }
                 let at = at.join(", ");
+                // A gather names the one component it takes.
+                let mask = if image_results(op, 1) == 4 { 1 } else { 0xf };
                 one(format!(
-                    "{n} v[4:7], [{at}], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
+                    "{n} v[4:7], [{at}], s[8:15], s[16:19] dmask:{mask:#x} dim:SQ_RSRC_IMG_2D"
                 ))
             }
             Op::DsParamLoad => {

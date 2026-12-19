@@ -506,6 +506,9 @@ VSAMPLE {
     OP_IMAGE_SAMPLE_B = 0x01e, ImageSampleB, "image_sample_b", 4 [4 8 4 0] 0 4 0 LOAD;
     OP_IMAGE_GET_LOD = 0x038, ImageGetLod, "image_get_lod", 4 [3 8 4 0] 0 4 0 LOAD;
     OP_IMAGE_GATHER4_LZ = 0x032, ImageGather4Lz, "image_gather4_lz", 4 [3 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_GATHER4_C_LZ = 0x034, ImageGather4CLz, "image_gather4_c_lz", 4 [4 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_GATHER4_LZ_O = 0x036, ImageGather4LzO, "image_gather4_lz_o", 4 [4 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_GATHER4_C_LZ_O = 0x037, ImageGather4CLzO, "image_gather4_c_lz_o", 4 [5 8 4 0] 0 4 0 LOAD;
     OP_IMAGE_SAMPLE_C = 0x020, ImageSampleC, "image_sample_c", 4 [4 8 4 0] 0 4 0 LOAD;
     OP_IMAGE_SAMPLE_C_D = 0x021, ImageSampleCD, "image_sample_c_d", 4 [10 8 4 0] 0 4 0 LOAD;
     OP_IMAGE_SAMPLE_C_L = 0x022, ImageSampleCL, "image_sample_c_l", 4 [5 8 4 0] 0 4 0 LOAD;

@@ -1282,6 +1282,64 @@ void main() {
         }
     }
 
+    /// A gather compares and offsets as a sample does, and one with an
+    /// offset for each texel is four gathers.
+    #[test]
+    fn a_gather_compares_and_offsets_as_a_sample_does() {
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450
+layout(set = 0, binding = 0) uniform sampler2D tex;
+layout(set = 0, binding = 1) uniform sampler2DShadow shadow;
+layout(location = 0) in vec3 uv;
+layout(location = 1) flat in ivec2 by;
+layout(location = 0) out vec4 color;
+const ivec2 around[4] = ivec2[4](ivec2(-32, 31), ivec2(1, 2), ivec2(3, 4), ivec2(5, 6));
+void main() {
+    color = textureGather(tex, uv.xy, 2);
+    color += textureGather(shadow, uv.xy, uv.z);
+    color += textureGatherOffset(tex, uv.xy, by, 1);
+    color += textureGatherOffset(shadow, uv.xy, uv.z, ivec2(7, -1));
+    color += textureGatherOffsets(tex, uv.xy, around);
+}",
+        );
+        let binding = |binding| BindingDesc {
+            binding,
+            kind: BindingKind::CombinedImageSampler,
+            count: 1,
+        };
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: (0..2).map(binding).collect(),
+            }],
+            push_bytes: 0,
+        };
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        let named = |l: &str| {
+            let (name, rest) = l.trim().split_once(' ')?;
+            let mask = rest.split_once("dmask:")?.1.split(' ').next()?;
+            name.starts_with("image_gather4")
+                .then(|| format!("{name} {mask}"))
+        };
+        let mut gathers: Vec<String> = dis.lines().filter_map(named).collect();
+        gathers.sort_unstable();
+        let want = [
+            "image_gather4_c_lz 0x1",
+            "image_gather4_c_lz_o 0x1",
+            "image_gather4_lz 0x4",
+            "image_gather4_lz_o 0x1",
+            "image_gather4_lz_o 0x1",
+            "image_gather4_lz_o 0x1",
+            "image_gather4_lz_o 0x1",
+            "image_gather4_lz_o 0x2",
+        ];
+        assert_eq!(gathers, want, "{dis}");
+        for packed in ["0x1f20", "0x201", "0x403", "0x605", "0x3f07"] {
+            assert!(dis.contains(packed), "no offset {packed}:\n{dis}");
+        }
+    }
+
     /// The card's sample names four address registers and reads the rest on
     /// from the fourth: of the six a 2D sample by gradients takes, the last
     /// three lie in a row.

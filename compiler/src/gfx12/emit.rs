@@ -1762,11 +1762,9 @@ impl<'a> Emitter<'a> {
                     dmask,
                     dim,
                 });
-                let comps = if op == d::OP_IMAGE_GATHER4_LZ {
-                    4
-                } else {
-                    dmask.count_ones() as u8
-                };
+                let sample = decode::sample_op(op)
+                    .ok_or_else(|| CompileError::new("internal: a sample of no instruction"))?;
+                let comps = decode::image_results(sample, dmask) as u8;
                 self.wait.sample.issue(vdst..vdst + comps);
             }
             Op::Derivative { src, sub, spread } => {
