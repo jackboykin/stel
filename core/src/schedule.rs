@@ -513,11 +513,16 @@ impl World {
     }
 
     async fn free(&self, c: usize, step: u64, m: usize, together: bool) {
-        let (va, count) = {
+        let (va, blocks) = {
             let b = self.book.borrow();
             let mem = &b.client(c).mems[m];
-            (mem.va, mem.blocks.len() as u32)
+            (mem.va, mem.blocks.clone())
         };
+        let count = blocks.len() as u32;
+        // A block this alone holds is claimed, its count taken to 0 so no
+        // share picks it; the others are let go once unmapped. Neither
+        // waits between the count and what it decides.
+        let mut claimed = Vec::new();
         let result = self
             .card
             .enter(
@@ -532,35 +537,49 @@ impl World {
                         whole.pump_video(&self.p, v).await?;
                         self.p.run_gpu();
                     }
-                    let last: Vec<_> = {
+                    {
                         let b = &mut *self.book.borrow_mut();
                         b.settle();
-                        let mem = &b.client(c).mems[m];
-                        let held = |at: u64| mem.blocks.contains(&(at & !(BLOCK_SIZE - 1)));
-                        if let Err(broken) = b.written_holds(held) {
+                        let ours = |at: u64| blocks.contains(&(at & !(BLOCK_SIZE - 1)));
+                        if let Err(broken) = b.written_holds(ours) {
                             b.broken.get_or_insert(broken);
                         }
-                        b.client(c).mems[m]
-                            .blocks
-                            .iter()
-                            .filter(|at| b.held[*at] == 1)
-                            .map(|&at| VramBlock::holding(at))
-                            .collect()
-                    };
-                    if together && last.len() == count as usize {
-                        whole
-                            .unmap_and_free(&self.p, v, &mut room.space, va, count)
-                            .await
-                    } else {
-                        whole.unmap(&self.p, v, &mut room.space, va, count).await?;
-                        whole.free_blocks(&last);
-                        Ok(())
+                        for at in &blocks {
+                            let holders = b.held.get_mut(at).expect("held");
+                            if *holders == 1 {
+                                *holders = 0;
+                                claimed.push(*at);
+                            }
+                        }
                     }
+                    if together && claimed.len() == blocks.len() {
+                        return whole
+                            .unmap_and_free(&self.p, v, &mut room.space, va, count)
+                            .await;
+                    }
+                    whole.unmap(&self.p, v, &mut room.space, va, count).await?;
+                    let last: Vec<_> = {
+                        let b = &mut *self.book.borrow_mut();
+                        let mut last = claimed.clone();
+                        for at in blocks.iter().filter(|at| !claimed.contains(at)) {
+                            let holders = b.held.get_mut(at).expect("held");
+                            *holders -= 1;
+                            if *holders == 0 {
+                                last.push(*at);
+                            }
+                        }
+                        last.into_iter().map(VramBlock::holding).collect()
+                    };
+                    whole.free_blocks(&last);
+                    Ok(())
                 },
             )
             .await;
         let b = &mut *self.book.borrow_mut();
         if let Err(e) = result {
+            for at in &claimed {
+                *b.held.get_mut(at).expect("held") = 1;
+            }
             b.refused(Some(c), e);
             b.log += &format!("{step}: free {c}: {:?}\n", e.kind);
             return;
@@ -569,9 +588,7 @@ impl World {
         let mem = client.mems.swap_remove(m);
         for (i, block) in mem.blocks.iter().enumerate() {
             client.stale.insert(mem.va + i as u64 * BLOCK_SIZE);
-            let holders = b.held.get_mut(block).expect("held");
-            *holders -= 1;
-            if *holders == 0 {
+            if b.held.get(block) == Some(&0) {
                 b.held.remove(block);
                 b.written
                     .retain(|at, _| at / BLOCK_SIZE != block / BLOCK_SIZE);
@@ -622,7 +639,10 @@ impl World {
     }
 
     async fn share(&self, from: usize, to: usize, step: u64) {
-        // The source may have closed or given the memory back while we waited.
+        // The source may have closed or given the memory back while we
+        // waited. The blocks are held as they are picked, with no wait
+        // between, as a free beside this one may be letting them go.
+        let mut taken = None;
         let result = self
             .card
             .enter(
@@ -632,13 +652,24 @@ impl World {
                 &self.open_of(to),
                 async |whole, _, room| {
                     let blocks = {
-                        let b = self.book.borrow();
-                        let Some(src) = b.clients[from].as_ref().filter(|s| !s.mems.is_empty())
-                        else {
+                        let b = &mut *self.book.borrow_mut();
+                        let Some(src) = b.clients[from].as_ref() else {
                             return Ok(None);
                         };
-                        let m = self.pick("mem", step, src.mems.len() as u64) as usize;
-                        src.mems[m].blocks.clone()
+                        let holds = |at: &u64| b.held.get(at).is_some_and(|&n| n > 0);
+                        let mems: Vec<_> = (src.mems.iter())
+                            .filter(|mem| mem.blocks.iter().all(holds))
+                            .collect();
+                        if mems.is_empty() {
+                            return Ok(None);
+                        }
+                        let m = self.pick("mem", step, mems.len() as u64) as usize;
+                        let blocks = mems[m].blocks.clone();
+                        for at in &blocks {
+                            *b.held.get_mut(at).expect("held") += 1;
+                        }
+                        taken = Some(blocks.clone());
+                        blocks
                     };
                     let named: Vec<_> = blocks.iter().copied().map(VramBlock::holding).collect();
                     let va = whole
@@ -648,21 +679,44 @@ impl World {
                 },
             )
             .await;
-        let b = &mut *self.book.borrow_mut();
-        match result {
-            Ok(Some(mem)) => {
-                let client = b.clients[to].as_mut().unwrap();
-                for (i, block) in mem.blocks.iter().enumerate() {
-                    *b.held.entry(*block).or_default() += 1;
-                    client.stale.remove(&(mem.va + i as u64 * BLOCK_SIZE));
+        let last = {
+            let b = &mut *self.book.borrow_mut();
+            match result {
+                Ok(Some(mem)) => {
+                    let client = b.clients[to].as_mut().unwrap();
+                    for i in 0..mem.blocks.len() {
+                        client.stale.remove(&(mem.va + i as u64 * BLOCK_SIZE));
+                    }
+                    b.log += &format!("{step}: share {from} to {to} at {:x}\n", mem.va);
+                    client.mems.push(mem);
+                    return;
                 }
-                b.log += &format!("{step}: share {from} to {to} at {:x}\n", mem.va);
-                client.mems.push(mem);
+                Ok(None) => return,
+                Err(e) => {
+                    b.refused(Some(to), e);
+                    b.log += &format!("{step}: share {from} to {to} refused: {:?}\n", e.kind);
+                }
             }
-            Ok(None) => (),
-            Err(e) => {
-                b.refused(Some(to), e);
-                b.log += &format!("{step}: share {from} to {to} refused: {:?}\n", e.kind);
+            let mut last = Vec::new();
+            for at in taken.unwrap_or_default() {
+                let holders = b.held.get_mut(&at).expect("held");
+                *holders -= 1;
+                if *holders == 0 {
+                    b.held.remove(&at);
+                    b.written.retain(|w, _| w / BLOCK_SIZE != at / BLOCK_SIZE);
+                    last.push(at);
+                }
+            }
+            last
+        };
+        // The source let go while this held them: they are this one's to
+        // give back.
+        for at in last {
+            if !self.card.lost() {
+                let back = shared::give_back(&self.p, &self.card, VramBlock::holding(at));
+                if let Err(e) = back.await {
+                    self.book.borrow_mut().refused(None, e);
+                }
             }
         }
     }
