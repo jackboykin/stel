@@ -119,6 +119,7 @@ pub(crate) struct CommandBuffer {
     upload_used: u64,
     scratch: Vec<Arc<Chunk>>,
     query_writes: Vec<QueryWrite>,
+    executed: Vec<Arc<Ended>>,
     pub ended: Option<Arc<Ended>>,
     coding: Option<Coding>,
     error: Option<VkResult>,
@@ -127,12 +128,17 @@ pub(crate) struct CommandBuffer {
 // SAFETY: the device outlives its pools and buffers.
 unsafe impl Send for CommandBuffer {}
 
+/// What a recording leaves when it ends: its buffers in the order the card
+/// runs them, and what they read. One that executed others holds them, with
+/// their buffers among its own, so a recording is executed as it is
+/// submitted: by its buffers taking their place in the order.
 pub(crate) struct Ended {
     device: *const Device,
     pub ibs: Vec<IndirectBuffer>,
     memory: Vec<Chunk>,
     scratch: Vec<Arc<Chunk>>,
     query_writes: Vec<QueryWrite>,
+    executed: Vec<Arc<Ended>>,
     last: Mutex<Option<Point>>,
 }
 
@@ -147,6 +153,9 @@ impl Ended {
         for w in &self.query_writes {
             w.track.queued(w.first, w.count);
         }
+        for e in &self.executed {
+            e.queued();
+        }
     }
 
     pub(crate) fn submitted(&self, at: Point) {
@@ -154,11 +163,17 @@ impl Ended {
         for w in &self.query_writes {
             w.track.submitted(w.first, w.count, at);
         }
+        for e in &self.executed {
+            e.submitted(at);
+        }
     }
 
     pub(crate) fn abandoned(&self) {
         for w in &self.query_writes {
             w.track.abandoned(w.first, w.count);
+        }
+        for e in &self.executed {
+            e.abandoned();
         }
     }
 }
@@ -222,6 +237,7 @@ impl CommandBuffer {
         self.emitted = None;
         self.pending_compute = None;
         self.query_writes.clear();
+        self.executed.clear();
         self.words.clear();
         self.ibs.clear();
         self.state = State::default();
@@ -255,6 +271,25 @@ impl CommandBuffer {
             return;
         }
         self.words.extend_from_slice(dwords);
+    }
+
+    /// Buffers recorded elsewhere take their place after what is recorded
+    /// here so far. What they left in the card's registers is not known.
+    fn splice(&mut self, ibs: &[IndirectBuffer]) {
+        if ibs.is_empty() {
+            return;
+        }
+        self.flush_pending_compute();
+        if let Err(r) = self.flush_ib() {
+            return self.fail(r, "no memory for indirect buffer");
+        }
+        self.ibs.extend_from_slice(ibs);
+        self.emitted = None;
+    }
+
+    fn execute(&mut self, e: Arc<Ended>) {
+        self.splice(&e.ibs);
+        self.executed.push(e);
     }
 
     fn flush_pending_compute(&mut self) {
@@ -478,6 +513,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 upload_used: 0,
                 scratch: Vec::new(),
                 query_writes: Vec::new(),
+                executed: Vec::new(),
                 ended: None,
                 coding: None,
                 error: None,
@@ -543,12 +579,14 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
     let ibs = core::mem::take(&mut c.ibs);
     let scratch = core::mem::take(&mut c.scratch);
     let query_writes = core::mem::take(&mut c.query_writes);
+    let executed = core::mem::take(&mut c.executed);
     c.ended = Some(Arc::new(Ended {
         device: c.device,
         ibs,
         memory,
         scratch,
         query_writes,
+        executed,
         last: Mutex::new(None),
     }));
     VK_SUCCESS
@@ -908,11 +946,22 @@ pub(crate) unsafe extern "system" fn cmd_dispatch_indirect(
 
 pub(crate) unsafe extern "system" fn cmd_execute_commands(
     h: VkCommandBuffer,
-    _n: u32,
-    _buffers: *const VkCommandBuffer,
+    n: u32,
+    buffers: *const VkCommandBuffer,
 ) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h) }.fail(VK_ERROR_FEATURE_NOT_PRESENT, "secondary command buffers");
+    // SAFETY: `buffers` holds `n` of this driver's command buffers, none of
+    // them `h`.
+    for &b in unsafe { slice(buffers, n) } {
+        // SAFETY: as above.
+        let (c, ended) = unsafe { (cb(h), cb(b).ended.clone()) };
+        match ended {
+            Some(e) => c.execute(e),
+            None => c.fail(
+                VK_ERROR_UNKNOWN,
+                "executing a command buffer whose recording has not ended",
+            ),
+        }
+    }
 }
 
 /// # Safety
