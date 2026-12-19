@@ -160,15 +160,10 @@ pub struct AddGfxQueueParams {
     pub vm_context_cntl: u32,
 }
 
-enum State {
-    Idle,
-    Ended(Error),
-}
-
 pub struct MesContext {
     pipes: [MesPipeState; 2],
     hdp: Hdp,
-    state: State,
+    ended: Option<Error>,
     aggregated_doorbells: [u32; 5],
     pub sched_version: u32,
     pub kiq_version: u32,
@@ -189,10 +184,7 @@ impl MesContext {
     }
 
     pub(crate) const fn cause(&self) -> Option<Error> {
-        match self.state {
-            State::Ended(e) => Some(e),
-            _ => None,
-        }
+        self.ended
     }
 
     fn new(ips: &IpTable, pipes: [MesPipeState; 2]) -> Result<Self, Error> {
@@ -203,7 +195,7 @@ impl MesContext {
         Ok(Self {
             pipes,
             hdp: Hdp::find(ips)?,
-            state: State::Idle,
+            ended: None,
             aggregated_doorbells,
             sched_version: 0,
             kiq_version: 0,
@@ -574,7 +566,7 @@ impl MesContext {
             }
         };
         if let Err(e) = result {
-            self.state = State::Ended(e);
+            self.ended = Some(e);
         }
         result
     }
@@ -589,7 +581,7 @@ impl MesContext {
         mut frame: Frame,
         api_status: usize,
     ) -> Result<u64, Error> {
-        if !matches!(self.state, State::Idle) {
+        if self.ended.is_some() {
             return Err(ErrorKind::Lost.at("idle scheduler", pipe as usize, 0u8));
         }
         let ps = &mut self.pipes[pipe as usize];
