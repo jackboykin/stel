@@ -38,7 +38,7 @@ fn kind(call: &str, at: u64, step: &str) -> String {
     }
 }
 
-/// Kinds of write no seed notices dropped, and why that is right.
+/// Kinds of write no seed notices dropped, and why.
 const UNNOTICED: &[(&str, &str)] = &[
     (
         "write_barrier in interrupt",
@@ -50,7 +50,29 @@ const UNNOTICED: &[(&str, &str)] = &[
         "a closing client's entries are cleared and its space destroyed next, \
          so no queue walks them again",
     ),
+    ("mmio_write32 16292 in closing", SMU_ARGUMENT),
+    ("mmio_write32 16292 in pass", SMU_ARGUMENT),
+    ("mmio_write32 7e02 in closing", DYNAMIC_GATING),
+    ("mmio_write32 7e02 in pass", DYNAMIC_GATING),
+    (
+        "mmio_write32 7eac in queue",
+        "the driver reads the video ring's read pointer back and starts there, \
+         so the ring runs from wherever it stood; amdgpu writes it under \
+         `FW_QUEUE_RING_RESET`, and what the firmware does with it beyond the \
+         register is not known",
+    ),
 ];
+
+/// The smu's argument to a video power-down.
+const SMU_ARGUMENT: &str = "the power-up before it left 0 there too, and no program \
+    asks the smu anything between; on the card a display clock can, and \
+    `SetSoftMinByFreq` names its clock in the high half, which a power-down \
+    reads as the instance";
+
+/// `UVD_PG_MODE` cleared before the smu gates the video block.
+const DYNAMIC_GATING: &str = "amdgpu leaves dynamic gating before the smu gates the \
+    block (`vcn_v5_0_0_stop_dpg_mode`); what gating it in that mode does is not \
+    known, so the model has no rule for it";
 
 #[test]
 fn each_kind_of_write_dropped_is_noticed() {
