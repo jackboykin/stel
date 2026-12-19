@@ -173,6 +173,9 @@ pub(crate) struct CommandBuffer {
     /// executing it began.
     continues: bool,
     late: Vec<Late>,
+    /// What the pass being recorded began with, where its state points: a
+    /// command buffer stays where it was made.
+    begun: super::pass::Begun,
     words: Vec<u32>,
     ibs: Vec<IndirectBuffer>,
     /// The memory of `ibs`, apart from `upload`, whose last piece is
@@ -345,6 +348,12 @@ impl CommandBuffer {
             return;
         }
         self.words.extend_from_slice(dwords);
+    }
+
+    /// Keep what a pass began with until the next begins.
+    pub(crate) fn keep_begun(&mut self, begun: super::pass::Begun) -> *const super::pass::Begun {
+        self.begun = begun;
+        &raw const self.begun
     }
 
     /// Buffers recorded elsewhere take their place after what is recorded
@@ -613,6 +622,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 secondary: (*info).level == VK_COMMAND_BUFFER_LEVEL_SECONDARY,
                 continues: false,
                 late: Vec::new(),
+                begun: Default::default(),
                 words: Vec::new(),
                 ibs: Vec::new(),
                 ib_memory: Vec::new(),

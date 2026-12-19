@@ -51,8 +51,14 @@ pub(crate) struct Framebuffer {
     layers: u32,
 }
 
-const MAX_PASS_CLEARS: usize = 16;
-const MAX_PASS_VIEWS: usize = 32;
+/// What a pass was begun with, of any length: its clear values and, for a
+/// framebuffer without images, its views. The command buffer keeps it
+/// while the pass is recorded.
+#[derive(Default)]
+pub(crate) struct Begun {
+    clears: Vec<VkClearValue>,
+    views: Vec<VkImageView>,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct InPass {
@@ -60,10 +66,7 @@ pub(crate) struct InPass {
     framebuffer: *const Framebuffer,
     subpass: u32,
     area: VkRect2D,
-    clear_values: [VkClearValue; MAX_PASS_CLEARS],
-    clear_count: u32,
-    views: [VkImageView; MAX_PASS_VIEWS],
-    view_count: u32,
+    begun: *const Begun,
 }
 
 fn render_pass(
@@ -294,18 +297,21 @@ fn attachment(at: &InPass, a: u32, stencil: bool) -> VkRenderingAttachmentInfo {
     if a == VK_ATTACHMENT_UNUSED {
         return info;
     }
-    // SAFETY: a pass and framebuffer outlive the recording inside them.
+    // SAFETY: a pass and framebuffer outlive the recording inside them, and
+    // the command buffer keeps what the pass began with.
     let (pass, fb) = unsafe { (&*at.pass, &*at.framebuffer) };
+    // SAFETY: as above.
+    let begun = unsafe { &*at.begun };
     let d = &pass.attachments[a as usize];
-    info.imageView = if at.view_count > 0 {
-        at.views[a as usize]
-    } else {
-        fb.views[a as usize]
+    let views = match begun.views.is_empty() {
+        true => &fb.views,
+        false => &begun.views,
     };
+    info.imageView = views[a as usize];
     if pass.first_use[a as usize] == at.subpass {
         info.loadOp = if stencil { d.stencilLoadOp } else { d.loadOp };
-        if a < at.clear_count && (a as usize) < MAX_PASS_CLEARS {
-            info.clearValue = at.clear_values[a as usize];
+        if let Some(&value) = begun.clears.get(a as usize) {
+            info.clearValue = value;
         }
     }
     info
@@ -380,35 +386,24 @@ pub(crate) unsafe extern "system" fn cmd_begin_render_pass(
     // SAFETY: valid begin info naming this driver's pass and framebuffer.
     let at = unsafe {
         let info = &*info;
-        let mut clear_values: [VkClearValue; MAX_PASS_CLEARS] = zeroed();
-        let clear_count = if info.pClearValues.is_null() {
-            0
-        } else {
-            let n = (info.clearValueCount as usize).min(MAX_PASS_CLEARS);
-            clear_values[..n].copy_from_slice(slice(info.pClearValues, n as u32));
-            n as u32
+        let clears = match info.pClearValues.is_null() {
+            true => Vec::new(),
+            false => slice(info.pClearValues, info.clearValueCount).to_vec(),
         };
-        let mut views = [0 as VkImageView; MAX_PASS_VIEWS];
-        let view_count = if let Some(p) = find_in_chain(
+        let views = find_in_chain(
             info.pNext as *mut c_void,
             VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO,
-        ) {
+        )
+        .map_or_else(Vec::new, |p| {
             let att = &*p.cast::<VkRenderPassAttachmentBeginInfo>();
-            let n = (att.attachmentCount as usize).min(MAX_PASS_VIEWS);
-            views[..n].copy_from_slice(slice(att.pAttachments, n as u32));
-            n as u32
-        } else {
-            0
-        };
+            slice(att.pAttachments, att.attachmentCount).to_vec()
+        });
         InPass {
             pass: handle::<RenderPass>(info.renderPass),
             framebuffer: handle::<Framebuffer>(info.framebuffer),
             subpass: 0,
             area: info.renderArea,
-            clear_values,
-            clear_count,
-            views,
-            view_count,
+            begun: cb(h).keep_begun(Begun { clears, views }),
         }
     };
     begin_subpass(h, at);
@@ -502,16 +497,14 @@ mod tests {
         );
         // SAFETY: valid info; the handle is dropped below.
         unsafe { create_render_pass(core::ptr::null_mut(), &info, core::ptr::null(), &mut pass) };
+        let begun = Begun::default();
         let at = |subpass| InPass {
             // SAFETY: the handle just made.
             pass: unsafe { handle::<RenderPass>(pass) },
             framebuffer: &fb,
             subpass,
             area: zeroed(),
-            clear_values: zeroed(),
-            clear_count: 0,
-            views: [0; MAX_PASS_VIEWS],
-            view_count: 0,
+            begun: &begun,
         };
         let first = attachment(&at(0), 0, false);
         assert_eq!(
