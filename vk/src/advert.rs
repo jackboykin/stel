@@ -29,6 +29,7 @@ use super::vk_defs::{
     VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, VK_EXT_QUEUE_FAMILY_FOREIGN_SPEC_VERSION,
     VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_EXT_ROBUSTNESS_2_SPEC_VERSION,
     VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_EXT_SCALAR_BLOCK_LAYOUT_SPEC_VERSION,
+    VK_EXT_SHADER_FLOAT8_EXTENSION_NAME, VK_EXT_SHADER_FLOAT8_SPEC_VERSION,
     VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, VK_EXT_SUBGROUP_SIZE_CONTROL_SPEC_VERSION,
     VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME, VK_EXT_SWAPCHAIN_COLOR_SPACE_SPEC_VERSION,
     VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME, VK_EXT_TRANSFORM_FEEDBACK_SPEC_VERSION,
@@ -457,6 +458,11 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         MATRICES,
     ),
     ext(
+        VK_EXT_SHADER_FLOAT8_EXTENSION_NAME,
+        VK_EXT_SHADER_FLOAT8_SPEC_VERSION,
+        MATRICES,
+    ),
+    ext(
         VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
         VK_EXT_TRANSFORM_FEEDBACK_SPEC_VERSION,
         XFB,
@@ -576,6 +582,8 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::shaderInt8, WIDTHS),
     (Feature::deviceCoherentMemory, COHERENT_MEMORY),
     (Feature::cooperativeMatrix_KHR, MATRICES),
+    (Feature::shaderFloat8, MATRICES),
+    (Feature::shaderFloat8CooperativeMatrix, MATRICES),
     // Whether depth is clipped, said apart from whether it is clamped.
     (Feature::depthClipEnable, Proven),
     // Null descriptors and null index buffers are zeros, which read as no

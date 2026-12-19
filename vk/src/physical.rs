@@ -621,16 +621,21 @@ pub(crate) unsafe extern "system" fn get_tool_properties(
 
 /// The products the compiler lowers, each a subgroup's 16x16 by 16x16 added
 /// onto 16x16, as what the two multiplied and what they are added onto hold:
-/// halves onto floats, and bytes of either signedness onto 32-bit integers
-/// of either, wrapping.
-const PRODUCTS: [[VkComponentTypeKHR; 3]; 9] = {
+/// halves or fp8 (e4m3/e5m2) onto floats, and bytes of either signedness onto
+/// 32-bit integers of either, wrapping.
+const PRODUCTS: [[VkComponentTypeKHR; 3]; 13] = {
     use super::vk_defs::{
+        VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT as E4M3, VK_COMPONENT_TYPE_FLOAT8_E5M2_EXT as E5M2,
         VK_COMPONENT_TYPE_FLOAT16_KHR as F16, VK_COMPONENT_TYPE_FLOAT32_KHR as F32,
         VK_COMPONENT_TYPE_SINT8_KHR as S8, VK_COMPONENT_TYPE_SINT32_KHR as S32,
         VK_COMPONENT_TYPE_UINT8_KHR as U8, VK_COMPONENT_TYPE_UINT32_KHR as U32,
     };
     [
         [F16, F16, F32],
+        [E4M3, E4M3, F32],
+        [E4M3, E5M2, F32],
+        [E5M2, E4M3, F32],
+        [E5M2, E5M2, F32],
         [S8, S8, S32],
         [S8, U8, S32],
         [U8, S8, S32],

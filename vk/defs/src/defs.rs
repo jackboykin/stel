@@ -112,6 +112,8 @@ pub const VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME: &core::ffi::CStr = c"VK_
 pub const VK_AMD_DEVICE_COHERENT_MEMORY_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_cooperative_matrix";
 pub const VK_KHR_COOPERATIVE_MATRIX_SPEC_VERSION: u32 = 2;
+pub const VK_EXT_SHADER_FLOAT8_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_shader_float8";
+pub const VK_EXT_SHADER_FLOAT8_SPEC_VERSION: u32 = 1;
 pub const VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_custom_border_color";
 pub const VK_EXT_CUSTOM_BORDER_COLOR_SPEC_VERSION: u32 = 12;
 pub const VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_line_rasterization";
@@ -6377,6 +6379,8 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES: Vk
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR: VkStructureType = 1000506002;
 pub const VK_COMPONENT_TYPE_FLOAT16_KHR: VkComponentTypeKHR = 0;
 pub const VK_COMPONENT_TYPE_FLOAT32_KHR: VkComponentTypeKHR = 1;
+pub const VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT: VkComponentTypeKHR = 1000491002;
+pub const VK_COMPONENT_TYPE_FLOAT8_E5M2_EXT: VkComponentTypeKHR = 1000491003;
 pub const VK_COMPONENT_TYPE_SINT8_KHR: VkComponentTypeKHR = 3;
 pub const VK_COMPONENT_TYPE_UINT8_KHR: VkComponentTypeKHR = 7;
 pub const VK_COMPONENT_TYPE_SINT32_KHR: VkComponentTypeKHR = 5;
@@ -6923,6 +6927,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_cooperative_matrix", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_video_decode_av1", "VK_KHR_video_decode_queue"),
     ("VK_KHR_vertex_attribute_divisor", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_EXT_shader_float8", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
 ];
 
@@ -7934,6 +7939,7 @@ pub const MANDATES: &[Mandate] = &[
     Mandate { by: "VK_KHR_maintenance5", when: &[], any: &[F::maintenance5] },
     Mandate { by: "VK_KHR_cooperative_matrix", when: &[], any: &[F::cooperativeMatrix_KHR] },
     Mandate { by: "VK_KHR_vertex_attribute_divisor", when: &[], any: &[F::vertexAttributeInstanceRateDivisor] },
+    Mandate { by: "VK_EXT_shader_float8", when: &[], any: &[F::shaderFloat8] },
     Mandate { by: "VK_KHR_robustness2", when: &[], any: &[F::robustBufferAccess2, F::robustImageAccess2, F::nullDescriptor] },
 ];
 
