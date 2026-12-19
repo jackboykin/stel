@@ -7,6 +7,7 @@ pub mod hazardcheck;
 pub mod raw;
 mod rsrc;
 pub mod tail;
+mod vopd;
 mod wait;
 pub mod waitcheck;
 #[rustfmt::skip]

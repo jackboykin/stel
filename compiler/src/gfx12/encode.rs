@@ -961,6 +961,37 @@ impl Asm {
         Ok(true)
     }
 
+    /// Pairs independent wave32 VALU instructions into VOPD dual-issue
+    /// instructions, preserving label targets, fixups, and data offsets.
+    pub fn pair_vopd(&mut self, wave: WaveSize) -> Result<(), AsmError> {
+        if wave != WaveSize::W32 || self.code.is_empty() {
+            return Ok(());
+        }
+        let mut boundaries = alloc::vec![false; self.code.len() + 1];
+        for &l in self.labels.iter().flatten() {
+            boundaries[l] = true;
+        }
+        for &(lit, from) in &self.to_data {
+            boundaries[lit] = true;
+            boundaries[from] = true;
+        }
+        let (code, pc_map) =
+            super::vopd::pair_code(&self.code, &boundaries).map_err(|e| AsmError(e.0))?;
+        for l in self.labels.iter_mut().flatten() {
+            *l = pc_map[*l];
+        }
+        for f in &mut self.fixups {
+            f.0 = pc_map[f.0];
+        }
+        for (lit, from) in &mut self.to_data {
+            *lit = pc_map[*lit];
+            *from = pc_map[*from];
+        }
+        self.code = code;
+        self.last_wait = None;
+        Ok(())
+    }
+
     /// Inserts `s_delay_alu` hints from `delay::plan`, preserving label targets.
     pub fn delay_alu(&mut self, wave: WaveSize) -> Result<(), AsmError> {
         let plan = super::delay::plan(&self.code, wave).map_err(|e| AsmError(e.0))?;

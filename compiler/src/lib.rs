@@ -950,7 +950,7 @@ OpFunctionEnd
         .unwrap();
         let dis = disassemble_gfx12(&sh_sib.code[..sh_sib.exec_size / 4]);
         assert!(
-            dis.matches("v_lshlrev_b32").count() >= 2,
+            dis.matches("lshlrev_b32").count() >= 2,
             "both branches must compute their own shifted byte offset:\n{dis}"
         );
 

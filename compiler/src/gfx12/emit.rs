@@ -209,6 +209,7 @@ fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<EmittedCode, CompileError>
     let used_scratch_vgpr = e.used_scratch_vgpr;
     let used_scratch_sgpr = e.used_scratch_sgpr;
     let assembled = |err| CompileError::new(format!("gfx12 assembly failed: {err}"));
+    e.asm.pair_vopd(func.wave).map_err(assembled)?;
     e.asm.delay_alu(func.wave).map_err(assembled)?;
     let (code, exec_size) = e.asm.finish().map_err(assembled)?;
 
