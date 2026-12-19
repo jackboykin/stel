@@ -1,6 +1,6 @@
 use stel_compiler::{
-    BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, Spec, WaveSize, compile_compute,
-    compile_pixel, compile_vertex,
+    BindingDesc, BindingKind, PipelineLayoutDesc, PushLoc, SetLayoutDesc, Spec, WaveSize,
+    compile_compute, compile_pixel, compile_vertex,
 };
 use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS};
 use stel_core::gc::v12_0_cb_defs::Z_INVALID;
@@ -561,10 +561,19 @@ fn dispatch_copy(
     }
     let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8), extent[2]];
     let ips = c.device().shared.props.ips;
+    // A shader with no registers left for its constants reads them from
+    // memory.
+    let push_va = match pipe.shader.user_data.push {
+        PushLoc::Indirect { .. } => Some(
+            c.upload_words(push)
+                .map_err(|r| (r, "no memory for copy constants"))?,
+        ),
+        _ => None,
+    };
     let ds = DispatchShader {
         code_va: pipe.code.va,
         shader: &pipe.shader,
-        push_va: None,
+        push_va,
         scratch: None,
     };
     c.emit(|p| emit_dispatch(p, &ips, &ds, &st, groups.into(), None));
