@@ -3780,7 +3780,6 @@ dEQP-VK.spirv_assembly.instruction.maint9_vectorization.bit_count.result_s64i-ba
 dEQP-VK.spirv_assembly.instruction.maint9_vectorization.bit_count.result_s64u-base_s32u
 dEQP-VK.spirv_assembly.instruction.maint9_vectorization.bit_count.result_v64i-base_v32i
 dEQP-VK.spirv_assembly.instruction.maint9_vectorization.bit_count.result_v64u-base_v32u
-dEQP-VK.spirv_assembly.instruction.spirv1p4.hlsl_functionality1.member_decorate_string
 dEQP-VK.spirv_assembly.instruction.spirv1p4.nonwritable.function_2_nonwritable
 dEQP-VK.spirv_assembly.instruction.spirv1p4.nonwritable.function_nonwritable
 dEQP-VK.spirv_assembly.instruction.spirv1p4.nonwritable.private_2_nonwritable
