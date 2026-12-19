@@ -207,11 +207,17 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             });
         }
     } else {
+        // The card counts the targets that have a format: an export names
+        // its target's place among them (`ac_nir_lower_ps_late.c`,
+        // `compacted_mrt_index`).
+        let mut place = 0u8;
         for slot in 0..MAX_COLOR_TARGETS {
+            let fmt = key.formats[slot];
+            let target = EXP_MRT0 + place;
+            place += u8::from(fmt != ExportFormat::Zero);
             if (key.written_mask & (1u8 << slot)) == 0 {
                 continue;
             }
-            let fmt = key.formats[slot];
             let is_i8 = ((key.int8_mask >> slot) & 1) != 0;
             let is_i10 = ((key.int10_mask >> slot) & 1) != 0;
             if let Some((vsrcs, mask)) = pack_slot(
@@ -223,7 +229,7 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
                 is_i10,
             ) {
                 mrts.push(PackedMrt {
-                    target: EXP_MRT0 + slot as u8,
+                    target,
                     vsrcs,
                     mask,
                 });

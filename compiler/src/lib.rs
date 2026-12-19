@@ -1972,6 +1972,30 @@ OpFunctionEnd
         assert!(dis.contains("exec_lo"), "{dis}");
     }
 
+    /// The card numbers its exports by the targets that have a format, so
+    /// a colour after a target with none takes an earlier place.
+    #[test]
+    fn a_colour_is_exported_to_its_place_among_the_targets_with_a_format() {
+        let mut formats = [ExportFormat::Zero; MAX_COLOR_TARGETS];
+        formats[2] = ExportFormat::Abgr32;
+        formats[5] = ExportFormat::Abgr32;
+        let key = PixelTailKey {
+            formats,
+            written_mask: 0b10_0111,
+            ..Default::default()
+        };
+        let tail = compile_pixel_tail(&key).unwrap();
+        let dis = disassemble_gfx12(&tail.code[..tail.exec_size / 4]);
+        let exports: Vec<&str> = dis
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("export "))
+            .collect();
+        let to: Vec<&str> = exports.iter().map(|e| &e[..e.find(',').unwrap()]).collect();
+        assert_eq!(to, ["mrt0", "mrt1"], "{dis}");
+        assert!(exports[0].contains("v8, v9, v10, v11"), "{dis}");
+        assert!(exports[1].contains("v20, v21, v22, v23"), "{dis}");
+    }
+
     /// An input attachment is read at the fragment's pixel, in the layer of
     /// its view, single sampled or by a sample the shader names.
     #[test]
