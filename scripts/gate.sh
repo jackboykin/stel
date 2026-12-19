@@ -63,7 +63,7 @@ argon|gold|nix build .#av1-argon --out-link $O/argon && cargo run --quiet --prof
 h264|gold|nix build .#h264-vectors --out-link $O/h264 && cargo run --quiet --profile suite --package stel-codec-judge -- h264 $O/h264 codec/judge/h264.txt
 seeds|gold|STEL_SEEDS=\${1:-40000} cargo test --package stel-core every_seed
 faults|gold|STEL_SEEDS=\${1:-8} STEL_FAULTS_EVERY=1 cargo test --package stel-core each_failure
-seams|gold|STEL_SEEDS=\${1:-32} cargo test --release --package stel-core each_kind_of_write -- --nocapture
+seams|gold|STEL_SEEDS=\${1:-8192} cargo test --release --package stel-core each_kind_of_write
 proofmutants|gold|python3 -I proofs/mutants.py $O/proofmutants \${1:-}
 mutants|gold|{ cargo mutants --package stel-core --jobs 8 --output $O \${1:+--file \$1}; s=\$?; [ \$s = 0 ] || [ \$s = 2 ] || [ \$s = 3 ]; } && cargo lint mutants $O/mutants.out
 E

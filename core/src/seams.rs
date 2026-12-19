@@ -3,8 +3,7 @@
 //! the program's log changes, or the card does not shut down as a sound one
 //! does. A kind of write no seed notices dropped is one the model does not
 //! understand, or, on the card, one the driver does not need.
-//! `scripts/gate.sh seams N` lists them for N seeds; the ordinary suite runs
-//! none.
+//! The ordinary suite runs 32 seeds, `scripts/gate.sh seams N` N of them.
 
 use std::collections::BTreeMap;
 use std::format;
@@ -77,7 +76,7 @@ const DYNAMIC_GATING: &str = "amdgpu leaves dynamic gating before the smu gates 
 #[test]
 fn each_kind_of_write_dropped_is_noticed() {
     let kinds = Mutex::new(BTreeMap::<String, Option<String>>::new());
-    schedule::over_seeds(0, |seed, _| {
+    schedule::over_seeds(32, |seed, _| {
         let sound = schedule::run_until_closed(seed, None)?;
         let log = sound.log();
         for pc in sound.program() {
