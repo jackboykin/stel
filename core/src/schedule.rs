@@ -1708,7 +1708,8 @@ pub(super) fn run_until_closed(seed: u64, other: Option<(Which, u64)>) -> Result
             let ms = 1 + world.pick("ms", base, u64::from(2 * HANG_MS)) as u32;
             block(&world.p, world.time(watch, ms));
             world.book.borrow_mut().observe_bus();
-            block(&world.p, world.check())?;
+            block(&world.p, world.check())
+                .map_err(|why| format!("watching at {watch}: {why}\n{}", world.log()))?;
         }
     }
     let drain = 2 * steps;
@@ -1783,7 +1784,11 @@ pub(super) fn over_seeds(default: u64, each: impl Fn(u64, bool) -> Result<(), St
                     if seed >= until {
                         break;
                     }
-                    if let Err(broken) = each(seed, one.is_some()) {
+                    let ran =
+                        panic::catch_unwind(panic::AssertUnwindSafe(|| each(seed, one.is_some())));
+                    if let Err(broken) =
+                        ran.unwrap_or_else(|_| Err(String::from("the model panicked")))
+                    {
                         let mut first = first_broken.lock().expect("no thread panics");
                         if first.as_ref().is_none_or(|(lowest, _)| seed < *lowest) {
                             *first = Some((seed, broken));
