@@ -150,7 +150,7 @@ fn shader(name: &str) -> ComputeShader {
                 binding(0, BindingKind::CombinedImageSampler),
                 binding(1, BindingKind::SingleSlot),
             ],
-            52,
+            60,
         ),
         "fill" => (vec![binding(0, BindingKind::SingleSlot)], 28),
         "copy_itob_words" => (
@@ -526,20 +526,23 @@ impl Blit {
         let ax = blit_axis((d0.0, d1.0), (s0.0, s1.0));
         let ay = blit_axis((d0.1, d1.1), (s0.1, s1.1));
         let side = |n: u32| 1.0 / n as f32;
+        // Layers are texels along z, a texel apart.
         let push = vec![
             ax.origin.to_bits(),
             ay.origin.to_bits(),
+            (self.src_base as f32).to_bits(),
+            0,
             ax.scale.to_bits(),
             ay.scale.to_bits(),
+            1f32.to_bits(),
+            ax.count,
             side(src.w).to_bits(),
             side(src.h).to_bits(),
+            1f32.to_bits(),
+            ay.count,
             ax.start as u32,
             ay.start as u32,
-            ax.count,
-            ay.count,
-            self.src_base,
             self.dst_base,
-            0,
         ];
         let images = vec![src.bind(0, Some(blit_sampler(linear))), dst.bind(1, None)];
         dispatch(

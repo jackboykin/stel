@@ -82,6 +82,7 @@ const COPY_SHADERS: [&[u8]; COPIES] = [
     include_bytes!("../shaders/resolve_raw.spv"),
     include_bytes!("../shaders/fill_msaa.spv"),
     include_bytes!("../shaders/copy_itoi_msaa.spv"),
+    include_bytes!("../shaders/blit_volume.spv"),
 ];
 
 fn clear_pipeline(dev: &Device) -> Result<*const GraphicsPipeline, VkResult> {
@@ -135,9 +136,12 @@ pub(crate) enum Copy {
     ResolveRaw,
     FillMsaa,
     ImageToImageMsaa,
+    /// A blit from a volume, which is filtered along z too (`blit.comp`
+    /// built with `-DVOLUME`).
+    BlitVolume,
 }
 
-pub(crate) const COPIES: usize = 11;
+pub(crate) const COPIES: usize = 12;
 
 const WORDS_A_ROW: u32 = 512;
 
@@ -151,7 +155,7 @@ impl Copy {
             count: 1,
         };
         let src = match self {
-            Copy::Blit => BindingKind::CombinedImageSampler,
+            Copy::Blit | Copy::BlitVolume => BindingKind::CombinedImageSampler,
             _ => BindingKind::SingleSlot,
         };
         let bindings = match self {
@@ -161,7 +165,7 @@ impl Copy {
         PipelineLayoutDesc {
             sets: vec![SetLayoutDesc { bindings }],
             push_bytes: match self {
-                Copy::Blit => 52,
+                Copy::Blit | Copy::BlitVolume => 60,
                 Copy::ResolveFloat => 40,
                 Copy::BufferToImage | Copy::ImageToBuffer | Copy::ImageToImageMsaa => 36,
                 Copy::ImageToImage | Copy::ResolveRaw | Copy::FillMsaa => 32,
@@ -847,9 +851,6 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
         }
         let [s0, s1] = reg.srcOffsets;
         let [d0, d1] = reg.dstOffsets;
-        if s.planes[0].layout.surface.dim == Dim::D3 || d.planes[0].layout.surface.dim == Dim::D3 {
-            return Err((VK_ERROR_FORMAT_NOT_SUPPORTED, "3d blits"));
-        }
         let (dst_fmt, srgb) = unorm_of_srgb(d.vk_format);
         let SubresourceView {
             view: from,
@@ -863,31 +864,48 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
         } = region_view(d, dst, &reg.dstSubresource, (0, 1), dst_fmt)?;
         let bx = blit_axis((d0.x, d1.x), (s0.x, s1.x));
         let by = blit_axis((d0.y, d1.y), (s0.y, s1.y));
+        // Along z a volume has its region's slices, and an image of layers
+        // has them as texels a blit neither scales nor filters.
+        let volume = |img: &Image| img.planes[0].layout.surface.dim == Dim::D3;
+        let along = |img: &Image, z: (i32, i32), first: u32| match volume(img) {
+            true => z,
+            false => (first as i32, (first + layers) as i32),
+        };
+        let bz = blit_axis(
+            along(d, (d0.z, d1.z), dst_first),
+            along(s, (s0.z, s1.z), src_first),
+        );
         let level = reg.srcSubresource.mipLevel;
         let side = |n: u32| 1.0 / (n >> level).max(1) as f32;
+        let (k, deep) = match volume(s) {
+            true => (Copy::BlitVolume, side(s.planes[0].layout.surface.layers)),
+            false => (Copy::Blit, 1.0),
+        };
         let mut set = [0u32; 24];
         set[..8].copy_from_slice(&from.sampled);
         set[8..12].copy_from_slice(&samp);
         set[16..].copy_from_slice(&to.storage);
-        if bx.count == 0 || by.count == 0 {
+        if bx.count == 0 || by.count == 0 || bz.count == 0 {
             return Ok(());
         }
         let push = [
             bx.src_origin.to_bits(),
             by.src_origin.to_bits(),
+            bz.src_origin.to_bits(),
+            u32::from(srgb),
             bx.scale.to_bits(),
             by.scale.to_bits(),
+            bz.scale.to_bits(),
+            bx.count,
             side(s.width).to_bits(),
             side(s.height).to_bits(),
+            deep.to_bits(),
+            by.count,
             bx.dst_start as u32,
             by.dst_start as u32,
-            bx.count,
-            by.count,
-            src_first,
-            dst_first,
-            u32::from(srgb),
+            bz.dst_start as u32,
         ];
-        dispatch_copy(c, Copy::Blit, &set, &push, [bx.count, by.count, layers])
+        dispatch_copy(c, k, &set, &push, [bx.count, by.count, bz.count])
     });
 }
 
@@ -1366,6 +1384,7 @@ mod tests {
             (Copy::ResolveRaw, [8, 8, 1]),
             (Copy::FillMsaa, [8, 8, 1]),
             (Copy::ImageToImageMsaa, [8, 8, 1]),
+            (Copy::BlitVolume, [8, 8, 1]),
         ] {
             let cs = compile_compute(
                 &words(COPY_SHADERS[k as usize]),

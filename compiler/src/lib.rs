@@ -2188,7 +2188,7 @@ OpFunctionEnd
                     },
                 ],
             }],
-            push_bytes: 52,
+            push_bytes: 60,
         };
         let sh = compile_compute(&spv, "main", &Spec::default(), &layout, WaveSize::W32).unwrap();
         let check_dis = |dis: &str| -> bool {

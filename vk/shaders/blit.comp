@@ -4,30 +4,39 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant) uniform PC {
     // The source point, in texels, of the destination region's first
     // corner, and the source texels one destination texel spans (negative
-    // where the blit mirrors).
-    vec2 origin;
-    vec2 scale;
-    vec2 inv_size;
-    ivec2 dst_offset;
-    uvec2 extent;
-    int src_first;
-    int dst_first;
+    // where the blit mirrors). Layers are texels along z, a texel apart.
+    vec3 origin;
     uint srgb;
+    vec3 scale;
+    uint width;
+    vec3 inv_size;
+    uint height;
+    ivec3 dst_offset;
 } pc;
+// Built once for a source of layers and, with VOLUME, once for a volume.
+#ifdef VOLUME
+layout(set = 0, binding = 0) uniform sampler3D src;
+#else
 layout(set = 0, binding = 0) uniform sampler2DArray src;
+#endif
 layout(set = 0, binding = 1, rgba32f) uniform writeonly image2DArray dst;
 
 #include "srgb.glsl"
 
 void main() {
     uvec3 at = gl_GlobalInvocationID;
-    if (at.x >= pc.extent.x || at.y >= pc.extent.y) {
+    if (at.x >= pc.width || at.y >= pc.height) {
         return;
     }
-    vec2 p = (pc.origin + (vec2(at.xy) + 0.5) * pc.scale) * pc.inv_size;
-    vec4 v = textureLod(src, vec3(p, float(pc.src_first + int(at.z))), 0.0);
+    vec3 p = pc.origin + (vec3(at) + 0.5) * pc.scale;
+#ifdef VOLUME
+    vec4 v = textureLod(src, p * pc.inv_size, 0.0);
+#else
+    // A layer is taken whole.
+    vec4 v = textureLod(src, vec3(p.xy * pc.inv_size.xy, floor(p.z)), 0.0);
+#endif
     if (pc.srgb != 0u) {
         v.rgb = vec3(to_srgb(v.r), to_srgb(v.g), to_srgb(v.b));
     }
-    imageStore(dst, ivec3(pc.dst_offset + ivec2(at.xy), pc.dst_first + int(at.z)), v);
+    imageStore(dst, pc.dst_offset + ivec3(at), v);
 }
