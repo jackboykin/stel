@@ -1207,6 +1207,81 @@ OpFunctionEnd
         assert!(dis.contains("image_sample"), "{dis}");
     }
 
+    /// A sample that compares, or is moved by an offset, is the same sample
+    /// from another of the card's families, with the offset packed six bits
+    /// to a byte.
+    #[test]
+    fn a_sample_takes_its_family_by_what_it_compares_and_offsets() {
+        let spv = compile_glsl_stage(
+            "frag",
+            "#version 450
+layout(set = 0, binding = 0) uniform sampler2D tex;
+layout(set = 0, binding = 1) uniform sampler2DShadow shadow;
+layout(set = 0, binding = 2) uniform sampler2DArrayShadow layers;
+layout(location = 0) in vec4 uv;
+layout(location = 1) flat in ivec2 by;
+layout(location = 0) out vec4 color;
+void main() {
+    float lit = texture(shadow, uv.xyz);
+    lit += textureLod(shadow, uv.xyz, uv.w);
+    lit += textureProj(shadow, uv);
+    lit += textureGrad(shadow, uv.xyz, uv.xy, uv.zw);
+    lit += texture(layers, uv);
+    lit += textureOffset(shadow, uv.xyz, ivec2(-8, 7), uv.w);
+    color = textureOffset(tex, uv.xy, ivec2(1, -2));
+    color += textureLodOffset(tex, uv.xy, uv.z, ivec2(3));
+    color += textureGradOffset(tex, uv.xy, uv.xy, uv.zw, ivec2(1));
+    color += textureLod(tex, uv.xy, 0.0) + lit;
+}",
+        );
+        let binding = |binding| BindingDesc {
+            binding,
+            kind: BindingKind::CombinedImageSampler,
+            count: 1,
+        };
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: (0..3).map(binding).collect(),
+            }],
+            push_bytes: 0,
+        };
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        let dis = disassemble_gfx12(&ps.code[..ps.exec_size / 4]);
+        // A run of registers, `v[a:b]`, is an address each.
+        let held = |address: &str| match address.trim().strip_prefix("v[") {
+            Some(run) => {
+                let (a, b) = run.trim_end_matches(']').split_once(':').unwrap();
+                b.parse::<usize>().unwrap() - a.parse::<usize>().unwrap() + 1
+            }
+            None => 1,
+        };
+        let samples = dis.lines().filter_map(|l| {
+            let (name, rest) = l.trim().split_once(' ')?;
+            let (_, addresses) = rest.split_once(", [")?;
+            let (addresses, _) = addresses.split_once("], ")?;
+            let count = addresses.split(", ").map(held).sum::<usize>();
+            name.starts_with("image_sample").then_some((name, count))
+        });
+        let mut samples: Vec<_> = samples.collect();
+        samples.sort_unstable();
+        let want = [
+            ("image_sample_c", 3),
+            ("image_sample_c", 3),
+            ("image_sample_c", 4),
+            ("image_sample_c_b_o", 5),
+            ("image_sample_c_d", 7),
+            ("image_sample_c_l", 4),
+            ("image_sample_d_o", 7),
+            ("image_sample_l_o", 4),
+            ("image_sample_lz", 2),
+            ("image_sample_o", 3),
+        ];
+        assert_eq!(samples, want, "{dis}");
+        for packed in ["0x738", "0x3e01", "0x303", "0x101"] {
+            assert!(dis.contains(packed), "no offset {packed}:\n{dis}");
+        }
+    }
+
     /// The card's sample names four address registers and reads the rest on
     /// from the fourth: of the six a 2D sample by gradients takes, the last
     /// three lie in a row.

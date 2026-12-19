@@ -506,6 +506,21 @@ VSAMPLE {
     OP_IMAGE_SAMPLE_B = 0x01e, ImageSampleB, "image_sample_b", 4 [4 8 4 0] 0 4 0 LOAD;
     OP_IMAGE_GET_LOD = 0x038, ImageGetLod, "image_get_lod", 4 [3 8 4 0] 0 4 0 LOAD;
     OP_IMAGE_GATHER4_LZ = 0x032, ImageGather4Lz, "image_gather4_lz", 4 [3 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_C = 0x020, ImageSampleC, "image_sample_c", 4 [4 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_C_D = 0x021, ImageSampleCD, "image_sample_c_d", 4 [10 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_C_L = 0x022, ImageSampleCL, "image_sample_c_l", 4 [5 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_C_B = 0x023, ImageSampleCB, "image_sample_c_b", 4 [5 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_C_LZ = 0x024, ImageSampleCLz, "image_sample_c_lz", 4 [4 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_O = 0x025, ImageSampleO, "image_sample_o", 4 [4 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_D_O = 0x026, ImageSampleDO, "image_sample_d_o", 4 [10 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_L_O = 0x027, ImageSampleLO, "image_sample_l_o", 4 [5 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_B_O = 0x028, ImageSampleBO, "image_sample_b_o", 4 [5 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_LZ_O = 0x029, ImageSampleLzO, "image_sample_lz_o", 4 [4 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_C_O = 0x02a, ImageSampleCO, "image_sample_c_o", 4 [5 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_C_D_O = 0x02b, ImageSampleCDO, "image_sample_c_d_o", 4 [11 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_C_L_O = 0x02c, ImageSampleCLO, "image_sample_c_l_o", 4 [6 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_C_B_O = 0x02d, ImageSampleCBO, "image_sample_c_b_o", 4 [6 8 4 0] 0 4 0 LOAD;
+    OP_IMAGE_SAMPLE_C_LZ_O = 0x02e, ImageSampleCLzO, "image_sample_c_lz_o", 4 [5 8 4 0] 0 4 0 LOAD;
 }
 }
 

@@ -989,18 +989,23 @@ pub(crate) fn image_coord_count(op: Op, dim: u8) -> usize {
         2 | 3 | 5 | 6 => 3,
         _ => 4,
     };
+    // The table has each sample's addresses for a volume: its three
+    // coordinates, six more where it takes how they change, and one each
+    // for an offset, a bias or a level, and a value to compare with.
+    let all = usize::from(op.shape().ins[0]);
     match op {
         Op::ImageGetResinfo => 1,
-        Op::ImageLoadMip | Op::ImageSampleL | Op::ImageSampleB => base + 1,
-        Op::ImageSampleD => {
-            let deriv_dims = match dim {
+        Op::ImageLoadMip => base + 1,
+        _ if !VSAMPLE.iter().any(|t| t.1 == op) => base,
+        _ if all < 9 => base + all - 3,
+        _ => {
+            let changing = match dim {
                 0 | 4 => 1,
                 1 | 5 => 2,
                 _ => 3,
             };
-            base + 2 * deriv_dims
+            base + 2 * changing + all - 9
         }
-        _ => base,
     }
 }
 
@@ -1147,27 +1152,27 @@ mod tests {
                     "{n} v4, [v1, v2], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D th:TH_ATOMIC_RETURN"
                 ),
             ],
-            Op::ImageSample => one(format!(
-                "{n} v[4:7], [v1, v2], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
-            )),
-            Op::ImageSampleL => one(format!(
-                "{n} v[4:7], [v1, v2, v3], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
-            )),
-            Op::ImageSampleLz => one(format!(
-                "{n} v[4:7], [v1, v2, v3], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D_ARRAY"
-            )),
-            Op::ImageSampleB => one(format!(
-                "{n} v[4:7], [v1, v2, v3], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
-            )),
             Op::ImageGetLod => one(format!(
                 "{n} v[4:5], [v1, v2], s[8:15], s[16:19] dmask:0x3 dim:SQ_RSRC_IMG_2D"
             )),
             Op::ImageGather4Lz => one(format!(
                 "{n} v[4:7], [v1, v2], s[8:15], s[16:19] dmask:0x1 dim:SQ_RSRC_IMG_2D"
             )),
-            Op::ImageSampleD => one(format!(
-                "{n} v[4:7], [v1, v2, v3, v[10:12]], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
-            )),
+            // A sample of a 2D image: its addresses past the third are one
+            // run of registers.
+            _ if VSAMPLE.iter().any(|t| t.1 == op) => {
+                let count = image_coord_count(op, 1);
+                let mut at: Vec<String> = (1..=count.min(3)).map(|v| format!("v{v}")).collect();
+                match count {
+                    0..=3 => {}
+                    4 => at.push("v4".into()),
+                    _ => at.push(format!("v[10:{}]", 10 + count - 4)),
+                }
+                let at = at.join(", ");
+                one(format!(
+                    "{n} v[4:7], [{at}], s[8:15], s[16:19] dmask:0xf dim:SQ_RSRC_IMG_2D"
+                ))
+            }
             Op::DsParamLoad => {
                 one("ds_param_load v5, attr2.y wait_va_vdst:3 wait_vm_vsrc:0".into())
             }

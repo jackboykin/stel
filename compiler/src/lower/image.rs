@@ -35,6 +35,10 @@ const IDLE: u32 = spv::IMAGE_OPERANDS_SIGNEXTEND
     | spv::IMAGE_OPERANDS_ZEROEXTEND
     | spv::IMAGE_OPERANDS_NONTEMPORAL;
 const OFFSET: u32 = spv::IMAGE_OPERANDS_CONSTOFFSET | spv::IMAGE_OPERANDS_OFFSET;
+/// The sample instructions are five to a family, one for each way the
+/// level is found: the plain family, then the one that compares, the one
+/// that takes an offset, and the one that does both.
+const FAMILY: u32 = d::OP_IMAGE_SAMPLE_C - d::OP_IMAGE_SAMPLE;
 
 #[derive(Debug, Clone)]
 pub(super) struct Texel {
@@ -325,32 +329,68 @@ impl LowerCtx<'_> {
         Ok(self.func.emit(blk, ValInfo::vgpr(results), op))
     }
 
+    /// An offset in texels as the card takes it: six bits of each of its
+    /// `n` components, a byte apart (`aco_select_nir.cpp`, `pack_const`).
+    fn packed_offset(&mut self, blk: BlockId, id: u32, n: usize) -> Result<Val, CompileError> {
+        if let Some(words) = self.spv.const_words(id) {
+            let each = words.iter().take(n).enumerate();
+            let packed = each.fold(0, |k, (i, &w)| k | (w & 0x3f) << (8 * i));
+            let packed = self.emit_const_s(blk, packed);
+            return Ok(self.ensure_vgpr(blk, packed));
+        }
+        let six = self.emit_const_s(blk, 0x3f);
+        let mut packed = None;
+        for (i, c) in self.coords(blk, id, n)?.into_iter().enumerate() {
+            let mut part = self.bin(blk, ValInfo::V1, BinOp::And, c, six);
+            if i > 0 {
+                let by = self.emit_const_s(blk, 8 * i as u32);
+                part = self.bin(blk, ValInfo::V1, BinOp::Shl, part, by);
+            }
+            packed = Some(match packed {
+                Some(all) => self.bin(blk, ValInfo::V1, BinOp::Or, all, part),
+                None => part,
+            });
+        }
+        packed.ok_or_else(|| CompileError::new("an offset of no components"))
+    }
+
+    /// Every sample with a sampler's filter. The card has one instruction
+    /// for each way the level is found, and that family again for a value
+    /// to compare with, for an offset, and for both; the addresses are in
+    /// its order: the offset, the bias, the value to compare, how the
+    /// coordinates change, the coordinates, the level.
     fn image_sample(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
         let what = "an image sample";
         let res = need_result(inst, what)?;
         let img = self.image(blk, need_op(&inst.operands, 0, what)?)?;
         let coord_id = need_op(&inst.operands, 1, what)?;
         let n = address_count(img.dim, img.arrayed);
-        let takes = spv::IMAGE_OPERANDS_BIAS | spv::IMAGE_OPERANDS_LOD | spv::IMAGE_OPERANDS_GRAD;
-        let ops = Self::image_operands(inst, 2, takes, "a sample")?;
-        let (implicit, projected) = match inst.opcode {
-            spv::OPIMAGESAMPLEIMPLICITLOD => (true, false),
-            spv::OPIMAGESAMPLEPROJIMPLICITLOD => (true, true),
-            spv::OPIMAGESAMPLEPROJEXPLICITLOD => (false, true),
-            _ => (false, false),
+        // The eight samples are numbered by what each is: one bit for a
+        // level that is given, one for a value to compare, one for an
+        // address that is projected.
+        let kind = inst.opcode - spv::OPIMAGESAMPLEIMPLICITLOD;
+        let [implicit, compared, projected] = [kind & 1 == 0, kind & 2 != 0, kind & 4 != 0];
+        let takes =
+            spv::IMAGE_OPERANDS_BIAS | spv::IMAGE_OPERANDS_LOD | spv::IMAGE_OPERANDS_GRAD | OFFSET;
+        let ops = Self::image_operands(inst, 2 + usize::from(compared), takes, "a sample")?;
+        let all = self.coords(blk, coord_id, n + usize::from(projected))?;
+        // A projected address, and the value compared with it, are divided
+        // by the component after the address's last.
+        let rcp = projected.then(|| self.func.emit(blk, ValInfo::V1, Op::Un(UnOp::Rcp, all[n])));
+        let project = |this: &mut Self, c: Val| match rcp {
+            Some(rcp) => this.bin(blk, ValInfo::V1, BinOp::MulF, c, rcp),
+            None => c,
         };
-        let mut coords = if projected {
-            let all = self.coords(blk, coord_id, n + 1)?;
-            let rcp = self.func.emit(blk, ValInfo::V1, Op::Un(UnOp::Rcp, all[n]));
-            all[..n]
-                .iter()
-                .map(|&c| {
-                    self.func
-                        .emit(blk, ValInfo::V1, Op::Bin(BinOp::MulF, c, rcp))
-                })
-                .collect()
-        } else {
-            self.coords(blk, coord_id, n)?
+        let mut coords: Vec<Val> = all[..n].iter().map(|&c| project(self, c)).collect();
+        let compare = match compared {
+            true => {
+                let with = self
+                    .get_val(blk, need_op(&inst.operands, 2, what)?)?
+                    .first()?;
+                let with = self.ensure_vgpr(blk, with);
+                Some(project(self, with))
+            }
+            false => None,
         };
         // A layer is no part of how an address changes.
         let changing = match img.dim {
@@ -367,7 +407,15 @@ impl LowerCtx<'_> {
             let grads: Vec<[Val; 3]> = grads.iter().map(|g| [g[0], g[1], g[2]]).collect();
             (coords, moves) = self.cube_address(blk, &coords, img.arrayed, &grads);
         }
-        let op = match (implicit, ops.bias, ops.lod) {
+        let offset = match ops.offset {
+            Some(_) if img.dim == CUBE => {
+                return Err(CompileError::new("an offset on a sample of a cube"));
+            }
+            Some(id) => Some(self.packed_offset(blk, id, changing)?),
+            None => None,
+        };
+        let (mut bias, mut level) = (None, None);
+        let plain = match (implicit, ops.bias, ops.lod) {
             (true, _, None) if !self.whole_quads => {
                 return Err(CompileError::new(
                     "implicit-lod sampling outside a pixel shader running in whole quads",
@@ -375,26 +423,19 @@ impl LowerCtx<'_> {
             }
             // Implicit derivatives read the quad's other lanes.
             (true, None, None) => d::OP_IMAGE_SAMPLE,
-            (true, Some(bias), None) => {
-                let b = self.get_val(blk, bias)?.first()?;
-                coords.insert(0, self.ensure_vgpr(blk, b));
+            (true, Some(by), None) => {
+                let b = self.get_val(blk, by)?.first()?;
+                bias = Some(self.ensure_vgpr(blk, b));
                 d::OP_IMAGE_SAMPLE_B
             }
+            // A level of 0.0 is the sample with no lod.
+            (false, None, Some(lod)) if self.known(lod) == Some(0) => d::OP_IMAGE_SAMPLE_LZ,
             (false, None, Some(lod)) => {
-                match self.known(lod) {
-                    // A level of 0.0 is the sample with no lod.
-                    Some(0) => d::OP_IMAGE_SAMPLE_LZ,
-                    _ => {
-                        let l = self.get_val(blk, lod)?.first()?;
-                        coords.push(self.ensure_vgpr(blk, l));
-                        d::OP_IMAGE_SAMPLE_L
-                    }
-                }
+                let l = self.get_val(blk, lod)?.first()?;
+                level = Some(self.ensure_vgpr(blk, l));
+                d::OP_IMAGE_SAMPLE_L
             }
-            (false, None, None) if ops.grad.is_some() => {
-                coords.splice(0..0, moves);
-                d::OP_IMAGE_SAMPLE_D
-            }
+            (false, None, None) if ops.grad.is_some() => d::OP_IMAGE_SAMPLE_D,
             _ => {
                 return Err(CompileError::new(format!(
                     "image operands {:#x} on a sample are not supported",
@@ -402,7 +443,25 @@ impl LowerCtx<'_> {
                 )));
             }
         };
-        let texel = self.sample(blk, op, (&img, img.dim), coords, 0xf, 4)?;
+        if plain != d::OP_IMAGE_SAMPLE_D {
+            moves.clear();
+        }
+        let family = u32::from(compared) + 2 * u32::from(offset.is_some());
+        let op = plain + FAMILY * family;
+        let addresses: Vec<Val> = (offset.into_iter())
+            .chain(bias)
+            .chain(compare)
+            .chain(moves)
+            .chain(coords)
+            .chain(level)
+            .collect();
+        // What is compared comes back as one value, how much of it passed.
+        if compared {
+            let passed = self.sample(blk, op, (&img, img.dim), addresses, 0x1, 1)?;
+            self.set_val(res, LoweredVal::Scalar(passed));
+            return Ok(());
+        }
+        let texel = self.sample(blk, op, (&img, img.dim), addresses, 0xf, 4)?;
         self.texel(blk, res, texel);
         Ok(())
     }
