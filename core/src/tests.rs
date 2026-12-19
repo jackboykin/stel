@@ -3176,12 +3176,12 @@ fn a_bar_touches_only_what_it_maps() {
 }
 
 /// The firmware's surface, which an 800x600 mode shows whole.
-const SVGA_SURFACE: Scanout = Scanout {
+pub(super) const SVGA_SURFACE: Scanout = Scanout {
     vram_offset: 0,
     pitch_bytes: 832 * 4,
 };
 
-const SVGA_72: Mode = Mode {
+pub(super) const SVGA_72: Mode = Mode {
     timing: Timing {
         pixel_clock_hz: 50_000_000,
         h: Axis {

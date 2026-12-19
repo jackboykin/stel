@@ -17,10 +17,12 @@ use super::mes::v12_api_defs::{
     MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_RESUME,
     MES_SCH_API_SUSPEND,
 };
+use super::mock::sink::Sink;
 use super::mock::{MockPlatform, draw};
 use super::platform::{Driver, Platform, block};
 use super::step::{self, Until};
 use super::sync::{Solo, Token};
+use super::tests::{SVGA_72, SVGA_SURFACE};
 use super::vm::MemType;
 
 type Task<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
@@ -190,6 +192,107 @@ fn a_submit_lands_while_the_card_answers_another() {
         block(&p, give_back(&p, &card, ring)).unwrap();
         assert!(!card.lost());
         assert_eq!(p.errors(), Vec::<std::string::String>::new());
+    }
+}
+
+#[test]
+fn a_map_and_an_alloc_land_beside_a_video_start_and_a_modeset() {
+    for (seed, modeset) in (0..8u64).flat_map(|seed| [(seed, false), (seed, true)]) {
+        let p = MockPlatform::new(false, modeset);
+        let mut monitor = Sink::monitor(Sink::edid_of(2));
+        monitor.live_needs = Some((1, 1));
+        p.plug(0, 2, Some(monitor));
+        let card = card(&p);
+        let open = block(&p, open(&p, &card)).unwrap();
+        let what = if modeset { "modeset" } else { "video start" };
+        // 0 before the long conversation, 1 within it, 2 after.
+        let long = Cell::new(0);
+        let allocated = Cell::new(None);
+
+        let talk: Task<'_> = Box::pin(async {
+            let said = (card.ask(
+                &p,
+                &mut Token::root(),
+                Op::Settle,
+                async |whole, v, held, _| {
+                    long.set(1);
+                    let said = match modeset {
+                        true => (whole.settle_display(&p, held, Some((&SVGA_72, SVGA_SURFACE))))
+                            .await
+                            .0
+                            .map(|lit| assert!(lit, "seed {seed}: the mode is not lit")),
+                        false => whole.ensure_video(&p, held, v).await,
+                    };
+                    long.set(2);
+                    said
+                },
+            ))
+            .await;
+            said.unwrap_or_else(|e| panic!("seed {seed}: the {what}: {e:?}"));
+        });
+        let map: Task<'_> = Box::pin(async {
+            while long.get() == 0 {
+                step::rest(&p, 0).await;
+            }
+            let va = (card.enter(
+                &p,
+                &mut Token::root(),
+                Op::Map,
+                &open,
+                async |whole, _, held, room| {
+                    whole
+                        .alloc_and_map(&p, held, &mut room.space, 1, false, MemType::Uc)
+                        .await
+                },
+            ))
+            .await;
+            assert_eq!(long.get(), 1, "seed {seed}: the map waited the {what} out");
+            va.expect("a map");
+        });
+        let alloc: Task<'_> = Box::pin(async {
+            while long.get() == 0 {
+                step::rest(&p, 0).await;
+            }
+            let mut out = [VramBlock(0)];
+            let got = (card.ask(
+                &p,
+                &mut Token::root(),
+                Op::Alloc,
+                async |whole, _, held, _| whole.alloc_blocks(held, &mut out, false),
+            ))
+            .await;
+            assert_eq!(
+                long.get(),
+                1,
+                "seed {seed}: the alloc waited the {what} out"
+            );
+            got.expect("an alloc");
+            allocated.set(Some(out[0]));
+        });
+        // The long conversation alone until it is within, then the others
+        // alone for as long as they could ever need, then any.
+        let mut within = 0u64;
+        play(&p, [talk, map, alloc], |turn, running| {
+            let others: Vec<_> = (0..running.len()).filter(|&i| running[i] != 0).collect();
+            match long.get() {
+                0 => running.iter().position(|&task| task == 0).unwrap_or(0),
+                1 if within < 10_000 && !others.is_empty() => {
+                    within += 1;
+                    others[draw(seed, "card", turn) as usize % others.len()]
+                }
+                _ => draw(seed, "card", turn) as usize,
+            }
+        });
+
+        let given = [allocated.get().expect("an alloc")];
+        let give = async |whole: &Whole, _: &Parts<'_, Solo>, held: &mut _, _| {
+            whole.free_blocks(held, &given);
+            Ok(())
+        };
+        block(&p, card.ask(&p, &mut Token::root(), Op::Free, give)).unwrap();
+        block(&p, card.close(&p, &mut Token::root(), &open, |_, _| ()));
+        assert!(!card.lost(), "seed {seed}");
+        assert_eq!(p.errors(), Vec::<std::string::String>::new(), "seed {seed}");
     }
 }
 
