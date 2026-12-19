@@ -753,7 +753,7 @@ pub(crate) unsafe fn begin_rendering_on(c: &mut CommandBuffer, info: &VkRenderin
     match unsafe { rendering(info) } {
         Ok((r, clear)) => {
             c.state.rendering = Some(r);
-            record_clear(c, &r, r.area, &clear);
+            record_clear(c, &r, r.area, 0..info.layerCount, &clear);
         }
         Err(why) => c.fail(VK_ERROR_UNKNOWN, why),
     }

@@ -246,22 +246,33 @@ pub(crate) fn clear_draws(
     }
 }
 
+/// Clear `area` of `layers` of `r`'s targets, each layer with a draw of
+/// its own. Views are cleared as they are drawn to, and name no layers.
 pub(crate) fn record_clear(
     c: &mut CommandBuffer,
     r: &Rendering,
     area: VkRect2D,
+    layers: core::ops::Range<u32>,
     clear: &ClearSpec,
 ) {
     let mut pipe = None;
-    clear_draws(r, area, clear, |clear| {
-        let p = *pipe.get_or_insert_with(|| {
-            clear_pipeline(c.device())
-                .map_err(|err| c.fail(err, "building internal clear pipeline"))
+    let mut draw = |r: &Rendering| {
+        clear_draws(r, area, clear, |clear| {
+            let p = *pipe.get_or_insert_with(|| {
+                clear_pipeline(c.device())
+                    .map_err(|err| c.fail(err, "building internal clear pipeline"))
+            });
+            if let Ok(p) = p {
+                emit_one_clear(c, p, clear);
+            }
         });
-        if let Ok(p) = p {
-            emit_one_clear(c, p, clear);
-        }
-    });
+    };
+    if r.view_mask != 0 {
+        return draw(r);
+    }
+    for layer in layers {
+        draw(&r.view(layer));
+    }
 }
 
 pub(crate) unsafe extern "system" fn cmd_clear_attachments(
@@ -302,13 +313,8 @@ pub(crate) fn clear_attachments(c: &mut CommandBuffer, rect: &VkClearRect, clear
     let Some(r) = c.state.rendering else {
         return c.fail(VK_ERROR_UNKNOWN, "clearing attachments outside rendering");
     };
-    if rect.baseArrayLayer != 0 || rect.layerCount != 1 {
-        return c.fail(
-            VK_ERROR_FEATURE_NOT_PRESENT,
-            "clearing layers past the first",
-        );
-    }
-    record_clear(c, &r, rect.rect, clear);
+    let layers = rect.baseArrayLayer..rect.baseArrayLayer + rect.layerCount;
+    record_clear(c, &r, rect.rect, layers, clear);
 }
 
 fn clear_state(
