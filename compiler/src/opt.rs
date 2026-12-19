@@ -20,6 +20,7 @@ pub fn optimize(func: &mut Function) {
     widen_loads(func);
     bytes_reassembled(func);
     fold_constants(func);
+    hoist_invariant(func);
     share_values(func);
     dce(func);
     fuse_valu_ops(func);
@@ -2336,6 +2337,343 @@ fn dce(func: &mut Function) {
     }
 }
 
+struct NaturalLoop {
+    head: usize,
+    pre: usize,
+    body: Vec<bool>,
+    blocks: Vec<usize>,
+}
+
+fn natural_loops(func: &Function) -> Vec<NaturalLoop> {
+    let (succs, preds) = edges(func);
+    let (idom, _) = dominators(&succs, &preds);
+    let n = func.blocks.len();
+    let dominates = |head: usize, mut b: usize| {
+        while b != head && b != 0 && b != UNREACHED {
+            b = idom[b];
+        }
+        b == head
+    };
+    let mut latches: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for latch in (0..n).filter(|&b| idom[b] != UNREACHED) {
+        for &s in &succs[latch] {
+            if dominates(s.0, latch) {
+                latches.entry(s.0).or_default().push(latch);
+            }
+        }
+    }
+    let mut loops = Vec::new();
+    for (head, back) in latches {
+        let mut body = vec![false; n];
+        body[head] = true;
+        let mut work = back;
+        while let Some(b) = work.pop() {
+            if !core::mem::replace(&mut body[b], true) {
+                work.extend(preds[b].iter().copied().filter(|&p| idom[p] != UNREACHED));
+            }
+        }
+        let mut outside = preds[head]
+            .iter()
+            .copied()
+            .filter(|&p| idom[p] != UNREACHED && !body[p]);
+        let Some(pre) = outside.next() else { continue };
+        if outside.next().is_some() {
+            continue;
+        }
+        if !matches!(func.blocks[pre].term, Term::Branch(t) if t.0 == head) {
+            continue;
+        }
+        let blocks: Vec<usize> = (0..n).filter(|&b| body[b]).collect();
+        if blocks.iter().any(|&b| pre >= b) {
+            continue;
+        }
+        loops.push(NaturalLoop {
+            head,
+            pre,
+            body,
+            blocks,
+        });
+    }
+    // Innermost loops first so hoisted values cascade outward.
+    loops.sort_by_key(|l| (l.blocks.len(), l.head));
+    loops
+}
+
+fn is_hoistable_pure(op: &Op, info: ValInfo) -> bool {
+    if info.width != 1 || !matches!(info.bank, Bank::Sgpr | Bank::Vgpr) {
+        return false;
+    }
+    matches!(
+        op,
+        Op::WorkgroupId(_)
+            | Op::LaneId
+            | Op::DataAddr
+            | Op::Copy(_)
+            | Op::Un(_, _)
+            | Op::Bin(_, _, _)
+            | Op::Select { .. }
+            | Op::BfeU32 { .. }
+            | Op::BfeI32 { .. }
+            | Op::VLshlAddU32 { .. }
+            | Op::VTern(_, _, _, _)
+            | Op::VFma(_, _, _)
+            | Op::VFmaMix { .. }
+            | Op::Dot4 { .. }
+    )
+}
+
+/// Hoists loop-invariant pure arithmetic and address bases into each natural
+/// loop's unique unconditional preheader.
+fn hoist_invariant(func: &mut Function) {
+    let loops = natural_loops(func);
+    if loops.is_empty() {
+        return;
+    }
+    let mut def_block: Vec<Option<usize>> = vec![None; func.values.len()];
+    let mut const_val: Vec<Option<u32>> = vec![None; func.values.len()];
+    for (bi, blk) in func.blocks.iter().enumerate() {
+        for p in &blk.phis {
+            def_block[p.dst.0 as usize] = Some(bi);
+        }
+        for inst in &blk.insts {
+            if let Some(d) = inst.dst {
+                def_block[d.0 as usize] = Some(bi);
+                if let Op::Const(c) = inst.op {
+                    const_val[d.0 as usize] = Some(c);
+                }
+            }
+        }
+    }
+
+    for lp in loops {
+        if lp.blocks.iter().any(|&b| {
+            func.blocks[b]
+                .insts
+                .iter()
+                .any(|i| matches!(i.op, Op::ExecWqm))
+        }) {
+            continue;
+        }
+        let mut pre_consts: BTreeMap<(ValInfo, u32), Val> = BTreeMap::new();
+        for inst in &func.blocks[lp.pre].insts {
+            if let (Some(d), Op::Const(c)) = (inst.dst, &inst.op) {
+                pre_consts.insert((func.values[d.0 as usize], *c), d);
+            }
+        }
+        hoist_pure_in_loop(func, &lp, &mut def_block, &mut const_val, &mut pre_consts);
+        reassociate_invariant_adds(func, &lp, &mut def_block, &mut const_val, &mut pre_consts);
+        hoist_pure_in_loop(func, &lp, &mut def_block, &mut const_val, &mut pre_consts);
+    }
+}
+
+fn ensure_pre_const(
+    func: &mut Function,
+    pre: usize,
+    info: ValInfo,
+    c: u32,
+    def_block: &mut Vec<Option<usize>>,
+    const_val: &mut Vec<Option<u32>>,
+    pre_consts: &mut BTreeMap<(ValInfo, u32), Val>,
+) -> Val {
+    if let Some(&v) = pre_consts.get(&(info, c)) {
+        return v;
+    }
+    let v = func.new_val(info);
+    def_block.push(Some(pre));
+    const_val.push(Some(c));
+    func.blocks[pre].insts.push(Inst {
+        dst: Some(v),
+        op: Op::Const(c),
+    });
+    pre_consts.insert((info, c), v);
+    v
+}
+
+fn hoist_pure_in_loop(
+    func: &mut Function,
+    lp: &NaturalLoop,
+    def_block: &mut Vec<Option<usize>>,
+    const_val: &mut Vec<Option<u32>>,
+    pre_consts: &mut BTreeMap<(ValInfo, u32), Val>,
+) {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in &lp.blocks {
+            let old = core::mem::take(&mut func.blocks[b].insts);
+            let mut kept = Vec::with_capacity(old.len());
+            for mut inst in old {
+                let Some(d) = inst.dst else {
+                    kept.push(inst);
+                    continue;
+                };
+                if !is_hoistable_pure(&inst.op, func.values[d.0 as usize]) {
+                    kept.push(inst);
+                    continue;
+                }
+                let mut inv = true;
+                inst.op.visit_uses(|u| {
+                    let in_lp = def_block[u.0 as usize].is_some_and(|db| lp.body[db]);
+                    if in_lp && const_val[u.0 as usize].is_none() {
+                        inv = false;
+                    }
+                });
+                if !inv {
+                    kept.push(inst);
+                    continue;
+                }
+                inst.op.map_uses(|u| {
+                    let in_lp = def_block[u.0 as usize].is_some_and(|db| lp.body[db]);
+                    if in_lp && let Some(c) = const_val[u.0 as usize] {
+                        let info = func.values[u.0 as usize];
+                        *u = ensure_pre_const(
+                            func, lp.pre, info, c, def_block, const_val, pre_consts,
+                        );
+                    }
+                });
+                def_block[d.0 as usize] = Some(lp.pre);
+                func.blocks[lp.pre].insts.push(inst);
+                changed = true;
+            }
+            func.blocks[b].insts = kept;
+        }
+    }
+}
+
+fn reassociate_invariant_adds(
+    func: &mut Function,
+    lp: &NaturalLoop,
+    def_block: &mut Vec<Option<usize>>,
+    const_val: &mut Vec<Option<u32>>,
+    pre_consts: &mut BTreeMap<(ValInfo, u32), Val>,
+) {
+    let mut add_in_loop: Vec<Option<(Val, Val)>> = vec![None; func.values.len()];
+    for &b in &lp.blocks {
+        for inst in &func.blocks[b].insts {
+            if let (Some(d), Op::Bin(BinOp::Add, x, y)) = (inst.dst, &inst.op)
+                && matches!(func.values[d.0 as usize].bank, Bank::Sgpr | Bank::Vgpr)
+                && func.values[d.0 as usize].width == 1
+            {
+                add_in_loop[d.0 as usize] = Some((*x, *y));
+            }
+        }
+    }
+
+    for &b in &lp.blocks {
+        let held = scc_held(&func.blocks[b], &func.values);
+        let old = core::mem::take(&mut func.blocks[b].insts);
+        let mut out = Vec::with_capacity(old.len());
+        for (i, mut inst) in old.into_iter().enumerate() {
+            let (Some(d), Op::Bin(BinOp::Add, x, y)) = (inst.dst, inst.op.clone()) else {
+                out.push(inst);
+                continue;
+            };
+            let dst_info = func.values[d.0 as usize];
+            if dst_info.width != 1 || !matches!(dst_info.bank, Bank::Sgpr | Bank::Vgpr) {
+                out.push(inst);
+                continue;
+            }
+            let mut inv = Vec::new();
+            let mut var = Vec::new();
+            let mut stack = vec![y, x];
+            let mut steps = 0usize;
+            while let Some(v) = stack.pop() {
+                steps += 1;
+                if steps > 32 {
+                    inv.clear();
+                    break;
+                }
+                let in_lp = def_block[v.0 as usize].is_some_and(|db| lp.body[db]);
+                if !in_lp || const_val[v.0 as usize].is_some() {
+                    inv.push(v);
+                } else if let Some((a, b)) = add_in_loop[v.0 as usize] {
+                    stack.push(b);
+                    stack.push(a);
+                } else {
+                    var.push(v);
+                }
+            }
+            if inv.len() < 2 || var.is_empty() {
+                out.push(inst);
+                continue;
+            }
+            if var.len() > 1 && dst_info.bank == Bank::Sgpr && held[i] {
+                out.push(inst);
+                continue;
+            }
+            // Sum all invariant terms in the preheader.
+            let mut inv_mapped: Vec<Val> = Vec::with_capacity(inv.len());
+            let mut const_acc = 0u32;
+            let mut has_const = false;
+            for u in inv {
+                if let Some(c) = const_val[u.0 as usize] {
+                    const_acc = const_acc.wrapping_add(c);
+                    has_const = true;
+                } else {
+                    inv_mapped.push(u);
+                }
+            }
+            if has_const && (const_acc != 0 || inv_mapped.is_empty()) {
+                let c_val = ensure_pre_const(
+                    func,
+                    lp.pre,
+                    ValInfo::S1,
+                    const_acc,
+                    def_block,
+                    const_val,
+                    pre_consts,
+                );
+                inv_mapped.push(c_val);
+            }
+            // Sort invariant non-const terms so identical bases match in share_values.
+            inv_mapped.sort_by_key(|v| (func.values[v.0 as usize].bank != Bank::Sgpr, v.0));
+            let mut acc = inv_mapped[0];
+            for &next in &inv_mapped[1..] {
+                let bank = if func.values[acc.0 as usize].bank == Bank::Vgpr
+                    || func.values[next.0 as usize].bank == Bank::Vgpr
+                {
+                    Bank::Vgpr
+                } else {
+                    Bank::Sgpr
+                };
+                let sum = func.new_val(ValInfo { bank, width: 1 });
+                def_block.push(Some(lp.pre));
+                const_val.push(None);
+                add_in_loop.push(None);
+                func.blocks[lp.pre].insts.push(Inst {
+                    dst: Some(sum),
+                    op: Op::Bin(BinOp::Add, acc, next),
+                });
+                acc = sum;
+            }
+            // Combine variant terms with the single hoisted base.
+            let mut cur = var[0];
+            for &next in &var[1..] {
+                let both_sgpr = func.values[cur.0 as usize].bank == Bank::Sgpr
+                    && func.values[next.0 as usize].bank == Bank::Sgpr;
+                let bank = if dst_info.bank == Bank::Sgpr || (both_sgpr && !held[i]) {
+                    Bank::Sgpr
+                } else {
+                    Bank::Vgpr
+                };
+                let tmp = func.new_val(ValInfo { bank, width: 1 });
+                def_block.push(Some(b));
+                const_val.push(None);
+                add_in_loop.push(None);
+                out.push(Inst {
+                    dst: Some(tmp),
+                    op: Op::Bin(BinOp::Add, cur, next),
+                });
+                cur = tmp;
+            }
+            inst.op = Op::Bin(BinOp::Add, cur, acc);
+            add_in_loop[d.0 as usize] = Some((cur, acc));
+            out.push(inst);
+        }
+        func.blocks[b].insts = out;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2819,5 +3157,82 @@ mod tests {
             .iter()
             .any(|i| i.dst == Some(p) && matches!(i.op, Op::Copy(v) if v == x));
         assert!(copied, "the phi is not what the one way hands it");
+    }
+
+    #[test]
+    fn invariant_address_math_hoists_to_preheader() {
+        let mut f = Function::new(0, 0, 0);
+        let [pre, body, head, exit] = [0; 4].map(|_| f.new_block());
+        let stride = f.emit(pre, ValInfo::S1, Op::UserSgpr { idx: 0, width: 1 });
+        let bound = f.emit(pre, ValInfo::S1, Op::UserSgpr { idx: 1, width: 1 });
+        let zero = f.emit(pre, ValInfo::S1, Op::Const(0));
+        let row = f.emit(pre, ValInfo::S1, Op::WorkgroupId(0));
+        f.blocks[pre.0].term = Term::Branch(head);
+
+        let k = f.new_val(ValInfo::S1);
+        let one = f.emit(body, ValInfo::S1, Op::Const(1));
+        let lane = f.emit(body, ValInfo::V1, Op::LaneId);
+        let row_s = f.emit(body, ValInfo::S1, Op::Bin(BinOp::Mul, row, stride));
+        let lane_s = f.emit(body, ValInfo::V1, Op::Bin(BinOp::Mul, lane, stride));
+        let k_row = f.emit(body, ValInfo::S1, Op::Bin(BinOp::Add, row_s, k));
+        let addr = f.emit(body, ValInfo::V1, Op::Bin(BinOp::Add, k_row, lane_s));
+        let rsrc = rsrc(&mut f, pre, 4);
+        let loaded = f.emit(
+            body,
+            ValInfo::V1,
+            Op::BufferLoad {
+                rsrc,
+                voff: Some(addr),
+                offset: 0,
+                part: Part::Dwords,
+                width: 1,
+                coherent: false,
+            },
+        );
+        f.emit_void(
+            body,
+            Op::BufferStore {
+                rsrc,
+                voff: Some(addr),
+                offset: 0,
+                data: loaded,
+                part: Part::Dwords,
+                width: 1,
+                coherent: false,
+            },
+        );
+        let k_next = f.emit(body, ValInfo::S1, Op::Bin(BinOp::Add, k, one));
+        f.blocks[body.0].term = Term::Branch(head);
+
+        f.blocks[head.0].phis.push(Phi {
+            dst: k,
+            incoming: vec![(pre, zero), (body, k_next)],
+        });
+        let cond = f.emit(head, ValInfo::SCC, Op::Cmp(CmpOp::LtU32, k, bound));
+        f.blocks[head.0].term = Term::CondBranchScc {
+            cond,
+            if_true: body,
+            if_false: exit,
+        };
+        f.blocks[exit.0].term = Term::EndPgm;
+
+        hoist_invariant(&mut f);
+        dce(&mut f);
+        let in_body =
+            |op_check: fn(&Op) -> bool| f.blocks[body.0].insts.iter().any(|i| op_check(&i.op));
+        assert!(
+            !in_body(|o| matches!(o, Op::LaneId)),
+            "LaneId stayed in loop"
+        );
+        assert!(
+            !in_body(|o| matches!(o, Op::Bin(BinOp::Mul, _, _))),
+            "invariant Mul stayed in loop"
+        );
+        let adds_in_body = f.blocks[body.0]
+            .insts
+            .iter()
+            .filter(|i| matches!(i.op, Op::Bin(BinOp::Add, _, _)))
+            .count();
+        assert_eq!(adds_in_body, 2, "expected only k+1 and k+base in loop");
     }
 }
