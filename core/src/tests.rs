@@ -2484,6 +2484,7 @@ fn color_target_registers_match_mesas_gfx12_rules() {
     let rgba32f = enc(e::COLOR_32_32_32_32, e::NUMBER_FLOAT, e::SWAP_STD, false);
     let target = |format: ColorEncoding, tiling, va| ColorTarget {
         format,
+        dim: super::gc::v12_0_surface::Dim::D2,
         tiling,
         pitch: (tiling == Tiling::Linear).then_some(128),
         width: 100,

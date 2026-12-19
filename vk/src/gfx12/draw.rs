@@ -1133,7 +1133,7 @@ mod tests {
 
     use stel_core::gc::v12_0_cb::{ColorEncoding, ColorTarget, TARGETS};
     use stel_core::gc::v12_0_cb_defs::{COLOR_8_8_8_8, NUMBER_UNORM, SWAP_ALT};
-    use stel_core::gc::v12_0_surface::Tiling;
+    use stel_core::gc::v12_0_surface::{Dim, Tiling};
 
     use super::*;
     use crate::blend::Attachment;
@@ -1198,6 +1198,7 @@ mod tests {
                 swap: SWAP_ALT,
                 no_alpha: false,
             },
+            dim: Dim::D2,
             tiling: Tiling::Linear,
             pitch: Some(128),
             width: 100,

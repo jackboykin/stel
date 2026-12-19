@@ -91,6 +91,7 @@ impl Image {
         }
         Some(ColorTarget {
             format,
+            dim: l.surface.dim,
             tiling: l.surface.tiling,
             pitch: l.custom_pitch(),
             width: self.width,
@@ -151,9 +152,9 @@ impl Image {
             .unwrap_or(1)
     }
 
+    /// A sample count the card rasterizes.
     fn plain(&self) -> bool {
-        let s = self.planes[0].layout.surface;
-        s.dim == Dim::D2 && matches!(s.samples, 1 | 2 | 4 | 8)
+        matches!(self.planes[0].layout.surface.samples, 1 | 2 | 4 | 8)
     }
 
     pub(crate) fn depth_target(
@@ -162,10 +163,10 @@ impl Image {
         layers: (u32, u32),
         read_only: (bool, bool),
     ) -> Option<DepthTarget> {
-        if (self.depth.is_none() && !self.stencil) || !self.plain() {
+        let s = self.planes[0].layout.surface;
+        if (self.depth.is_none() && !self.stencil) || !self.plain() || s.dim != Dim::D2 {
             return None;
         }
-        let s = self.planes[0].layout.surface;
         Some(DepthTarget {
             format: self.depth.unwrap_or(Z_INVALID),
             stencil: self.stencil,

@@ -18,12 +18,12 @@ use crate::vk_defs::{
     VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_NOT_EQUAL, VK_COMPONENT_SWIZZLE_A,
     VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_ONE,
     VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
-    VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY,
-    VK_REMAINING_MIP_LEVELS, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
-    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE,
-    VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT, VK_SAMPLER_MIPMAP_MODE_LINEAR,
-    VK_SAMPLER_REDUCTION_MODE_MAX, VK_SAMPLER_REDUCTION_MODE_MIN, VkBorderColor,
-    VkComponentMapping, VkComponentSwizzle, VkImageViewCreateInfo, VkImageViewType,
+    VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_3D, VK_IMAGE_VIEW_TYPE_CUBE,
+    VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_REMAINING_MIP_LEVELS,
+    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+    VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_REDUCTION_MODE_MAX, VK_SAMPLER_REDUCTION_MODE_MIN,
+    VkBorderColor, VkComponentMapping, VkComponentSwizzle, VkImageViewCreateInfo, VkImageViewType,
     VkSamplerCreateInfo, VkSamplerReductionMode,
 };
 
@@ -166,12 +166,25 @@ pub(crate) fn image_view(
     if s.tiling == Tiling::Linear && f.bytes != p.format.bytes {
         return Err("a linear image viewed with another texel size");
     }
+    // As a target a volume's layers are the level's slices: all of them, or
+    // those a view of it as layers names.
+    let (base_layer, last_layer) = match (s.dim, info.viewType) {
+        (Dim::D3, VK_IMAGE_VIEW_TYPE_3D) => slices(true),
+        (Dim::D3, _) => {
+            let base = range.baseArrayLayer;
+            (
+                base,
+                base + count(range.layerCount, slices(true).1 + 1, base) - 1,
+            )
+        }
+        _ => (range.baseArrayLayer, range.baseArrayLayer + layer_count - 1),
+    };
     Ok(ImageView {
         image: info.image,
         vk_format: info.format,
         base_level: range.baseMipLevel,
-        base_layer: range.baseArrayLayer,
-        last_layer: range.baseArrayLayer + layer_count - 1,
+        base_layer,
+        last_layer,
         color: color_encoding(info.format),
         sampled: desc(false),
         storage: desc(true),
