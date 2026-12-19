@@ -414,7 +414,7 @@ impl LowerCtx<'_> {
                     else {
                         return Err(CompileError::new("Modf stores through what is no pointer"));
                     };
-                    let whole = self.rest(blk, ty, whole, false);
+                    let whole = self.rest(blk, ty, whole, super::RestMode::default());
                     self.lower_store(blk, to, LoweredVal::from_components(whole))?;
                 }
                 out
@@ -438,7 +438,7 @@ impl LowerCtx<'_> {
                     else {
                         return Err(CompileError::new("Frexp stores through what is no pointer"));
                     };
-                    let exp = self.rest(blk, pointee, exp, false);
+                    let exp = self.rest(blk, pointee, exp, super::RestMode::default());
                     self.lower_store(blk, to, LoweredVal::from_components(exp))?;
                 }
                 out

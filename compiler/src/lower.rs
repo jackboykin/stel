@@ -526,6 +526,12 @@ enum Held {
     Double,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct RestMode {
+    pub toward_zero: bool,
+    pub sat_float8: bool,
+}
+
 fn moves(op: u16) -> bool {
     matches!(
         op,
@@ -1192,7 +1198,7 @@ impl<'a> LowerCtx<'a> {
         blk: BlockId,
         ty: u32,
         comps: Vec<Val>,
-        toward_zero: bool,
+        mode: RestMode,
     ) -> Vec<Val> {
         let mut how = Vec::new();
         self.held(ty, &mut how);
@@ -1202,6 +1208,17 @@ impl<'a> LowerCtx<'a> {
             match h {
                 Held::Whole | Held::Narrow(_) => out.push(x),
                 Held::Fp8 { bf8 } => {
+                    let x = if mode.sat_float8 {
+                        let max = if bf8 { 57344.0_f32 } else { 448.0_f32 };
+                        let lo = self.emit_const_s(blk, (-max).to_bits());
+                        let hi = self.emit_const_s(blk, max.to_bits());
+                        let clamped = self.bin(blk, ValInfo::V1, BinOp::MaxF, x, lo);
+                        let clamped = self.bin(blk, ValInfo::V1, BinOp::MinF, clamped, hi);
+                        let nan = self.met(blk, CmpOp::UnordNeF, x, x);
+                        self.select(blk, ValInfo::V1, nan, x, clamped)
+                    } else {
+                        x
+                    };
                     let op = if bf8 {
                         UnOp::CvtBf8F32
                     } else {
@@ -1211,7 +1228,7 @@ impl<'a> LowerCtx<'a> {
                 }
                 Held::Half => {
                     let near = self.un(blk, ValInfo::V1, UnOp::CvtF16F32, x);
-                    out.push(match toward_zero {
+                    out.push(match mode.toward_zero {
                         true => self.half_toward_zero(blk, x, near),
                         false => near,
                     });
@@ -1226,7 +1243,8 @@ impl<'a> LowerCtx<'a> {
         let (Some(res), Some(ty)) = (inst.result, inst.ty) else {
             return Ok(());
         };
-        let toward_zero = match self.spv.decoration(res).and_then(|d| d.fp_rounding) {
+        let dec = self.spv.decoration(res);
+        let toward_zero = match dec.and_then(|d| d.fp_rounding) {
             None | Some(spv::FP_ROUNDING_RTE) => false,
             Some(spv::FP_ROUNDING_RTZ) if self.float_bits(ty) == Some(16) => true,
             Some(mode) => {
@@ -1235,9 +1253,18 @@ impl<'a> LowerCtx<'a> {
                 )));
             }
         };
+        let sat_float8 = dec.is_some_and(|d| d.sat_float8);
         if let Some(LoweredVal::Scalar(_) | LoweredVal::Vec(_)) = self.val(res) {
             let comps = self.get_val(blk, res)?.as_components()?;
-            let comps = self.rest(blk, ty, comps, toward_zero);
+            let comps = self.rest(
+                blk,
+                ty,
+                comps,
+                RestMode {
+                    toward_zero,
+                    sat_float8,
+                },
+            );
             self.set_val(res, LoweredVal::from_components(comps));
         }
         Ok(())

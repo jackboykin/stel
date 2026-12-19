@@ -857,12 +857,12 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn int_bits(&self, ty: u32) -> Option<u32> {
+        let ty = match self.spv.ty(ty) {
+            Some(&SpvType::Vector { elem, .. } | &SpvType::CoopMatrix { elem, .. }) => elem,
+            _ => ty,
+        };
         match self.spv.ty(ty) {
             Some(&SpvType::Int { bits, .. }) => Some(bits),
-            Some(&SpvType::Vector { elem, .. }) => match self.spv.ty(elem) {
-                Some(&SpvType::Int { bits, .. }) => Some(bits),
-                _ => None,
-            },
             _ => None,
         }
     }
@@ -876,7 +876,7 @@ impl LowerCtx<'_> {
 
     pub(super) fn float_bits(&self, ty: u32) -> Option<u32> {
         let ty = match self.spv.ty(ty) {
-            Some(&SpvType::Vector { elem, .. }) => elem,
+            Some(&SpvType::Vector { elem, .. } | &SpvType::CoopMatrix { elem, .. }) => elem,
             _ => ty,
         };
         match self.spv.ty(ty) {

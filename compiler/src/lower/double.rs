@@ -46,7 +46,7 @@ impl LowerCtx<'_> {
         self.bin(blk, V, op, x, k)
     }
 
-    fn met(&mut self, blk: BlockId, cmp: CmpOp, a: Val, b: Val) -> Val {
+    pub(super) fn met(&mut self, blk: BlockId, cmp: CmpOp, a: Val, b: Val) -> Val {
         self.func.emit(blk, self.func.vcc(), Op::Cmp(cmp, a, b))
     }
 

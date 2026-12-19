@@ -42,6 +42,7 @@ pub struct Decorations {
     pub xfb_stride: Option<u32>,
     pub stream: Option<u32>,
     pub fp_rounding: Option<u32>,
+    pub sat_float8: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1746,6 +1747,7 @@ fn apply_decoration(dec: &mut Decorations, kind: u32, args: &[u32]) {
         spv::DEC_XFBSTRIDE => dec.xfb_stride = args.first().copied(),
         spv::DEC_STREAM => dec.stream = args.first().copied(),
         spv::DEC_FPROUNDINGMODE => dec.fp_rounding = args.first().copied(),
+        spv::DEC_SATURATEDTOLARGESTFLOAT8NORMALCONVERSIONEXT => dec.sat_float8 = true,
         _ => {}
     }
 }

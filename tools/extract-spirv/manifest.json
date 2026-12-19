@@ -91,7 +91,8 @@
         "Block", "BufferBlock", "ArrayStride", "BuiltIn", "Location", "Component", "Index",
         "Flat", "NoPerspective", "Centroid", "Sample", "DescriptorSet", "Binding", "Offset",
         "NonWritable", "NonReadable", "Coherent", "MatrixStride", "RowMajor", "SpecId",
-        "XfbBuffer", "XfbStride", "Stream", "FPRoundingMode"
+        "XfbBuffer", "XfbStride", "Stream", "FPRoundingMode",
+        "SaturatedToLargestFloat8NormalConversionEXT"
       ]
     ],
     [
