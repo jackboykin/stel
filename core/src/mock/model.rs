@@ -8,7 +8,8 @@
 //!   `FB_FW_RESERV[_EXT]_ADDR`.
 //! - SMU starts cold with `MP1_FIRMWARE_FLAGS.INTERRUPTS_ENABLED = 0` and
 //!   `C2PMSG_90 = 0`, requires polling `MP1_FIRMWARE_FLAGS` via `RSMU_INDEX/DATA`
-//!   before accepting mailbox commands, latches `C2PMSG_82` across messages, and
+//!   before accepting mailbox commands, answers a message while time passes
+//!   and not as it is written, latches `C2PMSG_82` across messages, and
 //!   rejects `EnableAllSmuFeatures` if `C2PMSG_82 > FEATURE_PWR_ALL`, and
 //!   completes RLC autoload only after the smu has enabled its features.
 //! - Mode1Reset enforces debug mailbox write order (`53`, `75`, `54=0`),
@@ -401,7 +402,9 @@ impl OracleState {
         }
         // SMU normal mailbox (`C2PMSG_66`).
         if addr == reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_66) {
-            self.handle_smu_msg(val);
+            if self.smu_asked.replace(val).is_some() {
+                self.smu_misused = Some("a message handed over while it had another");
+            }
             return;
         }
         let gc_eng_dist =
@@ -620,6 +623,7 @@ impl OracleState {
         self.smu_fw_loaded = false;
         self.smu_interrupts_ready = false;
         self.smu_fw_ready_polls = 0;
+        self.smu_asked = None;
         self.rlc_autoload_triggered = false;
         self.rlc_autoloaded = false;
         self.smu_dpm_mask = 0;
@@ -669,6 +673,15 @@ impl OracleState {
             .insert(reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_71), 0);
         self.regs
             .insert(reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90), 0);
+    }
+
+    /// An answer read while the smu still works on a message is the last
+    /// message's, which the driver clears before it hands over the next.
+    pub(super) fn smu_read(&mut self, addr: u32) {
+        let answer = reg_addr!(BASE_MP1, psp_r::MP1_SMN_C2PMSG_90);
+        if addr == answer && self.smu_asked.is_some() && self.reg(answer) != 0 {
+            self.smu_misused = Some("an answer read before the smu gave it");
+        }
     }
 
     fn handle_smu_msg(&mut self, msg: u32) {
@@ -831,6 +844,9 @@ impl OracleState {
             if self.mes_pipe_ring[pipe] != 0 {
                 self.process_mes_ring(pipe, self.mes_pipe_wptr[pipe]);
             }
+        }
+        if let Some(msg) = self.smu_asked.take() {
+            self.handle_smu_msg(msg);
         }
         self.vcn_run();
         self.micro_run();

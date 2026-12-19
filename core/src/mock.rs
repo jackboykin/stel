@@ -178,6 +178,11 @@ struct OracleState {
     smu_fw_loaded: bool,
     smu_interrupts_ready: bool,
     smu_fw_ready_polls: u32,
+    /// The message the smu was handed and has not yet taken up: it answers
+    /// while time passes, never as the message is written.
+    smu_asked: Option<u32>,
+    /// How the driver misused the smu's mailbox, if it did.
+    smu_misused: Option<&'static str>,
     aux: [aux::Line; aux::LINES],
     hpd: [hpd::Detector; hpd::DETECTORS],
     hpd_filtering: bool,
@@ -365,6 +370,8 @@ impl Default for OracleState {
             smu_fw_loaded: false,
             smu_interrupts_ready: false,
             smu_fw_ready_polls: 0,
+            smu_asked: None,
+            smu_misused: None,
             aux: Default::default(),
             hpd: Default::default(),
             hpd_filtering: false,
@@ -1143,6 +1150,7 @@ impl MockPlatform {
             None,
             "the card read vram the driver had written and not yet flushed to it"
         );
+        assert_eq!(st.smu_misused, None, "the smu's mailbox misused");
         assert!(
             !st.vcn_wedged(),
             "the video block wedged: gated, or out of dynamic gating, while it could work"
@@ -1529,6 +1537,7 @@ impl Platform for MockPlatform {
         if let Some(word) = st.hpd_read(dword_offset) {
             return word;
         }
+        st.smu_read(dword_offset);
         *st.regs.get(&dword_offset).unwrap_or(&0)
     }
 

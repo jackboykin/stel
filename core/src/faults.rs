@@ -107,10 +107,6 @@ const VIDEO_UNNOTICED: &[(&str, &str)] = &[
         "the smu's argument register already read 0",
     ),
     (
-        "mmio_write32 1629a",
-        "the mock's smu answers at once, so an answer not cleared first reads the same",
-    ),
-    (
         "mmio_write32 7eac",
         "start adopts UVD_RB_RPTR into UVD_RB_WPTR and wptr, so the circular ring still runs if RPTR stays where it was",
     ),

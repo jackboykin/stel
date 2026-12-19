@@ -1799,7 +1799,8 @@ fn a_late_video_fence_is_never_reused_after_the_timeout() {
         mock.delay_psp_fences(2_000_100);
         let began = mock.now_us();
         assert_eq!(dev.ensure_video().unwrap_err().kind, ErrorKind::PspTimeout);
-        assert_eq!(mock.now_us(), began + 2_000_000);
+        // The psp's 2 s, after the smu's answer to the power-up.
+        assert!((2_000_000..2_000_100).contains(&(mock.now_us() - began)));
         assert!(dev.ended());
         mock.delay_us(100);
         assert!(matches!(dev.ensure_video(), Err(e) if e.kind == ErrorKind::Lost));
