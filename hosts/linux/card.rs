@@ -1127,6 +1127,10 @@ pub(crate) fn flush_hdp(c: &Card) -> Result<(), Error> {
     c.now(|kp, free| c.core.flush_hdp(kp, free))
 }
 
+pub(crate) fn flush_open_hdp(c: &Card, o: &Open) -> Result<(), Error> {
+    c.now(|kp, free| c.core.flush_open_hdp(kp, free, &o.core))
+}
+
 pub(crate) fn mapping_va(c: &Card, o: &Open, key: u64) -> Result<u64, Error> {
     if c.core.lost() || o.core.epoch() != c.core.epoch() {
         return Err(ErrorKind::Lost.at("open address space", o.core.epoch(), c.core.epoch()));

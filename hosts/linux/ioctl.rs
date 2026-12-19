@@ -437,7 +437,7 @@ handler!(do_sync_file, SyncFile, |c, o, dev, file, r| sync_file(
 handler!(do_read_ledger, ReadLedger, |c, o, dev, file, r| read_ledger(c, r));
 handler!(do_flush_hdp, FlushHdp, |c, o, dev, file, r| {
     let _ = r;
-    card::flush_hdp(c)
+    card::flush_open_hdp(c, o)
 });
 handler!(raw do_submit, Submit, submit);
 handler!(raw do_wait, Wait, wait);

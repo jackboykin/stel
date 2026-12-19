@@ -1037,6 +1037,7 @@ impl<R: RawLock> Whole<R> {
         ring: &mut Ring,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
+        self.live()?;
         ring.submit(p, ibs)
     }
 

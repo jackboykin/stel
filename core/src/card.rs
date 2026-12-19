@@ -26,7 +26,7 @@
 //! made on, and a queue's name is never given twice.
 
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::bits::Bits;
 use super::dcn::v4_1_0::Scan;
@@ -117,7 +117,63 @@ impl<R: RawLock> Body<R> {
     }
 }
 
+/// The card's generation and whether it has ended or faulted, in one
+/// atomic word so callers never read an old generation beside a cleared
+/// fault flag: bit 0 is set while lost, the upper 63 bits are the epoch
+/// (starting at 1).
+struct Phase(AtomicU64);
+
+impl Phase {
+    const LOST: u64 = 1;
+
+    const fn new() -> Self {
+        Self(AtomicU64::new(1 << 1))
+    }
+
+    fn load(&self) -> (u64, bool) {
+        let raw = self.0.load(Ordering::Acquire);
+        (raw >> 1, raw & Self::LOST != 0)
+    }
+
+    fn epoch(&self) -> u64 {
+        self.load().0
+    }
+
+    fn lost(&self) -> bool {
+        self.load().1
+    }
+
+    /// Mark the current epoch lost; returns whether this is the first word.
+    fn mark_lost(&self) -> bool {
+        self.0.fetch_or(Self::LOST, Ordering::AcqRel) & Self::LOST == 0
+    }
+
+    /// Advance to the next epoch (still lost until bring-up succeeds),
+    /// returning the epoch just ended. Called only while keeping `body`.
+    fn advance(&self) -> u64 {
+        let over = self.epoch();
+        let next = over.wrapping_add(1);
+        self.0.store((next << 1) | Self::LOST, Ordering::Release);
+        over
+    }
+
+    /// Bring-up succeeded for the current epoch; clear the lost bit.
+    /// Called only while keeping `body`.
+    fn revive(&self) {
+        self.0.fetch_and(!Self::LOST, Ordering::AcqRel);
+    }
+}
+
+/// Proof that an open belongs to the card's current, live epoch.
+/// Only `Card::live_open` and `Card::see_for` mint one, and `Slot::live`
+/// requires it so no submission can reach a queue of an ended or prior card.
+#[derive(Clone, Copy)]
+struct LiveOpen {
+    epoch: u64,
+}
+
 struct Owned<W> {
+    epoch: u64,
     serial: u64,
     work: W,
 }
@@ -131,9 +187,11 @@ enum Slot<W> {
 }
 
 impl<W> Slot<W> {
-    fn live(&mut self, serial: u64) -> Option<&mut W> {
+    fn live(&mut self, live: LiveOpen, serial: u64) -> Option<&mut W> {
         match self {
-            Self::Live(owned) if owned.serial == serial => Some(&mut owned.work),
+            Self::Live(owned) if owned.epoch == live.epoch && owned.serial == serial => {
+                Some(&mut owned.work)
+            }
             _ => None,
         }
     }
@@ -227,12 +285,8 @@ pub struct Card<R: RawLock> {
     slots: Lock<level::Part, Slots, R>,
     /// The last queue name given.
     serial: AtomicU64,
-    /// The number of this card: one more at every reset, written as the
-    /// whole is kept.
-    epoch: AtomicU64,
-    /// The card has ended or faulted, and no reset has brought it up
-    /// since.
-    lost: AtomicBool,
+    /// The card's generation and whether it has ended or faulted.
+    phase: Phase,
     /// Which call keeps the whole, for the ledger.
     holder: Holder,
 }
@@ -335,8 +389,7 @@ impl<R: RawLock> Card<R> {
             Lock::make(&raw mut (*at).hdp).write(None);
             Lock::make(&raw mut (*at).slots).write(Slots::clear_below(MAX_GFX_QUEUE_SLOTS));
             (&raw mut (*at).serial).write(AtomicU64::new(0));
-            (&raw mut (*at).epoch).write(AtomicU64::new(1));
-            (&raw mut (*at).lost).write(AtomicBool::new(false));
+            (&raw mut (*at).phase).write(Phase::new());
             (&raw mut (*at).holder).write(Holder::default());
             // Every field there is, so that one added is written above:
             // all are by now, but `whole`, which need not be.
@@ -348,8 +401,7 @@ impl<R: RawLock> Card<R> {
                 hdp: _,
                 slots: _,
                 serial: _,
-                epoch: _,
-                lost: _,
+                phase: _,
                 holder: _,
             } = &*at;
             let Body { whole: _, state: _ } = &*body;
@@ -358,20 +410,32 @@ impl<R: RawLock> Card<R> {
 
     /// The number of the card that is, or is being brought, up.
     pub fn epoch(&self) -> u64 {
-        self.epoch.load(Ordering::Acquire)
+        self.phase.epoch()
     }
 
     /// Whether the card has ended or faulted, and no reset has brought it
     /// up since.
     pub fn lost(&self) -> bool {
-        self.lost.load(Ordering::Acquire)
+        self.phase.lost()
     }
 
     /// Note a fault the card raised: it is asked nothing more until it is
     /// reset. Whether this is the first word of it. Takes nothing, so an
     /// interrupt handler may call it.
     pub fn fault(&self) -> bool {
-        !self.lost.swap(true, Ordering::AcqRel)
+        self.phase.mark_lost()
+    }
+
+    /// Prove that `open` belongs to the card's current, live epoch.
+    fn live_open<X>(&self, open: &Open<X, R>) -> Result<LiveOpen, Error> {
+        let (epoch, lost) = self.phase.load();
+        if lost {
+            return Err(unhealthy());
+        }
+        if open.epoch != epoch {
+            return Err(ErrorKind::Lost.at("open address space", open.epoch, epoch));
+        }
+        Ok(LiveOpen { epoch })
     }
 
     /// Keep the whole for `f`, whatever state the card is in: no
@@ -423,7 +487,7 @@ impl<R: RawLock> Card<R> {
                     epoch: self.epoch(),
                 };
                 let out = f(&mut cx).await;
-                if whole.ended() && !self.lost.swap(true, Ordering::AcqRel) {
+                if whole.ended() && self.phase.mark_lost() {
                     p.ended();
                 }
                 out
@@ -686,12 +750,11 @@ impl<R: RawLock> Card<R> {
                 return 0;
             }
             self.end_parts(held);
-            self.lost.store(true, Ordering::Release);
+            let _ = self.phase.mark_lost();
             if let Some(whole) = body.whole() {
                 note(whole, held, ended).await;
             }
-            let over = self.epoch();
-            self.epoch.store(over.wrapping_add(1), Ordering::Release);
+            let over = self.phase.advance();
             body.state = State::Resetting;
             over
         })
@@ -715,7 +778,7 @@ impl<R: RawLock> Card<R> {
             let reset = self.lower(p, body, held, false).await;
             let raised = self.raise(p, body, held, up).await;
             match raised {
-                Ok(()) => self.lost.store(false, Ordering::Release),
+                Ok(()) => self.phase.revive(),
                 Err(_) => body.state = State::Failed,
             }
             (reset, raised)
@@ -832,7 +895,11 @@ impl<R: RawLock> Card<R> {
         let serial = self.serial();
         let work = Ring::new(queue);
         place.with(cx.held, |at, _| {
-            *at = Slot::Live(Owned { serial, work });
+            *at = Slot::Live(Owned {
+                epoch: cx.epoch,
+                serial,
+                work,
+            });
         });
         Ok(Name {
             video: false,
@@ -856,7 +923,11 @@ impl<R: RawLock> Card<R> {
             let free = |slot: &&mut Slot<VideoQueue>| matches!(slot, Slot::Free);
             let slots = 0..VIDEO_SLOTS as u8;
             let (at, place) = slots.zip(&mut part.queues).find(|(_, s)| free(s))?;
-            *place = Slot::Live(Owned { serial, work });
+            *place = Slot::Live(Owned {
+                epoch: cx.epoch,
+                serial,
+                work,
+            });
             Some(at)
         });
         match put {
@@ -959,8 +1030,9 @@ impl<R: RawLock> Card<R> {
                 let Some(place) = self.rings.get(usize::from(name.slot)) else {
                     continue;
                 };
+                let live = LiveOpen { epoch: cx.epoch };
                 let watched = place.with(cx.held, |slot, _| {
-                    Some(slot.live(name.serial)?.watch(p, elapsed_ms))
+                    Some(slot.live(live, name.serial)?.watch(p, elapsed_ms))
                 });
                 let hung = match watched {
                     None => continue,
@@ -1087,22 +1159,22 @@ impl<R: RawLock> Card<R> {
         id: u32,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
-        if self.lost() {
-            return Err(unhealthy());
-        }
+        let live = self.live_open(open)?;
         let name = open.name(id)?;
         let at = usize::from(name.slot);
         let began = p.now_ns();
         let seq = if name.video {
             self.video.with(free, |part, _| {
                 let VideoPart { ring, queues } = part;
-                let queue = queues.get_mut(at).and_then(|slot| slot.live(name.serial));
+                let queue = queues
+                    .get_mut(at)
+                    .and_then(|slot| slot.live(live, name.serial));
                 queue.ok_or(gone(name))?.submit(p, ring, ibs)
             })
         } else {
             let place = self.rings.get(at).ok_or(gone(name))?;
             place.with(free, |slot, _| {
-                (slot.live(name.serial).ok_or(gone(name))?).submit(p, ibs)
+                (slot.live(live, name.serial).ok_or(gone(name))?).submit(p, ibs)
             })
         };
         (p.ledger()).called(Op::Submit, None, 0, p.now_ns().saturating_sub(began));
@@ -1191,6 +1263,22 @@ impl<R: RawLock> Card<R> {
         if self.lost() {
             return Err(unhealthy());
         }
+        self.hdp.with(free, |hdp, _| {
+            hdp.ok_or(ErrorKind::InvalidArgument.at("card is up", 0u8, 0u8))?
+                .flush(p);
+            Ok(())
+        })
+    }
+
+    /// Flush the host data path on behalf of `open`, which must belong to
+    /// the current live card.
+    pub fn flush_open_hdp<P: Platform, X>(
+        &self,
+        p: &P,
+        free: &mut Token<Free>,
+        open: &Open<X, R>,
+    ) -> Result<(), Error> {
+        let _live = self.live_open(open)?;
         self.hdp.with(free, |hdp, _| {
             hdp.ok_or(ErrorKind::InvalidArgument.at("card is up", 0u8, 0u8))?
                 .flush(p);

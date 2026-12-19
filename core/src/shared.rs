@@ -531,3 +531,104 @@ fn a_reset_ends_what_was_made_before_it() {
     block(&p, card.close(&p, free, &new, |_, _| ()));
     assert!(block(&p, card.shut_down(&p, free)));
 }
+
+#[test]
+fn pre_reset_open_refuses_submit_and_flush_after_slot_reuse() {
+    let p = MockPlatform::new(false, false);
+    let card = card(&p);
+    let free = &mut Token::root();
+    let old = block(&p, open(&p, &card)).unwrap();
+    let (old_gfx, _) = block(&p, queue(&p, &card, &old, Engine::Graphics)).unwrap();
+    let (old_vid, _) = block(&p, queue(&p, &card, &old, Engine::Video)).unwrap();
+    card.flush_open_hdp(&p, free, &old).unwrap();
+
+    // Fault alone, before begin_reset, already refuses submit and flush.
+    assert!(card.fault());
+    assert_eq!(
+        card.submit(&p, free, &old, old_gfx, &[]).unwrap_err().kind,
+        ErrorKind::Lost
+    );
+    assert_eq!(
+        card.submit(&p, free, &old, old_vid, &[]).unwrap_err().kind,
+        ErrorKind::Lost
+    );
+    assert_eq!(
+        card.flush_open_hdp(&p, free, &old).unwrap_err().kind,
+        ErrorKind::Lost
+    );
+
+    assert_eq!(block(&p, card.begin_reset(&p, free, async |_, _, _| ())), 1);
+    let (reset, raised) = block(&p, card.finish_reset(&p, free, |_, _| ()));
+    assert!(reset);
+    raised.expect("bring-up after reset");
+    assert!(!card.lost());
+
+    // A fresh open claims the same queue slots on the new epoch.
+    let fresh = block(&p, open(&p, &card)).unwrap();
+    assert_eq!(fresh.epoch(), 2);
+    let (new_gfx, _) = block(&p, queue(&p, &card, &fresh, Engine::Graphics)).unwrap();
+    let (new_vid, _) = block(&p, queue(&p, &card, &fresh, Engine::Video)).unwrap();
+    assert_eq!((new_gfx, new_vid), (old_gfx, old_vid));
+    let before_gfx = card.queue(free, &fresh, new_gfx).unwrap().submitted;
+    let before_vid = card.queue(free, &fresh, new_vid).unwrap().submitted;
+
+    // The pre-reset open is still refused on every call, and never touches
+    // the reused slots.
+    assert_eq!(
+        card.submit(&p, free, &old, old_gfx, &[]).unwrap_err().kind,
+        ErrorKind::Lost
+    );
+    assert_eq!(
+        card.submit(&p, free, &old, old_vid, &[]).unwrap_err().kind,
+        ErrorKind::Lost
+    );
+    assert_eq!(
+        card.flush_open_hdp(&p, free, &old).unwrap_err().kind,
+        ErrorKind::Lost
+    );
+    assert_eq!(
+        block(&p, queue(&p, &card, &old, Engine::Graphics))
+            .unwrap_err()
+            .kind,
+        ErrorKind::Lost
+    );
+    assert_eq!(
+        card.queue(free, &fresh, new_gfx).unwrap().submitted,
+        before_gfx
+    );
+    assert_eq!(
+        card.queue(free, &fresh, new_vid).unwrap().submitted,
+        before_vid
+    );
+
+    // The fresh open works cleanly.
+    card.flush_open_hdp(&p, free, &fresh).unwrap();
+    let seq = card.submit(&p, free, &fresh, new_gfx, &[]).unwrap();
+    block(&p, reached(&p, &card, &fresh, new_gfx, seq));
+    block(&p, card.close(&p, free, &old, |_, _| ()));
+    block(&p, card.close(&p, free, &fresh, |_, _| ()));
+    assert!(block(&p, card.shut_down(&p, free)));
+}
+
+#[test]
+fn ended_device_refuses_gfx_submit() {
+    use super::device::Device;
+    use super::pm4::Ring;
+
+    let p = MockPlatform::new(false, false);
+    let mut dev = Device::bring_up(p.clone()).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let q = dev.create_gfx_queue(&mut space, 0).unwrap();
+    let mut ring = Ring::new(q);
+    assert!(dev.submit(&mut ring, &[]).is_ok());
+
+    dev.halt().unwrap();
+    assert!(dev.ended());
+    assert_eq!(
+        dev.submit(&mut ring, &[]).unwrap_err().kind,
+        ErrorKind::Lost
+    );
+
+    dev.destroy_address_space(space).unwrap();
+    dev.shutdown().unwrap();
+}

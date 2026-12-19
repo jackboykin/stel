@@ -46,6 +46,7 @@ mod view;
 mod wayland;
 mod xfb;
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use stel_core::error::{Error, ErrorKind};
@@ -66,6 +67,7 @@ pub struct Shared {
     sleep: Option<Box<dyn Sleep + Send + Sync>>,
     props: DeviceProps,
     host_bytes: u64,
+    lost: AtomicBool,
 }
 
 /// The card this process has open, if any. A process holds a card once,
@@ -75,21 +77,34 @@ static OPEN: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
 impl Shared {
     fn open() -> Result<Arc<Self>, Error> {
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(shared) = open.upgrade() {
+        if let Some(shared) = open.upgrade().filter(|s| !s.is_lost()) {
             return Ok(shared);
         }
         // SAFETY: the host defines this function with this signature.
         let Card { calls, sleep } = unsafe { stel_open_card() }?;
+        let shared = Arc::new(Self::from_card(Card { calls, sleep }));
+        *open = Arc::downgrade(&shared);
+        Ok(shared)
+    }
+
+    pub(crate) fn from_card(Card { calls, sleep }: Card) -> Self {
         let props = *calls.props();
         let host_bytes = calls.host_memory();
-        let shared = Arc::new(Self {
+        Self {
             calls: Mutex::new(calls),
             sleep,
             props,
             host_bytes,
-        });
-        *open = Arc::downgrade(&shared);
-        Ok(shared)
+            lost: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_lost(&self) {
+        self.lost.store(true, Ordering::Release);
     }
 
     pub(crate) fn has_host_memory(&self) -> bool {

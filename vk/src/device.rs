@@ -309,7 +309,46 @@ impl Batch {
     }
 }
 
+/// Proof that a device (and the card open beneath it) has not been lost.
+/// Submitting and waiting require one; once the device or its open sees
+/// `Lost`, no `Live` is minted again.
+#[derive(Clone, Copy)]
+pub(crate) struct Live<'a>(&'a Device);
+
+impl Live<'_> {
+    fn submit(self, queue: &CoreQueue, ibs: &[IndirectBuffer]) -> Result<u64, VkResult> {
+        self.0
+            .shared
+            .card()
+            .submit(queue, ibs)
+            .map_err(|e| self.0.failed("submitting", &e))
+    }
+
+    fn wait(self, queue: &CoreQueue, seq: u64, timeout_ns: u64) -> Result<bool, VkResult> {
+        self.0
+            .shared
+            .wait(queue, seq, timeout_ns)
+            .map_err(|e| self.0.failed("waiting on the queue", &e))
+    }
+}
+
 impl Device {
+    pub(crate) fn live(&self) -> Result<Live<'_>, VkResult> {
+        if self.lost.load(Ordering::Acquire) || self.shared.is_lost() {
+            self.lost.store(true, Ordering::Release);
+            return Err(VK_ERROR_DEVICE_LOST);
+        }
+        Ok(Live(self))
+    }
+
+    pub(crate) fn note_lost(&self, e: &Error) {
+        if e.kind == ErrorKind::Lost {
+            self.lost.store(true, Ordering::Release);
+            self.shared.mark_lost();
+            self.turn.pass();
+        }
+    }
+
     pub(crate) fn heap(&self) -> MutexGuard<'_, Heap> {
         self.heap.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -329,14 +368,12 @@ impl Device {
     /// Whatever may release a batch calls this: a submission, a signal from
     /// the host, and every look at a point.
     pub(crate) fn pump(&self) -> Result<(), VkResult> {
-        if self.lost.load(Ordering::Acquire) {
-            return Err(VK_ERROR_DEVICE_LOST);
-        }
+        let live = self.live()?;
         let mut lost = Ok(());
         loop {
             let mut moved = false;
             for q in self.queues() {
-                let (m, r) = q.pump();
+                let (m, r) = q.pump(live);
                 moved |= m;
                 lost = lost.and(r);
             }
@@ -371,12 +408,16 @@ impl Device {
             return VK_ERROR_UNKNOWN;
         }
         self.lost.store(true, Ordering::Release);
+        if e.kind == ErrorKind::Lost {
+            self.shared.mark_lost();
+        }
         self.turn.pass();
         VK_ERROR_DEVICE_LOST
     }
 
     pub(crate) fn make_host_writes_visible(&self) {
         if let Err(e) = self.shared.card().flush_hdp() {
+            self.note_lost(&e);
             report("flushing host writes", &e);
         }
     }
@@ -408,6 +449,7 @@ impl Device {
         self.heap()
             .alloc(&mut **card, bytes, align, place, mtype)
             .map_err(|e| {
+                self.note_lost(&e);
                 report("allocating device memory", &e);
                 VK_ERROR_OUT_OF_DEVICE_MEMORY
             })
@@ -474,6 +516,7 @@ impl Queue {
     }
 
     fn take(&self, batches: impl Iterator<Item = Batch>, fence: VkFence) -> Result<(), VkResult> {
+        let _live = self.device().live()?;
         let mut held = self.held();
         held.extend(batches);
         if fence != 0 {
@@ -496,7 +539,7 @@ impl Queue {
     /// work before it, and so does everything held behind a refused one, and
     /// a forsaken one with its work not run: what waited for them must still
     /// end.
-    fn pump(&self) -> (bool, Result<(), VkResult>) {
+    fn pump(&self, _live: Live<'_>) -> (bool, Result<(), VkResult>) {
         let mut held = self.held();
         let mut moved = false;
         let mut lost = Ok(());
@@ -533,15 +576,11 @@ impl Queue {
     }
 
     pub(crate) fn wait(&self, seq: u64, timeout_ns: u64) -> Result<bool, VkResult> {
+        let live = self.device().live()?;
         if seq == 0 || self.completed() >= seq {
             return Ok(true);
         }
-        let dev = self.device();
-        if dev.lost.load(Ordering::Acquire) {
-            return Err(VK_ERROR_DEVICE_LOST);
-        }
-        let waited = dev.shared.wait(&self.handle, seq, timeout_ns);
-        waited.map_err(|e| dev.failed("waiting on the queue", &e))
+        live.wait(&self.handle, seq, timeout_ns)
     }
 
     pub(crate) fn wait_given(&self) -> Result<(), VkResult> {
@@ -562,12 +601,9 @@ impl Queue {
         let dev = self.device();
         let mut rest = ibs;
         loop {
+            let live = dev.live()?;
             let (chunk, tail) = rest.split_at(rest.len().min(MAX_IBS));
-            let seq = dev
-                .shared
-                .card()
-                .submit(&self.handle, chunk)
-                .map_err(|e| dev.failed("submitting", &e))?;
+            let seq = live.submit(&self.handle, chunk)?;
             self.last_seq.fetch_max(seq, Ordering::Release);
             if tail.is_empty() {
                 return Ok(seq);
@@ -769,6 +805,7 @@ impl Device {
     fn alloc_shared(&self, bytes: u64, place: Blocks, mtype: MemType) -> Result<Chunk, VkResult> {
         let mem = self.shared.card().alloc(bytes, place, mtype);
         mem.map(Chunk::shared).map_err(|e| {
+            self.note_lost(&e);
             report("allocating shareable memory", &e);
             VK_ERROR_OUT_OF_DEVICE_MEMORY
         })
@@ -779,6 +816,7 @@ impl Device {
     fn accept(&self, fd: i32) -> Result<Chunk, VkResult> {
         let mem = self.shared.card().accept(fd as u32 as u64);
         mem.map(Chunk::shared).map_err(|e| {
+            self.note_lost(&e);
             if e.kind != ErrorKind::Unsupported {
                 report("importing memory", &e);
             }
@@ -1002,4 +1040,212 @@ pub(crate) unsafe extern "system" fn device_wait_idle(h: VkDevice) -> VkResult {
     // SAFETY: this driver's device.
     let dev = unsafe { dispatchable::<Device>(h) };
     dev.wait_idle().err().unwrap_or(VK_SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use stel_core::iface::{Interface, Memory};
+    use stel_core::props::DeviceProps;
+
+    use super::*;
+
+    struct ToggleCard {
+        props: DeviceProps,
+        fence: Box<AtomicU64>,
+        fail_submit: Arc<AtomicBool>,
+        fail_wait: Arc<AtomicBool>,
+        fail_alloc: Arc<AtomicBool>,
+        fail_flush: Arc<AtomicBool>,
+        submits: Arc<AtomicUsize>,
+        next_seq: u64,
+    }
+
+    impl ToggleCard {
+        fn lost(what: &'static str) -> Error {
+            ErrorKind::Lost.at(what, 0u8, 0u8)
+        }
+    }
+
+    impl Interface for ToggleCard {
+        fn props(&self) -> &DeviceProps {
+            &self.props
+        }
+        fn free_vram(&mut self) -> u64 {
+            0
+        }
+        fn alloc(&mut self, bytes: u64, _b: Blocks, _m: MemType) -> Result<Memory, Error> {
+            if self.fail_alloc.load(Ordering::Acquire) {
+                return Err(Self::lost("alloc"));
+            }
+            Ok(Memory {
+                va: 0x10000,
+                bytes,
+                cpu: core::ptr::null_mut(),
+                handle: 1,
+                kind: MemoryKind::Vram,
+            })
+        }
+        fn free(&mut self, _mem: Memory) -> Result<(), Error> {
+            Ok(())
+        }
+        fn create_queue(&mut self, _engine: Engine) -> Result<CoreQueue, Error> {
+            // SAFETY: `self.fence` stays heap-allocated for the test's lifetime.
+            Ok(unsafe { CoreQueue::from_raw(0, self.fence.as_ptr()) })
+        }
+        fn destroy_queue(&mut self, _queue: CoreQueue) -> Result<(), Error> {
+            Ok(())
+        }
+        fn submit(&mut self, _queue: &CoreQueue, _ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+            self.submits.fetch_add(1, Ordering::AcqRel);
+            if self.fail_submit.load(Ordering::Acquire) {
+                return Err(Self::lost("submit"));
+            }
+            self.next_seq += 1;
+            Ok(self.next_seq)
+        }
+        fn wait(&mut self, _queue: &CoreQueue, value: u64, _ns: u64) -> Result<bool, Error> {
+            if self.fail_wait.load(Ordering::Acquire) {
+                return Err(Self::lost("wait"));
+            }
+            self.fence.store(value, Ordering::Release);
+            Ok(true)
+        }
+        fn flush_hdp(&mut self) -> Result<(), Error> {
+            if self.fail_flush.load(Ordering::Acquire) {
+                return Err(Self::lost("flush"));
+            }
+            Ok(())
+        }
+    }
+
+    struct Harness {
+        dev: VkDevice,
+        fail_submit: Arc<AtomicBool>,
+        fail_wait: Arc<AtomicBool>,
+        fail_alloc: Arc<AtomicBool>,
+        fail_flush: Arc<AtomicBool>,
+        submits: Arc<AtomicUsize>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let fail_submit = Arc::new(AtomicBool::new(false));
+            let fail_wait = Arc::new(AtomicBool::new(false));
+            let fail_alloc = Arc::new(AtomicBool::new(false));
+            let fail_flush = Arc::new(AtomicBool::new(false));
+            let submits = Arc::new(AtomicUsize::new(0));
+            let card = ToggleCard {
+                props: DeviceProps::new(),
+                fence: Box::new(AtomicU64::new(0)),
+                fail_submit: Arc::clone(&fail_submit),
+                fail_wait: Arc::clone(&fail_wait),
+                fail_alloc: Arc::clone(&fail_alloc),
+                fail_flush: Arc::clone(&fail_flush),
+                submits: Arc::clone(&submits),
+                next_seq: 0,
+            };
+            let shared = Arc::new(Shared::from_card(crate::Card {
+                calls: Box::new(card),
+                sleep: None,
+            }));
+            let device = Device {
+                shared,
+                lost: AtomicBool::new(false),
+                heap: Mutex::new(Heap::default()),
+                queues: Vec::new(),
+                turn: Turn::default(),
+                rings: OnceLock::new(),
+                scratch: Mutex::new(ScratchRings::default()),
+                pixel_tails: Mutex::new(HashMap::new()),
+                shader_cache: PipelineCache::empty(),
+                internal: Mutex::new(InternalPipelines::default()),
+                borders: Mutex::new(Borders::default()),
+            };
+            let h = new_dispatchable(device);
+            // SAFETY: freshly created handle live for the harness.
+            let dev = unsafe { dispatchable_mut::<Device>(h) };
+            let handle = dev.shared.card().create_queue(Engine::Graphics).unwrap();
+            dev.queues.push(Queue::open(dev, handle));
+            Self {
+                dev: h,
+                fail_submit,
+                fail_wait,
+                fail_alloc,
+                fail_flush,
+                submits,
+            }
+        }
+
+        fn device(&self) -> &Device {
+            // SAFETY: handle is live until `Drop`.
+            unsafe { dispatchable::<Device>(self.dev) }
+        }
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            // SAFETY: owned by the harness and not used after.
+            unsafe { destroy_device(self.dev, core::ptr::null()) };
+        }
+    }
+
+    #[test]
+    fn lost_device_refuses_every_submit() {
+        let ib = [IndirectBuffer {
+            va: 0x1000,
+            dwords: 4,
+        }];
+        for trigger in ["submit", "wait", "alloc", "flush"] {
+            let h = Harness::new();
+            let dev = h.device();
+            let q = dev.graphics();
+            let seq = q.submit(&ib).unwrap();
+            assert_eq!(seq, 1);
+
+            match trigger {
+                "submit" => {
+                    h.fail_submit.store(true, Ordering::Release);
+                    assert_eq!(q.submit(&ib), Err(VK_ERROR_DEVICE_LOST));
+                    h.fail_submit.store(false, Ordering::Release);
+                }
+                "wait" => {
+                    h.fail_wait.store(true, Ordering::Release);
+                    assert_eq!(q.wait(seq, 1), Err(VK_ERROR_DEVICE_LOST));
+                    h.fail_wait.store(false, Ordering::Release);
+                }
+                "alloc" => {
+                    h.fail_alloc.store(true, Ordering::Release);
+                    assert_eq!(
+                        dev.alloc(4096, 4096).err(),
+                        Some(VK_ERROR_OUT_OF_DEVICE_MEMORY)
+                    );
+                    h.fail_alloc.store(false, Ordering::Release);
+                }
+                "flush" => {
+                    h.fail_flush.store(true, Ordering::Release);
+                    dev.make_host_writes_visible();
+                    h.fail_flush.store(false, Ordering::Release);
+                }
+                _ => unreachable!(),
+            }
+
+            // Even after the underlying interface looks healthy again, the lost
+            // device refuses every submit and wait without ever calling submit.
+            let calls_before = h.submits.load(Ordering::Acquire);
+            assert_eq!(q.submit(&ib), Err(VK_ERROR_DEVICE_LOST));
+            assert_eq!(q.take(core::iter::empty(), 0), Err(VK_ERROR_DEVICE_LOST));
+            assert_eq!(q.wait(0, 0), Err(VK_ERROR_DEVICE_LOST));
+            assert_eq!(
+                h.submits.load(Ordering::Acquire),
+                calls_before,
+                "trigger {trigger} let a submit reach the card after loss"
+            );
+            assert!(
+                dev.shared.is_lost(),
+                "trigger {trigger} did not mark shared lost"
+            );
+        }
+    }
 }
