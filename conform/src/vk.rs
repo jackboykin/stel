@@ -6,12 +6,12 @@ use stel_vk_defs::{
     ComponentName, PFN_vkAllocateCommandBuffers, PFN_vkAllocateMemory, PFN_vkBeginCommandBuffer,
     PFN_vkBindBufferMemory, PFN_vkBindImageMemory, PFN_vkCmdBlitImage, PFN_vkCmdClearColorImage,
     PFN_vkCmdClearDepthStencilImage, PFN_vkCmdCopyBuffer, PFN_vkCmdCopyBufferToImage,
-    PFN_vkCmdCopyImage, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdFillBuffer, PFN_vkCmdPipelineBarrier,
-    PFN_vkCmdUpdateBuffer, PFN_vkCreateBuffer, PFN_vkCreateCommandPool, PFN_vkCreateDevice,
-    PFN_vkCreateFence, PFN_vkCreateImage, PFN_vkCreateInstance, PFN_vkCreateSemaphore,
-    PFN_vkDestroyBuffer, PFN_vkDestroyCommandPool, PFN_vkDestroyDevice, PFN_vkDestroyFence,
-    PFN_vkDestroyImage, PFN_vkDestroyInstance, PFN_vkDestroySemaphore, PFN_vkDeviceWaitIdle,
-    PFN_vkEndCommandBuffer, PFN_vkEnumerateDeviceExtensionProperties,
+    PFN_vkCmdCopyImage, PFN_vkCmdCopyImageToBuffer, PFN_vkCmdExecuteCommands, PFN_vkCmdFillBuffer,
+    PFN_vkCmdPipelineBarrier, PFN_vkCmdUpdateBuffer, PFN_vkCreateBuffer, PFN_vkCreateCommandPool,
+    PFN_vkCreateDevice, PFN_vkCreateFence, PFN_vkCreateImage, PFN_vkCreateInstance,
+    PFN_vkCreateSemaphore, PFN_vkDestroyBuffer, PFN_vkDestroyCommandPool, PFN_vkDestroyDevice,
+    PFN_vkDestroyFence, PFN_vkDestroyImage, PFN_vkDestroyInstance, PFN_vkDestroySemaphore,
+    PFN_vkDeviceWaitIdle, PFN_vkEndCommandBuffer, PFN_vkEnumerateDeviceExtensionProperties,
     PFN_vkEnumeratePhysicalDevices, PFN_vkFreeCommandBuffers, PFN_vkFreeMemory,
     PFN_vkGetBufferMemoryRequirements, PFN_vkGetDeviceProcAddr, PFN_vkGetDeviceQueue,
     PFN_vkGetFenceStatus, PFN_vkGetImageDrmFormatModifierPropertiesEXT,
@@ -23,9 +23,10 @@ use stel_vk_defs::{
     PFN_vkQueueSubmit, PFN_vkResetCommandBuffer, PFN_vkResetFences, PFN_vkSignalSemaphore,
     PFN_vkWaitForFences, PFN_vkWaitSemaphores, VK_ACCESS_HOST_READ_BIT, VK_ACCESS_MEMORY_READ_BIT,
     VK_ACCESS_MEMORY_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-    VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, VK_ERROR_FORMAT_NOT_SUPPORTED,
-    VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
+    VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_LEVEL_SECONDARY,
+    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
     VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_FILTER_NEAREST,
     VK_FORMAT_FEATURE_TRANSFER_DST_BIT, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT,
     VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
@@ -40,8 +41,9 @@ use stel_vk_defs::{
     VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_SAMPLE_COUNT_1_BIT, VK_SEMAPHORE_TYPE_TIMELINE,
     VK_SEMAPHORE_WAIT_ANY_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
     VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
     VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
     VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
@@ -58,21 +60,22 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, VK_SUCCESS,
     VK_TIMEOUT, VkApplicationInfo, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
     VkBufferUsageFlags, VkClearColorValue, VkClearDepthStencilValue, VkCommandBuffer,
-    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo,
-    VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkDeviceQueueCreateInfo,
-    VkDrmFormatModifierPropertiesEXT, VkDrmFormatModifierPropertiesListEXT,
-    VkExportMemoryAllocateInfo, VkExtensionProperties, VkExtent3D, VkExternalMemoryImageCreateInfo,
-    VkFence, VkFenceCreateInfo, VkFormat, VkFormatFeatureFlags, VkFormatProperties,
-    VkFormatProperties2, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageCreateInfo,
-    VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierListCreateInfoEXT,
-    VkImageDrmFormatModifierPropertiesEXT, VkImageFormatProperties, VkImageMemoryBarrier,
-    VkImageSubresource, VkImageSubresourceRange, VkImageTiling, VkImageType, VkImageUsageFlags,
-    VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements,
-    VkPhysicalDevice, VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceProperties, VkPhysicalDeviceTimelineSemaphoreFeatures, VkQueue,
-    VkQueueFamilyProperties, VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo,
-    VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout,
-    VkTimelineSemaphoreSubmitInfo, format_desc,
+    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandBufferInheritanceInfo,
+    VkCommandBufferLevel, VkCommandPool, VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo,
+    VkDeviceMemory, VkDeviceQueueCreateInfo, VkDrmFormatModifierPropertiesEXT,
+    VkDrmFormatModifierPropertiesListEXT, VkExportMemoryAllocateInfo, VkExtensionProperties,
+    VkExtent3D, VkExternalMemoryImageCreateInfo, VkFence, VkFenceCreateInfo, VkFormat,
+    VkFormatFeatureFlags, VkFormatProperties, VkFormatProperties2, VkImage, VkImageAspectFlags,
+    VkImageBlit, VkImageCopy, VkImageCreateInfo, VkImageDrmFormatModifierExplicitCreateInfoEXT,
+    VkImageDrmFormatModifierListCreateInfoEXT, VkImageDrmFormatModifierPropertiesEXT,
+    VkImageFormatProperties, VkImageMemoryBarrier, VkImageSubresource, VkImageSubresourceRange,
+    VkImageTiling, VkImageType, VkImageUsageFlags, VkInstance, VkInstanceCreateInfo,
+    VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements, VkPhysicalDevice,
+    VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
+    VkPhysicalDeviceTimelineSemaphoreFeatures, VkQueue, VkQueueFamilyProperties, VkResult,
+    VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo,
+    VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo,
+    format_desc,
 };
 
 unsafe extern "C" {
@@ -133,6 +136,7 @@ struct Commands {
     begin: PFN_vkBeginCommandBuffer,
     end: PFN_vkEndCommandBuffer,
     reset: PFN_vkResetCommandBuffer,
+    execute_commands: PFN_vkCmdExecuteCommands,
     submit: PFN_vkQueueSubmit,
     copy_buffer: PFN_vkCmdCopyBuffer,
     fill_buffer: PFN_vkCmdFillBuffer,
@@ -640,11 +644,19 @@ impl Gpu {
     }
 
     fn command_buffer(&self, pool: VkCommandPool) -> Result<VkCommandBuffer, String> {
+        self.command_buffer_at(pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY)
+    }
+
+    fn command_buffer_at(
+        &self,
+        pool: VkCommandPool,
+        level: VkCommandBufferLevel,
+    ) -> Result<VkCommandBuffer, String> {
         let info = VkCommandBufferAllocateInfo {
             sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
             pNext: null(),
             commandPool: pool,
-            level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            level,
             commandBufferCount: 1,
         };
         let mut cmd = null_mut();
@@ -1239,16 +1251,48 @@ impl Gpu {
             ok((self.d.reset)(cmd, 0), "vkResetCommandBuffer")?;
             ok((self.d.begin)(cmd, &begin), "vkBeginCommandBuffer")?;
             self.leave_first_layouts(cmd);
-            for (n, c) in record.iter().enumerate() {
+            self.in_order(cmd, record);
+            self.barrier(cmd, VK_ACCESS_HOST_READ_BIT, true);
+            ok((self.d.end)(cmd), "vkEndCommandBuffer")
+        }
+    }
+
+    /// # Safety
+    /// `cmd` is recording, and every handle a command names is one this
+    /// case made.
+    unsafe fn in_order(&self, cmd: VkCommandBuffer, record: &[Command]) {
+        for (n, c) in record.iter().enumerate() {
+            // SAFETY: per the contract above.
+            unsafe {
                 if n > 0 {
                     let both = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
                     self.barrier(cmd, both, false);
                 }
                 self.record(cmd, c);
             }
-            self.barrier(cmd, VK_ACCESS_HOST_READ_BIT, true);
-            ok((self.d.end)(cmd), "vkEndCommandBuffer")
         }
+    }
+
+    /// A secondary command buffer holding `record`, for `Command::Execute`.
+    pub(crate) fn secondary(&mut self, record: &[Command]) -> Result<VkCommandBuffer, String> {
+        let cmd = self.command_buffer_at(self.pool, VK_COMMAND_BUFFER_LEVEL_SECONDARY)?;
+        self.recorded.push(cmd);
+        let mut inherits: VkCommandBufferInheritanceInfo = stel_vk_defs::zeroed();
+        inherits.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO;
+        let begin = VkCommandBufferBeginInfo {
+            sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            pNext: null(),
+            flags: 0,
+            pInheritanceInfo: &inherits,
+        };
+        // SAFETY: the calls follow the API on the live device; every handle
+        // a command names is one this case made.
+        unsafe {
+            ok((self.d.begin)(cmd, &begin), "vkBeginCommandBuffer")?;
+            self.in_order(cmd, record);
+            ok((self.d.end)(cmd), "vkEndCommandBuffer")?;
+        }
+        Ok(cmd)
     }
 
     pub(crate) fn run(&mut self, record: &[Command]) -> Result<(), String> {
@@ -1457,6 +1501,7 @@ impl Gpu {
                     regions.as_ptr(),
                     VK_FILTER_NEAREST,
                 ),
+                Command::Execute(secondary) => (d.execute_commands)(cmd, 1, secondary),
             }
         }
     }
@@ -1544,6 +1589,7 @@ impl Commands {
             begin: look!(c"vkBeginCommandBuffer"),
             end: look!(c"vkEndCommandBuffer"),
             reset: look!(c"vkResetCommandBuffer"),
+            execute_commands: look!(c"vkCmdExecuteCommands"),
             submit: look!(c"vkQueueSubmit"),
             copy_buffer: look!(c"vkCmdCopyBuffer"),
             fill_buffer: look!(c"vkCmdFillBuffer"),
@@ -1613,6 +1659,8 @@ pub(crate) enum Command {
         stencil: u32,
         ranges: Vec<VkImageSubresourceRange>,
     },
+    /// The commands of a secondary, from `Gpu::secondary`.
+    Execute(VkCommandBuffer),
 }
 
 pub(crate) mod video {

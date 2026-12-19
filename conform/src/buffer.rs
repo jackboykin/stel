@@ -169,6 +169,7 @@ fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
         buffers.push(b);
     }
     let commands: Vec<Command> = ops.iter().map(|op| command(op, &buffers)).collect();
+    let commands = through_secondaries(gpu, &mut s, commands)?;
     gpu.run(&commands)?;
     let want = oracle(start, &ops);
     for (k, (b, want)) in buffers.iter().zip(&want).enumerate() {
@@ -182,6 +183,27 @@ fn case(gpu: &mut Gpu, seed: u64) -> Result<Verdict, String> {
         }
     }
     Ok(Verdict::Pass)
+}
+
+/// The same commands in the same order, runs of them each executed from a
+/// secondary command buffer.
+fn through_secondaries(
+    gpu: &mut Gpu,
+    s: &mut Seed,
+    commands: Vec<Command>,
+) -> Result<Vec<Command>, String> {
+    let mut out = Vec::new();
+    let mut left = commands.into_iter().peekable();
+    while left.peek().is_some() {
+        match s.below(4) as usize {
+            0 => out.extend(left.next()),
+            n => {
+                let run: Vec<Command> = left.by_ref().take(n).collect();
+                out.push(Command::Execute(gpu.secondary(&run)?));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn command(op: &Op, b: &[Buffer]) -> Command {
