@@ -106,6 +106,9 @@ pub(crate) struct CommandBuffer {
     pub video: bool,
     words: Vec<u32>,
     ibs: Vec<IndirectBuffer>,
+    /// The memory of `ibs`, apart from `upload`, whose last piece is
+    /// still being filled.
+    ib_memory: Vec<Chunk>,
     pub state: State,
     pub emitted: Option<EmittedDraw>,
     /// Pending `compute_acquire(invalidate_l0)` paired with a `compute_release`
@@ -206,7 +209,7 @@ impl CommandBuffer {
 
     fn reset(&mut self) {
         self.ended = None;
-        for c in self.upload.drain(..) {
+        for c in self.upload.drain(..).chain(self.ib_memory.drain(..)) {
             // SAFETY: see the Send impl.
             unsafe { (*self.device).free(c) };
         }
@@ -238,7 +241,7 @@ impl CommandBuffer {
             va: chunk.va,
             dwords: self.words.len() as u32,
         });
-        self.upload.push(chunk);
+        self.ib_memory.push(chunk);
         self.words.clear();
         Ok(())
     }
@@ -467,6 +470,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 video: pool.video,
                 words: Vec::new(),
                 ibs: Vec::new(),
+                ib_memory: Vec::new(),
                 state: State::default(),
                 emitted: None,
                 pending_compute: None,
@@ -534,7 +538,8 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
     if let Err(r) = c.flush_ib() {
         return r;
     }
-    let memory = core::mem::take(&mut c.upload);
+    let mut memory = core::mem::take(&mut c.upload);
+    memory.append(&mut c.ib_memory);
     let ibs = core::mem::take(&mut c.ibs);
     let scratch = core::mem::take(&mut c.scratch);
     let query_writes = core::mem::take(&mut c.query_writes);
