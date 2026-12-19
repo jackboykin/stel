@@ -1,4 +1,4 @@
-use stel_compiler::{InterpMode, MAX_GRAPHICS_USER_SGPRS};
+use stel_compiler::{InterpMode, MAX_GRAPHICS_USER_SGPRS, PsSource};
 use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS, color_target, no_color_target};
@@ -152,7 +152,7 @@ fn emit_shaders_and_draw(
         gs_out_cfg = field_set(
             gs_out_cfg,
             r::SPI_SHADER_GS_OUT_CONFIG_PS_NUM_INTERP,
-            ps.inputs.len() as u32 + ps.primitive_id as u32,
+            ps.inputs.len() as u32,
         );
         set_sh(p, ips, r::SPI_SHADER_GS_OUT_CONFIG_PS, &[gs_out_cfg])?;
 
@@ -297,30 +297,26 @@ fn emit_shaders_and_draw(
         )?;
         set(p, ips, r::SPI_PS_INPUT_ENA, &[ps.spi_ps_input_ena])?;
         set(p, ips, r::SPI_PS_INPUT_ADDR, &[ps.spi_ps_input_ena])?;
+        // An input the vertex stage does not give reads as the default
+        // (`radv_emit_ps_inputs`, `offset_to_ps_input`).
+        let absent = field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, 0x20)
+            | field_set(0, r::SPI_PS_INPUT_CNTL_0_DEFAULT_VAL, 3);
         for (i, inp) in ps.inputs.iter().enumerate() {
-            let cntl = match vs.outputs.iter().position(|&loc| loc == inp.location) {
-                Some(slot) => {
-                    field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, slot as u32)
-                        | field_set(
-                            0,
-                            r::SPI_PS_INPUT_CNTL_0_FLAT_SHADE,
-                            (inp.mode == InterpMode::Flat) as u32,
-                        )
+            let slot = |slot: u32| field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, slot);
+            let given = match inp.from {
+                PsSource::Location(at) => vs.outputs.iter().position(|&loc| loc == at).map(|at| {
+                    let flat = (inp.mode == InterpMode::Flat) as u32;
+                    slot(at as u32) | field_set(0, r::SPI_PS_INPUT_CNTL_0_FLAT_SHADE, flat)
+                }),
+                PsSource::PointCoord => {
+                    Some(slot(0x20) | field_set(0, r::SPI_PS_INPUT_CNTL_0_PT_SPRITE_TEX, 1))
                 }
-                None => {
-                    field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, 0x20)
-                        | field_set(0, r::SPI_PS_INPUT_CNTL_0_DEFAULT_VAL, 3)
-                }
+                PsSource::PrimitiveId => vs.prim_param.map(|at| {
+                    slot(u32::from(at)) | field_set(0, r::SPI_PS_INPUT_CNTL_0_PRIM_ATTR, 1)
+                }),
             };
+            let cntl = given.unwrap_or(absent);
             set(p, ips, r::SPI_PS_INPUT_CNTL_0.after(i as u32), &[cntl])?;
-        }
-        // The primitive's id is read whole from the primitive's own slot
-        // (`radv_emit_ps_inputs`, `radv_ps_in_per_prim_gfx11`).
-        if let (true, Some(slot)) = (ps.primitive_id, vs.prim_param) {
-            let cntl = field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, u32::from(slot))
-                | field_set(0, r::SPI_PS_INPUT_CNTL_0_PRIM_ATTR, 1);
-            let at = r::SPI_PS_INPUT_CNTL_0.after(ps.inputs.len() as u32);
-            set(p, ips, at, &[cntl])?;
         }
     }
     if export_dirty {

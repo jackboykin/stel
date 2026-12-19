@@ -194,8 +194,19 @@ pub enum InterpMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PsInput {
-    pub location: u8,
+    pub from: PsSource,
     pub mode: InterpMode,
+}
+
+/// Where a pixel shader's input comes from: the vertex stage's output at a
+/// location, the place in a point being shaded, or the primitive's id,
+/// which the vertex stage gives when it is built to (`Spec::primitive_id`).
+/// What a primitive gives comes after everything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PsSource {
+    Location(u8),
+    PointCoord,
+    PrimitiveId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -243,8 +254,6 @@ pub struct PixelShader {
     /// Value for both `SPI_PS_INPUT_ENA` and `SPI_PS_INPUT_ADDR`.
     pub spi_ps_input_ena: u32,
     pub inputs: Vec<PsInput>,
-    /// The shader reads `PrimitiveId`, as the input after `inputs`.
-    pub primitive_id: bool,
     pub outputs_written: u8,
     /// True if location 0 index 1 (dual-source blend second output) is written at `v[4..8]`.
     pub dual_src_written: bool,
@@ -309,3 +318,9 @@ impl core::fmt::Display for CompileError {
 }
 
 impl core::error::Error for CompileError {}
+
+impl PixelShader {
+    pub fn primitive_id(&self) -> bool {
+        (self.inputs.iter()).any(|i| i.from == PsSource::PrimitiveId)
+    }
+}

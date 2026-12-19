@@ -34,7 +34,7 @@ pub use record::{
     BindingDesc, BindingKind, CompileError, ComputeShader, ComputeUserData, DESCRIPTOR_SLOT_BYTES,
     ExportFormat, InterpMode, MAX_COLOR_TARGETS, MAX_COMPUTE_USER_SGPRS, MAX_GRAPHICS_USER_SGPRS,
     MAX_SET_BYTES, MAX_SETS, PipelineLayoutDesc, PixelShader, PixelTail, PixelTailKey,
-    PixelUserData, PsInput, PushLoc, SetLayoutDesc, VERTEX_ENTRY_DWORDS, VertexShader,
+    PixelUserData, PsInput, PsSource, PushLoc, SetLayoutDesc, VERTEX_ENTRY_DWORDS, VertexShader,
     VertexUserData, XFB_BUFFERS, XFB_TABLE_DWORDS,
 };
 pub use spec::{Regs, Spec, SpecEntry};

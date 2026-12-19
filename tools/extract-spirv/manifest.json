@@ -105,7 +105,7 @@
       "BUILTIN",
       [
         "Position", "PointSize", "VertexIndex", "InstanceIndex", "FragCoord", "FrontFacing",
-        "FragDepth", "SampleId", "SamplePosition", "SampleMask", "PrimitiveId", "Layer", "ViewportIndex", "HelperInvocation",
+        "FragDepth", "SampleId", "SamplePosition", "SampleMask", "PrimitiveId", "PointCoord", "Layer", "ViewportIndex", "HelperInvocation",
         "NumWorkgroups", "WorkgroupSize", "WorkgroupId", "LocalInvocationId",
         "GlobalInvocationId", "LocalInvocationIndex", "DeviceIndex", "ViewIndex", "ClipDistance",
         "CullDistance", "SubgroupSize", "NumSubgroups", "SubgroupId", "SubgroupLocalInvocationId",

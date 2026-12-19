@@ -167,7 +167,6 @@ pub fn emit_pixel(lp: &LoweredPixel, ra: &RegAlloc) -> Result<PixelShader, Compi
         user_data: lp.user_data,
         spi_ps_input_ena: lp.spi_ps_input_ena,
         inputs: lp.inputs.clone(),
-        primitive_id: lp.primitive_id,
         outputs_written: lp.outputs_written,
         dual_src_written: lp.dual_src_written,
         writes_depth: lp.writes_depth,

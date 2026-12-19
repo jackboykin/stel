@@ -10,7 +10,7 @@ use crate::gfx12::rsrc_defs as d;
 use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Term, UnOp, Val, ValInfo};
 use crate::record::{
     CompileError, InterpMode, MAX_COLOR_TARGETS, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc,
-    PixelUserData, PsInput,
+    PixelUserData, PsInput, PsSource,
 };
 use crate::spirv::{SpvModule, SpvType};
 use crate::spirv_defs as spv;
@@ -35,6 +35,7 @@ pub fn lower_pixel(
     let mut uses_sample_id = false;
     let mut uses_sample_position = false;
     let mut primitive_id = false;
+    let mut point_coord = false;
     let mut uses_view_index = false;
     let mut ps_inputs: Vec<PixelInputSpec> = Vec::new();
     let mut ps_outputs: Vec<PixelOutputSpec> = Vec::new();
@@ -69,6 +70,7 @@ pub fn lower_pixel(
                         spv::BUILTIN_SAMPLEID => uses_sample_id = true,
                         spv::BUILTIN_SAMPLEPOSITION => uses_sample_position = true,
                         spv::BUILTIN_PRIMITIVEID => primitive_id = true,
+                        spv::BUILTIN_POINTCOORD => point_coord = true,
                         spv::BUILTIN_SAMPLEMASK => uses_sample_mask = true,
                         spv::BUILTIN_HELPERINVOCATION => asks_helper = true,
                         spv::BUILTIN_VIEWINDEX => uses_view_index = true,
@@ -212,9 +214,11 @@ pub fn lower_pixel(
     // `SPI_PS_INPUT_ENA` bit. The card hangs on a pixel shader given no set,
     // and a fragment's w comes only with a perspective set
     // (`radv_compute_spi_ps_input`).
-    let mut spi_ps_input_ena = ps_inputs
-        .iter()
-        .filter_map(|i| barycentrics(i.mode, i.at))
+    // The place in a point is interpolated as a smooth input is.
+    let in_point = point_coord.then_some((InterpMode::Smooth, At::Center));
+    let mut spi_ps_input_ena = (ps_inputs.iter().map(|i| (i.mode, i.at)))
+        .chain(in_point)
+        .filter_map(|(mode, at)| barycentrics(mode, at))
         .fold(0u32, |m, bit| m | 1 << bit);
     // An input interpolated again takes its mode's weights at the centroid,
     // or at the center to move them from.
@@ -321,11 +325,22 @@ pub fn lower_pixel(
         });
         ctx.local_vars.len() - 1
     });
-    // The primitive's id is the input after the last location's: what a
-    // primitive gives comes after what its vertices give.
-    let mut places: Vec<u8> = ps_inputs.iter().map(|i| i.share.location).collect();
-    places.dedup();
-    let primitive_attr = primitive_id.then_some(places.len() as u8);
+    let mut inputs: Vec<PsInput> = ps_inputs
+        .iter()
+        .map(|i| PsInput {
+            from: PsSource::Location(i.share.location),
+            mode: i.mode,
+        })
+        .collect();
+    inputs.dedup_by_key(|i| i.from);
+    let mut also = |read: bool, from, mode| {
+        read.then(|| {
+            inputs.push(PsInput { from, mode });
+            inputs.len() as u8 - 1
+        })
+    };
+    let point_attr = also(point_coord, PsSource::PointCoord, InterpMode::Smooth);
+    let primitive_attr = also(primitive_id, PsSource::PrimitiveId, InterpMode::Flat);
     ctx.lower_pixel_entry(
         &ud,
         &ps_inputs,
@@ -338,26 +353,17 @@ pub fn lower_pixel(
             front_face: front_face_vgpr,
             ancillary: ancillary_vgpr,
             coverage: coverage_vgpr,
+            point_attr,
             primitive_attr,
         },
     )?;
     ctx.settle_phis();
-
-    let mut inputs: Vec<PsInput> = ps_inputs
-        .iter()
-        .map(|i| PsInput {
-            location: i.share.location,
-            mode: i.mode,
-        })
-        .collect();
-    inputs.dedup_by_key(|i| i.location);
 
     Ok(LoweredPixel {
         func,
         user_data: ud,
         spi_ps_input_ena,
         inputs,
-        primitive_id,
         outputs_written,
         dual_src_written,
         writes_depth,
@@ -415,7 +421,9 @@ struct EntryVgprs {
     front_face: Option<u8>,
     ancillary: Option<u8>,
     coverage: Option<u8>,
-    /// The input the primitive's id is, if the shader reads it.
+    /// The inputs the place in a point and the primitive's id are, if the
+    /// shader reads them.
+    point_attr: Option<u8>,
     primitive_attr: Option<u8>,
 }
 
@@ -490,6 +498,7 @@ impl LowerCtx<'_> {
             front_face,
             ancillary,
             coverage,
+            point_attr,
             primitive_attr,
         } = vgprs;
         let entry = self.func.new_block();
@@ -508,7 +517,8 @@ impl LowerCtx<'_> {
             self.func
                 .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
         });
-        let prim_mask = if !ps_inputs.is_empty() || primitive_attr.is_some() {
+        let read = !ps_inputs.is_empty() || point_attr.is_some() || primitive_attr.is_some();
+        let prim_mask = if read {
             Some(self.func.emit(entry, ValInfo::S1, Op::SysSgpr(ud.count)))
         } else {
             None
@@ -589,20 +599,8 @@ impl LowerCtx<'_> {
                 let mut params = Vec::new();
                 for chan in 0..comps {
                     let chan = (share.component + chan) as u8;
-                    let v = match weights {
-                        None => self
-                            .func
-                            .emit(entry, ValInfo::V1, Op::LdsParamLoad { attr, chan }),
-                        Some((i, j)) => {
-                            let p =
-                                self.func
-                                    .emit(entry, ValInfo::V1, Op::LdsParamRaw { attr, chan });
-                            params.push(p);
-                            let t = self.func.emit(entry, ValInfo::V1, Op::VInterpP10 { p, i });
-                            self.func
-                                .emit(entry, ValInfo::V1, Op::VInterpP2 { p, j, acc: t })
-                        }
-                    };
+                    let (v, p) = self.ps_channel(entry, attr, chan, weights);
+                    params.extend(p);
                     vals.push(v);
                 }
                 if !share.whole {
@@ -625,10 +623,17 @@ impl LowerCtx<'_> {
                     }),
                 );
             }
-            self.ps_primitive_id = primitive_attr.map(|attr| {
-                let id = Op::LdsParamLoad { attr, chan: 0 };
-                self.func.emit(entry, ValInfo::V1, id)
-            });
+            if let Some(attr) = point_attr {
+                let bit = barycentrics(InterpMode::Smooth, At::Center);
+                let weights = bit.and_then(|bit| self.ps_ij[bit as usize]);
+                let weights = weights.ok_or_else(|| {
+                    CompileError::new("internal: PointCoord without its barycentrics")
+                })?;
+                let st = [0, 1].map(|chan| self.ps_channel(entry, attr, chan, Some(weights)).0);
+                self.ps_point_coord = Some(st);
+            }
+            self.ps_primitive_id =
+                primitive_attr.map(|attr| self.ps_channel(entry, attr, 0, None).0);
         }
 
         let mut color_slots: Vec<ColorSlot> = Vec::with_capacity(ps_outputs.len());
@@ -713,6 +718,26 @@ impl LowerCtx<'_> {
         };
         self.finish_layout();
         Ok(())
+    }
+
+    /// Channel `chan` of input `attr`: by `weights`, with the parameter they
+    /// weigh, or as the primitive's first vertex gives it.
+    fn ps_channel(
+        &mut self,
+        entry: BlockId,
+        attr: u8,
+        chan: u8,
+        weights: Option<(Val, Val)>,
+    ) -> (Val, Option<Val>) {
+        let Some((i, j)) = weights else {
+            let flat = Op::LdsParamLoad { attr, chan };
+            return (self.func.emit(entry, ValInfo::V1, flat), None);
+        };
+        let p = Op::LdsParamRaw { attr, chan };
+        let p = self.func.emit(entry, ValInfo::V1, p);
+        let t = self.func.emit(entry, ValInfo::V1, Op::VInterpP10 { p, i });
+        let v = Op::VInterpP2 { p, j, acc: t };
+        (self.func.emit(entry, ValInfo::V1, v), Some(p))
     }
 
     /// `InterpolateAtCentroid`, `InterpolateAtSample` and

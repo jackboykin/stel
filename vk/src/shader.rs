@@ -517,7 +517,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 entries: &vs_entries,
                 data: vs_data,
                 regs: regs_asked(),
-                primitive_id: lookup_ps.as_ref().is_some_and(|ps| ps.primitive_id),
+                primitive_id: lookup_ps.as_ref().is_some_and(|ps| ps.primitive_id()),
             };
             let vs_key =
                 |spec: &Spec| ShaderKey::new(vs_spirv, vs_entry, spec, &layout_desc, WaveSize::W32);
@@ -560,7 +560,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 }
             };
             let vs_spec = Spec {
-                primitive_id: ps.primitive_id,
+                primitive_id: ps.primitive_id(),
                 ..vs_spec
             };
             let vs_key = vs_key(&vs_spec);

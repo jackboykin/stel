@@ -639,6 +639,15 @@ impl LowerCtx<'_> {
                     ]))
                 }
             }
+            spv::BUILTIN_POINTCOORD => {
+                let st = self.ps_point_coord.ok_or_else(|| {
+                    CompileError::new("PointCoord is read in the pixel stage alone")
+                })?;
+                Ok(match comp {
+                    Some(c) => LoweredVal::Scalar(st[c]),
+                    None => LoweredVal::Vec(st.to_vec()),
+                })
+            }
             spv::BUILTIN_PRIMITIVEID => {
                 let v = self.ps_primitive_id.ok_or_else(|| {
                     CompileError::new("PrimitiveId is read in the pixel stage alone")
@@ -985,7 +994,7 @@ mod located_tests {
     use super::*;
     use crate::spec::Spec;
     use crate::tests::compile_glsl_stage;
-    use crate::{compile_pixel, compile_vertex};
+    use crate::{PsSource, compile_pixel, compile_vertex};
 
     const VERT: &str = "#version 450
 struct S { mat2 m; vec3 v[2]; float f; };
@@ -1077,13 +1086,16 @@ void main() {
         let layout = PipelineLayoutDesc::default();
         let spv = compile_glsl_stage("frag", frag);
         let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
-        let at: Vec<u8> = ps.inputs.iter().map(|i| i.location).collect();
-        assert_eq!(at, [1, 3, 4, 5, 6, 7, 9, 10, 12]);
+        let at: Vec<PsSource> = ps.inputs.iter().map(|i| i.from).collect();
+        assert_eq!(at, [1, 3, 4, 5, 6, 7, 9, 10, 12].map(PsSource::Location));
         let flat = ps
             .inputs
             .iter()
             .filter(|i| i.mode == crate::InterpMode::Flat);
-        assert_eq!(flat.map(|i| i.location).collect::<Vec<_>>(), [1, 12]);
+        assert_eq!(
+            flat.map(|i| i.from).collect::<Vec<_>>(),
+            [1, 12].map(PsSource::Location)
+        );
         assert_eq!(ps.outputs_written, 0b110);
     }
 
@@ -1115,10 +1127,16 @@ void main() {
         let frag = "#version 450
 layout(location = 3) in vec2 a;
 layout(location = 0) out vec4 color;
-void main() { color = vec4(a, gl_PrimitiveID, 1); }";
+void main() { color = vec4(a + gl_PointCoord, gl_PrimitiveID, 1); }";
         let spv = compile_glsl_stage("frag", frag);
         let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
-        assert_eq!((ps.inputs.len(), ps.primitive_id), (1, true));
+        let from: Vec<PsSource> = ps.inputs.iter().map(|i| i.from).collect();
+        let want = [
+            PsSource::Location(3),
+            PsSource::PointCoord,
+            PsSource::PrimitiveId,
+        ];
+        assert_eq!((from, ps.primitive_id()), (want.to_vec(), true));
     }
 
     #[test]
@@ -1142,7 +1160,7 @@ void main() { color = vec4(a, b, c) + d.xyzz; }";
         assert_eq!(vs.outputs, [2, 5]);
         let spv = compile_glsl_stage("frag", frag);
         let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
-        let at: Vec<u8> = ps.inputs.iter().map(|i| i.location).collect();
-        assert_eq!(at, [2, 5]);
+        let at: Vec<PsSource> = ps.inputs.iter().map(|i| i.from).collect();
+        assert_eq!(at, [2, 5].map(PsSource::Location));
     }
 }
