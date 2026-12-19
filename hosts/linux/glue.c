@@ -2009,6 +2009,10 @@ static int stel_map_bars(struct pci_dev *pdev, struct stel_bars *b)
 	return 0;
 }
 
+static uint host_mib;
+module_param(host_mib, uint, 0444);
+MODULE_PARM_DESC(host_mib, "host memory the card may pin, in MiB; 0 is half of RAM");
+
 static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	struct stel_device *sd;
@@ -2044,8 +2048,9 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	init_rwsem(&sd->reset_rw);
 	INIT_LIST_HEAD(&sd->retiring_bos);
 	{
+		u64 ram = (u64)totalram_pages() * PAGE_SIZE;
 		u64 host_cap =
-			min_t(u64, ((u64)totalram_pages() * PAGE_SIZE) / 2, stel_va_window_bytes);
+			min3(host_mib ? (u64)host_mib << 20 : ram / 2, ram, stel_va_window_bytes);
 
 		if (host_cap >= stel_block_bytes)
 			host_cap &= ~(stel_block_bytes - 1);
