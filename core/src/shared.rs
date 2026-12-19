@@ -643,3 +643,141 @@ fn ended_device_refuses_gfx_submit() {
     dev.destroy_address_space(space).unwrap();
     dev.shutdown().unwrap();
 }
+
+#[test]
+fn compute_queue_runs_under_mes_below_graphics_priority() {
+    use super::mes::v12_api_defs::{
+        AMD_PRIORITY_LEVEL_LOW, AMD_PRIORITY_LEVEL_NORMAL, MES_QUEUE_TYPE_COMPUTE,
+        MES_QUEUE_TYPE_GFX,
+    };
+    use super::pm4::{DmaCopy, HANG_MS, IndirectBuffer, Pm4Builder, QueueKind};
+
+    let p = MockPlatform::new(false, false);
+    let card = card(&p);
+    let mut root = Token::root();
+    let free = &mut root;
+
+    let gfx_open = block(&p, open(&p, &card)).unwrap();
+    let comp_open = block(&p, open(&p, &card)).unwrap();
+    let (gfx_id, gfx_block) = block(&p, queue(&p, &card, &gfx_open, Engine::Graphics)).unwrap();
+    let (comp_id, comp_block) = block(&p, queue(&p, &card, &comp_open, Engine::Compute)).unwrap();
+
+    let queues = p.user_queues();
+    assert_eq!(queues.len(), 2);
+    let gfx_q = queues
+        .iter()
+        .find(|q| q.qtype == MES_QUEUE_TYPE_GFX)
+        .expect("graphics queue registered with MES");
+    let comp_q = queues
+        .iter()
+        .find(|q| q.qtype == MES_QUEUE_TYPE_COMPUTE)
+        .expect("compute queue registered with MES");
+    assert_eq!(gfx_q.global_prio, AMD_PRIORITY_LEVEL_NORMAL);
+    assert_eq!(gfx_q.inprocess_prio, AMD_PRIORITY_LEVEL_NORMAL);
+    assert_eq!(comp_q.global_prio, AMD_PRIORITY_LEVEL_LOW);
+    assert_eq!(comp_q.inprocess_prio, AMD_PRIORITY_LEVEL_LOW);
+    assert!(comp_q.global_prio < gfx_q.global_prio);
+    assert_ne!(comp_q.doorbell_dword, gfx_q.doorbell_dword);
+
+    let block_c = block(&p, block_of(&p, &card)).unwrap();
+    let va_c = block(
+        &p,
+        card.enter(
+            &p,
+            free,
+            Op::Map,
+            &comp_open,
+            async |whole, _, held, room| {
+                whole
+                    .map(&p, held, &mut room.space, &[block_c], MemType::Nc)
+                    .await
+            },
+        ),
+    )
+    .unwrap();
+    let dst_va = va_c + 0x1000;
+    let copy_va = va_c + 0x2000;
+    let ts_va = va_c + 0x3000;
+    let mut words = [0u32; 128];
+    let mut b = Pm4Builder::new(&mut words);
+    b.write_data(dst_va, &[0x1122_3344, 0x5566_7788], true)
+        .unwrap();
+    b.mec_barrier(Pm4Builder::LANE_CACHES).unwrap();
+    b.cp_dma_for(
+        QueueKind::Compute,
+        [DmaCopy {
+            dst: copy_va,
+            src: dst_va,
+            bytes: 8,
+            fill: false,
+        }],
+    )
+    .unwrap();
+    b.mec_barrier(Pm4Builder::EVERY_CACHE).unwrap();
+    b.write_timestamp(ts_va).unwrap();
+    let dwords = b.dwords().len() as u32;
+    p.vram_write_dwords(block_c.at(0), b.dwords());
+    card.flush_open_hdp(&p, free, &comp_open).unwrap();
+
+    let comp_seq = card
+        .submit(
+            &p,
+            free,
+            &comp_open,
+            comp_id,
+            &[IndirectBuffer { va: va_c, dwords }],
+        )
+        .unwrap();
+    let gfx_seq = card.submit(&p, free, &gfx_open, gfx_id, &[]).unwrap();
+    block(&p, reached(&p, &card, &comp_open, comp_id, comp_seq));
+    block(&p, reached(&p, &card, &gfx_open, gfx_id, gfx_seq));
+
+    assert_eq!(p.vram_read32(block_c.at(0x2000)), 0x1122_3344);
+    assert_eq!(p.vram_read32(block_c.at(0x2004)), 0x5566_7788);
+    assert!(p.vram_read64(block_c.at(0x3000)) > 0);
+    p.assert_never_violated();
+
+    p.hold_queues();
+    let _stuck = card.submit(&p, free, &comp_open, comp_id, &[]).unwrap();
+    let mut forgotten = Vec::new();
+    let _ = block(
+        &p,
+        card.watch(&p, free, &comp_open, 0, |id, _| forgotten.push(id)),
+    )
+    .unwrap();
+    let _ = block(
+        &p,
+        card.watch(&p, free, &comp_open, HANG_MS, |id, _| forgotten.push(id)),
+    )
+    .unwrap();
+    assert_eq!(forgotten.as_slice(), &[comp_id]);
+    assert!(
+        p.user_queues()
+            .iter()
+            .any(|q| q.qtype == MES_QUEUE_TYPE_COMPUTE && q.reset && !q.active)
+    );
+    let gfx_seq2 = card.submit(&p, free, &gfx_open, gfx_id, &[]).unwrap();
+    p.run_gpu();
+    block(&p, reached(&p, &card, &gfx_open, gfx_id, gfx_seq2));
+
+    block(
+        &p,
+        card.enter(
+            &p,
+            free,
+            Op::Unmap,
+            &comp_open,
+            async |whole, door, held, room| {
+                whole.unmap(&p, held, door, &mut room.space, va_c, 1).await
+            },
+        ),
+    )
+    .unwrap();
+    block(&p, give_back(&p, &card, block_c)).unwrap();
+    block(&p, card.close(&p, free, &comp_open, |_, _| ()));
+    block(&p, card.close(&p, free, &gfx_open, |_, _| ()));
+    block(&p, give_back(&p, &card, comp_block)).unwrap();
+    block(&p, give_back(&p, &card, gfx_block)).unwrap();
+    assert!(block(&p, card.shut_down(&p, free)));
+    p.assert_never_violated();
+}

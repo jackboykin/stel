@@ -38,7 +38,7 @@ use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, Host, LogLevel, Platform, ScratchBuf, block};
-use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, Ring, Stood};
+use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueKind, QueueSpec, Ring, Stood};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
@@ -1066,7 +1066,8 @@ impl<R: RawLock> Whole<R> {
     ) -> Result<(), Error> {
         let gmc = &self.core.gmc;
         self.hub(p, held, async |mes| {
-            mes.reset_gfx_queue(p, gmc, queue.doorbell_dword()).await
+            mes.reset_gfx_queue(p, gmc, queue.kind, queue.doorbell_dword())
+                .await
         })
         .await
     }
@@ -2153,21 +2154,46 @@ impl<R: RawLock> Whole<R> {
         space: &mut AddressSpace,
         slot: u32,
     ) -> Result<GfxQueue, Error> {
+        self.create_user_queue(p, held, space, QueueKind::Graphics, slot)
+            .await
+    }
+
+    pub async fn create_user_queue<P: Platform>(
+        &self,
+        p: &P,
+        held: &mut Token<impl level::Outside>,
+        space: &mut AddressSpace,
+        kind: QueueKind,
+        slot: u32,
+    ) -> Result<GfxQueue, Error> {
         self.live()?;
         let block = self.books(held, |books| books.vram.alloc_block())?;
-        let made = self.create_gfx_queue_with_block(p, held, space, slot, block);
+        let made = self.create_user_queue_with_block(p, held, space, kind, slot, block);
         made.await
             .inspect_err(|_| self.books(held, |books| books.vram.free_block(block)))
     }
 
-    /// Map caller-owned `block` into `space` as a queue's, and have the
-    /// scheduler run it. Refused, it leaves nothing behind and `block` is
-    /// the caller's as before. Past that it fails only as the device ends.
     pub async fn create_gfx_queue_with_block<P: Platform>(
         &self,
         p: &P,
         held: &mut Token<impl level::Outside>,
         space: &mut AddressSpace,
+        slot: u32,
+        block: VramBlock,
+    ) -> Result<GfxQueue, Error> {
+        self.create_user_queue_with_block(p, held, space, QueueKind::Graphics, slot, block)
+            .await
+    }
+
+    /// Map caller-owned `block` into `space` as a queue's, and have the
+    /// scheduler run it. Refused, it leaves nothing behind and `block` is
+    /// the caller's as before. Past that it fails only as the device ends.
+    pub async fn create_user_queue_with_block<P: Platform>(
+        &self,
+        p: &P,
+        held: &mut Token<impl level::Outside>,
+        space: &mut AddressSpace,
+        kind: QueueKind,
         slot: u32,
         block: VramBlock,
     ) -> Result<GfxQueue, Error> {
@@ -2180,8 +2206,11 @@ impl<R: RawLock> Whole<R> {
                 &mut books.carver,
                 hdp,
                 space,
-                slot,
-                block,
+                QueueSpec {
+                    kind,
+                    slot,
+                    mem_block: block,
+                },
             )
         })?;
         let gmc = &self.core.gmc;
@@ -2752,6 +2781,16 @@ impl<P: Host> Device<P> {
         slot: u32,
     ) -> Result<GfxQueue, Error> {
         self.run(async |p, whole, _, free| whole.create_gfx_queue(p, free, space, slot).await)
+    }
+
+    pub fn create_compute_queue(
+        &mut self,
+        space: &mut AddressSpace,
+        slot: u32,
+    ) -> Result<GfxQueue, Error> {
+        self.run(async |p, whole, _, free| {
+            (whole.create_user_queue(p, free, space, QueueKind::Compute, slot)).await
+        })
     }
 
     pub fn create_gfx_queue_with_block(

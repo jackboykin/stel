@@ -97,6 +97,12 @@ impl Cp {
                 let counts = words(&bytes);
                 self.dispatch([counts[0], counts[1], counts[2]], initiator, mem)
             }
+            (p::PACKET3_DISPATCH_INDIRECT, &[lo, hi, initiator]) => {
+                let mut bytes = [0u8; 12];
+                mem.read(va(lo, hi), &mut bytes)?;
+                let counts = words(&bytes);
+                self.dispatch([counts[0], counts[1], counts[2]], initiator, mem)
+            }
             (
                 p::PACKET3_DRAW_INDEX_AUTO
                 | p::PACKET3_DRAW_INDEX_2

@@ -29,23 +29,28 @@ use super::super::ih::v7_0_regs::{
     SOC21_IH_CLIENTID_GRBM_CP,
 };
 use super::super::mes::v12_api_defs::{
-    API_FRAME_SIZE_IN_DWORDS, MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS,
-    MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET,
-    MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
+    API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL,
+    MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, MES_QUEUE_TYPE_COMPUTE, MES_QUEUE_TYPE_GFX,
+    MES_QUEUE_TYPE_SCHQ, MES_REMOVE_QUEUE_QUEUE_TYPE, MES_RESET_QUEUE_TYPE, MES_SCH_API_ADD_QUEUE,
+    MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE,
+    MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1,
+    MES_SCH_API_SUSPEND,
 };
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::platform::field_get;
 use super::super::pm4_defs::{
-    PACKET_TYPE3, PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_SRC_SEL_SHIFT,
-    PACKET3_EVENT_WRITE, PACKET3_INDIRECT_BUFFER, PACKET3_NOP, PACKET3_RELEASE_MEM,
-    PACKET3_WAIT_REG_MEM, PACKET3_WRITE_DATA,
+    PACKET_TYPE3, PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_CP_SYNC,
+    PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_EVENT_WRITE, PACKET3_INDIRECT_BUFFER, PACKET3_NOP,
+    PACKET3_RELEASE_MEM, PACKET3_WAIT_REG_MEM, PACKET3_WRITE_DATA,
 };
 use super::super::pm4_fields::{
+    MEC_ACQUIRE_MEM_COHER_SIZE_HI, MEC_INDIRECT_BUFFER_IB_SIZE, MEC_INDIRECT_BUFFER_INHERIT_VMID,
+    MEC_INDIRECT_BUFFER_VALID, PFP_ACQUIRE_MEM_PWS_ENA, PFP_ACQUIRE_MEM_PWS_ENA2,
     PFP_EVENT_WRITE_EVENT_INDEX, PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP,
     PFP_EVENT_WRITE_EVENT_TYPE, PFP_EVENT_WRITE_INSTANCE_ENABLE, PFP_INDIRECT_BUFFER_IB_SIZE,
     PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_DATA_SEL,
     PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER, PFP_RELEASE_MEM_INT_SEL,
-    PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM,
+    PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM, PFP_RELEASE_MEM_PWS_ENABLE,
 };
 use super::super::psp::gfx_if_defs::{
     GFX_CMD_ID_AUTOLOAD_RLC, GFX_CMD_ID_FB_FW_RESERV_ADDR, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR,
@@ -959,7 +964,7 @@ impl OracleState {
                     let db = self.read_u32_vram(slot_off + 72);
                     let mqd_mc = self.read_u64_vram(slot_off + 80);
                     let mqd_off = mqd_mc.saturating_sub(MOCK_MC_BASE);
-                    if pipe == 1 && qtype == 3 {
+                    if pipe == 1 && qtype == MES_QUEUE_TYPE_SCHQ {
                         let pq_lo = self.read_u32_vram(mqd_off + 136 * 4) as u64;
                         let pq_hi = self.read_u32_vram(mqd_off + 137 * 4) as u64;
                         self.mes_pipe_ring[0] =
@@ -967,43 +972,10 @@ impl OracleState {
                         self.mes_pipe_db[0] = db;
                         self.mes_pipe_rptr[0] = 0;
                         self.mes_pipe_wptr[0] = 0;
-                    } else if pipe == 0 && qtype == 0 {
-                        let root_pd = self.read_u64_vram(slot_off + 8) & !0xfff;
-                        let ring_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE) as u64;
-                        let ring_hi =
-                            self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE_HI) as u64;
-                        let ring_va = (ring_lo | (ring_hi << 32)) << 8;
-                        let wptr_lo =
-                            self.read_u32_vram(mqd_off + gc::GMQD_CP_RB_WPTR_POLL_ADDR_LO) as u64;
-                        let wptr_hi =
-                            self.read_u32_vram(mqd_off + gc::GMQD_CP_RB_WPTR_POLL_ADDR_HI) as u64;
-                        let wptr_va = wptr_lo | (wptr_hi << 32);
-                        let q_dwords = self.read_u32_vram(slot_off + 120) as u64;
-                        let pasid = self.read_u32_vram(slot_off + 4) as u16;
-                        if let Some(root) = root_pd.checked_sub(MOCK_FB_OFFSET) {
-                            self.tlb_queue_added(root, pasid);
-                        }
-                        let ring_vram = self.staging.unobserved(|| {
-                            match self.translate_va(root_pd, ring_va, 0) {
-                                Some(Target::Vram(off)) => Some(off),
-                                _ => None,
-                            }
-                        });
-                        self.user_queues.push(MappedUserQueue {
-                            ring_va,
-                            wptr_va,
-                            ring_dwords: q_dwords,
-                            doorbell_dword: db,
-                            root_pd_vram: root_pd,
-                            ring_vram,
-                            rptr_dw: 0,
-                            wptr_dw: 0,
-                            ib_rptr: 0,
-                            active: true,
-                            pasid,
-                            faulted: false,
-                            reset: false,
-                        });
+                    } else if pipe == 0
+                        && (qtype == MES_QUEUE_TYPE_GFX || qtype == MES_QUEUE_TYPE_COMPUTE)
+                    {
+                        ok &= self.add_user_queue(slot_off, qtype, db, mqd_off);
                     }
                 }
                 // `MESAPI__RESET` of one queue, by its doorbell: it runs
@@ -1011,8 +983,9 @@ impl OracleState {
                 MES_SCH_API_RESET => {
                     let only = self.read_u32_vram(slot_off + 4) & 1 != 0;
                     let db = self.read_u32_vram(slot_off + 16);
+                    let qtype = self.read_u32_vram(slot_off + MES_RESET_QUEUE_TYPE as u64);
                     let named = (self.user_queues.iter_mut())
-                        .find(|q| q.active && q.doorbell_dword == db)
+                        .find(|q| q.active && q.doorbell_dword == db && q.qtype == qtype)
                         .filter(|_| only);
                     match named {
                         Some(q) => q.reset = true,
@@ -1021,11 +994,14 @@ impl OracleState {
                 }
                 MES_SCH_API_REMOVE_QUEUE => {
                     let db = self.read_u32_vram(slot_off + 4);
+                    let qtype = self.read_u32_vram(slot_off + MES_REMOVE_QUEUE_QUEUE_TYPE as u64);
+                    let mut matched = false;
                     for i in 0..self.user_queues.len() {
                         let q = self.user_queues[i];
-                        if q.doorbell_dword != db || !q.active {
+                        if q.doorbell_dword != db || q.qtype != qtype || !q.active {
                             continue;
                         }
+                        matched = true;
                         self.user_queues[i].active = false;
                         if let Some(ring) = q.ring_vram {
                             self.torn_passed(ring, q.ring_dwords, 0, q.ring_dwords);
@@ -1033,6 +1009,9 @@ impl OracleState {
                         if let Some(root) = q.root_pd_vram.checked_sub(MOCK_FB_OFFSET) {
                             self.tlb_queue_removed(root);
                         }
+                    }
+                    if !matched {
+                        ok = false;
                     }
                 }
                 _ => {}
@@ -1044,6 +1023,98 @@ impl OracleState {
             self.answer_mes(slot_off, opcode, ok && !refused);
             self.mes_pipe_rptr[pipe] += API_FRAME_SIZE_IN_DWORDS as u64;
         }
+    }
+
+    fn add_user_queue(&mut self, slot_off: u64, qtype: u32, db: u32, mqd_off: u64) -> bool {
+        struct ParsedMqd {
+            ring_va: u64,
+            wptr_va: u64,
+            valid: bool,
+        }
+        let db_qw = db >> 1;
+        let parsed = if qtype == MES_QUEUE_TYPE_GFX {
+            let in_range = (nbif::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START
+                ..=nbif::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END)
+                .contains(&db_qw);
+            let ring_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE) as u64;
+            let ring_hi = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE_HI) as u64;
+            let wptr_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_RB_WPTR_POLL_ADDR_LO) as u64;
+            let wptr_hi = self.read_u32_vram(mqd_off + gc::GMQD_CP_RB_WPTR_POLL_ADDR_HI) as u64;
+            ParsedMqd {
+                ring_va: (ring_lo | (ring_hi << 32)) << 8,
+                wptr_va: wptr_lo | (wptr_hi << 32),
+                valid: in_range,
+            }
+        } else {
+            let in_range = (nbif::AMDGPU_NAVI10_DOORBELL_USERQUEUE_START
+                ..=nbif::AMDGPU_NAVI10_DOORBELL_USERQUEUE_END)
+                .contains(&db_qw);
+            let hdr = self.read_u32_vram(mqd_off + gc::CMQD_HEADER);
+            let eop_lo = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_EOP_BASE_ADDR_LO);
+            let eop_hi = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_EOP_BASE_ADDR_HI);
+            let eop_cntl = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_EOP_CONTROL);
+            let pq_cntl = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_CONTROL);
+            let db_cntl = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_DOORBELL_CONTROL);
+            let quantum = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_QUANTUM);
+            let active = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_ACTIVE);
+            let mqd_ok = in_range
+                && hdr == 0xc031_0800
+                && (eop_lo != 0 || eop_hi != 0)
+                && field_get(eop_cntl, gc::CP_HQD_EOP_CONTROL_EOP_SIZE) == 8
+                && field_get(pq_cntl, gc::CP_HQD_PQ_CONTROL_PRIV_STATE) == 0
+                && field_get(pq_cntl, gc::CP_HQD_PQ_CONTROL_KMD_QUEUE) == 0
+                && field_get(db_cntl, gc::CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN) == 1
+                && field_get(db_cntl, gc::CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET) == db
+                && field_get(quantum, gc::CP_HQD_QUANTUM_QUANTUM_EN) == 1
+                && active == 0;
+            let ring_lo = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_BASE_LO) as u64;
+            let ring_hi = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_BASE_HI) as u64;
+            let wptr_lo = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_LO) as u64;
+            let wptr_hi = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_HI) as u64;
+            ParsedMqd {
+                ring_va: (ring_lo | (ring_hi << 32)) << 8,
+                wptr_va: wptr_lo | (wptr_hi << 32),
+                valid: mqd_ok,
+            }
+        };
+        if !parsed.valid {
+            return false;
+        }
+        let inprocess_prio =
+            self.read_u32_vram(slot_off + MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY as u64);
+        let global_prio =
+            self.read_u32_vram(slot_off + MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL as u64);
+        let root_pd = self.read_u64_vram(slot_off + 8) & !0xfff;
+        let q_dwords = self.read_u32_vram(slot_off + 120) as u64;
+        let pasid = self.read_u32_vram(slot_off + 4) as u16;
+        if let Some(root) = root_pd.checked_sub(MOCK_FB_OFFSET) {
+            self.tlb_queue_added(root, pasid);
+        }
+        let ring_vram =
+            self.staging
+                .unobserved(|| match self.translate_va(root_pd, parsed.ring_va, 0) {
+                    Some(Target::Vram(off)) => Some(off),
+                    _ => None,
+                });
+        self.user_queues.push(MappedUserQueue {
+            qtype,
+            inprocess_prio,
+            global_prio,
+            ring_va: parsed.ring_va,
+            wptr_va: parsed.wptr_va,
+            ring_dwords: q_dwords,
+            doorbell_dword: db,
+            root_pd_vram: root_pd,
+            ring_vram,
+            rptr_dw: 0,
+            wptr_dw: 0,
+            ib_rptr: 0,
+            active: true,
+            pasid,
+            faulted: false,
+            reset: false,
+        });
+        true
     }
 
     /// Write a command's status where the command names it: the value it
@@ -1186,8 +1257,14 @@ impl OracleState {
     /// A header the cp may read for the ring packet whose dword `i` is at
     /// `va_of(i)` that the core never writes there: one of another type,
     /// framing, or opcode, or an indirect buffer whose control dword may
-    /// read without the inherit bit.
-    fn bad_ring_header(&self, root: u64, va_of: &dyn Fn(u64) -> u64, count: u64) -> Option<u32> {
+    /// read without the bits its front end needs.
+    fn bad_ring_header(
+        &self,
+        qtype: u32,
+        root: u64,
+        va_of: &dyn Fn(u64) -> u64,
+        count: u64,
+    ) -> Option<u32> {
         let reads = |i: u64| {
             let at = self
                 .staging
@@ -1197,9 +1274,15 @@ impl OracleState {
                 _ => std::vec::Vec::new(),
             }
         };
+        let ib_flags = if qtype == MES_QUEUE_TYPE_COMPUTE {
+            MEC_INDIRECT_BUFFER_VALID.1.mask() | MEC_INDIRECT_BUFFER_INHERIT_VMID.1.mask()
+        } else {
+            PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask()
+        };
         let inherits = || {
-            let inherit = PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask();
-            reads(3).iter().all(|&control| control & inherit != 0)
+            reads(3)
+                .iter()
+                .all(|&control| control & ib_flags == ib_flags)
         };
         reads(0).into_iter().find(|&hdr| {
             let ok = match (hdr >> 8) & 0xff {
@@ -1292,6 +1375,8 @@ impl OracleState {
         ib_rptr: &mut u64,
     ) -> u64 {
         let root = self.user_queues[queue].root_pd_vram;
+        let qtype = self.user_queues[queue].qtype;
+        let is_mec = qtype == MES_QUEUE_TYPE_COMPUTE;
         let mut rptr = from;
         while rptr < to {
             let Some(hdr) = self.fetch_pm4(root, va_of(rptr)) else {
@@ -1303,11 +1388,29 @@ impl OracleState {
             let qw = |s: &Self, i: u64| Some(dw(s, i)? as u64 | (dw(s, i + 1)? as u64) << 32);
             if allow_ib
                 && self.bad_ring_headers.len() < 64
-                && let Some(bad) = self.bad_ring_header(root, &|i| va_of(rptr + i), count)
+                && let Some(bad) = self.bad_ring_header(qtype, root, &|i| va_of(rptr + i), count)
             {
                 self.bad_ring_headers.push((rptr, bad));
             }
             match opcode {
+                PACKET3_ACQUIRE_MEM if count == 7 && is_mec => {
+                    let Some(dw1) = dw(self, 1) else {
+                        return rptr;
+                    };
+                    let Some(dw3) = dw(self, 3) else {
+                        return rptr;
+                    };
+                    let Some(dw6) = dw(self, 6) else {
+                        return rptr;
+                    };
+                    if dw1 & PFP_ACQUIRE_MEM_PWS_ENA2.1.mask() != 0
+                        || dw6 & PFP_ACQUIRE_MEM_PWS_ENA.1.mask() != 0
+                    {
+                        self.refuse("PWS ACQUIRE_MEM on MEC compute queue");
+                    } else if dw3 & !MEC_ACQUIRE_MEM_COHER_SIZE_HI.1.mask() != 0 {
+                        self.refuse("MEC ACQUIRE_MEM coher_size_hi exceeds 8 bits");
+                    }
+                }
                 PACKET3_WRITE_DATA if count >= 4 => {
                     let Some(dst_va) = qw(self, 2) else {
                         return rptr;
@@ -1322,6 +1425,12 @@ impl OracleState {
                     }
                 }
                 PACKET3_RELEASE_MEM if count >= 7 => {
+                    let Some(ev) = dw(self, 1) else {
+                        return rptr;
+                    };
+                    if is_mec && ev & PFP_RELEASE_MEM_PWS_ENABLE.1.mask() != 0 {
+                        self.refuse("PWS RELEASE_MEM on MEC compute queue");
+                    }
                     let Some(data) = dw(self, 2) else {
                         return rptr;
                     };
@@ -1351,12 +1460,26 @@ impl OracleState {
                     if int_sel == 1
                         || int_sel == PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM
                     {
-                        self.ih_raise(
-                            SOC21_IH_CLIENTID_GRBM_CP,
-                            GFX_12_0_0__SRCID__CP_EOP_INTERRUPT,
-                            0,
-                            [0, 0],
-                        );
+                        let int_enabled = if is_mec {
+                            let need = gc::CP_ME1_PIPE0_INT_CNTL_TIME_STAMP_INT_ENABLE.mask()
+                                | gc::CP_ME1_PIPE0_INT_CNTL_GENERIC0_INT_ENABLE.mask();
+                            let p0 = BASE_GC[0] + gc::CP_ME1_PIPE0_INT_CNTL.offset();
+                            let p1 = BASE_GC[0] + gc::CP_ME1_PIPE1_INT_CNTL.offset();
+                            self.reg(p0) & need == need && self.reg(p1) & need == need
+                        } else {
+                            let need = gc::CP_INT_CNTL_RING0_TIME_STAMP_INT_ENABLE.mask()
+                                | gc::CP_INT_CNTL_RING0_GENERIC0_INT_ENABLE.mask();
+                            let r0 = BASE_GC[0] + gc::CP_INT_CNTL_RING0.offset();
+                            self.reg(r0) & need == need
+                        };
+                        if int_enabled {
+                            self.ih_raise(
+                                SOC21_IH_CLIENTID_GRBM_CP,
+                                GFX_12_0_0__SRCID__CP_EOP_INTERRUPT,
+                                0,
+                                [0, 0],
+                            );
+                        }
                     }
                 }
                 PACKET3_EVENT_WRITE if count == 3 => {
@@ -1401,18 +1524,34 @@ impl OracleState {
                         }
                     }
                 }
-                // A gfx queue's buffer runs in the queue's vmid only if it
-                // inherits it: on the card one that did not was fetched in
-                // vmid 0 and faulted (AMD's gfx12 pm4 table: pfp bit 22).
                 PACKET3_INDIRECT_BUFFER if count == 3 && allow_ib => {
                     let (Some(va), Some(control)) = (qw(self, 1), dw(self, 3)) else {
                         return rptr;
                     };
-                    let size = ((control & PFP_INDIRECT_BUFFER_IB_SIZE.1.mask())
-                        >> PFP_INDIRECT_BUFFER_IB_SIZE.1.shift())
-                        as u64;
-                    let inherits = control & PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask() != 0;
-                    if inherits {
+                    struct IbRules {
+                        size_field: super::super::reg::Field,
+                        need: u32,
+                        forbid: u32,
+                    }
+                    let rules = if is_mec {
+                        IbRules {
+                            size_field: MEC_INDIRECT_BUFFER_IB_SIZE.1,
+                            need: MEC_INDIRECT_BUFFER_VALID.1.mask()
+                                | MEC_INDIRECT_BUFFER_INHERIT_VMID.1.mask(),
+                            forbid: PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask(),
+                        }
+                    } else {
+                        IbRules {
+                            size_field: PFP_INDIRECT_BUFFER_IB_SIZE.1,
+                            need: PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask(),
+                            forbid: MEC_INDIRECT_BUFFER_VALID.1.mask(),
+                        }
+                    };
+                    let size =
+                        ((control & rules.size_field.mask()) >> rules.size_field.shift()) as u64;
+                    let valid_ctl =
+                        control & rules.need == rules.need && control & rules.forbid == 0;
+                    if valid_ctl {
                         let mut nested = 0;
                         let end = self.exec_packets(
                             queue,
@@ -1434,6 +1573,9 @@ impl OracleState {
                     let (Some(control), Some(src)) = (dw(self, 1), qw(self, 2)) else {
                         return rptr;
                     };
+                    if is_mec && control & PACKET3_DMA_DATA_CP_SYNC != 0 {
+                        self.refuse("CP_SYNC bit set in DMA_DATA on MEC compute queue");
+                    }
                     let (Some(dst), Some(dw6)) = (qw(self, 4), dw(self, 6)) else {
                         return rptr;
                     };

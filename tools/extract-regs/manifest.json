@@ -1629,6 +1629,7 @@
             "AMDGPU_NAVI10_DOORBELL_GFX_RING0",
             "AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START",
             "AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END",
+            "AMDGPU_NAVI10_DOORBELL_USERQUEUE_START",
             "AMDGPU_NAVI10_DOORBELL_USERQUEUE_END",
             "AMDGPU_NAVI10_DOORBELL_MES_RING0",
             "AMDGPU_NAVI10_DOORBELL_MES_RING1",
@@ -2397,6 +2398,8 @@
             "regCP_RB_WPTR_POLL_CNTL",
             "regCP_INT_CNTL",
             "regCP_INT_CNTL_RING0",
+            "regCP_ME1_PIPE0_INT_CNTL",
+            "regCP_ME1_PIPE1_INT_CNTL",
             "regSDMA0_RLC_CGCG_CTRL",
             "regSDMA1_RLC_CGCG_CTRL",
             "regCOMPUTE_PGM_LO",
@@ -2632,6 +2635,10 @@
             "CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_SOURCE",
             "CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_HIT",
             "CP_HQD_PERSISTENT_STATE__PRELOAD_SIZE",
+            "CP_HQD_IB_CONTROL__MIN_IB_AVAIL_SIZE",
+            "CP_HQD_QUANTUM__QUANTUM_EN",
+            "CP_HQD_QUANTUM__QUANTUM_SCALE",
+            "CP_HQD_QUANTUM__QUANTUM_DURATION",
             "RLC_RLCS_BOOTLOAD_STATUS__BOOTLOAD_COMPLETE",
             "RLC_SRM_CNTL__AUTO_INCR_ADDR",
             "RLC_SRM_CNTL__SRM_ENABLE",
@@ -2672,6 +2679,8 @@
             "CP_INT_CNTL_RING0__GFX_IDLE_INT_ENABLE",
             "CP_INT_CNTL_RING0__TIME_STAMP_INT_ENABLE",
             "CP_INT_CNTL_RING0__GENERIC0_INT_ENABLE",
+            "CP_ME1_PIPE0_INT_CNTL__TIME_STAMP_INT_ENABLE",
+            "CP_ME1_PIPE0_INT_CNTL__GENERIC0_INT_ENABLE",
             "SDMA0_RLC_CGCG_CTRL__CGCG_INT_ENABLE",
             "SDMA1_RLC_CGCG_CTRL__CGCG_INT_ENABLE",
             "COMPUTE_DISPATCH_INITIATOR__COMPUTE_SHADER_EN",
@@ -3039,6 +3048,10 @@
                 "cp_hqd_eop_control",
                 "cp_hqd_pq_wptr_lo",
                 "cp_hqd_pq_wptr_hi",
+                "cp_hqd_pipe_priority",
+                "cp_hqd_queue_priority",
+                "fence_address_lo",
+                "fence_address_hi",
                 "reserved_184"
               ]
             },
@@ -3104,7 +3117,9 @@
             "MES_SCH_API_SET_HW_RSRC_1",
             "MES_SCH_API_INV_TLBS",
             "MES_QUEUE_TYPE_GFX",
+            "MES_QUEUE_TYPE_COMPUTE",
             "MES_QUEUE_TYPE_SCHQ",
+            "AMD_PRIORITY_LEVEL_LOW",
             "AMD_PRIORITY_LEVEL_NORMAL"
           ]
         }

@@ -438,14 +438,23 @@ pub(crate) async fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(),
     );
 
     // A fence's end-of-pipe interrupt reaches the ih only with these set on
-    // the gfx pipe, as amdgpu arms them for user queues
-    // (`gfx_v12_0_set_gfx_eop_interrupt_state`).
+    // the gfx and mec pipes, as amdgpu arms them for user queues
+    // (`gfx_v12_0_set_gfx_eop_interrupt_state`,
+    // `gfx_v12_0_set_compute_eop_interrupt_state`).
     set_bits(
         p,
         ips.reg_offset(GC_HWID, r::CP_INT_CNTL_RING0)?,
         r::CP_INT_CNTL_RING0_TIME_STAMP_INT_ENABLE.mask()
             | r::CP_INT_CNTL_RING0_GENERIC0_INT_ENABLE.mask(),
     );
+    for reg in [r::CP_ME1_PIPE0_INT_CNTL, r::CP_ME1_PIPE1_INT_CNTL] {
+        set_bits(
+            p,
+            ips.reg_offset(GC_HWID, reg)?,
+            r::CP_ME1_PIPE0_INT_CNTL_TIME_STAMP_INT_ENABLE.mask()
+                | r::CP_ME1_PIPE0_INT_CNTL_GENERIC0_INT_ENABLE.mask(),
+        );
+    }
 
     unhalt_cp(p, ips).await
 }

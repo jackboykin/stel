@@ -9,6 +9,10 @@ use super::reg::Field;
 
 pub const PFP_INDIRECT_BUFFER_IB_SIZE: (usize, Field) = (3, Field::extracted(0, 0x000fffff));
 pub const PFP_INDIRECT_BUFFER_INHERIT_VMID: (usize, Field) = (3, Field::extracted(22, 0x00400000));
+pub const MEC_INDIRECT_BUFFER_IB_SIZE: (usize, Field) = (3, Field::extracted(0, 0x000fffff));
+pub const MEC_INDIRECT_BUFFER_VALID: (usize, Field) = (3, Field::extracted(23, 0x00800000));
+pub const MEC_INDIRECT_BUFFER_INHERIT_VMID: (usize, Field) = (3, Field::extracted(30, 0x40000000));
+pub const MEC_ACQUIRE_MEM_COHER_SIZE_HI: (usize, Field) = (3, Field::extracted(0, 0x000000ff));
 pub const PFP_SET_UCONFIG_REG_INDEX_INDEX: (usize, Field) = (1, Field::extracted(28, 0xf0000000));
 pub const PFP_SET_SH_REG_INDEX_INDEX: (usize, Field) = (1, Field::extracted(28, 0xf0000000));
 pub const PFP_CONTEXT_CONTROL_LOAD_GLOBAL_CONFIG: (usize, Field) = (1, Field::extracted(0, 0x00000001));

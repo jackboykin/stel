@@ -1,12 +1,31 @@
 use super::error::{Error, ErrorKind};
 use super::gc::v12_0_cb_defs::{DI_SRC_SEL_AUTO_INDEX, DI_SRC_SEL_DMA};
 use super::gc::v12_0_regs::{
-    CP_GFX_HQD_CNTL_DEFAULT, CP_GFX_HQD_CNTL_KMD_QUEUE, CP_GFX_HQD_CNTL_RB_BLKSZ,
+    CMQD_COMPUTE_MISC_RESERVED, CMQD_COMPUTE_PIPELINESTAT_ENABLE,
+    CMQD_COMPUTE_STATIC_THREAD_MGMT_SE0, CMQD_COMPUTE_STATIC_THREAD_MGMT_SE1,
+    CMQD_COMPUTE_STATIC_THREAD_MGMT_SE2, CMQD_COMPUTE_STATIC_THREAD_MGMT_SE3, CMQD_CP_HQD_ACTIVE,
+    CMQD_CP_HQD_EOP_BASE_ADDR_HI, CMQD_CP_HQD_EOP_BASE_ADDR_LO, CMQD_CP_HQD_EOP_CONTROL,
+    CMQD_CP_HQD_IB_CONTROL, CMQD_CP_HQD_PERSISTENT_STATE, CMQD_CP_HQD_PIPE_PRIORITY,
+    CMQD_CP_HQD_PQ_BASE_HI, CMQD_CP_HQD_PQ_BASE_LO, CMQD_CP_HQD_PQ_CONTROL,
+    CMQD_CP_HQD_PQ_DOORBELL_CONTROL, CMQD_CP_HQD_PQ_RPTR, CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_HI,
+    CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_LO, CMQD_CP_HQD_PQ_WPTR_HI, CMQD_CP_HQD_PQ_WPTR_LO,
+    CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_HI, CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_LO, CMQD_CP_HQD_QUANTUM,
+    CMQD_CP_HQD_QUEUE_PRIORITY, CMQD_CP_HQD_VMID, CMQD_CP_MQD_BASE_ADDR_HI,
+    CMQD_CP_MQD_BASE_ADDR_LO, CMQD_CP_MQD_CONTROL, CMQD_FENCE_ADDRESS_HI, CMQD_FENCE_ADDRESS_LO,
+    CMQD_HEADER, CP_GFX_HQD_CNTL_DEFAULT, CP_GFX_HQD_CNTL_KMD_QUEUE, CP_GFX_HQD_CNTL_RB_BLKSZ,
     CP_GFX_HQD_CNTL_RB_BUFSZ, CP_GFX_HQD_CNTL_RB_NON_PRIV, CP_GFX_HQD_QUANTUM_DEFAULT,
     CP_GFX_HQD_QUANTUM_QUANTUM_EN, CP_GFX_HQD_QUEUE_PRIORITY_DEFAULT,
     CP_GFX_HQD_QUEUE_PRIORITY_PRIORITY_LEVEL, CP_GFX_HQD_RPTR_DEFAULT, CP_GFX_HQD_VMID_DEFAULT,
     CP_GFX_HQD_VMID_VMID, CP_GFX_MQD_CONTROL_CACHE_POLICY, CP_GFX_MQD_CONTROL_DEFAULT,
-    CP_GFX_MQD_CONTROL_PRIV_STATE, CP_GFX_MQD_CONTROL_VMID, CP_RB_DOORBELL_CONTROL_DEFAULT,
+    CP_GFX_MQD_CONTROL_PRIV_STATE, CP_GFX_MQD_CONTROL_VMID, CP_HQD_EOP_CONTROL_DEFAULT,
+    CP_HQD_EOP_CONTROL_EOP_SIZE, CP_HQD_IB_CONTROL_DEFAULT, CP_HQD_IB_CONTROL_MIN_IB_AVAIL_SIZE,
+    CP_HQD_PERSISTENT_STATE_DEFAULT, CP_HQD_PERSISTENT_STATE_PRELOAD_SIZE,
+    CP_HQD_PQ_CONTROL_DEFAULT, CP_HQD_PQ_CONTROL_QUEUE_SIZE, CP_HQD_PQ_CONTROL_RPTR_BLOCK_SIZE,
+    CP_HQD_PQ_CONTROL_TUNNEL_DISPATCH, CP_HQD_PQ_CONTROL_UNORD_DISPATCH,
+    CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_HIT,
+    CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_SOURCE,
+    CP_HQD_QUANTUM_QUANTUM_DURATION, CP_HQD_QUANTUM_QUANTUM_EN, CP_HQD_QUANTUM_QUANTUM_SCALE,
+    CP_MQD_CONTROL_DEFAULT, CP_MQD_CONTROL_VMID, CP_RB_DOORBELL_CONTROL_DEFAULT,
     CP_RB_DOORBELL_CONTROL_DOORBELL_EN, CP_RB_DOORBELL_CONTROL_DOORBELL_OFFSET,
     GMQD_CP_GFX_HQD_ACTIVE, GMQD_CP_GFX_HQD_BASE, GMQD_CP_GFX_HQD_BASE_HI, GMQD_CP_GFX_HQD_CNTL,
     GMQD_CP_GFX_HQD_QUANTUM, GMQD_CP_GFX_HQD_QUEUE_PRIORITY, GMQD_CP_GFX_HQD_RPTR,
@@ -19,10 +38,12 @@ use super::gc::v12_0_regs::{
 };
 use super::gmc::v12_0::GmcConfig;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
+pub use super::mes::v12_0::QueueKind;
 use super::mes::v12_0::{AddGfxQueueParams, MesContext};
 use super::nbif::v6_3_1::Hdp;
 use super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START,
+    AMDGPU_NAVI10_DOORBELL_USERQUEUE_END, AMDGPU_NAVI10_DOORBELL_USERQUEUE_START,
 };
 use super::platform::{Platform, field_set, ring_doorbell};
 use super::pm4_defs::{
@@ -38,17 +59,18 @@ use super::pm4_defs::{
     WR_CONFIRM,
 };
 use super::pm4_fields::{
-    PFP_ACQUIRE_MEM_PWS_COUNTER_SEL, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_CS_SELECT,
-    PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_TS_SELECT, PFP_ACQUIRE_MEM_PWS_ENA, PFP_ACQUIRE_MEM_PWS_ENA2,
-    PFP_ACQUIRE_MEM_PWS_STAGE_SEL, PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_ME,
-    PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP, PFP_DRAW_INDIRECT_MULTI_COUNT_INDIRECT_ENABLE,
-    PFP_EVENT_WRITE_EVENT_INDEX, PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID,
-    PFP_RELEASE_MEM_DATA_SEL, PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA,
-    PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER, PFP_RELEASE_MEM_DST_SEL,
-    PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER, PFP_RELEASE_MEM_EVENT_INDEX,
-    PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE, PFP_RELEASE_MEM_EVENT_INDEX_SHADER_DONE,
-    PFP_RELEASE_MEM_EVENT_TYPE, PFP_RELEASE_MEM_GLK_INV, PFP_RELEASE_MEM_INT_SEL,
-    PFP_RELEASE_MEM_INT_SEL_SEND_DATA_AND_WRITE_CONFIRM,
+    MEC_ACQUIRE_MEM_COHER_SIZE_HI, MEC_INDIRECT_BUFFER_IB_SIZE, MEC_INDIRECT_BUFFER_INHERIT_VMID,
+    MEC_INDIRECT_BUFFER_VALID, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL,
+    PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_CS_SELECT, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_TS_SELECT,
+    PFP_ACQUIRE_MEM_PWS_ENA, PFP_ACQUIRE_MEM_PWS_ENA2, PFP_ACQUIRE_MEM_PWS_STAGE_SEL,
+    PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_ME, PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP,
+    PFP_DRAW_INDIRECT_MULTI_COUNT_INDIRECT_ENABLE, PFP_EVENT_WRITE_EVENT_INDEX,
+    PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_DATA_SEL,
+    PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA, PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER,
+    PFP_RELEASE_MEM_DST_SEL, PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER,
+    PFP_RELEASE_MEM_EVENT_INDEX, PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE,
+    PFP_RELEASE_MEM_EVENT_INDEX_SHADER_DONE, PFP_RELEASE_MEM_EVENT_TYPE, PFP_RELEASE_MEM_GLK_INV,
+    PFP_RELEASE_MEM_INT_SEL, PFP_RELEASE_MEM_INT_SEL_SEND_DATA_AND_WRITE_CONFIRM,
     PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM, PFP_RELEASE_MEM_PWS_ENABLE,
 };
 use super::pm4_gcr_defs::{
@@ -73,6 +95,12 @@ const SHADOW_BYTES: u64 = 72 * 1024;
 /// bound (`0x8d..=0xff`, disjoint from MES aggregated doorbells at `0x200..`).
 pub const MAX_GFX_QUEUE_SLOTS: u32 =
     AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END - AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + 1;
+const _: () = assert!(
+    AMDGPU_NAVI10_DOORBELL_USERQUEUE_START + MAX_GFX_QUEUE_SLOTS - 1
+        <= AMDGPU_NAVI10_DOORBELL_USERQUEUE_END
+);
+const COMPUTE_EOP_BYTES: u32 = 2048;
+const _: () = assert!(COMPUTE_EOP_BYTES as u64 <= PAGE_SIZE);
 
 struct QueueRegion {
     offset: u64,
@@ -382,16 +410,37 @@ impl<'a> Pm4Builder<'a> {
         self.compute_acquire(true)
     }
 
+    pub fn mec_barrier(&mut self, gcr_cntl: u32) -> Result<(), Error> {
+        self.event_write(
+            CS_PARTIAL_FLUSH,
+            PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
+        )?;
+        if gcr_cntl != 0 {
+            self.put(&acquire_mem_gcr_for(QueueKind::Compute, gcr_cntl))?;
+        }
+        Ok(())
+    }
+
     /// The cp's dma reads and writes at system scope, past the l2
     /// (`cp_sdma_ge_use_system_memory_scope`): the l2 is written back before
     /// `copies` and dropped after. Only the last copy is waited for.
     pub fn cp_dma(&mut self, copies: impl IntoIterator<Item = DmaCopy>) -> Result<(), Error> {
-        self.put(&acquire_mem_gcr(Self::L2_OUT))?;
+        self.cp_dma_for(QueueKind::Graphics, copies)
+    }
+
+    pub fn cp_dma_for(
+        &mut self,
+        kind: QueueKind,
+        copies: impl IntoIterator<Item = DmaCopy>,
+    ) -> Result<(), Error> {
+        self.put(&acquire_mem_gcr_for(kind, Self::L2_OUT))?;
         let mut copies = copies.into_iter().peekable();
         while let Some(c) = copies.next() {
-            self.dma_data(c.dst, c.src, c.bytes, c.fill, copies.peek().is_none())?;
+            // A compute queue always syncs, and the bit is reserved there.
+            let sync = kind == QueueKind::Graphics && copies.peek().is_none();
+            self.dma_data(c.dst, c.src, c.bytes, c.fill, sync)?;
         }
-        self.put(&acquire_mem_gcr(Self::L2_THROUGH))
+        self.put(&acquire_mem_gcr_for(kind, Self::L2_THROUGH))
     }
 
     /// Emit a full GFX12 graphics + compute barrier using PWS
@@ -534,6 +583,7 @@ pub struct Removed;
 
 #[derive(Debug)]
 pub struct GfxQueue<S = Active> {
+    pub kind: QueueKind,
     pub mem_block: VramBlock,
     pub base_va: u64,
     pub mqd: Page,
@@ -559,18 +609,29 @@ pub struct IndirectBuffer {
     pub dwords: u32,
 }
 
-/// `PACKET3_INDIRECT_BUFFER` on a gfx queue, running `dwords` of packets at
-/// `va` in the queue's own vmid. The gfx front end's layout differs from
-/// compute's: bit 22 inherits the vmid and bit 23, compute's valid bit, is
-/// reserved (AMD's gfx12 pm4 table). Without inheriting, the card fetched the
-/// buffer in vmid 0 and faulted.
-const fn indirect_buffer(va: u64, dwords: u32) -> [u32; 4] {
+/// Without these the card fetches the buffer in vmid 0 and faults (AMD's
+/// gfx12 pm4 table).
+const fn ib_control_flags(kind: QueueKind) -> u32 {
+    match kind {
+        QueueKind::Graphics => PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask(),
+        QueueKind::Compute => {
+            MEC_INDIRECT_BUFFER_VALID.1.mask() | MEC_INDIRECT_BUFFER_INHERIT_VMID.1.mask()
+        }
+    }
+}
+
+/// `PACKET3_INDIRECT_BUFFER`, running `dwords` of packets at `va` in the
+/// queue's own vmid.
+const fn indirect_buffer(kind: QueueKind, va: u64, dwords: u32) -> [u32; 4] {
+    let size_field = match kind {
+        QueueKind::Graphics => PFP_INDIRECT_BUFFER_IB_SIZE.1,
+        QueueKind::Compute => MEC_INDIRECT_BUFFER_IB_SIZE.1,
+    };
     [
         Pm4Builder::type3_header(PACKET3_INDIRECT_BUFFER, 3),
         va as u32,
         (va >> 32) as u32,
-        field_set(0, PFP_INDIRECT_BUFFER_IB_SIZE.1, dwords)
-            | PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask(),
+        field_set(0, size_field, dwords) | ib_control_flags(kind),
     ]
 }
 
@@ -608,18 +669,21 @@ pub const fn release_mem_fence64(fence_va: u64, value: u64, signal: FenceSignal)
 }
 
 /// GFX12 `PACKET3_ACQUIRE_MEM` executing cache flush/invalidate bits
-/// `gcr_cntl` over the full address space (`ac_emit_cp_acquire_mem`), in the
-/// prefetch parser, which fetches nothing past it until they are done.
-const fn acquire_mem_gcr(gcr_cntl: u32) -> [u32; 8] {
+/// `gcr_cntl` over the full address space (`ac_emit_cp_acquire_mem`). On a
+/// graphics queue the prefetch parser runs it, and fetches nothing past it
+/// until they are done.
+const fn acquire_mem_gcr_for(kind: QueueKind, gcr_cntl: u32) -> [u32; 8] {
+    let coher_size_hi = match kind {
+        QueueKind::Graphics => 0x00ff_ffff,
+        QueueKind::Compute => MEC_ACQUIRE_MEM_COHER_SIZE_HI.1.mask(),
+    };
     [
         Pm4Builder::type3_header(PACKET3_ACQUIRE_MEM, 7),
-        // ENGINE_SEL, bit 31: 0 is the prefetch parser, 1 the micro engine
-        // (AMD's gfx12 pm4 table).
         0,
         // CP_COHER_SIZE
         0xffff_ffff,
-        // CP_COHER_SIZE_HI (GFX11+ GFX ring)
-        0x00ff_ffff,
+        // CP_COHER_SIZE_HI
+        coher_size_hi,
         // CP_COHER_BASE
         0,
         // CP_COHER_BASE_HI
@@ -698,12 +762,14 @@ pub const MAX_IB_DWORDS: u32 =
     PFP_INDIRECT_BUFFER_IB_SIZE.1.mask() >> PFP_INDIRECT_BUFFER_IB_SIZE.1.shift();
 const _: () = assert!((GFX_RING_BYTES / 4).is_multiple_of(UNIT_DWORDS));
 
-const NOP4: [u32; 4] = [
-    Pm4Builder::type3_header(PACKET3_NOP, 3),
-    0,
-    0,
-    PFP_INDIRECT_BUFFER_INHERIT_VMID.1.mask(),
-];
+const fn nop4(kind: QueueKind) -> [u32; 4] {
+    [
+        Pm4Builder::type3_header(PACKET3_NOP, 3),
+        0,
+        0,
+        ib_control_flags(kind),
+    ]
+}
 const NOP8: [u32; 8] = [
     Pm4Builder::type3_header(PACKET3_NOP, 7),
     0,
@@ -833,16 +899,22 @@ impl Ring {
         // end-of-pipe interrupt.
         let fence = release_mem_fence64(self.queue.fence_va(), seq, FenceSignal::Interrupt);
 
+        let kind = self.queue.kind;
+        let pad4 = nop4(kind);
         let slot = |i: u64| {
             ibs.get(i as usize)
-                .map_or(NOP4, |ib| indirect_buffer(ib.va, ib.dwords))
+                .map_or(pad4, |ib| indirect_buffer(kind, ib.va, ib.dwords))
         };
         for u in 0..units {
             let words = match u.checked_sub(1) {
                 // A submission begins with the caches the gpu reads memory
                 // through dropped, so it reads what the cpu wrote since the
                 // last: the hdp flush below takes that to vram, and no further.
-                None => unit(NOP4, NOP4, acquire_mem_gcr(Pm4Builder::EVERY_CACHE)),
+                None => unit(
+                    pad4,
+                    pad4,
+                    acquire_mem_gcr_for(kind, Pm4Builder::EVERY_CACHE),
+                ),
                 Some(k) => {
                     let end = if u + 1 == units { fence } else { NOP8 };
                     unit(slot(k * 2), slot(k * 2 + 1), end)
@@ -866,22 +938,27 @@ impl Ring {
     }
 }
 
+pub(crate) struct QueueSpec {
+    pub kind: QueueKind,
+    pub slot: u32,
+    pub mem_block: VramBlock,
+}
+
 impl GfxQueue<Laid> {
-    /// Lay a queue out in caller-owned `mem_block`: its va, the tables that
-    /// lead there, and its pages. Refused, it leaves nothing behind and
-    /// `mem_block` is the caller's as before.
+    /// Lay a queue out in caller-owned `spec.mem_block`: its va, the tables
+    /// that lead there, and its pages. Refused, it leaves nothing behind and
+    /// `spec.mem_block` is the caller's as before.
     pub(crate) fn lay_out<P: Platform>(
         p: &P,
         vram: &mut BlockAllocator,
         carver: &mut PageCarver,
         hdp: Hdp,
         space: &mut AddressSpace,
-        queue_slot: u32,
-        mem_block: VramBlock,
+        spec: QueueSpec,
     ) -> Result<Self, Error> {
-        if queue_slot >= MAX_GFX_QUEUE_SLOTS {
+        if spec.slot >= MAX_GFX_QUEUE_SLOTS {
             return Err(ErrorKind::QueueFull
-                .at("gfx queue doorbell slot", 0u8, queue_slot)
+                .at("user queue doorbell slot", 0u8, spec.slot)
                 .want(MAX_GFX_QUEUE_SLOTS));
         }
         let base_va = space.reserve_va(1)?;
@@ -896,11 +973,12 @@ impl GfxQueue<Laid> {
             }
         };
         Ok(Self {
-            mem_block,
+            kind: spec.kind,
+            mem_block: spec.mem_block,
             base_va,
             mqd,
             gang_ctx,
-            slot: queue_slot as u8,
+            slot: spec.slot as u8,
             hdp,
             state: Laid { ptb },
         })
@@ -925,7 +1003,10 @@ impl GfxQueue<Laid> {
         p.vram_zero(self.mem_block.at(0), 0x40000);
         p.vram_zero(self.mqd.at(0), PAGE_SIZE as usize);
         p.vram_zero(self.gang_ctx.at(0), PAGE_SIZE as usize);
-        init_gfx_mqd(p, gmc, self);
+        match self.kind {
+            QueueKind::Graphics => init_gfx_mqd(p, gmc, self),
+            QueueKind::Compute => init_compute_mqd(p, gmc, self),
+        }
         self.hdp.flush(p);
         Ok(())
     }
@@ -938,6 +1019,7 @@ impl GfxQueue<Laid> {
         space: &mut AddressSpace,
     ) -> Result<GfxQueue, Error> {
         let q = GfxQueue {
+            kind: self.kind,
             mem_block: self.mem_block,
             base_va: self.base_va,
             mqd: self.mqd,
@@ -947,6 +1029,7 @@ impl GfxQueue<Laid> {
             state: Active,
         };
         let params = AddGfxQueueParams {
+            kind: q.kind,
             process_id: space.pasid.into(),
             page_table_base_addr: space.root_pd_addr(),
             process_context_mc: gmc.vram_to_mc(space.proc_ctx.offset()),
@@ -967,7 +1050,11 @@ impl<S> GfxQueue<S> {
     /// Its doorbell's dword index, twice the qword's.
     #[inline]
     pub const fn doorbell_dword(&self) -> u32 {
-        (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + self.slot as u32) << 1
+        let start = match self.kind {
+            QueueKind::Graphics => AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START,
+            QueueKind::Compute => AMDGPU_NAVI10_DOORBELL_USERQUEUE_START,
+        };
+        (start + self.slot as u32) << 1
     }
 
     #[inline]
@@ -1012,9 +1099,10 @@ impl GfxQueue {
         space: &mut AddressSpace,
     ) -> Result<GfxQueue<Removed>, Error> {
         let gang_mc = gmc.vram_to_mc(self.gang_ctx.offset());
-        (mes.remove_gfx_queue(p, gmc, self.doorbell_dword(), gang_mc)).await?;
+        (mes.remove_gfx_queue(p, gmc, self.kind, self.doorbell_dword(), gang_mc)).await?;
         space.note_queue_removed();
         Ok(GfxQueue {
+            kind: self.kind,
             mem_block: self.mem_block,
             base_va: self.base_va,
             mqd: self.mqd,
@@ -1033,6 +1121,111 @@ impl GfxQueue<Removed> {
         }
         self.mem_block
     }
+}
+
+fn init_compute_mqd<P: Platform, S>(p: &P, gmc: &GmcConfig, q: &GfxQueue<S>) {
+    let m = q.mqd;
+    let mqd_mc = gmc.vram_to_mc(q.mqd.offset());
+    let ring_va = q.base_va.saturating_add(OFF_RING) >> 8;
+    let rptr_va = q.base_va.saturating_add(OFF_RPTR);
+    let wptr_va = q.base_va.saturating_add(OFF_WPTR);
+    let eop_va = q.base_va.saturating_add(OFF_CSA) >> 8;
+    let fence_va = q.fence_va();
+
+    let eop_cntl = field_set(
+        CP_HQD_EOP_CONTROL_DEFAULT,
+        CP_HQD_EOP_CONTROL_EOP_SIZE,
+        (COMPUTE_EOP_BYTES / 4).trailing_zeros() - 1,
+    );
+    let mqd_cntl = field_set(CP_MQD_CONTROL_DEFAULT, CP_MQD_CONTROL_VMID, 0);
+
+    let mut pq_cntl = CP_HQD_PQ_CONTROL_DEFAULT;
+    pq_cntl = field_set(
+        pq_cntl,
+        CP_HQD_PQ_CONTROL_QUEUE_SIZE,
+        (GFX_RING_BYTES as u32 / 4).trailing_zeros() - 1,
+    );
+    pq_cntl = field_set(
+        pq_cntl,
+        CP_HQD_PQ_CONTROL_RPTR_BLOCK_SIZE,
+        (PAGE_SIZE as u32 / 4).trailing_zeros() - 1,
+    );
+    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_UNORD_DISPATCH, 1);
+    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_TUNNEL_DISPATCH, 0);
+
+    let mut db_cntl = 0u32;
+    db_cntl = field_set(
+        db_cntl,
+        CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET,
+        q.doorbell_dword(),
+    );
+    db_cntl = field_set(db_cntl, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN, 1);
+    db_cntl = field_set(db_cntl, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_SOURCE, 0);
+    db_cntl = field_set(db_cntl, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_HIT, 0);
+
+    let persistent = field_set(
+        CP_HQD_PERSISTENT_STATE_DEFAULT,
+        CP_HQD_PERSISTENT_STATE_PRELOAD_SIZE,
+        0x55,
+    );
+    let ib_cntl = field_set(
+        CP_HQD_IB_CONTROL_DEFAULT,
+        CP_HQD_IB_CONTROL_MIN_IB_AVAIL_SIZE,
+        3,
+    );
+    let mut quantum = field_set(0, CP_HQD_QUANTUM_QUANTUM_EN, 1);
+    quantum = field_set(quantum, CP_HQD_QUANTUM_QUANTUM_SCALE, 1);
+    quantum = field_set(quantum, CP_HQD_QUANTUM_QUANTUM_DURATION, 1);
+
+    p.vram_write32(m.at(CMQD_HEADER), 0xc031_0800);
+    p.vram_write32(m.at(CMQD_COMPUTE_PIPELINESTAT_ENABLE), 1);
+    p.vram_write32(m.at(CMQD_COMPUTE_STATIC_THREAD_MGMT_SE0), 0xffff_ffff);
+    p.vram_write32(m.at(CMQD_COMPUTE_STATIC_THREAD_MGMT_SE1), 0xffff_ffff);
+    p.vram_write32(m.at(CMQD_COMPUTE_STATIC_THREAD_MGMT_SE2), 0xffff_ffff);
+    p.vram_write32(m.at(CMQD_COMPUTE_STATIC_THREAD_MGMT_SE3), 0xffff_ffff);
+    p.vram_write32(m.at(CMQD_COMPUTE_MISC_RESERVED), 7);
+    p.vram_write32(m.at(CMQD_CP_HQD_EOP_BASE_ADDR_LO), eop_va as u32);
+    p.vram_write32(m.at(CMQD_CP_HQD_EOP_BASE_ADDR_HI), (eop_va >> 32) as u32);
+    p.vram_write32(m.at(CMQD_CP_HQD_EOP_CONTROL), eop_cntl);
+    p.vram_write32(
+        m.at(CMQD_CP_MQD_BASE_ADDR_LO),
+        (mqd_mc as u32) & 0xffff_fffc,
+    );
+    p.vram_write32(m.at(CMQD_CP_MQD_BASE_ADDR_HI), (mqd_mc >> 32) as u32);
+    p.vram_write32(m.at(CMQD_CP_MQD_CONTROL), mqd_cntl);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_BASE_LO), ring_va as u32);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_BASE_HI), (ring_va >> 32) as u32);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_CONTROL), pq_cntl);
+    p.vram_write32(
+        m.at(CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_LO),
+        (rptr_va as u32) & 0xffff_fffc,
+    );
+    p.vram_write32(
+        m.at(CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_HI),
+        ((rptr_va >> 32) as u32) & 0xffff,
+    );
+    p.vram_write32(
+        m.at(CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_LO),
+        (wptr_va as u32) & 0xffff_fffc,
+    );
+    p.vram_write32(
+        m.at(CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_HI),
+        ((wptr_va >> 32) as u32) & 0xffff,
+    );
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_DOORBELL_CONTROL), db_cntl);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_RPTR), 0);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_WPTR_LO), 0);
+    p.vram_write32(m.at(CMQD_CP_HQD_PQ_WPTR_HI), 0);
+    p.vram_write32(m.at(CMQD_CP_HQD_VMID), 0);
+    p.vram_write32(m.at(CMQD_CP_HQD_PERSISTENT_STATE), persistent);
+    p.vram_write32(m.at(CMQD_CP_HQD_IB_CONTROL), ib_cntl);
+    // `AMDGPU_GFX_PIPE_PRIO_NORMAL`, `AMDGPU_GFX_QUEUE_PRIORITY_MINIMUM`
+    p.vram_write32(m.at(CMQD_CP_HQD_PIPE_PRIORITY), 1);
+    p.vram_write32(m.at(CMQD_CP_HQD_QUEUE_PRIORITY), 0);
+    p.vram_write32(m.at(CMQD_CP_HQD_QUANTUM), quantum);
+    p.vram_write32(m.at(CMQD_CP_HQD_ACTIVE), 0);
+    p.vram_write32(m.at(CMQD_FENCE_ADDRESS_LO), fence_va as u32);
+    p.vram_write32(m.at(CMQD_FENCE_ADDRESS_HI), (fence_va >> 32) as u32);
 }
 
 fn init_gfx_mqd<P: Platform, S>(p: &P, gmc: &GmcConfig, q: &GfxQueue<S>) {

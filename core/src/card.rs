@@ -38,7 +38,7 @@ use super::ledger::{Holder, Op};
 use super::mem::{VramAt, VramBlock};
 use super::nbif::v6_3_1::Hdp;
 use super::platform::{LogLevel, Platform};
-use super::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, Ring};
+use super::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, QueueKind, Ring};
 use super::props::Scanout;
 use super::state::QueueState;
 use super::sync::{Before, Free, Lock, RawLock, Share, Token, Turn};
@@ -858,7 +858,14 @@ impl<R: RawLock> Card<R> {
             let ids = 0..MAX_QUEUES as u32;
             let (id, place) = ids.zip(&open.names).find(|(_, n)| none(n)).ok_or(full)?;
             let name = match engine {
-                Engine::Graphics => self.create_ring(p, cx, room, block).await?,
+                Engine::Graphics => {
+                    self.create_ring(p, cx, room, QueueKind::Graphics, block)
+                        .await?
+                }
+                Engine::Compute => {
+                    self.create_ring(p, cx, room, QueueKind::Compute, block)
+                        .await?
+                }
                 Engine::Video => self.create_video(p, cx, room, block).await?,
             };
             named(id, cx.held);
@@ -878,6 +885,7 @@ impl<R: RawLock> Card<R> {
         p: &P,
         cx: &mut Cx<'_, R>,
         room: &mut Room<X>,
+        kind: QueueKind,
         block: VramBlock,
     ) -> Result<Name, Error> {
         let full = ErrorKind::QueueFull.at("card queue slots", 0u8, MAX_GFX_QUEUE_SLOTS);
@@ -889,7 +897,7 @@ impl<R: RawLock> Card<R> {
         let slot = slot.ok_or(full)?;
         let place = self.rings.get(slot as usize).ok_or(full)?;
         let made = (cx.whole)
-            .create_gfx_queue_with_block(p, cx.held, &mut room.space, slot, block)
+            .create_user_queue_with_block(p, cx.held, &mut room.space, kind, slot, block)
             .await;
         let queue = match made {
             Ok(queue) => queue,

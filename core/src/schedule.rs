@@ -443,7 +443,7 @@ impl World {
                             fence: q.fence_va(),
                         }
                     });
-                assert_eq!(graphics.is_some(), engine == Engine::Graphics);
+                assert_eq!(graphics.is_some(), engine != Engine::Video);
                 if let Some(gfx) = &graphics {
                     client.stale.remove(&(gfx.ring & !(BLOCK_SIZE - 1)));
                 }
@@ -1165,10 +1165,10 @@ impl World {
                 }
             }
             17..=19 if queues < 2 => {
-                let engine = if pick("engine", 3) == 0 {
-                    Engine::Video
-                } else {
-                    Engine::Graphics
+                let engine = match pick("engine", 3) {
+                    0 => Engine::Video,
+                    1 => Engine::Graphics,
+                    _ => Engine::Compute,
                 };
                 self.queue(c, step, engine).await;
             }

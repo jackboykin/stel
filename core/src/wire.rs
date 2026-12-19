@@ -2,7 +2,7 @@ use super::error::{Error, ErrorKind};
 use super::iface::Engine;
 
 pub const ABI_MAJOR: i32 = 3;
-pub const ABI_MINOR: i32 = 1;
+pub const ABI_MINOR: i32 = 2;
 
 pub const INFO: u32 = 0;
 pub const ALLOC: u32 = 1;
@@ -248,6 +248,7 @@ pub const fn engine_number(engine: Engine) -> u32 {
     match engine {
         Engine::Graphics => 0,
         Engine::Video => 1,
+        Engine::Compute => 2,
     }
 }
 
@@ -266,7 +267,9 @@ pub struct QueueCreate {
 impl QueueCreate {
     pub fn engine(&self) -> Result<Engine, Error> {
         let numbered = |&e: &Engine| engine_number(e) == self.engine;
-        let engine = [Engine::Graphics, Engine::Video].into_iter().find(numbered);
+        let engine = [Engine::Graphics, Engine::Video, Engine::Compute]
+            .into_iter()
+            .find(numbered);
         engine.ok_or(ErrorKind::InvalidArgument.at("queue engine", 0u8, self.engine))
     }
 }

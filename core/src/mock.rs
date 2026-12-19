@@ -114,8 +114,21 @@ const BASE_SMUIO: &[u32] = &[0x0001_6800, 0x0001_6a00, 0x0240_1000, 0x0344_0000]
 const BASE_OSSSYS: &[u32] = &[0x0000_10a0, 0x0240_a000];
 const BASE_DMU: &[u32] = &[0x0000_0012, 0x0000_00c0, 0x0000_34c0, 0x0000_9000];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserQueueInfo {
+    pub qtype: u32,
+    pub doorbell_dword: u32,
+    pub inprocess_prio: u32,
+    pub global_prio: u32,
+    pub active: bool,
+    pub reset: bool,
+}
+
 #[derive(Clone, Copy, Default)]
 struct MappedUserQueue {
+    qtype: u32,
+    inprocess_prio: u32,
+    global_prio: u32,
     ring_va: u64,
     wptr_va: u64,
     ring_dwords: u64,
@@ -627,6 +640,22 @@ impl MockPlatform {
 
     pub fn ended_told(&self) -> u32 {
         self.state.borrow().ended_told
+    }
+
+    pub fn user_queues(&self) -> Vec<UserQueueInfo> {
+        self.state
+            .borrow()
+            .user_queues
+            .iter()
+            .map(|q| UserQueueInfo {
+                qtype: q.qtype,
+                doorbell_dword: q.doorbell_dword,
+                inprocess_prio: q.inprocess_prio,
+                global_prio: q.global_prio,
+                active: q.active,
+                reset: q.reset,
+            })
+            .collect()
     }
 
     fn note(&self, space: char, at: u64, val: u64) {

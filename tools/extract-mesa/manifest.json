@@ -8,6 +8,10 @@
       "pm4_fields": [
         ["pfp", "INDIRECT_BUFFER", "ib_size"],
         ["pfp", "INDIRECT_BUFFER", "inherit_vmid"],
+        ["mec", "INDIRECT_BUFFER", "ib_size"],
+        ["mec", "INDIRECT_BUFFER", "valid"],
+        ["mec", "INDIRECT_BUFFER", "inherit_vmid"],
+        ["mec", "ACQUIRE_MEM", "coher_size_hi"],
         ["pfp", "SET_UCONFIG_REG_INDEX", "index"],
         ["pfp", "SET_SH_REG_INDEX", "index"],
         ["pfp", "CONTEXT_CONTROL", "load_global_config"],

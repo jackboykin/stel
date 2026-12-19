@@ -200,6 +200,7 @@ pub const MAX_QUEUES: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {
     Graphics,
+    Compute,
     /// The video block. Its indirect buffers are the block's messages, not
     /// packets.
     Video,
@@ -403,6 +404,12 @@ impl<P: Host> Interface for Local<P> {
         let work = match engine {
             Engine::Graphics => {
                 let q = self.dev.create_gfx_queue(&mut self.space, slot as u32)?;
+                Work::Graphics(Ring::new(q))
+            }
+            Engine::Compute => {
+                let q = self
+                    .dev
+                    .create_compute_queue(&mut self.space, slot as u32)?;
                 Work::Graphics(Ring::new(q))
             }
             Engine::Video => Work::Video(self.dev.create_video_queue(&mut self.space)?),

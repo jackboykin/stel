@@ -48,8 +48,8 @@ use super::super::state::{At, Block, Shown, shown};
 use super::super::step;
 use super::super::vm::MAX_VM_PFN;
 use super::v12_api_defs::{
-    AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_API_STATUS,
-    MES_ADD_QUEUE_DOORBELL_OFFSET, MES_ADD_QUEUE_GANG_CONTEXT_ADDR,
+    AMD_PRIORITY_LEVEL_LOW, AMD_PRIORITY_LEVEL_NORMAL, API_FRAME_SIZE_IN_DWORDS,
+    MES_ADD_QUEUE_API_STATUS, MES_ADD_QUEUE_DOORBELL_OFFSET, MES_ADD_QUEUE_GANG_CONTEXT_ADDR,
     MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL, MES_ADD_QUEUE_GANG_QUANTUM, MES_ADD_QUEUE_GDS_SIZE,
     MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, MES_ADD_QUEUE_MAP_LEGACY_KQ,
     MES_ADD_QUEUE_MAP_LEGACY_KQ_WORD, MES_ADD_QUEUE_MQD_ADDR, MES_ADD_QUEUE_PAGE_TABLE_BASE_ADDR,
@@ -57,15 +57,16 @@ use super::v12_api_defs::{
     MES_ADD_QUEUE_PROCESS_VA_END, MES_ADD_QUEUE_QUEUE_TYPE, MES_ADD_QUEUE_VM_CONTEXT_CNTL,
     MES_ADD_QUEUE_WPTR_ADDR, MES_API_HEADER_DWSIZE, MES_API_HEADER_OPCODE, MES_API_HEADER_TYPE,
     MES_API_TYPE_SCHEDULER, MES_INV_TLBS_API_STATUS, MES_INV_TLBS_FLUSH_TYPE,
-    MES_INV_TLBS_INV_SEL_ID, MES_QUERY_STATUS_API_STATUS, MES_QUEUE_TYPE_GFX, MES_QUEUE_TYPE_SCHQ,
-    MES_REMOVE_QUEUE_API_STATUS, MES_REMOVE_QUEUE_DOORBELL_OFFSET,
-    MES_REMOVE_QUEUE_GANG_CONTEXT_ADDR, MES_REMOVE_QUEUE_QUEUE_TYPE, MES_RESET_API_STATUS,
-    MES_RESET_DOORBELL_OFFSET, MES_RESET_QUEUE_TYPE, MES_RESET_RESET_QUEUE_ONLY,
-    MES_RESET_RESET_QUEUE_ONLY_WORD, MES_RESUME_API_STATUS, MES_RESUME_DOORBELL_OFFSET,
-    MES_RESUME_GANG_CONTEXT_ADDR, MES_RESUME_RESUME_ALL_GANGS, MES_RESUME_RESUME_ALL_GANGS_WORD,
-    MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
-    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
-    MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND, MES_SET_HW_RSRC_1_API_STATUS,
+    MES_INV_TLBS_INV_SEL_ID, MES_QUERY_STATUS_API_STATUS, MES_QUEUE_TYPE_COMPUTE,
+    MES_QUEUE_TYPE_GFX, MES_QUEUE_TYPE_SCHQ, MES_REMOVE_QUEUE_API_STATUS,
+    MES_REMOVE_QUEUE_DOORBELL_OFFSET, MES_REMOVE_QUEUE_GANG_CONTEXT_ADDR,
+    MES_REMOVE_QUEUE_QUEUE_TYPE, MES_RESET_API_STATUS, MES_RESET_DOORBELL_OFFSET,
+    MES_RESET_QUEUE_TYPE, MES_RESET_RESET_QUEUE_ONLY, MES_RESET_RESET_QUEUE_ONLY_WORD,
+    MES_RESUME_API_STATUS, MES_RESUME_DOORBELL_OFFSET, MES_RESUME_GANG_CONTEXT_ADDR,
+    MES_RESUME_RESUME_ALL_GANGS, MES_RESUME_RESUME_ALL_GANGS_WORD, MES_SCH_API_ADD_QUEUE,
+    MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE,
+    MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1,
+    MES_SCH_API_SUSPEND, MES_SET_HW_RSRC_1_API_STATUS,
     MES_SET_HW_RSRC_1_CLEANER_SHADER_FENCE_MC_ADDR, MES_SET_HW_RSRC_1_MES_KIQ_UNMAP_TIMEOUT,
     MES_SET_HW_RSRC_AGGREGATED_DOORBELLS, MES_SET_HW_RSRC_API_STATUS,
     MES_SET_HW_RSRC_COMPUTE_HQD_MASK, MES_SET_HW_RSRC_DISABLE_MES_LOG,
@@ -147,8 +148,31 @@ struct MesPipeState {
     fence_seq: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueKind {
+    Graphics,
+    Compute,
+}
+
+impl QueueKind {
+    pub const fn mes_queue_type(self) -> u32 {
+        match self {
+            Self::Graphics => MES_QUEUE_TYPE_GFX,
+            Self::Compute => MES_QUEUE_TYPE_COMPUTE,
+        }
+    }
+
+    pub const fn mes_priority(self) -> u32 {
+        match self {
+            Self::Graphics => AMD_PRIORITY_LEVEL_NORMAL,
+            Self::Compute => AMD_PRIORITY_LEVEL_LOW,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AddGfxQueueParams {
+    pub kind: QueueKind,
     pub process_id: u32,
     pub page_table_base_addr: u64,
     pub process_context_mc: u64,
@@ -300,16 +324,19 @@ impl MesContext {
             MES_ADD_QUEUE_GANG_CONTEXT_ADDR,
             params.gang_context_mc.to_le_bytes(),
         );
-        let normal = AMD_PRIORITY_LEVEL_NORMAL.to_le_bytes();
-        pkt.put(MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, normal);
-        pkt.put(MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL, normal);
+        let prio = params.kind.mes_priority().to_le_bytes();
+        pkt.put(MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, prio);
+        pkt.put(MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL, prio);
         pkt.put(
             MES_ADD_QUEUE_DOORBELL_OFFSET,
             params.doorbell_dword.to_le_bytes(),
         );
         pkt.put(MES_ADD_QUEUE_MQD_ADDR, params.mqd_mc.to_le_bytes());
         pkt.put(MES_ADD_QUEUE_WPTR_ADDR, params.wptr_mc.to_le_bytes());
-        pkt.put(MES_ADD_QUEUE_QUEUE_TYPE, MES_QUEUE_TYPE_GFX.to_le_bytes());
+        pkt.put(
+            MES_ADD_QUEUE_QUEUE_TYPE,
+            params.kind.mes_queue_type().to_le_bytes(),
+        );
         pkt.put(
             MES_ADD_QUEUE_GDS_SIZE,
             params.queue_size_dwords.to_le_bytes(),
@@ -326,6 +353,7 @@ impl MesContext {
         &mut self,
         p: &P,
         gmc: &GmcConfig,
+        kind: QueueKind,
         doorbell_dword: u32,
         gang_context_mc: u64,
     ) -> Result<(), Error> {
@@ -340,26 +368,27 @@ impl MesContext {
         );
         pkt.put(
             MES_REMOVE_QUEUE_QUEUE_TYPE,
-            MES_QUEUE_TYPE_GFX.to_le_bytes(),
+            kind.mes_queue_type().to_le_bytes(),
         );
         self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_REMOVE_QUEUE_API_STATUS)
             .await
     }
 
-    /// Take one graphics queue off the card whatever it is running, the
+    /// Take one queue off the card whatever it is running, the
     /// others left as they are (`mes_userq_reset`). The queue is still the
     /// scheduler's to remove.
     pub async fn reset_gfx_queue<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
+        kind: QueueKind,
         doorbell_dword: u32,
     ) -> Result<(), Error> {
         let mut pkt = Frame::new(MES_SCH_API_RESET);
         let only = field_set(0, MES_RESET_RESET_QUEUE_ONLY, 1);
         pkt.put(MES_RESET_RESET_QUEUE_ONLY_WORD, only.to_le_bytes());
         pkt.put(MES_RESET_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
-        pkt.put(MES_RESET_QUEUE_TYPE, MES_QUEUE_TYPE_GFX.to_le_bytes());
+        pkt.put(MES_RESET_QUEUE_TYPE, kind.mes_queue_type().to_le_bytes());
         self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_RESET_API_STATUS)
             .await
     }
