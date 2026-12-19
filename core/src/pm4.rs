@@ -1,5 +1,3 @@
-use core::marker::PhantomData;
-
 use super::error::{Error, ErrorKind};
 use super::gc::v12_0_cb_defs::{DI_SRC_SEL_AUTO_INDEX, DI_SRC_SEL_DMA};
 use super::gc::v12_0_regs::{
@@ -490,6 +488,12 @@ impl<'a> Pm4Builder<'a> {
 #[derive(Debug)]
 pub struct Active;
 
+/// In the tables, not yet run: the table its block is mapped through.
+#[derive(Debug)]
+pub struct Laid {
+    ptb: Page,
+}
+
 #[derive(Debug)]
 pub struct Removed;
 
@@ -502,7 +506,7 @@ pub struct GfxQueue<S = Active> {
     /// The doorbell slot it was made on, below `MAX_GFX_QUEUE_SLOTS`.
     pub slot: u8,
     hdp: Hdp,
-    _state: PhantomData<S>,
+    state: S,
 }
 const _: () = assert!(MAX_GFX_QUEUE_SLOTS <= 1 << u8::BITS);
 
@@ -827,33 +831,15 @@ impl Ring {
     }
 }
 
-pub struct QueueCtx<'a, P: Platform> {
-    pub p: &'a P,
-    pub gmc: &'a GmcConfig,
-    pub vram: &'a mut BlockAllocator,
-    pub carver: &'a mut PageCarver,
-    pub mes: &'a mut MesContext,
-    pub(crate) hdp: Hdp,
-}
-
-impl GfxQueue {
-    pub async fn create<P: Platform>(
-        ctx: &mut QueueCtx<'_, P>,
-        space: &mut AddressSpace,
-        queue_slot: u32,
-    ) -> Result<Self, Error> {
-        let mem_block = ctx.vram.alloc_block()?;
-        Self::create_with_block(ctx, space, queue_slot, mem_block)
-            .await
-            .inspect_err(|_| ctx.vram.free_block(mem_block))
-    }
-
-    /// Map caller-owned `mem_block` into `space`, initialize `v12_gfx_mqd`,
-    /// and register the queue with MES 12. Refused, it leaves nothing
-    /// behind and `mem_block` is the caller's as before. Past that it fails
-    /// only as the device ends.
-    pub async fn create_with_block<P: Platform>(
-        ctx: &mut QueueCtx<'_, P>,
+impl GfxQueue<Laid> {
+    /// Lay a queue out in caller-owned `mem_block`: its va, the tables that
+    /// lead there, and its pages. Refused, it leaves nothing behind and
+    /// `mem_block` is the caller's as before.
+    pub(crate) fn lay_out<P: Platform>(
+        p: &P,
+        vram: &mut BlockAllocator,
+        carver: &mut PageCarver,
+        hdp: Hdp,
         space: &mut AddressSpace,
         queue_slot: u32,
         mem_block: VramBlock,
@@ -865,8 +851,8 @@ impl GfxQueue {
         }
         let base_va = space.reserve_va(1)?;
         let pages = space
-            .ensure_tables(ctx.p, ctx.vram, ctx.carver, base_va, 1)
-            .and_then(|()| ctx.carver.alloc_pages(ctx.vram));
+            .ensure_tables(p, vram, carver, base_va, 1)
+            .and_then(|()| carver.alloc_pages(vram));
         let [mqd, gang_ctx, ptb] = match pages {
             Ok(pages) => pages,
             Err(e) => {
@@ -874,32 +860,56 @@ impl GfxQueue {
                 return Err(e);
             }
         };
-        let q = Self {
+        Ok(Self {
             mem_block,
             base_va,
             mqd,
             gang_ctx,
             slot: queue_slot as u8,
-            hdp: ctx.hdp,
-            _state: PhantomData,
-        };
+            hdp,
+            state: Laid { ptb },
+        })
+    }
 
+    /// Map the block into `space`. It fails only as the device ends.
+    pub fn map<P: Platform>(&self, p: &P, space: &AddressSpace) -> Result<(), Error> {
         // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
         // wptr stay coherent while ring and wptr stay read-only to the GPU.
+        let block = self.mem_block;
         let pages = (0..BLOCK_SIZE / PAGE_SIZE).map(|page| {
             let at = page * PAGE_SIZE;
             (QUEUE_REGIONS.iter())
                 .find(|r| (r.offset..r.offset + r.len).contains(&at))
-                .map(|r| (Frame::Vram(mem_block.offset() + at), r.perms))
+                .map(|r| (Frame::Vram(block.offset() + at), r.perms))
         });
-        space
-            .map_table(ctx.p, base_va, ptb, MemType::Uc, pages)
-            .inspect_err(|e| ctx.mes.end(*e))?;
-        register_queue(ctx, space, &q).await?;
+        space.map_table(p, self.base_va, self.state.ptb, MemType::Uc, pages)
+    }
+
+    /// Initialize `v12_gfx_mqd` and register the queue with MES 12. It
+    /// fails only as the device ends.
+    pub async fn register<P: Platform>(
+        self,
+        p: &P,
+        gmc: &GmcConfig,
+        mes: &mut MesContext,
+        space: &mut AddressSpace,
+    ) -> Result<GfxQueue, Error> {
+        let q = GfxQueue {
+            mem_block: self.mem_block,
+            base_va: self.base_va,
+            mqd: self.mqd,
+            gang_ctx: self.gang_ctx,
+            slot: self.slot,
+            hdp: self.hdp,
+            state: Active,
+        };
+        register_queue(p, gmc, mes, space, &q).await?;
         space.note_queue_added();
         Ok(q)
     }
+}
 
+impl GfxQueue {
     /// Its doorbell's dword index, twice the qword's.
     #[inline]
     pub const fn doorbell_dword(&self) -> u32 {
@@ -940,17 +950,13 @@ impl GfxQueue {
 
     pub async fn remove<P: Platform>(
         self,
-        ctx: &mut QueueCtx<'_, P>,
+        p: &P,
+        gmc: &GmcConfig,
+        mes: &mut MesContext,
         space: &mut AddressSpace,
     ) -> Result<GfxQueue<Removed>, Error> {
-        ctx.mes
-            .remove_gfx_queue(
-                ctx.p,
-                ctx.gmc,
-                self.doorbell_dword(),
-                ctx.gmc.vram_to_mc(self.gang_ctx.offset()),
-            )
-            .await?;
+        let gang_mc = gmc.vram_to_mc(self.gang_ctx.offset());
+        (mes.remove_gfx_queue(p, gmc, self.doorbell_dword(), gang_mc)).await?;
         space.note_queue_removed();
         Ok(GfxQueue {
             mem_block: self.mem_block,
@@ -959,45 +965,47 @@ impl GfxQueue {
             gang_ctx: self.gang_ctx,
             slot: self.slot,
             hdp: self.hdp,
-            _state: PhantomData,
+            state: Removed,
         })
     }
 }
 
 impl GfxQueue<Removed> {
-    pub fn release<P: Platform>(self, ctx: &mut QueueCtx<'_, P>) -> VramBlock {
+    pub fn release(self, vram: &mut BlockAllocator, carver: &mut PageCarver) -> VramBlock {
         for page in [self.gang_ctx, self.mqd] {
-            ctx.carver.free_page(ctx.vram, page);
+            carver.free_page(vram, page);
         }
         self.mem_block
     }
 }
 
 async fn register_queue<P: Platform>(
-    ctx: &mut QueueCtx<'_, P>,
+    p: &P,
+    gmc: &GmcConfig,
+    mes: &mut MesContext,
     space: &AddressSpace,
     q: &GfxQueue,
 ) -> Result<(), Error> {
     // Covers 0..256 KiB (ring + ptrs + CSA + 72 KiB shadow).
-    ctx.p.vram_zero(q.mem_block.at(0), 0x40000);
-    ctx.p.vram_zero(q.mqd.at(0), PAGE_SIZE as usize);
-    ctx.p.vram_zero(q.gang_ctx.at(0), PAGE_SIZE as usize);
+    p.vram_zero(q.mem_block.at(0), 0x40000);
+    p.vram_zero(q.mqd.at(0), PAGE_SIZE as usize);
+    p.vram_zero(q.gang_ctx.at(0), PAGE_SIZE as usize);
 
-    init_gfx_mqd(ctx.p, ctx.gmc, q);
-    ctx.mes.hdp().flush(ctx.p);
+    init_gfx_mqd(p, gmc, q);
+    mes.hdp().flush(p);
 
     let params = AddGfxQueueParams {
         process_id: space.pasid.into(),
         page_table_base_addr: space.root_pd_addr(),
-        process_context_mc: ctx.gmc.vram_to_mc(space.proc_ctx.offset()),
-        gang_context_mc: ctx.gmc.vram_to_mc(q.gang_ctx.offset()),
-        mqd_mc: ctx.gmc.vram_to_mc(q.mqd.offset()),
-        wptr_mc: ctx.gmc.vram_to_mc(q.wptr_vram().offset()),
+        process_context_mc: gmc.vram_to_mc(space.proc_ctx.offset()),
+        gang_context_mc: gmc.vram_to_mc(q.gang_ctx.offset()),
+        mqd_mc: gmc.vram_to_mc(q.mqd.offset()),
+        wptr_mc: gmc.vram_to_mc(q.wptr_vram().offset()),
         doorbell_dword: q.doorbell_dword(),
         queue_size_dwords: (GFX_RING_BYTES / 4) as u32,
-        vm_context_cntl: ctx.gmc.vm_cntx_cntl,
+        vm_context_cntl: gmc.vm_cntx_cntl,
     };
-    ctx.mes.add_gfx_queue(ctx.p, ctx.gmc, &params).await
+    mes.add_gfx_queue(p, gmc, &params).await
 }
 
 fn init_gfx_mqd<P: Platform>(p: &P, gmc: &GmcConfig, q: &GfxQueue) {

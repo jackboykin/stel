@@ -35,7 +35,7 @@ use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
 use super::platform::{DmaBuf, Host, LogLevel, Platform, ScratchBuf, block};
-use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueCtx, Ring, Stood};
+use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, Ring, Stood};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
@@ -1458,19 +1458,6 @@ impl Whole {
         e
     }
 
-    /// What a queue is made and unmade with, of a device that has not ended.
-    fn queue_ctx<'a, P: Platform>(&'a mut self, p: &'a P) -> Result<QueueCtx<'a, P>, Error> {
-        self.live()?;
-        Ok(QueueCtx {
-            p,
-            gmc: &self.core.gmc,
-            vram: &mut self.core.vram,
-            carver: &mut self.core.carver,
-            mes: &mut self.mes,
-            hdp: self.core.hdp,
-        })
-    }
-
     /// Allocate `count` 2 MiB blocks, wherever they are free or adjacent in
     /// vram when `contiguous`, and map them in order at one new va in
     /// `space`. The page tables are the record of which blocks they are
@@ -1768,19 +1755,30 @@ impl Whole {
         space: &mut AddressSpace,
         slot: u32,
     ) -> Result<GfxQueue, Error> {
-        let mut ctx = self.queue_ctx(p)?;
-        GfxQueue::create(&mut ctx, space, slot).await
+        self.live()?;
+        let block = self.core.vram.alloc_block()?;
+        self.create_gfx_queue_with_block(p, space, slot, block)
+            .await
+            .inspect_err(|_| self.core.vram.free_block(block))
     }
 
+    /// Map caller-owned `block` into `space` as a queue's, and have the
+    /// scheduler run it. Refused, it leaves nothing behind and `block` is
+    /// the caller's as before. Past that it fails only as the device ends.
     pub async fn create_gfx_queue_with_block<P: Platform>(
         &mut self,
         p: &P,
         space: &mut AddressSpace,
         slot: u32,
-        mem_block: VramBlock,
+        block: VramBlock,
     ) -> Result<GfxQueue, Error> {
-        let mut ctx = self.queue_ctx(p)?;
-        GfxQueue::create_with_block(&mut ctx, space, slot, mem_block).await
+        self.live()?;
+        let Core {
+            vram, carver, hdp, ..
+        } = &mut self.core;
+        let laid = GfxQueue::lay_out(p, vram, carver, *hdp, space, slot, block)?;
+        laid.map(p, space).map_err(|e| self.end(e))?;
+        laid.register(p, &self.core.gmc, &mut self.mes, space).await
     }
 
     pub fn fault_held<P: Platform>(&self, p: &P) -> bool {
@@ -1806,10 +1804,13 @@ impl Whole {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<VramBlock, Error> {
-        let mut ctx = self.queue_ctx(p)?;
-        let removed = queue.remove(&mut ctx, space).await?;
+        self.live()?;
+        let removed = queue
+            .remove(p, &self.core.gmc, &mut self.mes, space)
+            .await?;
         self.unmap(p, v, space, removed.base_va, 1).await?;
-        Ok(removed.release(&mut self.queue_ctx(p)?))
+        self.live()?;
+        Ok(removed.release(&mut self.core.vram, &mut self.core.carver))
     }
 
     /// Give back a space's tables and its pasid. Refused, the space keeps
