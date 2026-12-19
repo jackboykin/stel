@@ -1010,16 +1010,13 @@ fn stage_fault() -> Result<(), String> {
     )?;
 
     println!(
-        "fault: freeing after the fault returned ({:?}, {:?}, {:?}, {:?}, {:?})",
+        "fault: freeing A after the fault returned ({:?}, {:?}, {:?})",
         a.free(bo_a),
         a.free(gate_a),
-        b.free(gate_b),
         a.destroy_queue(qa),
-        b.destroy_queue(qb),
     );
     drop(a);
-    drop(b);
-    println!("fault: pre-reset opens A and B closed cleanly");
+    println!("fault: pre-reset open A closed cleanly; holding B across recovery");
 
     let mut c = recovered(&node)?;
     let bo_c = c
@@ -1060,9 +1057,41 @@ fn stage_fault() -> Result<(), String> {
         "fault: post-recovery open C PM4 WRITE_DATA landed in {:?}",
         t1.elapsed()
     );
+
+    // Even after recovery and slot reuse by C, pre-reset open B must still
+    // be refused on submit and HDP flush.
+    let sb2 = b.submit(&qb, &[]);
+    check(
+        matches!(sb2, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
+        &format!("B post-recovery submit did not fail with Lost: {sb2:?}"),
+    )?;
+    let fb2 = b.flush_hdp();
+    check(
+        matches!(fb2, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
+        &format!("B post-recovery flush_hdp did not fail with Lost: {fb2:?}"),
+    )?;
+    println!(
+        "fault: pre-reset open B still refused after recovery (submit={sb2:?}, flush={fb2:?}); freeing ({:?}, {:?})",
+        b.free(gate_b),
+        b.destroy_queue(qb),
+    );
+    drop(b);
+
     c.destroy_queue(qc)
         .map_err(|e| format!("C destroy q: {e}"))?;
     c.free(bo_c).map_err(|e| format!("C free: {e}"))?;
+    drop(c);
+
+    // Straight after bring-up, run a fresh Vulkan cooperative-matrix int8 pass
+    // (4096 x 1024 * 1024 x 64 -> 262,144 int32 sums) and check every sum.
+    let dt_pass = pass::run(pass::Shape {
+        m: 4096,
+        k: 1024,
+        n: 64,
+    })?;
+    println!(
+        "fault: post-recovery v_wmma pass (4096x1024x64, 262144 sums) checked clean in {dt_pass:?}"
+    );
     println!("fault: AUTOMATIC MODE1 RECOVERY PASSED");
     Ok(())
 }
@@ -2417,11 +2446,19 @@ fn main() -> ExitCode {
         Some("video") => stage_video(),
         Some("video-spin") => stage_video_spin(),
         Some("decode") => stage_decode(args.get(2..).unwrap_or_default()),
+        Some("pass") => {
+            let dt = pass::run(pass::Shape {
+                m: 4096,
+                k: 1024,
+                n: 64,
+            });
+            dt.map(|d| println!("pass: 4096x1024x64 (262144 sums) checked clean in {d:?}"))
+        }
         Some("ledger") => stage_ledger(),
         _ => {
             eprintln!(
                 "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|cursor|dpms [cycles]|\
-                 video|decode stream...|ledger>"
+                 video|decode stream...|pass|ledger>"
             );
             return ExitCode::FAILURE;
         }
@@ -2431,6 +2468,699 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("FAIL: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Self-contained Vulkan cooperative-matrix (`v_wmma` int8 -> int32) pass
+/// run through `stel-vk` in-process, checking every output sum against its
+/// exact integer reference.
+mod pass {
+    use core::ffi::{CStr, c_char, c_void};
+    use core::ptr::{null, null_mut};
+    use std::time::{Duration, Instant};
+
+    use stel_vk_defs::{
+        PFN_vkAllocateCommandBuffers, PFN_vkAllocateDescriptorSets, PFN_vkAllocateMemory,
+        PFN_vkBeginCommandBuffer, PFN_vkBindBufferMemory, PFN_vkCmdBindDescriptorSets,
+        PFN_vkCmdBindPipeline, PFN_vkCmdDispatch, PFN_vkCmdPushConstants, PFN_vkCreateBuffer,
+        PFN_vkCreateCommandPool, PFN_vkCreateComputePipelines, PFN_vkCreateDescriptorPool,
+        PFN_vkCreateDescriptorSetLayout, PFN_vkCreateDevice, PFN_vkCreateFence,
+        PFN_vkCreateInstance, PFN_vkCreatePipelineLayout, PFN_vkCreateShaderModule,
+        PFN_vkDestroyBuffer, PFN_vkDestroyCommandPool, PFN_vkDestroyDescriptorPool,
+        PFN_vkDestroyDescriptorSetLayout, PFN_vkDestroyDevice, PFN_vkDestroyFence,
+        PFN_vkDestroyInstance, PFN_vkDestroyPipeline, PFN_vkDestroyPipelineLayout,
+        PFN_vkDestroyShaderModule, PFN_vkEndCommandBuffer, PFN_vkEnumeratePhysicalDevices,
+        PFN_vkFreeCommandBuffers, PFN_vkFreeMemory, PFN_vkGetBufferMemoryRequirements,
+        PFN_vkGetDeviceQueue, PFN_vkGetPhysicalDeviceMemoryProperties,
+        PFN_vkGetPhysicalDeviceQueueFamilyProperties, PFN_vkMapMemory, PFN_vkQueueSubmit,
+        PFN_vkUpdateDescriptorSets, PFN_vkWaitForFences, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+        VK_PIPELINE_BIND_POINT_COMPUTE, VK_QUEUE_COMPUTE_BIT, VK_SHADER_STAGE_COMPUTE_BIT,
+        VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, VK_SUCCESS, VK_WHOLE_SIZE, VkApplicationInfo,
+        VkBuffer, VkBufferCreateInfo, VkCommandBuffer, VkCommandBufferAllocateInfo,
+        VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo,
+        VkComputePipelineCreateInfo, VkDescriptorBufferInfo, VkDescriptorPool,
+        VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSet,
+        VkDescriptorSetAllocateInfo, VkDescriptorSetLayout, VkDescriptorSetLayoutBinding,
+        VkDescriptorSetLayoutCreateInfo, VkDevice, VkDeviceCreateInfo, VkDeviceMemory,
+        VkDeviceQueueCreateInfo, VkFence, VkFenceCreateInfo, VkInstance, VkInstanceCreateInfo,
+        VkMemoryAllocateInfo, VkMemoryRequirements, VkPhysicalDevice,
+        VkPhysicalDeviceMemoryProperties, VkPipeline, VkPipelineLayout, VkPipelineLayoutCreateInfo,
+        VkPipelineShaderStageCreateInfo, VkPushConstantRange, VkQueue, VkQueueFamilyProperties,
+        VkResult, VkShaderModule, VkShaderModuleCreateInfo, VkSubmitInfo, VkWriteDescriptorSet,
+        zeroed,
+    };
+
+    const PASS_SPV: &[u8] = include_bytes!("../shaders/pass.spv");
+    const API_1_3: u32 = (1 << 22) | (3 << 12);
+    const WAIT_NS: u64 = 10_000_000_000;
+
+    type GetProc = unsafe extern "system" fn(VkInstance, *const c_char) -> *const c_void;
+
+    unsafe extern "system" {
+        fn vk_icdGetInstanceProcAddr(inst: VkInstance, name: *const c_char) -> *const c_void;
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct Shape {
+        pub(super) m: u32,
+        pub(super) k: u32,
+        pub(super) n: u32,
+    }
+
+    struct DeviceCtx {
+        get_proc: GetProc,
+        inst: VkInstance,
+        dev: VkDevice,
+        queue: VkQueue,
+        family: u32,
+        mem_type: u32,
+    }
+
+    struct Wrong {
+        row: u32,
+        col: u32,
+        got: i32,
+        want: i32,
+    }
+
+    struct Buf {
+        buf: VkBuffer,
+        mem: VkDeviceMemory,
+        map: *mut u8,
+    }
+
+    fn entry(a: u32, b: u32) -> i8 {
+        (((a.wrapping_add(b)) & 3) + 1) as i8
+    }
+
+    fn expected_sum(row: u32, col: u32, k: u32) -> i32 {
+        const PERIOD: [i32; 4] = [30, 24, 22, 24];
+        PERIOD[(row.wrapping_sub(col) & 3) as usize] * (k / 4) as i32
+    }
+
+    fn ok(what: &str, r: VkResult) -> Result<(), String> {
+        if r == VK_SUCCESS {
+            Ok(())
+        } else {
+            Err(format!("{what}: VkResult {r}"))
+        }
+    }
+
+    /// Load a Vulkan entry point from `get_proc`.
+    ///
+    /// # Safety
+    /// `F` must be the exact `PFN_vk*` function-pointer type for `name`.
+    unsafe fn load<F: Copy>(get_proc: GetProc, inst: VkInstance, name: &CStr) -> Result<F, String> {
+        // SAFETY: `get_proc` accepts `inst` (null for global commands) and a nul-terminated name.
+        let found = unsafe { get_proc(inst, name.as_ptr()) };
+        if found.is_null() {
+            return Err(format!("missing Vulkan symbol {}", name.to_string_lossy()));
+        }
+        assert_eq!(size_of::<F>(), size_of::<*const c_void>());
+        // SAFETY: `F` is a function pointer matching `found`, by caller contract.
+        Ok(unsafe { (&raw const found).cast::<F>().read() })
+    }
+
+    pub(super) fn run(shape: Shape) -> Result<Duration, String> {
+        run_with_proc(vk_icdGetInstanceProcAddr, shape)
+    }
+
+    fn run_with_proc(get_proc: GetProc, shape: Shape) -> Result<Duration, String> {
+        if shape.m == 0 || shape.k == 0 || shape.n == 0 || (shape.m | shape.k | shape.n) & 15 != 0 {
+            return Err(format!(
+                "pass dimensions ({}, {}, {}) must be multiples of 16",
+                shape.m, shape.k, shape.n
+            ));
+        }
+
+        macro_rules! sym {
+            ($inst:expr, $ty:ty, $name:literal) => {
+                // SAFETY: `$ty` matches `$name`'s Vulkan PFN signature.
+                unsafe { load::<$ty>(get_proc, $inst, $name)? }
+            };
+        }
+
+        let create_instance = sym!(null_mut(), PFN_vkCreateInstance, c"vkCreateInstance");
+        let mut app: VkApplicationInfo = zeroed();
+        app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+        app.apiVersion = API_1_3;
+        let mut ici: VkInstanceCreateInfo = zeroed();
+        ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+        ici.pApplicationInfo = &app;
+        let mut inst: VkInstance = null_mut();
+        // SAFETY: valid create info and output slot.
+        ok("vkCreateInstance", unsafe {
+            create_instance(&ici, null(), &mut inst)
+        })?;
+
+        let destroy_instance = sym!(inst, PFN_vkDestroyInstance, c"vkDestroyInstance");
+        let res = run_on_instance(get_proc, inst, shape);
+        // SAFETY: `inst` is live and all children were destroyed in `run_on_instance`.
+        unsafe { destroy_instance(inst, null()) };
+        res
+    }
+
+    fn run_on_instance(
+        get_proc: GetProc,
+        inst: VkInstance,
+        shape: Shape,
+    ) -> Result<Duration, String> {
+        macro_rules! sym {
+            ($ty:ty, $name:literal) => {
+                // SAFETY: `$ty` matches `$name`'s Vulkan PFN signature.
+                unsafe { load::<$ty>(get_proc, inst, $name)? }
+            };
+        }
+
+        let enum_phys = sym!(
+            PFN_vkEnumeratePhysicalDevices,
+            c"vkEnumeratePhysicalDevices"
+        );
+        let get_qprops = sym!(
+            PFN_vkGetPhysicalDeviceQueueFamilyProperties,
+            c"vkGetPhysicalDeviceQueueFamilyProperties"
+        );
+        let get_mprops = sym!(
+            PFN_vkGetPhysicalDeviceMemoryProperties,
+            c"vkGetPhysicalDeviceMemoryProperties"
+        );
+        let create_device = sym!(PFN_vkCreateDevice, c"vkCreateDevice");
+        let destroy_device = sym!(PFN_vkDestroyDevice, c"vkDestroyDevice");
+        let get_queue = sym!(PFN_vkGetDeviceQueue, c"vkGetDeviceQueue");
+
+        let mut phys_count = 1u32;
+        let mut phys: VkPhysicalDevice = null_mut();
+        // SAFETY: valid instance and 1-element output buffer.
+        let r = unsafe { enum_phys(inst, &mut phys_count, &mut phys) };
+        if (r != VK_SUCCESS && r != 1) || phys_count == 0 {
+            return Err(format!(
+                "vkEnumeratePhysicalDevices: r={r} count={phys_count}"
+            ));
+        }
+
+        let mut qcount = 8u32;
+        let mut qprops: [VkQueueFamilyProperties; 8] = [zeroed(); 8];
+        // SAFETY: valid physical device and array of length `qcount`.
+        unsafe { get_qprops(phys, &mut qcount, qprops.as_mut_ptr()) };
+        let family = (0..qcount)
+            .find(|&i| qprops[i as usize].queueFlags & VK_QUEUE_COMPUTE_BIT != 0)
+            .ok_or("no compute queue family")?;
+
+        let mut mprops: VkPhysicalDeviceMemoryProperties = zeroed();
+        // SAFETY: valid physical device and output struct.
+        unsafe { get_mprops(phys, &mut mprops) };
+        let want_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+        let mem_type = (0..mprops.memoryTypeCount)
+            .find(|&i| mprops.memoryTypes[i as usize].propertyFlags & want_flags == want_flags)
+            .ok_or("no host-visible VRAM memory type")?;
+
+        let prio = 1.0f32;
+        let mut qci: VkDeviceQueueCreateInfo = zeroed();
+        qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        qci.queueFamilyIndex = family;
+        qci.queueCount = 1;
+        qci.pQueuePriorities = &prio;
+        let ext = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME.as_ptr();
+        let mut dci: VkDeviceCreateInfo = zeroed();
+        dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+        dci.queueCreateInfoCount = 1;
+        dci.pQueueCreateInfos = &qci;
+        dci.enabledExtensionCount = 1;
+        dci.ppEnabledExtensionNames = &ext;
+        let mut dev: VkDevice = null_mut();
+        // SAFETY: valid create info and output slot.
+        ok("vkCreateDevice", unsafe {
+            create_device(phys, &dci, null(), &mut dev)
+        })?;
+
+        let mut queue: VkQueue = null_mut();
+        // SAFETY: valid device and family index.
+        unsafe { get_queue(dev, family, 0, &mut queue) };
+
+        let ctx = DeviceCtx {
+            get_proc,
+            inst,
+            dev,
+            queue,
+            family,
+            mem_type,
+        };
+        let res = run_on_device(&ctx, shape);
+        // SAFETY: `dev` is live and all objects on it were cleaned up in `run_on_device`.
+        unsafe { destroy_device(dev, null()) };
+        res
+    }
+
+    fn run_on_device(ctx: &DeviceCtx, shape: Shape) -> Result<Duration, String> {
+        let DeviceCtx {
+            dev,
+            queue,
+            family,
+            mem_type,
+            ..
+        } = *ctx;
+        let Shape { m, k, n } = shape;
+        macro_rules! sym {
+            ($ty:ty, $name:literal) => {
+                // SAFETY: `$ty` matches `$name`'s Vulkan PFN signature.
+                unsafe { load::<$ty>(ctx.get_proc, ctx.inst, $name)? }
+            };
+        }
+
+        let create_buf = sym!(PFN_vkCreateBuffer, c"vkCreateBuffer");
+        let destroy_buf = sym!(PFN_vkDestroyBuffer, c"vkDestroyBuffer");
+        let get_buf_reqs = sym!(
+            PFN_vkGetBufferMemoryRequirements,
+            c"vkGetBufferMemoryRequirements"
+        );
+        let alloc_mem = sym!(PFN_vkAllocateMemory, c"vkAllocateMemory");
+        let free_mem = sym!(PFN_vkFreeMemory, c"vkFreeMemory");
+        let bind_buf = sym!(PFN_vkBindBufferMemory, c"vkBindBufferMemory");
+        let map_mem = sym!(PFN_vkMapMemory, c"vkMapMemory");
+        let create_shader = sym!(PFN_vkCreateShaderModule, c"vkCreateShaderModule");
+        let destroy_shader = sym!(PFN_vkDestroyShaderModule, c"vkDestroyShaderModule");
+        let create_dsl = sym!(
+            PFN_vkCreateDescriptorSetLayout,
+            c"vkCreateDescriptorSetLayout"
+        );
+        let destroy_dsl = sym!(
+            PFN_vkDestroyDescriptorSetLayout,
+            c"vkDestroyDescriptorSetLayout"
+        );
+        let create_pl = sym!(PFN_vkCreatePipelineLayout, c"vkCreatePipelineLayout");
+        let destroy_pl = sym!(PFN_vkDestroyPipelineLayout, c"vkDestroyPipelineLayout");
+        let create_pipe = sym!(PFN_vkCreateComputePipelines, c"vkCreateComputePipelines");
+        let destroy_pipe = sym!(PFN_vkDestroyPipeline, c"vkDestroyPipeline");
+        let create_dpool = sym!(PFN_vkCreateDescriptorPool, c"vkCreateDescriptorPool");
+        let destroy_dpool = sym!(PFN_vkDestroyDescriptorPool, c"vkDestroyDescriptorPool");
+        let alloc_sets = sym!(PFN_vkAllocateDescriptorSets, c"vkAllocateDescriptorSets");
+        let update_sets = sym!(PFN_vkUpdateDescriptorSets, c"vkUpdateDescriptorSets");
+        let create_cpool = sym!(PFN_vkCreateCommandPool, c"vkCreateCommandPool");
+        let destroy_cpool = sym!(PFN_vkDestroyCommandPool, c"vkDestroyCommandPool");
+        let alloc_cbs = sym!(PFN_vkAllocateCommandBuffers, c"vkAllocateCommandBuffers");
+        let free_cbs = sym!(PFN_vkFreeCommandBuffers, c"vkFreeCommandBuffers");
+        let begin_cb = sym!(PFN_vkBeginCommandBuffer, c"vkBeginCommandBuffer");
+        let end_cb = sym!(PFN_vkEndCommandBuffer, c"vkEndCommandBuffer");
+        let cmd_bind_pipe = sym!(PFN_vkCmdBindPipeline, c"vkCmdBindPipeline");
+        let cmd_bind_sets = sym!(PFN_vkCmdBindDescriptorSets, c"vkCmdBindDescriptorSets");
+        let cmd_push = sym!(PFN_vkCmdPushConstants, c"vkCmdPushConstants");
+        let cmd_dispatch = sym!(PFN_vkCmdDispatch, c"vkCmdDispatch");
+        let create_fence = sym!(PFN_vkCreateFence, c"vkCreateFence");
+        let destroy_fence = sym!(PFN_vkDestroyFence, c"vkDestroyFence");
+        let submit = sym!(PFN_vkQueueSubmit, c"vkQueueSubmit");
+        let wait_fences = sym!(PFN_vkWaitForFences, c"vkWaitForFences");
+
+        let make_buf = |size: u64| -> Result<Buf, String> {
+            let mut bci: VkBufferCreateInfo = zeroed();
+            bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            bci.size = size;
+            bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            let mut buf: VkBuffer = 0;
+            // SAFETY: valid device and create info.
+            ok("vkCreateBuffer", unsafe {
+                create_buf(dev, &bci, null(), &mut buf)
+            })?;
+            let mut req: VkMemoryRequirements = zeroed();
+            // SAFETY: valid device and buffer.
+            unsafe { get_buf_reqs(dev, buf, &mut req) };
+            let mut mai: VkMemoryAllocateInfo = zeroed();
+            mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = mem_type;
+            let mut mem: VkDeviceMemory = 0;
+            // SAFETY: valid device and allocate info.
+            if let Err(e) = ok("vkAllocateMemory", unsafe {
+                alloc_mem(dev, &mai, null(), &mut mem)
+            }) {
+                // SAFETY: clean up buffer on allocation failure.
+                unsafe { destroy_buf(dev, buf, null()) };
+                return Err(e);
+            }
+            // SAFETY: valid buffer and memory.
+            if let Err(e) = ok("vkBindBufferMemory", unsafe { bind_buf(dev, buf, mem, 0) }) {
+                // SAFETY: clean up on bind failure.
+                unsafe {
+                    destroy_buf(dev, buf, null());
+                    free_mem(dev, mem, null());
+                }
+                return Err(e);
+            }
+            let mut map: *mut c_void = null_mut();
+            // SAFETY: valid host-visible memory.
+            if let Err(e) = ok("vkMapMemory", unsafe {
+                map_mem(dev, mem, 0, VK_WHOLE_SIZE, 0, &mut map)
+            }) {
+                // SAFETY: clean up on map failure.
+                unsafe {
+                    destroy_buf(dev, buf, null());
+                    free_mem(dev, mem, null());
+                }
+                return Err(e);
+            }
+            Ok(Buf {
+                buf,
+                mem,
+                map: map.cast(),
+            })
+        };
+
+        let w = make_buf(u64::from(m) * u64::from(k))?;
+        let x = match make_buf(u64::from(k) * u64::from(n)) {
+            Ok(b) => b,
+            Err(e) => {
+                // SAFETY: `w` is live and unused.
+                unsafe {
+                    destroy_buf(dev, w.buf, null());
+                    free_mem(dev, w.mem, null());
+                }
+                return Err(e);
+            }
+        };
+        let y = match make_buf(u64::from(m) * u64::from(n) * 4) {
+            Ok(b) => b,
+            Err(e) => {
+                // SAFETY: `w` and `x` are live and unused.
+                unsafe {
+                    destroy_buf(dev, x.buf, null());
+                    free_mem(dev, x.mem, null());
+                    destroy_buf(dev, w.buf, null());
+                    free_mem(dev, w.mem, null());
+                }
+                return Err(e);
+            }
+        };
+
+        for row in 0..m {
+            for col in 0..k {
+                let idx = (row * k + col) as usize;
+                // SAFETY: `w.map` spans `m * k` bytes.
+                unsafe { w.map.cast::<i8>().add(idx).write_volatile(entry(row, col)) };
+            }
+        }
+        for row in 0..k {
+            for col in 0..n {
+                let idx = (row * n + col) as usize;
+                // SAFETY: `x.map` spans `k * n` bytes.
+                unsafe { x.map.cast::<i8>().add(idx).write_volatile(entry(row, col)) };
+            }
+        }
+        for idx in 0..(m * n) as usize {
+            // SAFETY: `y.map` spans `m * n * 4` bytes.
+            unsafe { y.map.cast::<i32>().add(idx).write_volatile(-1) };
+        }
+
+        let mut smi: VkShaderModuleCreateInfo = zeroed();
+        smi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        smi.codeSize = PASS_SPV.len();
+        smi.pCode = PASS_SPV.as_ptr().cast();
+        let mut shader: VkShaderModule = 0;
+        let mut dsl: VkDescriptorSetLayout = 0;
+        let mut pl: VkPipelineLayout = 0;
+        let mut pipe: VkPipeline = 0;
+        let mut dpool: VkDescriptorPool = 0;
+        let mut cpool: VkCommandPool = 0;
+        let mut cb: VkCommandBuffer = null_mut();
+        let mut fence: VkFence = 0;
+
+        let result = (|| -> Result<Duration, String> {
+            // SAFETY: valid SPIR-V slice and create info.
+            ok("vkCreateShaderModule", unsafe {
+                create_shader(dev, &smi, null(), &mut shader)
+            })?;
+
+            let mut bindings: [VkDescriptorSetLayoutBinding; 3] = [zeroed(); 3];
+            for (i, b) in bindings.iter_mut().enumerate() {
+                b.binding = i as u32;
+                b.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                b.descriptorCount = 1;
+                b.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            }
+            let mut dsli: VkDescriptorSetLayoutCreateInfo = zeroed();
+            dsli.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            dsli.bindingCount = bindings.len() as u32;
+            dsli.pBindings = bindings.as_ptr();
+            // SAFETY: valid layout create info.
+            ok("vkCreateDescriptorSetLayout", unsafe {
+                create_dsl(dev, &dsli, null(), &mut dsl)
+            })?;
+
+            let push_range = VkPushConstantRange {
+                stageFlags: VK_SHADER_STAGE_COMPUTE_BIT,
+                offset: 0,
+                size: 8,
+            };
+            let mut pli: VkPipelineLayoutCreateInfo = zeroed();
+            pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            pli.setLayoutCount = 1;
+            pli.pSetLayouts = &dsl;
+            pli.pushConstantRangeCount = 1;
+            pli.pPushConstantRanges = &push_range;
+            // SAFETY: valid pipeline layout create info.
+            ok("vkCreatePipelineLayout", unsafe {
+                create_pl(dev, &pli, null(), &mut pl)
+            })?;
+
+            let mut stage: VkPipelineShaderStageCreateInfo = zeroed();
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            stage.module = shader;
+            stage.pName = c"main".as_ptr();
+            let mut cpi: VkComputePipelineCreateInfo = zeroed();
+            cpi.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            cpi.stage = stage;
+            cpi.layout = pl;
+            // SAFETY: valid compute pipeline create info.
+            ok("vkCreateComputePipelines", unsafe {
+                create_pipe(dev, 0, 1, &cpi, null(), &mut pipe)
+            })?;
+
+            let psize = VkDescriptorPoolSize {
+                type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                descriptorCount: 3,
+            };
+            let mut dpi: VkDescriptorPoolCreateInfo = zeroed();
+            dpi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            dpi.maxSets = 1;
+            dpi.poolSizeCount = 1;
+            dpi.pPoolSizes = &psize;
+            // SAFETY: valid descriptor pool create info.
+            ok("vkCreateDescriptorPool", unsafe {
+                create_dpool(dev, &dpi, null(), &mut dpool)
+            })?;
+
+            let mut dai: VkDescriptorSetAllocateInfo = zeroed();
+            dai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            dai.descriptorPool = dpool;
+            dai.descriptorSetCount = 1;
+            dai.pSetLayouts = &dsl;
+            let mut set: VkDescriptorSet = 0;
+            // SAFETY: valid allocate info.
+            ok("vkAllocateDescriptorSets", unsafe {
+                alloc_sets(dev, &dai, &mut set)
+            })?;
+
+            let infos = [
+                VkDescriptorBufferInfo {
+                    buffer: w.buf,
+                    offset: 0,
+                    range: VK_WHOLE_SIZE,
+                },
+                VkDescriptorBufferInfo {
+                    buffer: x.buf,
+                    offset: 0,
+                    range: VK_WHOLE_SIZE,
+                },
+                VkDescriptorBufferInfo {
+                    buffer: y.buf,
+                    offset: 0,
+                    range: VK_WHOLE_SIZE,
+                },
+            ];
+            let mut writes: [VkWriteDescriptorSet; 3] = [zeroed(); 3];
+            for (i, wr) in writes.iter_mut().enumerate() {
+                wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                wr.dstSet = set;
+                wr.dstBinding = i as u32;
+                wr.descriptorCount = 1;
+                wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                wr.pBufferInfo = &infos[i];
+            }
+            // SAFETY: valid descriptor writes.
+            unsafe { update_sets(dev, writes.len() as u32, writes.as_ptr(), 0, null()) };
+
+            let mut cpool_i: VkCommandPoolCreateInfo = zeroed();
+            cpool_i.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+            cpool_i.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+            cpool_i.queueFamilyIndex = family;
+            // SAFETY: valid command pool create info.
+            ok("vkCreateCommandPool", unsafe {
+                create_cpool(dev, &cpool_i, null(), &mut cpool)
+            })?;
+
+            let mut cai: VkCommandBufferAllocateInfo = zeroed();
+            cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            cai.commandPool = cpool;
+            cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            cai.commandBufferCount = 1;
+            // SAFETY: valid command buffer allocate info.
+            ok("vkAllocateCommandBuffers", unsafe {
+                alloc_cbs(dev, &cai, &mut cb)
+            })?;
+
+            let mut bi: VkCommandBufferBeginInfo = zeroed();
+            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            let push = [k / 16, n / 16];
+            // SAFETY: valid command buffer recording sequence.
+            unsafe {
+                ok("vkBeginCommandBuffer", begin_cb(cb, &bi))?;
+                cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+                cmd_bind_sets(
+                    cb,
+                    VK_PIPELINE_BIND_POINT_COMPUTE,
+                    pl,
+                    0,
+                    1,
+                    &set,
+                    0,
+                    null(),
+                );
+                cmd_push(
+                    cb,
+                    pl,
+                    VK_SHADER_STAGE_COMPUTE_BIT,
+                    0,
+                    8,
+                    push.as_ptr().cast(),
+                );
+                cmd_dispatch(cb, m / 16, n / 16, 1);
+                ok("vkEndCommandBuffer", end_cb(cb))?;
+            }
+
+            let mut fci: VkFenceCreateInfo = zeroed();
+            fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            // SAFETY: valid fence create info.
+            ok("vkCreateFence", unsafe {
+                create_fence(dev, &fci, null(), &mut fence)
+            })?;
+
+            let mut si: VkSubmitInfo = zeroed();
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers = &cb;
+            let t0 = Instant::now();
+            // SAFETY: valid queue, submit info, and unsignalled fence.
+            ok("vkQueueSubmit", unsafe { submit(queue, 1, &si, fence) })?;
+            // SAFETY: valid device and live fence.
+            ok("vkWaitForFences", unsafe {
+                wait_fences(dev, 1, &fence, 1, WAIT_NS)
+            })?;
+            let dt = t0.elapsed();
+
+            let mut bad = 0u64;
+            let mut first: Option<Wrong> = None;
+            for row in 0..m {
+                for col in 0..n {
+                    let idx = (row * n + col) as usize;
+                    // SAFETY: `y.map` spans `m * n * 4` bytes and GPU work has completed.
+                    let got = unsafe { y.map.cast::<i32>().add(idx).read_volatile() };
+                    let want = expected_sum(row, col, k);
+                    if got != want {
+                        bad += 1;
+                        if first.is_none() {
+                            first = Some(Wrong {
+                                row,
+                                col,
+                                got,
+                                want,
+                            });
+                        }
+                    }
+                }
+            }
+            if let Some(w) = first {
+                return Err(format!(
+                    "post-recovery v_wmma pass: {bad} of {} sums wrong (first at ({},{}): got {}, want {})",
+                    u64::from(m) * u64::from(n),
+                    w.row,
+                    w.col,
+                    w.got,
+                    w.want,
+                ));
+            }
+            Ok(dt)
+        })();
+
+        // SAFETY: tear down every handle that was created, in reverse dependency order.
+        unsafe {
+            if fence != 0 {
+                destroy_fence(dev, fence, null());
+            }
+            if !cb.is_null() {
+                free_cbs(dev, cpool, 1, &cb);
+            }
+            if cpool != 0 {
+                destroy_cpool(dev, cpool, null());
+            }
+            if dpool != 0 {
+                destroy_dpool(dev, dpool, null());
+            }
+            if pipe != 0 {
+                destroy_pipe(dev, pipe, null());
+            }
+            if pl != 0 {
+                destroy_pl(dev, pl, null());
+            }
+            if dsl != 0 {
+                destroy_dsl(dev, dsl, null());
+            }
+            if shader != 0 {
+                destroy_shader(dev, shader, null());
+            }
+            for b in [y, x, w] {
+                destroy_buf(dev, b.buf, null());
+                free_mem(dev, b.mem, null());
+            }
+        }
+        result
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn closed_form_matches_direct_matmul() {
+            let shape = Shape {
+                m: 32,
+                k: 48,
+                n: 32,
+            };
+            for row in 0..shape.m {
+                for col in 0..shape.n {
+                    let mut sum = 0i32;
+                    for kk in 0..shape.k {
+                        sum += i32::from(entry(row, kk)) * i32::from(entry(kk, col));
+                    }
+                    assert_eq!(sum, expected_sum(row, col, shape.k), "({row}, {col})");
+                }
+            }
         }
     }
 }
