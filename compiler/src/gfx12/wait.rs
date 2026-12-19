@@ -52,7 +52,7 @@ impl Counter {
     }
 
     pub(super) fn drain(&mut self, asm: &mut Asm, remaining: u16) {
-        asm.sopp(self.wait, remaining);
+        asm.wait_sopp(self.wait, remaining);
         self.settle(remaining);
     }
 
@@ -144,7 +144,7 @@ impl WaitState {
     pub(super) fn wait_vgpr_read(&mut self, asm: &mut Asm, r: u8, w: u8) {
         match (self.load.remaining(r, w), self.ds.remaining(r, w)) {
             (Some(rl), Some(rd)) => {
-                asm.sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (rl << 8) | rd);
+                asm.wait_sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (rl << 8) | rd);
                 self.load.settle(rl);
                 self.ds.settle(rd);
             }
@@ -174,7 +174,7 @@ impl WaitState {
 
     pub(super) fn drain_exp(&mut self, asm: &mut Asm) {
         if self.exp_pending {
-            asm.sopp(d::OP_S_WAIT_EXPCNT, 0);
+            asm.wait_sopp(d::OP_S_WAIT_EXPCNT, 0);
             self.forget_exp();
         }
     }
@@ -203,7 +203,7 @@ impl WaitState {
         }
         match (self.load.pending(), self.ds.pending()) {
             (true, true) => {
-                asm.sopp(d::OP_S_WAIT_LOADCNT_DSCNT, 0);
+                asm.wait_sopp(d::OP_S_WAIT_LOADCNT_DSCNT, 0);
                 self.load.settle(0);
                 self.ds.settle(0);
             }

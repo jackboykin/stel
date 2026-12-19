@@ -340,6 +340,8 @@ pub struct Asm {
     /// The first operand rule an instruction broke. `finish` returns it, so
     /// no caller checks each instruction and no input can panic the encoder.
     broken: Option<&'static str>,
+    /// Index of the most recent `s_wait_*` emitted with no label bound after it.
+    last_wait: Option<usize>,
 }
 
 impl Asm {
@@ -405,6 +407,7 @@ impl Asm {
     pub fn bind(&mut self, label: Label) {
         self.need(self.labels[label.0].is_none(), "label bound twice");
         self.labels[label.0] = Some(self.code.len());
+        self.last_wait = None;
     }
 
     fn emit_lit(&mut self, srcs: &[Src]) {
@@ -458,6 +461,25 @@ impl Asm {
 
     pub fn sopp(&mut self, op: u32, imm16: u16) {
         self.code.push(sopp(op, imm16));
+    }
+
+    /// Emit an `s_wait_*` SOPP, coalescing into the immediately preceding wait
+    /// when no label or other instruction sits between them.
+    pub fn wait_sopp(&mut self, op: u32, imm16: u16) {
+        if let Some(at) = self.last_wait
+            && at + 1 == self.code.len()
+        {
+            let prev = self.code[at];
+            let prev_op = (prev >> 16) & 0x7f;
+            let prev_imm = (prev & 0xffff) as u16;
+            if let Some(merged) = merge_wait(prev_op, prev_imm, op, imm16) {
+                self.code[at] = merged;
+                return;
+            }
+        }
+        let at = self.code.len();
+        self.sopp(op, imm16);
+        self.last_wait = Some(at);
     }
 
     pub fn sopp_branch(&mut self, op: u32, target: Label) {
@@ -950,6 +972,44 @@ impl Asm {
 
 const fn sopp(op: u32, imm16: u16) -> u32 {
     (0b101111111 << 23) | ((op & 0x7f) << 16) | imm16 as u32
+}
+
+fn merge_wait(a_op: u32, a_imm: u16, b_op: u32, b_imm: u16) -> Option<u32> {
+    if a_op == b_op {
+        return Some(match a_op {
+            d::OP_S_WAIT_LOADCNT_DSCNT => {
+                let l = (a_imm >> 8).min(b_imm >> 8);
+                let ds = (a_imm & 0xff).min(b_imm & 0xff);
+                sopp(a_op, (l << 8) | ds)
+            }
+            _ => sopp(a_op, a_imm.min(b_imm)),
+        });
+    }
+    match (a_op, b_op) {
+        (d::OP_S_WAIT_LOADCNT, d::OP_S_WAIT_DSCNT) => {
+            Some(sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (a_imm << 8) | b_imm))
+        }
+        (d::OP_S_WAIT_DSCNT, d::OP_S_WAIT_LOADCNT) => {
+            Some(sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (b_imm << 8) | a_imm))
+        }
+        (d::OP_S_WAIT_LOADCNT_DSCNT, d::OP_S_WAIT_LOADCNT) => Some(sopp(
+            d::OP_S_WAIT_LOADCNT_DSCNT,
+            ((a_imm >> 8).min(b_imm) << 8) | (a_imm & 0xff),
+        )),
+        (d::OP_S_WAIT_LOADCNT, d::OP_S_WAIT_LOADCNT_DSCNT) => Some(sopp(
+            d::OP_S_WAIT_LOADCNT_DSCNT,
+            ((b_imm >> 8).min(a_imm) << 8) | (b_imm & 0xff),
+        )),
+        (d::OP_S_WAIT_LOADCNT_DSCNT, d::OP_S_WAIT_DSCNT) => Some(sopp(
+            d::OP_S_WAIT_LOADCNT_DSCNT,
+            (a_imm & 0xff00) | (a_imm & 0xff).min(b_imm),
+        )),
+        (d::OP_S_WAIT_DSCNT, d::OP_S_WAIT_LOADCNT_DSCNT) => Some(sopp(
+            d::OP_S_WAIT_LOADCNT_DSCNT,
+            (b_imm & 0xff00) | (b_imm & 0xff).min(a_imm),
+        )),
+        _ => None,
+    }
 }
 
 pub const EXP_MRT0: u8 = 0;
@@ -1577,5 +1637,29 @@ mod tests {
         a.sop1(d::OP_S_MOV_B32, Sdst::Sgpr(106), Src::Vgpr(0));
         a.sopp(d::OP_S_ENDPGM, 0);
         assert!(a.finish().is_err());
+    }
+
+    #[test]
+    fn adjacent_waits_coalesce_unless_separated_by_label_or_code() {
+        let mut a = Asm::new();
+        a.wait_sopp(d::OP_S_WAIT_LOADCNT, 5);
+        a.wait_sopp(d::OP_S_WAIT_LOADCNT, 4);
+        assert_eq!(a.dwords(), [sopp(d::OP_S_WAIT_LOADCNT, 4)]);
+
+        a.wait_sopp(d::OP_S_WAIT_DSCNT, 2);
+        assert_eq!(a.dwords(), [sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (4 << 8) | 2)]);
+
+        a.wait_sopp(d::OP_S_WAIT_LOADCNT, 1);
+        assert_eq!(a.dwords(), [sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (1 << 8) | 2)]);
+
+        let l = a.new_label();
+        a.bind(l);
+        a.wait_sopp(d::OP_S_WAIT_LOADCNT, 0);
+        assert_eq!(a.dwords().len(), 2);
+
+        a.vop1(d::OP_V_MOV_B32, 0, Src::Lit(sopp(d::OP_S_WAIT_LOADCNT, 3)));
+        let before = a.dwords().len();
+        a.wait_sopp(d::OP_S_WAIT_LOADCNT, 1);
+        assert_eq!(a.dwords().len(), before + 1);
     }
 }
