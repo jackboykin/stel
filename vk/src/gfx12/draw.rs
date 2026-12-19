@@ -142,17 +142,17 @@ fn emit_shaders_and_draw(
         gs_out_cfg = field_set(
             gs_out_cfg,
             r::SPI_SHADER_GS_OUT_CONFIG_PS_PRIM_EXPORT_COUNT,
-            0,
+            vs.prim_param.is_some() as u32,
         );
         gs_out_cfg = field_set(
             gs_out_cfg,
             r::SPI_SHADER_GS_OUT_CONFIG_PS_NO_PC_EXPORT,
-            vs.outputs.is_empty() as u32,
+            (vs.outputs.is_empty() && vs.prim_param.is_none()) as u32,
         );
         gs_out_cfg = field_set(
             gs_out_cfg,
             r::SPI_SHADER_GS_OUT_CONFIG_PS_NUM_INTERP,
-            ps.inputs.len() as u32,
+            ps.inputs.len() as u32 + ps.primitive_id as u32,
         );
         set_sh(p, ips, r::SPI_SHADER_GS_OUT_CONFIG_PS, &[gs_out_cfg])?;
 
@@ -238,7 +238,10 @@ fn emit_shaders_and_draw(
     };
     let ud = &vs.user_data;
     if ud.attr_ring.is_some() {
-        let desc = attr_ring(res.rings_va, res.rings_bytes, vs.outputs.len() as u32);
+        let params = vs
+            .prim_param
+            .map_or(vs.outputs.len() as u32, |slot| u32::from(slot) + 1);
+        let desc = attr_ring(res.rings_va, res.rings_bytes, params);
         user.set(p, ips, ud.attr_ring, &desc)?;
     }
     user.set_sets(p, ips, &ud.sets, st)?;
@@ -310,6 +313,14 @@ fn emit_shaders_and_draw(
                 }
             };
             set(p, ips, r::SPI_PS_INPUT_CNTL_0.after(i as u32), &[cntl])?;
+        }
+        // The primitive's id is read whole from the primitive's own slot
+        // (`radv_emit_ps_inputs`, `radv_ps_in_per_prim_gfx11`).
+        if let (true, Some(slot)) = (ps.primitive_id, vs.prim_param) {
+            let cntl = field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, u32::from(slot))
+                | field_set(0, r::SPI_PS_INPUT_CNTL_0_PRIM_ATTR, 1);
+            let at = r::SPI_PS_INPUT_CNTL_0.after(ps.inputs.len() as u32);
+            set(p, ips, at, &[cntl])?;
         }
     }
     if export_dirty {

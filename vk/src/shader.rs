@@ -315,6 +315,7 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
                 entries: &entries,
                 data,
                 regs: regs_asked(),
+                primitive_id: false,
             };
             let spirv = stage_spirv(&info.stage);
             let layout_desc = layout.to_compiler_desc();
@@ -462,13 +463,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 .to_str()
                 .unwrap_or("main");
             let (vs_entries, vs_data) = stage_spec(vs_stage);
-            let vs_spec = Spec {
-                entries: &vs_entries,
-                data: vs_data,
-                regs: regs_asked(),
-            };
             let vs_spirv = stage_spirv(vs_stage);
-            let vs_key = ShaderKey::new(vs_spirv, vs_entry, &vs_spec, &layout_desc, WaveSize::W32);
             struct StageInput<'a> {
                 spirv: &'a [u32],
                 entry: &'a str,
@@ -502,6 +497,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 entries: &ps_in.entries,
                 data: ps_in.data,
                 regs: regs_asked(),
+                primitive_id: false,
             };
             let ps_key = ShaderKey::new(
                 ps_in.spirv,
@@ -510,15 +506,28 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 &ps_in.layout,
                 WaveSize::W32,
             );
-            let lookup_vs = explicit.and_then(|c| c.get_vertex(&vs_key)).or_else(|| {
-                (!fail_on_compile)
-                    .then(|| dev.shader_cache.get_vertex(&vs_key))
-                    .flatten()
-            });
             let lookup_ps = explicit.and_then(|c| c.get_pixel(&ps_key)).or_else(|| {
                 (!fail_on_compile)
                     .then(|| dev.shader_cache.get_pixel(&ps_key))
                     .flatten()
+            });
+            // The vertex stage is compiled for what the pixel stage reads
+            // of it, so it is known only by a pixel stage already built.
+            let vs_spec = Spec {
+                entries: &vs_entries,
+                data: vs_data,
+                regs: regs_asked(),
+                primitive_id: lookup_ps.as_ref().is_some_and(|ps| ps.primitive_id),
+            };
+            let vs_key =
+                |spec: &Spec| ShaderKey::new(vs_spirv, vs_entry, spec, &layout_desc, WaveSize::W32);
+            let lookup_vs = lookup_ps.as_ref().and_then(|_| {
+                let key = vs_key(&vs_spec);
+                explicit.and_then(|c| c.get_vertex(&key)).or_else(|| {
+                    (!fail_on_compile)
+                        .then(|| dev.shader_cache.get_vertex(&key))
+                        .flatten()
+                })
             });
             if fail_on_compile && (lookup_vs.is_none() || lookup_ps.is_none()) {
                 status = VK_PIPELINE_COMPILE_REQUIRED;
@@ -527,25 +536,6 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 }
                 continue;
             }
-            let vs = match lookup_vs {
-                Some(s) => s,
-                None => {
-                    dump_shader("vertex", vs_spirv, vs_entry, &vs_spec, &layout_desc);
-                    match refusing(|| compile_vertex(vs_spirv, vs_entry, &vs_spec, &layout_desc)) {
-                        Ok(s) => {
-                            if let Some(c) = explicit {
-                                c.insert_vertex(vs_key.clone(), s.clone());
-                            }
-                            dev.shader_cache.insert_vertex(vs_key, s.clone());
-                            s
-                        }
-                        Err(e) => {
-                            eprintln!("[stel-vk] compiler (vertex): {e}");
-                            return VK_ERROR_UNKNOWN;
-                        }
-                    }
-                }
-            };
             let ps = match lookup_ps {
                 Some(s) => s,
                 None => {
@@ -564,6 +554,34 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                         }
                         Err(e) => {
                             eprintln!("[stel-vk] compiler (pixel): {e}");
+                            return VK_ERROR_UNKNOWN;
+                        }
+                    }
+                }
+            };
+            let vs_spec = Spec {
+                primitive_id: ps.primitive_id,
+                ..vs_spec
+            };
+            let vs_key = vs_key(&vs_spec);
+            let lookup_vs = lookup_vs.or_else(|| {
+                let found = explicit.and_then(|c| c.get_vertex(&vs_key));
+                found.or_else(|| dev.shader_cache.get_vertex(&vs_key))
+            });
+            let vs = match lookup_vs {
+                Some(s) => s,
+                None => {
+                    dump_shader("vertex", vs_spirv, vs_entry, &vs_spec, &layout_desc);
+                    match refusing(|| compile_vertex(vs_spirv, vs_entry, &vs_spec, &layout_desc)) {
+                        Ok(s) => {
+                            if let Some(c) = explicit {
+                                c.insert_vertex(vs_key.clone(), s.clone());
+                            }
+                            dev.shader_cache.insert_vertex(vs_key, s.clone());
+                            s
+                        }
+                        Err(e) => {
+                            eprintln!("[stel-vk] compiler (vertex): {e}");
                             return VK_ERROR_UNKNOWN;
                         }
                     }

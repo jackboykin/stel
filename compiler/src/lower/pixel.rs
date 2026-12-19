@@ -34,6 +34,7 @@ pub fn lower_pixel(
     let mut uses_front_facing = false;
     let mut uses_sample_id = false;
     let mut uses_sample_position = false;
+    let mut primitive_id = false;
     let mut uses_view_index = false;
     let mut ps_inputs: Vec<PixelInputSpec> = Vec::new();
     let mut ps_outputs: Vec<PixelOutputSpec> = Vec::new();
@@ -67,6 +68,7 @@ pub fn lower_pixel(
                         spv::BUILTIN_FRONTFACING => uses_front_facing = true,
                         spv::BUILTIN_SAMPLEID => uses_sample_id = true,
                         spv::BUILTIN_SAMPLEPOSITION => uses_sample_position = true,
+                        spv::BUILTIN_PRIMITIVEID => primitive_id = true,
                         spv::BUILTIN_SAMPLEMASK => uses_sample_mask = true,
                         spv::BUILTIN_HELPERINVOCATION => asks_helper = true,
                         spv::BUILTIN_VIEWINDEX => uses_view_index = true,
@@ -111,7 +113,7 @@ pub fn lower_pixel(
     // runs in whole quads, its helper lanes computing what their quad needs.
     // A flat input is its quad's first lane, spread to the rest: that
     // lane must run even where the primitive does not cover it.
-    let mut whole_quads = ps_inputs.iter().any(|i| i.mode == InterpMode::Flat);
+    let mut whole_quads = primitive_id || ps_inputs.iter().any(|i| i.mode == InterpMode::Flat);
     // Two sources leave a quad by pairs of its lanes, each lane's with its
     // neighbour's.
     whole_quads |= ps_outputs.iter().any(|o| o.index == 1);
@@ -319,6 +321,11 @@ pub fn lower_pixel(
         });
         ctx.local_vars.len() - 1
     });
+    // The primitive's id is the input after the last location's: what a
+    // primitive gives comes after what its vertices give.
+    let mut places: Vec<u8> = ps_inputs.iter().map(|i| i.share.location).collect();
+    places.dedup();
+    let primitive_attr = primitive_id.then_some(places.len() as u8);
     ctx.lower_pixel_entry(
         &ud,
         &ps_inputs,
@@ -331,6 +338,7 @@ pub fn lower_pixel(
             front_face: front_face_vgpr,
             ancillary: ancillary_vgpr,
             coverage: coverage_vgpr,
+            primitive_attr,
         },
     )?;
     ctx.settle_phis();
@@ -349,6 +357,7 @@ pub fn lower_pixel(
         user_data: ud,
         spi_ps_input_ena,
         inputs,
+        primitive_id,
         outputs_written,
         dual_src_written,
         writes_depth,
@@ -406,6 +415,8 @@ struct EntryVgprs {
     front_face: Option<u8>,
     ancillary: Option<u8>,
     coverage: Option<u8>,
+    /// The input the primitive's id is, if the shader reads it.
+    primitive_attr: Option<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -479,6 +490,7 @@ impl LowerCtx<'_> {
             front_face,
             ancillary,
             coverage,
+            primitive_attr,
         } = vgprs;
         let entry = self.func.new_block();
         self.entry_blk = entry;
@@ -496,7 +508,7 @@ impl LowerCtx<'_> {
             self.func
                 .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
         });
-        let prim_mask = if !ps_inputs.is_empty() {
+        let prim_mask = if !ps_inputs.is_empty() || primitive_attr.is_some() {
             Some(self.func.emit(entry, ValInfo::S1, Op::SysSgpr(ud.count)))
         } else {
             None
@@ -613,6 +625,10 @@ impl LowerCtx<'_> {
                     }),
                 );
             }
+            self.ps_primitive_id = primitive_attr.map(|attr| {
+                let id = Op::LdsParamLoad { attr, chan: 0 };
+                self.func.emit(entry, ValInfo::V1, id)
+            });
         }
 
         let mut color_slots: Vec<ColorSlot> = Vec::with_capacity(ps_outputs.len());

@@ -173,6 +173,9 @@ pub struct VertexShader {
     /// Sorted SPIR-V varying output locations exported to the attribute ring;
     /// `outputs[slot]` is stored at attribute ring offset `slot * 16`.
     pub outputs: Vec<u8>,
+    /// The attribute ring slot each primitive's id is stored at, after the
+    /// vertices' slots, when the pixel stage reads it.
+    pub prim_param: Option<u8>,
     /// The most vertices, and the most primitives, a subgroup may hold:
     /// 128, unless the lds transform feedback takes for each vertex allows
     /// fewer. `GE_CNTL` and `GE_MAX_OUTPUT_PER_SUBGROUP` are set from it.
@@ -240,6 +243,8 @@ pub struct PixelShader {
     /// Value for both `SPI_PS_INPUT_ENA` and `SPI_PS_INPUT_ADDR`.
     pub spi_ps_input_ena: u32,
     pub inputs: Vec<PsInput>,
+    /// The shader reads `PrimitiveId`, as the input after `inputs`.
+    pub primitive_id: bool,
     pub outputs_written: u8,
     /// True if location 0 index 1 (dual-source blend second output) is written at `v[4..8]`.
     pub dual_src_written: bool,

@@ -49,6 +49,9 @@ pub struct Spec<'a> {
     pub entries: &'a [SpecEntry],
     pub data: &'a [u8],
     pub regs: Regs,
+    /// The vertex stage hands each primitive's id to the pixel stage, which
+    /// reads `PrimitiveId`.
+    pub primitive_id: bool,
 }
 
 impl Spec<'_> {

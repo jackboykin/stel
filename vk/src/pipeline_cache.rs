@@ -24,6 +24,7 @@ pub(crate) struct ShaderKey {
     layout: PipelineLayoutDesc,
     wave: WaveSize,
     regs: Regs,
+    primitive_id: bool,
 }
 
 impl ShaderKey {
@@ -42,6 +43,7 @@ impl ShaderKey {
             layout: layout.clone(),
             wave,
             regs: spec.regs,
+            primitive_id: spec.primitive_id,
         }
     }
 }

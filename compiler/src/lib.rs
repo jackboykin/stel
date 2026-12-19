@@ -159,7 +159,7 @@ pub fn compile_vertex(
         spirv_words,
         spec,
         WaveSize::W32,
-        |m, rows| lower::lower_vertex(m, entry, layout, rows),
+        |m, rows| lower::lower_vertex(m, entry, layout, rows, spec.primitive_id),
         |l| &mut l.func,
         gfx12::emit::emit_vertex,
         |sh| &sh.code[..sh.exec_size / 4],

@@ -17,6 +17,7 @@ pub fn lower_vertex(
     entry_name: &str,
     layout: &PipelineLayoutDesc,
     rows: u8,
+    primitive_id: bool,
 ) -> Result<LoweredVertex, CompileError> {
     let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_VERTEX, "vertex", entry_name)?;
     let analysis = analyze(spv, reach(spv, spv_fn)?)?;
@@ -68,7 +69,10 @@ pub fn lower_vertex(
     let mut outputs: Vec<u8> = output_locs.iter().map(|spec| spec.location).collect();
     outputs.dedup();
     let has_inputs = inputs_mask != 0;
-    let has_outputs = !outputs.is_empty();
+    // A primitive's parameters come after its vertices', of which the card
+    // takes there to be one at least (`radv_set_vs_output_param`).
+    let prim_param = primitive_id.then(|| outputs.len().max(1) as u8);
+    let has_outputs = !outputs.is_empty() || primitive_id;
     let uses_instance_id = uses_instance_index || has_inputs;
 
     // SPI_SHADER_USER_DATA_GS_0..31, which the hardware loads into s8..s39.
@@ -115,7 +119,7 @@ pub fn lower_vertex(
     );
     ctx.rows = (rows > 0).then_some(0);
     ctx.most_rows = rows;
-    ctx.lower_vertex_entry(&ud, &input_locs, &output_locs, &capture)?;
+    ctx.lower_vertex_entry(&ud, &input_locs, &output_locs, &capture, prim_param)?;
     ctx.settle_phis();
 
     Ok(LoweredVertex {
@@ -123,6 +127,7 @@ pub fn lower_vertex(
         user_data: ud,
         inputs: inputs_mask,
         outputs,
+        prim_param,
         uses_instance_id,
         subgroup_verts: capture.subgroup_verts(),
     })
@@ -182,6 +187,7 @@ impl LowerCtx<'_> {
         input_locs: &[Located],
         output_locs: &[Located],
         cap: &Capture,
+        prim_param: Option<u8>,
     ) -> Result<(), CompileError> {
         let entry = self.func.new_block();
         self.entry_blk = entry;
@@ -201,6 +207,8 @@ impl LowerCtx<'_> {
             None
         };
         let prim_v0 = self.func.emit(entry, ValInfo::V1, Op::SysVgpr(0));
+        let prim_id =
+            prim_param.map(|slot| (slot, self.func.emit(entry, ValInfo::V1, Op::SysVgpr(1))));
         let raw_vid = self.func.emit(entry, ValInfo::V1, Op::SysVgpr(3));
         let raw_iid = if ud.base_instance.is_some() {
             Some(self.func.emit(entry, ValInfo::V1, Op::SysVgpr(4)))
@@ -452,40 +460,8 @@ impl LowerCtx<'_> {
         if let (Some(ar_rsrc), Some(raw_attr_off)) = (attr_ring_rsrc, gs_attr_off)
             && !out_slots.is_empty()
         {
-            // `ac_nir_lower_intrinsics_to_args.c:312`: (gs_attr_offset & 0x7fff) << 9 (512B increments).
-            let off_lo = self.func.emit(
-                exit,
-                ValInfo::S1,
-                Op::BfeU32 {
-                    src: raw_attr_off,
-                    offset: 0,
-                    width: 15,
-                },
-            );
-            let nine = self.emit_const_s(exit, 9);
-            let attr_byte_off =
-                self.func
-                    .emit(exit, ValInfo::S1, Op::Bin(BinOp::Shl, off_lo, nine));
-            // `local_invocation_index` = (subgroup_id << 5) | lane_id.
-            let subgrp_id = self.func.emit(
-                exit,
-                ValInfo::S1,
-                Op::BfeU32 {
-                    src: merged_info,
-                    offset: 24,
-                    width: 4,
-                },
-            );
-            let subgrp_v = self.ensure_vgpr(exit, subgrp_id);
-            let vindex = self.func.emit(
-                exit,
-                ValInfo::V1,
-                Op::VLshlAddU32 {
-                    a: subgrp_v,
-                    shift: 5,
-                    b: lane,
-                },
-            );
+            let (attr_byte_off, vindex) =
+                self.attr_ring_place(exit, raw_attr_off, merged_info, lane);
             let zero_s = self.emit_const_s(exit, 0);
             let zero_v = self.ensure_vgpr(exit, zero_s);
             let at_one = |a: &(usize, Located), b: &(usize, Located)| a.1.location == b.1.location;
@@ -538,6 +514,29 @@ impl LowerCtx<'_> {
         };
         self.add_ir_pred(end_blk, prim_check_blk);
         self.add_ir_pred(prim_blk, prim_check_blk);
+        // Each primitive's id, where the pixel stage finds it: in the ring
+        // as the vertices' parameters are, at the primitive's lane
+        // (`emit_ngg_nogs_prim_id_store_per_prim_to_attr_ring`).
+        if let (Some((slot, id)), Some((rsrc, raw_attr_off))) =
+            (prim_id, attr_ring_rsrc.zip(gs_attr_off))
+        {
+            let (soffset, vindex) = self.attr_ring_place(prim_blk, raw_attr_off, merged_info, lane);
+            let zero_s = self.emit_const_s(prim_blk, 0);
+            let zero_v = self.ensure_vgpr(prim_blk, zero_s);
+            let data = vec![id, zero_v, zero_v, zero_v];
+            let data = self.func.emit(prim_blk, ValInfo::V4, Op::Combine(data));
+            self.func.emit_void(
+                prim_blk,
+                Op::BufferStoreFormat {
+                    rsrc,
+                    vindex,
+                    soffset,
+                    data,
+                    offset: u32::from(slot) * 16,
+                    coherent: true,
+                },
+            );
+        }
         self.func.emit_void(
             prim_blk,
             Op::Exp {
@@ -552,6 +551,52 @@ impl LowerCtx<'_> {
         self.sealed.insert(end_blk);
         self.finish_layout();
         Ok(())
+    }
+
+    /// Where a lane's parameters go in the attribute ring: the byte offset
+    /// of its subgroup's, and its own index among them.
+    fn attr_ring_place(
+        &mut self,
+        blk: BlockId,
+        raw_attr_off: Val,
+        merged_info: Val,
+        lane: Val,
+    ) -> (Val, Val) {
+        // `ac_nir_lower_intrinsics_to_args.c:312`: (gs_attr_offset & 0x7fff) << 9 (512B increments).
+        let off_lo = self.func.emit(
+            blk,
+            ValInfo::S1,
+            Op::BfeU32 {
+                src: raw_attr_off,
+                offset: 0,
+                width: 15,
+            },
+        );
+        let nine = self.emit_const_s(blk, 9);
+        let attr_byte_off = self
+            .func
+            .emit(blk, ValInfo::S1, Op::Bin(BinOp::Shl, off_lo, nine));
+        // `local_invocation_index` = (subgroup_id << 5) | lane_id.
+        let subgrp_id = self.func.emit(
+            blk,
+            ValInfo::S1,
+            Op::BfeU32 {
+                src: merged_info,
+                offset: 24,
+                width: 4,
+            },
+        );
+        let subgrp_v = self.ensure_vgpr(blk, subgrp_id);
+        let vindex = self.func.emit(
+            blk,
+            ValInfo::V1,
+            Op::VLshlAddU32 {
+                a: subgrp_v,
+                shift: 5,
+                b: lane,
+            },
+        );
+        (attr_byte_off, vindex)
     }
 
     pub(super) fn vs_builtin_slot(&self, builtin: u32) -> Option<usize> {

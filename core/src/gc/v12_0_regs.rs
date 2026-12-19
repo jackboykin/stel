@@ -517,6 +517,7 @@ pub const SPI_BARYC_CNTL_FRONT_FACE_ALL_BITS: Field = Field::extracted(24, 0x010
 pub const SPI_PS_INPUT_CNTL_0_OFFSET: Field = Field::extracted(0, 0x0000003f);
 pub const SPI_PS_INPUT_CNTL_0_DEFAULT_VAL: Field = Field::extracted(8, 0x00000300);
 pub const SPI_PS_INPUT_CNTL_0_FLAT_SHADE: Field = Field::extracted(10, 0x00000400);
+pub const SPI_PS_INPUT_CNTL_0_PRIM_ATTR: Field = Field::extracted(12, 0x00001000);
 pub const DB_SHADER_CONTROL_Z_EXPORT_ENABLE: Field = Field::extracted(0, 0x00000001);
 pub const DB_SHADER_CONTROL_Z_ORDER: Field = Field::extracted(4, 0x00000030);
 pub const DB_SHADER_CONTROL_KILL_ENABLE: Field = Field::extracted(6, 0x00000040);

@@ -114,6 +114,7 @@ pub(super) fn gs_pgm_rsrc(
     num_vgprs: u32,
     user_sgprs: u32,
     uses_instance_id: bool,
+    primitive_id: bool,
     lds_bytes: u32,
     scratch: bool,
     exec_size_bytes: usize,
@@ -126,6 +127,13 @@ pub(super) fn gs_pgm_rsrc(
     );
     rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_GS_FLOAT_MODE, FLOAT_MODE);
     rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_GS_FWD_PROGRESS, 1);
+    // The second vgpr of a primitive's lane is its id (`radv_shader.c`,
+    // `gs_vgpr_comp_cnt`).
+    rsrc1 = field_set(
+        rsrc1,
+        d::SPI_SHADER_PGM_RSRC1_GS_GS_VGPR_COMP_CNT,
+        primitive_id as u32,
+    );
 
     let mut rsrc2 = 0u32;
     rsrc2 = field_set(rsrc2, d::SPI_SHADER_PGM_RSRC2_GS_SCRATCH_EN, scratch as u32);

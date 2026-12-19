@@ -36,6 +36,7 @@ pub struct Pipeline {
     pub spec: Vec<SpecEntry>,
     pub data: Vec<u8>,
     pub regs: Regs,
+    pub primitive_id: bool,
 }
 
 impl Pipeline {
@@ -44,6 +45,7 @@ impl Pipeline {
             entries: &self.spec,
             data: &self.data,
             regs: self.regs,
+            primitive_id: self.primitive_id,
         }
     }
 
@@ -70,6 +72,9 @@ impl Pipeline {
         }
         if spec.regs != Regs::default() {
             out += &format!("regs {},{}\n", spec.regs.sgprs, spec.regs.vgprs);
+        }
+        if spec.primitive_id {
+            out += "primitive_id\n";
         }
         out
     }
@@ -117,6 +122,7 @@ impl Pipeline {
                 self.data.extend_from_slice(bytes);
             }
             ("regs", &[regs]) => self.regs = Regs::parse(regs).ok_or_else(bad)?,
+            ("primitive_id", &[]) => self.primitive_id = true,
             ("stage" | "entry" | "push_bytes" | "set" | "binding" | "spec" | "regs", _) => {
                 return Err(bad());
             }
@@ -183,6 +189,7 @@ mod tests {
                 sgprs: 24,
                 vgprs: 96,
             },
+            primitive_id: true,
         };
         let text = Pipeline::text("compute", "main", &spec, &layout);
         let p = Pipeline::parse(&text).unwrap();

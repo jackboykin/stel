@@ -639,6 +639,12 @@ impl LowerCtx<'_> {
                     ]))
                 }
             }
+            spv::BUILTIN_PRIMITIVEID => {
+                let v = self.ps_primitive_id.ok_or_else(|| {
+                    CompileError::new("PrimitiveId is read in the pixel stage alone")
+                })?;
+                Ok(LoweredVal::Scalar(v))
+            }
             spv::BUILTIN_VERTEXINDEX => {
                 let v = self
                     .vs_vertex_index
@@ -1079,6 +1085,40 @@ void main() {
             .filter(|i| i.mode == crate::InterpMode::Flat);
         assert_eq!(flat.map(|i| i.location).collect::<Vec<_>>(), [1, 12]);
         assert_eq!(ps.outputs_written, 0b110);
+    }
+
+    #[test]
+    fn a_primitives_id_goes_after_what_the_vertices_give() {
+        let layout = PipelineLayoutDesc::default();
+        let asked = Spec {
+            primitive_id: true,
+            ..Spec::default()
+        };
+        let comp_cnt = crate::gfx12::rsrc_defs::SPI_SHADER_PGM_RSRC1_GS_GS_VGPR_COMP_CNT.1;
+        let vert = |outs: &str, sets: &str| {
+            let src =
+                format!("#version 450\n{outs}\nvoid main() {{ {sets} gl_Position = vec4(0); }}");
+            compile_glsl_stage("vert", &src)
+        };
+        let outs = "layout(location = 0) out vec2 a; layout(location = 4) out float b;";
+        let two = vert(outs, "a = vec2(1); b = 2;");
+        let vs = compile_vertex(&two, "main", &asked, &layout).unwrap();
+        assert_eq!((vs.outputs.len(), vs.prim_param), (2, Some(2)));
+        assert_ne!(vs.rsrc[0] & comp_cnt, 0);
+        // The card takes a vertex to give one parameter at least.
+        let vs = compile_vertex(&vert("", ""), "main", &asked, &layout).unwrap();
+        assert_eq!((vs.outputs.len(), vs.prim_param), (0, Some(1)));
+        assert!(vs.user_data.attr_ring.is_some());
+        let vs = compile_vertex(&two, "main", &Spec::default(), &layout).unwrap();
+        assert_eq!((vs.prim_param, vs.rsrc[0] & comp_cnt), (None, 0));
+
+        let frag = "#version 450
+layout(location = 3) in vec2 a;
+layout(location = 0) out vec4 color;
+void main() { color = vec4(a, gl_PrimitiveID, 1); }";
+        let spv = compile_glsl_stage("frag", frag);
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        assert_eq!((ps.inputs.len(), ps.primitive_id), (1, true));
     }
 
     #[test]
