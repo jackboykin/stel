@@ -1080,4 +1080,29 @@ void main() {
         assert_eq!(flat.map(|i| i.location).collect::<Vec<_>>(), [1, 12]);
         assert_eq!(ps.outputs_written, 0b110);
     }
+
+    #[test]
+    fn variables_that_share_a_location_share_its_slot() {
+        let layout = PipelineLayoutDesc::default();
+        let vert = "#version 450
+layout(location = 2, component = 0) out vec2 a;
+layout(location = 2, component = 2) out float b;
+layout(location = 2, component = 3) out float c;
+layout(location = 5) out vec3 d;
+void main() { a = vec2(1); b = 2; c = 3; d = vec3(4); gl_Position = vec4(0); }";
+        let frag = "#version 450
+layout(location = 2, component = 0) in vec2 a;
+layout(location = 2, component = 2) in float b;
+layout(location = 2, component = 3) in float c;
+layout(location = 5) in vec3 d;
+layout(location = 0) out vec4 color;
+void main() { color = vec4(a, b, c) + d.xyzz; }";
+        let spv = compile_glsl_stage("vert", vert);
+        let vs = compile_vertex(&spv, "main", &Spec::default(), &layout).unwrap();
+        assert_eq!(vs.outputs, [2, 5]);
+        let spv = compile_glsl_stage("frag", frag);
+        let ps = compile_pixel(&spv, "main", &Spec::default(), &layout).unwrap();
+        let at: Vec<u8> = ps.inputs.iter().map(|i| i.location).collect();
+        assert_eq!(at, [2, 5]);
+    }
 }

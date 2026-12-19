@@ -335,13 +335,14 @@ pub fn lower_pixel(
     )?;
     ctx.settle_phis();
 
-    let inputs = ps_inputs
+    let mut inputs: Vec<PsInput> = ps_inputs
         .iter()
         .map(|i| PsInput {
             location: i.share.location,
             mode: i.mode,
         })
         .collect();
+    inputs.dedup_by_key(|i| i.location);
 
     Ok(LoweredPixel {
         func,
@@ -560,7 +561,10 @@ impl LowerCtx<'_> {
         }
         if let Some(pm) = prim_mask {
             self.func.emit_void(entry, Op::SetM0(pm));
-            for (attr_idx, &PixelInputSpec { share, mode, at }) in ps_inputs.iter().enumerate() {
+            // Variables may share a location, each with components of its own.
+            let mut attr = 0u8;
+            for (n, &PixelInputSpec { share, mode, at }) in ps_inputs.iter().enumerate() {
+                attr += u8::from(n > 0 && ps_inputs[n - 1].share.location != share.location);
                 let comps = share.comps;
                 let weights = barycentrics(mode, at)
                     .map(|bit| {
@@ -572,7 +576,7 @@ impl LowerCtx<'_> {
                 let mut vals = Vec::with_capacity(comps);
                 let mut params = Vec::new();
                 for chan in 0..comps {
-                    let (attr, chan) = (attr_idx as u8, chan as u8);
+                    let chan = (share.component + chan) as u8;
                     let v = match weights {
                         None => self
                             .func

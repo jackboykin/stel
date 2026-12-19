@@ -64,7 +64,9 @@ pub fn lower_vertex(
     let inputs_mask = input_locs
         .iter()
         .fold(0u32, |m, spec| m | (1u32 << spec.location));
-    let outputs: Vec<u8> = output_locs.iter().map(|spec| spec.location).collect();
+    // Variables may share a location, each with components of its own.
+    let mut outputs: Vec<u8> = output_locs.iter().map(|spec| spec.location).collect();
+    outputs.dedup();
     let has_inputs = inputs_mask != 0;
     let has_outputs = !outputs.is_empty();
     let uses_instance_id = uses_instance_index || has_inputs;
@@ -486,14 +488,13 @@ impl LowerCtx<'_> {
             );
             let zero_s = self.emit_const_s(exit, 0);
             let zero_v = self.ensure_vgpr(exit, zero_s);
-            for (param_idx, &(slot, share)) in out_slots.iter().enumerate() {
-                let mut vec4 = Vec::with_capacity(4);
-                for c in 0..4 {
-                    if c < share.comps {
+            let at_one = |a: &(usize, Located), b: &(usize, Located)| a.1.location == b.1.location;
+            for (param_idx, shares) in out_slots.chunk_by(at_one).enumerate() {
+                let mut vec4 = vec![zero_v; 4];
+                for &(slot, share) in shares {
+                    for c in 0..share.comps {
                         let v = self.read_var(exit, slot, share.first + c);
-                        vec4.push(self.ensure_vgpr(exit, v));
-                    } else {
-                        vec4.push(zero_v);
+                        vec4[share.component + c] = self.ensure_vgpr(exit, v);
                     }
                 }
                 let data = self.func.emit(exit, ValInfo::V4, Op::Combine(vec4));
