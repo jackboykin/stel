@@ -10,6 +10,7 @@ use crate::ir::{
 
 pub fn optimize(func: &mut Function) {
     merge_straight_blocks(func);
+    eliminate_trivial_phis(func);
     fold_constants(func);
     bytes_reassembled(func);
     share_values(func);
@@ -106,6 +107,91 @@ fn merge_straight_blocks(func: &mut Function) {
         .collect();
     if kept.len() < n {
         func.reorder_blocks(&kept);
+    }
+}
+
+fn unique_phi_input(phi: &crate::ir::Phi, instead: &[Option<Val>]) -> Option<Val> {
+    let mut same: Option<Val> = None;
+    for &(_, raw) in &phi.incoming {
+        let mut v = raw;
+        while let Some(next) = instead[v.0 as usize] {
+            v = next;
+        }
+        if v == phi.dst {
+            continue;
+        }
+        match same {
+            None => same = Some(v),
+            Some(u) if u == v => {}
+            Some(_) => return None,
+        }
+    }
+    same
+}
+
+/// Drops phis whose incoming values are all the same value (ignoring self),
+/// replacing uses with that value when it dominates the phi and bank/width match.
+fn eliminate_trivial_phis(func: &mut Function) {
+    let (succs, preds) = edges(func);
+    let (idom, _) = dominators(&succs, &preds);
+    let dominates = |a: usize, mut b: usize| {
+        while b != a && b != 0 && b != UNREACHED {
+            b = idom[b];
+        }
+        b == a
+    };
+    let mut def_block: Vec<Option<usize>> = vec![None; func.values.len()];
+    for (bi, blk) in func.blocks.iter().enumerate() {
+        for p in &blk.phis {
+            def_block[p.dst.0 as usize] = Some(bi);
+        }
+        for i in &blk.insts {
+            if let Some(d) = i.dst {
+                def_block[d.0 as usize] = Some(bi);
+            }
+        }
+    }
+    let mut instead: Vec<Option<Val>> = vec![None; func.values.len()];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (bi, blk) in func.blocks.iter().enumerate() {
+            if idom[bi] == UNREACHED {
+                continue;
+            }
+            for phi in &blk.phis {
+                if instead[phi.dst.0 as usize].is_some() {
+                    continue;
+                }
+                if let Some(u) = unique_phi_input(phi, &instead)
+                    && func.values[u.0 as usize] == func.values[phi.dst.0 as usize]
+                    && def_block[u.0 as usize].is_some_and(|db| dominates(db, bi))
+                {
+                    instead[phi.dst.0 as usize] = Some(u);
+                    changed = true;
+                }
+            }
+        }
+    }
+    if !instead.iter().any(Option::is_some) {
+        return;
+    }
+    for v in 0..instead.len() {
+        if let Some(mut u) = instead[v] {
+            while let Some(next) = instead[u.0 as usize] {
+                u = next;
+            }
+            instead[v] = Some(u);
+        }
+    }
+    let read = |v: &mut Val| *v = instead[v.0 as usize].unwrap_or(*v);
+    for blk in &mut func.blocks {
+        blk.phis.retain(|p| instead[p.dst.0 as usize].is_none());
+        for phi in &mut blk.phis {
+            phi.incoming.iter_mut().for_each(|(_, v)| read(v));
+        }
+        blk.insts.iter_mut().for_each(|i| i.op.map_uses(read));
+        blk.term.map_uses(read);
     }
 }
 
@@ -634,13 +720,19 @@ fn bytes_reassembled(func: &mut Function) {
     let n = func.values.len();
     let mut konst: Vec<Option<u32>> = vec![None; n];
     let mut bytes: Vec<Option<Bytes>> = vec![None; n];
+    let own_unknown = |b: Bytes, dst: Val| {
+        core::array::from_fn(|i| match b[i] {
+            Byte::Unknown => Byte::Of(dst, i as u8),
+            x => x,
+        })
+    };
     for blk in &mut func.blocks {
         for phi in &blk.phis {
             let of = |v: Val| bytes[v.0 as usize].unwrap_or_else(|| own(v));
             let mut ways = phi.incoming.iter().map(|&(_, v)| of(v));
             let first = ways.next().unwrap_or_else(|| own(phi.dst));
             let common = ways.fold(first, |c, w| kept(c, |i| c[i] == w[i], Byte::Unknown));
-            bytes[phi.dst.0 as usize] = Some(common);
+            bytes[phi.dst.0 as usize] = Some(own_unknown(common, phi.dst));
         }
         for inst in &mut blk.insts {
             let Some(d) = inst.dst.filter(|d| func.values[d.0 as usize].width == 1) else {
@@ -655,15 +747,19 @@ fn bytes_reassembled(func: &mut Function) {
                 None => bytes_of(&inst.op, of, |v| konst[v.0 as usize]),
             };
             let Some(found) = found else { continue };
-            let whole = match found[0] {
-                Byte::Of(w, 0) if found == of(w) => Some(w),
-                _ => None,
-            };
+            let found = own_unknown(found, d);
+            let whole = found
+                .iter()
+                .find_map(|b| match *b {
+                    Byte::Of(w, _) => Some(w),
+                    _ => None,
+                })
+                .filter(|&w| w != d && found == of(w));
             bytes[d.0 as usize] = Some(found);
             let Some(w) = whole else { continue };
             let (wi, di) = (&func.values[w.0 as usize], &func.values[d.0 as usize]);
             let fits = wi.width == 1 && (di.bank == Bank::Vgpr || wi.bank == di.bank);
-            if w != d && fits {
+            if fits {
                 inst.op = Op::Copy(w);
             }
         }
@@ -3234,5 +3330,123 @@ mod tests {
             .filter(|i| matches!(i.op, Op::Bin(BinOp::Add, _, _)))
             .count();
         assert_eq!(adds_in_body, 2, "expected only k+1 and k+base in loop");
+    }
+
+    #[test]
+    fn trivial_self_phi_is_eliminated_and_uses_hoist() {
+        let mut f = Function::new(0, 0, 0);
+        let [pre, head, body, exit] = [0; 4].map(|_| f.new_block());
+        let bound = f.emit(pre, ValInfo::S1, Op::UserSgpr { idx: 0, width: 1 });
+        let zero = f.emit(pre, ValInfo::S1, Op::Const(0));
+        let inv = f.emit(pre, ValInfo::V1, Op::LaneId);
+        let rsrc = rsrc(&mut f, pre, 4);
+        f.blocks[pre.0].term = Term::Branch(head);
+
+        let k = f.new_val(ValInfo::S1);
+        let inv_phi = f.new_val(ValInfo::V1);
+        let one = f.emit(body, ValInfo::S1, Op::Const(1));
+        let c7 = f.emit(body, ValInfo::S1, Op::Const(7));
+        let shifted = f.emit(body, ValInfo::V1, Op::Bin(BinOp::Add, inv_phi, c7));
+        f.emit_void(
+            body,
+            Op::BufferStore {
+                rsrc,
+                voff: Some(shifted),
+                offset: 0,
+                data: shifted,
+                part: Part::Dwords,
+                width: 1,
+                coherent: false,
+            },
+        );
+        let k_next = f.emit(body, ValInfo::S1, Op::Bin(BinOp::Add, k, one));
+        f.blocks[body.0].term = Term::Branch(head);
+
+        f.blocks[head.0].phis.push(Phi {
+            dst: k,
+            incoming: vec![(pre, zero), (body, k_next)],
+        });
+        f.blocks[head.0].phis.push(Phi {
+            dst: inv_phi,
+            incoming: vec![(pre, inv), (body, inv_phi)],
+        });
+        let cond = f.emit(head, ValInfo::SCC, Op::Cmp(CmpOp::LtU32, k, bound));
+        f.blocks[head.0].term = Term::CondBranchScc {
+            cond,
+            if_true: body,
+            if_false: exit,
+        };
+        f.blocks[exit.0].term = Term::EndPgm;
+
+        eliminate_trivial_phis(&mut f);
+        hoist_invariant(&mut f);
+        dce(&mut f);
+        assert_eq!(f.blocks[head.0].phis.len(), 1, "trivial self-phi remained");
+        assert!(
+            !f.blocks[body.0]
+                .insts
+                .iter()
+                .any(|i| i.dst == Some(shifted)),
+            "invariant op using trivial phi stayed in loop"
+        );
+    }
+
+    #[test]
+    fn bytes_reassembled_preserves_identity_through_or() {
+        let mut f = Function::new(0, 0, 0);
+        let b = f.new_block();
+        let x = f.emit(b, ValInfo::V1, Op::LaneId);
+        let y = f.emit(b, ValInfo::V1, Op::WorkgroupId(0));
+        let d = f.emit(b, ValInfo::V1, Op::Bin(BinOp::Or, x, y));
+        let ff = f.emit(b, ValInfo::S1, Op::Const(0xff));
+        let s8 = f.emit(b, ValInfo::S1, Op::Const(8));
+        let s16 = f.emit(b, ValInfo::S1, Op::Const(16));
+        let s24 = f.emit(b, ValInfo::S1, Op::Const(24));
+        let b0 = f.emit(b, ValInfo::V1, Op::Bin(BinOp::And, d, ff));
+        let t1 = f.emit(b, ValInfo::V1, Op::Bin(BinOp::Lshr, d, s8));
+        let b1 = f.emit(b, ValInfo::V1, Op::Bin(BinOp::And, t1, ff));
+        let t2 = f.emit(b, ValInfo::V1, Op::Bin(BinOp::Lshr, d, s16));
+        let b2 = f.emit(b, ValInfo::V1, Op::Bin(BinOp::And, t2, ff));
+        let b3 = f.emit(b, ValInfo::V1, Op::Bin(BinOp::Lshr, d, s24));
+        let w = f.emit(
+            b,
+            ValInfo::V1,
+            Op::VLshlAddU32 {
+                a: b3,
+                shift: 8,
+                b: b2,
+            },
+        );
+        let w = f.emit(
+            b,
+            ValInfo::V1,
+            Op::VLshlAddU32 {
+                a: w,
+                shift: 8,
+                b: b1,
+            },
+        );
+        let w = f.emit(
+            b,
+            ValInfo::V1,
+            Op::VLshlAddU32 {
+                a: w,
+                shift: 8,
+                b: b0,
+            },
+        );
+        f.blocks[b.0].term = Term::EndPgm;
+
+        bytes_reassembled(&mut f);
+        let last = f.blocks[b.0]
+            .insts
+            .iter()
+            .find(|i| i.dst == Some(w))
+            .unwrap();
+        assert!(
+            matches!(last.op, Op::Copy(v) if v == d),
+            "expected reassembly of Or result to collapse to Copy({d:?}), got {:?}",
+            last.op
+        );
     }
 }
