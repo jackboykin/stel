@@ -1629,6 +1629,16 @@ mod tests {
         );
         // `v_wmma_i32_16x16x16_iu8 v[0:7], v[8:9], v[10:11], v[0:7] neg_lo:[1,0,0]`.
         assert_eq!(a.dwords(), [0xcc44_4000, 0x3c02_1508]);
+        let mut a = Asm::new();
+        let src = [Src::Vgpr(8), Src::Vgpr(10), Src::Vgpr(0)];
+        a.vop3p(
+            d::OP_V_WMMA_F32_16X16X16_FP8_FP8,
+            0,
+            src,
+            Vop3pMods::default(),
+        );
+        // `v_wmma_f32_16x16x16_fp8_fp8 v[0:7], v[8:9], v[10:11], v[0:7]`.
+        assert_eq!(a.dwords(), [0xcc46_4000, 0x1c02_1508]);
     }
 
     #[test]

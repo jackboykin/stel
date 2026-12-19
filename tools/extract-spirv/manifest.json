@@ -155,6 +155,11 @@
       "CooperativeMatrixOperands",
       "COOP_OPERANDS",
       ["MatrixASignedComponentsKHR", "MatrixBSignedComponentsKHR", "SaturatingAccumulationKHR"]
+    ],
+    [
+      "FPEncoding",
+      "FP_ENCODING",
+      ["Float8E4M3EXT", "Float8E5M2EXT"]
     ]
   ],
   "glsl_std_450": [

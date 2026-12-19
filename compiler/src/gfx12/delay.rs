@@ -165,7 +165,11 @@ fn cost(i: &Inst) -> Result<Alu, i8> {
             op if op.is(decode::TRANS) => Ok(TRANS),
             Op::VMulLoU32 | Op::VMulHiU32 | Op::VMulHiI32 => Ok(VALU_QUARTER),
             Op::VWmmaF3216x16x16F16 => Ok(WMMA_HALF),
-            Op::VWmmaI3216x16x16Iu8 => Ok(WMMA_BYTE),
+            Op::VWmmaI3216x16x16Iu8
+            | Op::VWmmaF3216x16x16Fp8Fp8
+            | Op::VWmmaF3216x16x16Fp8Bf8
+            | Op::VWmmaF3216x16x16Bf8Fp8
+            | Op::VWmmaF3216x16x16Bf8Bf8 => Ok(WMMA_BYTE),
             op if op.dwords() != (1, [1; 3]) => Ok(VALU_WIDE),
             _ => Ok(VALU),
         },

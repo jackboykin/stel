@@ -253,7 +253,11 @@ pub(crate) fn float_sources(op: Op) -> bool {
 /// The bits of the destination a result leaves: its high half under a
 /// half, written to the low half (true16).
 pub(crate) fn kept(op: Op) -> u32 {
-    if op == Op::VCvtF16F32 { 0xffff_0000 } else { 0 }
+    if matches!(op, Op::VCvtF16F32 | Op::VCvtPkFp8F32 | Op::VCvtPkBf8F32) {
+        0xffff_0000
+    } else {
+        0
+    }
 }
 
 /// Results are f32, so VOP3 omod and clamp apply.
@@ -481,6 +485,19 @@ pub(crate) fn eval(
         Op::VCvtF32F16 => w.u32(|[a, _, _]| {
             let r = math::f32_of_f16(fp.input16(a as u16)).to_bits();
             if is_nan(r) { r | QUIET } else { r }
+        }),
+        Op::VCvtF32Fp8 => w.u32(|[a, _, _]| math::f32_of_fp8(a as u8).to_bits()),
+        Op::VCvtF32Bf8 => w.u32(|[a, _, _]| {
+            let r = math::f32_of_bf8(a as u8).to_bits();
+            if is_nan(r) { r | QUIET } else { r }
+        }),
+        Op::VCvtPkFp8F32 => w.u32(|[a, b, _]| {
+            u32::from(math::fp8_of_f32(f(fp.input(a))))
+                | (u32::from(math::fp8_of_f32(f(fp.input(b)))) << 8)
+        }),
+        Op::VCvtPkBf8F32 => w.u32(|[a, b, _]| {
+            u32::from(math::bf8_of_f32(f(fp.input(a))))
+                | (u32::from(math::bf8_of_f32(f(fp.input(b)))) << 8)
         }),
         // §16.8: out of range saturates, NaN converts to 0; Rust's `as` is that.
         Op::VCvtU32F32 => w.u32(|[a, _, _]| f(fp.input(a)) as u32),

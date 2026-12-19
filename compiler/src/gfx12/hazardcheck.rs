@@ -612,7 +612,7 @@ fn check_and_step_wmma(
         return Ok(());
     }
     let wrote = core::mem::replace(&mut state.vgpr_wmma, VgprSet::EMPTY);
-    if !matches!(inst.op, Op::VWmmaF3216x16x16F16 | Op::VWmmaI3216x16x16Iu8) {
+    if !inst.op.is(super::isa_defs::MATRIX) {
         return Ok(());
     }
     let (result, source) = inst.op.dwords_in(wave);

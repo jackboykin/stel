@@ -880,7 +880,7 @@ impl LowerCtx<'_> {
             _ => ty,
         };
         match self.spv.ty(ty) {
-            Some(&SpvType::Float { bits }) => Some(bits),
+            Some(&SpvType::Float { bits, .. }) => Some(bits),
             _ => None,
         }
     }

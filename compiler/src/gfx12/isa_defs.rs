@@ -248,6 +248,8 @@ VOP1 {
     OP_V_FREXP_MANT_F64 = 0x03d, VFrexpMantF64, "v_frexp_mant_f64", 2 [2 0 0 0] 1 0 0 0;
     OP_V_FREXP_EXP_I32_F32 = 0x03f, VFrexpExpI32F32, "v_frexp_exp_i32_f32", 1 [1 0 0 0] 1 0 0 0;
     OP_V_FREXP_MANT_F32 = 0x040, VFrexpMantF32, "v_frexp_mant_f32", 1 [1 0 0 0] 1 0 0 0;
+    OP_V_CVT_F32_FP8 = 0x06c, VCvtF32Fp8, "v_cvt_f32_fp8", 1 [1 0 0 0] 1 0 0 0;
+    OP_V_CVT_F32_BF8 = 0x06d, VCvtF32Bf8, "v_cvt_f32_bf8", 1 [1 0 0 0] 1 0 0 0;
 }
 VOP2 {
     OP_V_CNDMASK_B32 = 0x001, VCndmaskB32, "v_cndmask_b32", 1 [1 1 0 0] 3 0 0 MASK;
@@ -306,6 +308,8 @@ VOP3 {
     OP_V_FMA_F64 = 0x214, VFmaF64, "v_fma_f64", 2 [2 2 2 0] 3 0 0 0;
     OP_V_LDEXP_F32 = 0x31c, VLdexpF32, "v_ldexp_f32", 1 [1 1 0 0] 2 0 0 0;
     OP_V_LDEXP_F64 = 0x32b, VLdexpF64, "v_ldexp_f64", 2 [2 1 0 0] 2 0 0 0;
+    OP_V_CVT_PK_FP8_F32 = 0x369, VCvtPkFp8F32, "v_cvt_pk_fp8_f32", 1 [1 1 0 0] 2 0 0 0;
+    OP_V_CVT_PK_BF8_F32 = 0x36a, VCvtPkBf8F32, "v_cvt_pk_bf8_f32", 1 [1 1 0 0] 2 0 0 0;
 }
 VOP3_SDST {
     OP_V_ADD_CO_U32 = 0x300, VAddCoU32, "v_add_co_u32", 1 [1 1 0 0] 2 0 0 0;
@@ -314,6 +318,10 @@ VOP3_SDST {
 VOP3P {
     OP_V_WMMA_F32_16X16X16_F16 = 0x040, VWmmaF3216x16x16F16, "v_wmma_f32_16x16x16_f16", 8 [4 4 8 0] 3 0 0 MATRIX;
     OP_V_WMMA_I32_16X16X16_IU8 = 0x044, VWmmaI3216x16x16Iu8, "v_wmma_i32_16x16x16_iu8", 8 [2 2 8 0] 3 0 0 MATRIX;
+    OP_V_WMMA_F32_16X16X16_FP8_FP8 = 0x046, VWmmaF3216x16x16Fp8Fp8, "v_wmma_f32_16x16x16_fp8_fp8", 8 [2 2 8 0] 3 0 0 MATRIX;
+    OP_V_WMMA_F32_16X16X16_FP8_BF8 = 0x047, VWmmaF3216x16x16Fp8Bf8, "v_wmma_f32_16x16x16_fp8_bf8", 8 [2 2 8 0] 3 0 0 MATRIX;
+    OP_V_WMMA_F32_16X16X16_BF8_FP8 = 0x048, VWmmaF3216x16x16Bf8Fp8, "v_wmma_f32_16x16x16_bf8_fp8", 8 [2 2 8 0] 3 0 0 MATRIX;
+    OP_V_WMMA_F32_16X16X16_BF8_BF8 = 0x049, VWmmaF3216x16x16Bf8Bf8, "v_wmma_f32_16x16x16_bf8_bf8", 8 [2 2 8 0] 3 0 0 MATRIX;
     OP_V_DOT4_I32_IU8 = 0x016, VDot4I32Iu8, "v_dot4_i32_iu8", 1 [1 1 1 0] 3 0 0 0;
     OP_V_DOT4_U32_U8 = 0x017, VDot4U32U8, "v_dot4_u32_u8", 1 [1 1 1 0] 3 0 0 0;
     OP_V_FMA_MIX_F32 = 0x020, VFmaMixF32, "v_fma_mix_f32", 1 [1 1 1 0] 3 0 0 0;

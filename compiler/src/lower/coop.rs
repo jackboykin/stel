@@ -11,7 +11,7 @@ use super::memory::MemRun;
 use super::{LowerCtx, LoweredVal, Mem, Ptr, need_op, need_result, need_ty};
 use crate::ir::{BinOp, BlockId, Factors, Op, Part, Val, ValInfo};
 use crate::record::CompileError;
-use crate::spirv::{Coop, SpvInst, SpvType};
+use crate::spirv::{Coop, FloatEncoding, SpvInst, SpvType};
 use crate::spirv_defs as spv;
 
 type Runs = Vec<MemRun>;
@@ -28,15 +28,31 @@ impl LowerCtx<'_> {
             spv::OPCOOPERATIVEMATRIXMULADDKHR => {
                 let res = need_result(inst, "OpCooperativeMatrixMulAddKHR")?;
                 let how = ops.get(3).copied().unwrap_or(0);
-                let mut kinds = [(0, false); 3];
+                #[derive(Clone, Copy, Default)]
+                struct Elem {
+                    bits: u32,
+                    float: bool,
+                    bf8: bool,
+                }
+                let mut kinds = [Elem::default(); 3];
                 let mut words = [Val(0); 3];
                 for (k, (kind, word)) in kinds.iter_mut().zip(&mut words).enumerate() {
                     let id = need_op(ops, k, "OpCooperativeMatrixMulAddKHR")?;
                     let coop = self.coop_of(self.ty_of(id)?)?;
-                    let float = matches!(self.spv.ty(coop.elem), Some(SpvType::Float { .. }));
+                    let (float, bf8) = match self.spv.ty(coop.elem) {
+                        Some(&SpvType::Float { encoding, .. }) => {
+                            (true, encoding == FloatEncoding::E5M2)
+                        }
+                        _ => (false, false),
+                    };
                     let comps = self.get_val(blk, id)?.as_components()?;
                     let packed = self.packed(blk, coop.bits, &comps);
-                    (*kind, *word) = ((coop.bits, float), self.gathered(blk, &packed));
+                    *kind = Elem {
+                        bits: coop.bits,
+                        float,
+                        bf8,
+                    };
+                    *word = self.gathered(blk, &packed);
                 }
                 let signed = [
                     spv::COOP_OPERANDS_MATRIXASIGNEDCOMPONENTSKHR,
@@ -44,15 +60,66 @@ impl LowerCtx<'_> {
                 ];
                 let of = match kinds {
                     _ if how & spv::COOP_OPERANDS_SATURATINGACCUMULATIONKHR != 0 => None,
-                    [(16, true), (16, true), (32, true)] => Some(Factors::Halves),
-                    [(8, false), (8, false), (32, false)] => Some(Factors::Bytes {
+                    [
+                        Elem {
+                            bits: 16,
+                            float: true,
+                            ..
+                        },
+                        Elem {
+                            bits: 16,
+                            float: true,
+                            ..
+                        },
+                        Elem {
+                            bits: 32,
+                            float: true,
+                            ..
+                        },
+                    ] => Some(Factors::Halves),
+                    [
+                        Elem {
+                            bits: 8,
+                            float: false,
+                            ..
+                        },
+                        Elem {
+                            bits: 8,
+                            float: false,
+                            ..
+                        },
+                        Elem {
+                            bits: 32,
+                            float: false,
+                            ..
+                        },
+                    ] => Some(Factors::Bytes {
                         signed: signed.map(|bit| how & bit != 0),
+                    }),
+                    [
+                        Elem {
+                            bits: 8,
+                            float: true,
+                            bf8: a_bf8,
+                        },
+                        Elem {
+                            bits: 8,
+                            float: true,
+                            bf8: b_bf8,
+                        },
+                        Elem {
+                            bits: 32,
+                            float: true,
+                            ..
+                        },
+                    ] => Some(Factors::Fp8 {
+                        bf8: [a_bf8, b_bf8],
                     }),
                     _ => None,
                 };
                 let Some(of) = of else {
                     return Err(CompileError::new(
-                        "a cooperative matrix product neither of halves onto floats nor of bytes onto integers, wrapping",
+                        "a cooperative matrix product neither of halves or fp8 onto floats nor of bytes onto integers, wrapping",
                     ));
                 };
                 let [a, b, acc] = words;

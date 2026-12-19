@@ -198,6 +198,12 @@ pub enum UnOp {
     CvtF16F32,
     /// Reads the f16 in the low half of its source.
     CvtF32F16,
+    /// Converts f32 to OCP fp8 (e4m3fn) / bf8 (e5m2) in the low byte.
+    CvtFp8F32,
+    CvtBf8F32,
+    /// Converts OCP fp8 (e4m3fn) / bf8 (e5m2) in the low byte to f32.
+    CvtF32Fp8,
+    CvtF32Bf8,
     BitCount,
     BitReverse,
     /// The lowest set bit's index, -1 for none.
@@ -312,12 +318,13 @@ pub enum Part {
     Byte,
 }
 
-/// What the two matrices a `v_wmma` multiplies hold: halves, summed as
+/// What the two matrices a `v_wmma` multiplies hold: halves or fp8, summed as
 /// floats, or bytes, each signed or not, summed as 32-bit integers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Factors {
     Halves,
     Bytes { signed: [bool; 2] },
+    Fp8 { bf8: [bool; 2] },
 }
 
 impl Factors {
@@ -325,7 +332,7 @@ impl Factors {
         let elems = wave.matrix_elems() as u8;
         match self {
             Factors::Halves => elems / 2,
-            Factors::Bytes { .. } => elems / 4,
+            Factors::Bytes { .. } | Factors::Fp8 { .. } => elems / 4,
         }
     }
 }

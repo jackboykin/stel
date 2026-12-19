@@ -743,7 +743,7 @@ impl SpvModule {
         }
         match self.ty(ty) {
             Some(crate::spirv::SpvType::Vector { count, .. }) => *count as usize,
-            Some(crate::spirv::SpvType::Float { bits: 64 })
+            Some(crate::spirv::SpvType::Float { bits: 64, .. })
             | Some(crate::spirv::SpvType::Int { bits: 64, .. }) => 2,
             _ => 1,
         }

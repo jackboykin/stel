@@ -521,6 +521,7 @@ fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'
 enum Held {
     Whole,
     Narrow(u32),
+    Fp8 { bf8: bool },
     Half,
     Double,
 }
@@ -1043,14 +1044,17 @@ impl<'a> LowerCtx<'a> {
                 bits: bits @ (8 | 16),
                 signed,
             }) => Some(SpvType::Int { bits, signed }),
-            Some(SpvType::Float { bits: 16 }) => Some(SpvType::Float { bits: 16 }),
+            Some(&SpvType::Float {
+                bits: bits @ (8 | 16),
+                encoding,
+            }) => Some(SpvType::Float { bits, encoding }),
             _ => None,
         }
     }
 
     fn component_bits(&self, ty: u32) -> u32 {
         match self.narrow_scalar(ty) {
-            Some(SpvType::Int { bits, .. } | SpvType::Float { bits }) => bits,
+            Some(SpvType::Int { bits, .. } | SpvType::Float { bits, .. }) => bits,
             _ => 32,
         }
     }
@@ -1092,8 +1096,11 @@ impl<'a> LowerCtx<'a> {
         };
         match self.spv.ty(ty) {
             Some(&SpvType::Int { bits, .. }) if bits < 32 => out.push(Held::Narrow(bits)),
-            Some(SpvType::Float { bits: 16 }) => out.push(Held::Half),
-            Some(SpvType::Float { bits: 64 }) => out.push(Held::Double),
+            Some(&SpvType::Float { bits: 8, encoding }) => out.push(Held::Fp8 {
+                bf8: encoding == crate::spirv::FloatEncoding::E5M2,
+            }),
+            Some(SpvType::Float { bits: 16, .. }) => out.push(Held::Half),
+            Some(SpvType::Float { bits: 64, .. }) => out.push(Held::Double),
             Some(&SpvType::Vector { elem, count }) => many(count, elem, out),
             Some(&SpvType::Matrix { column, count }) => many(count, column, out),
             Some(&SpvType::Array { elem, len_const }) => {
@@ -1161,6 +1168,14 @@ impl<'a> LowerCtx<'a> {
                 Some(match h {
                     Held::Whole => x,
                     Held::Narrow(bits) => self.extend(blk, x, bits, signed),
+                    Held::Fp8 { bf8 } => {
+                        let op = if bf8 {
+                            UnOp::CvtF32Bf8
+                        } else {
+                            UnOp::CvtF32Fp8
+                        };
+                        self.un(blk, ValInfo::V1, op, x)
+                    }
                     Held::Half => self.un(blk, ValInfo::V1, UnOp::CvtF32F16, x),
                     Held::Double => self.double(blk, x, rest.next()?),
                 })
@@ -1186,6 +1201,14 @@ impl<'a> LowerCtx<'a> {
         for (x, h) in comps.into_iter().zip(how) {
             match h {
                 Held::Whole | Held::Narrow(_) => out.push(x),
+                Held::Fp8 { bf8 } => {
+                    let op = if bf8 {
+                        UnOp::CvtBf8F32
+                    } else {
+                        UnOp::CvtFp8F32
+                    };
+                    out.push(self.un(blk, ValInfo::V1, op, x));
+                }
                 Held::Half => {
                     let near = self.un(blk, ValInfo::V1, UnOp::CvtF16F32, x);
                     out.push(match toward_zero {

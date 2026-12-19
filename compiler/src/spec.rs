@@ -198,7 +198,7 @@ impl SpvModule {
     fn scalar_bits(&self, ty: u32) -> u32 {
         match self.ty(ty) {
             Some(&SpvType::Vector { elem, .. }) => self.scalar_bits(elem),
-            Some(&SpvType::Int { bits, .. } | &SpvType::Float { bits }) => bits,
+            Some(&SpvType::Int { bits, .. } | &SpvType::Float { bits, .. }) => bits,
             _ => 32,
         }
     }

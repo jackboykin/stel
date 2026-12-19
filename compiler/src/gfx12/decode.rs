@@ -1011,13 +1011,18 @@ mod tests {
             Op::VLdexpF32 | Op::VLdexpF64 => vec![format!("{n} {v5}, {v7}, {}", s(9, 1))],
             Op::VCvtF16F32 => vec![format!("{n}_e32 v5.l, v7"), format!("{n}_e64 v5.l, s7")],
             Op::VCvtF32F16 => vec![format!("{n}_e32 v5, v7.l"), format!("{n}_e64 v5, s7")],
+            Op::VCvtPkFp8F32 | Op::VCvtPkBf8F32 => vec![format!("{n} v5.l, v7, s9")],
             Op::VInterpP10F32 | Op::VInterpP2F32 => vec![format!("{n} v5, v7, v9, v11 wait_exp:2")],
             Op::VDot4I32Iu8 => vec![format!("{n} v5, v7, v9, v11 neg_lo:[1,0,0]")],
             Op::VDot4U32U8 => vec![format!("{n} v5, v7, v9, v11")],
             Op::VFmaMixF32 => vec![format!(
                 "{n} v5, v7, v9, v11 op_sel:[1,0,0] op_sel_hi:[1,1,0]"
             )],
-            Op::VWmmaF3216x16x16F16 => vec![format!("{n} {v5}, {v7}, {v9}, {v11}")],
+            Op::VWmmaF3216x16x16F16
+            | Op::VWmmaF3216x16x16Fp8Fp8
+            | Op::VWmmaF3216x16x16Fp8Bf8
+            | Op::VWmmaF3216x16x16Bf8Fp8
+            | Op::VWmmaF3216x16x16Bf8Bf8 => vec![format!("{n} {v5}, {v7}, {v9}, {v11}")],
             Op::VWmmaI3216x16x16Iu8 => vec![format!("{n} {v5}, {v7}, {v9}, {v11} neg_lo:[1,0,0]")],
             _ if VOP1.iter().any(|t| t.1 == op) => {
                 vec![
@@ -1453,6 +1458,13 @@ mod tests {
                 [
                     "v_wmma_i32_16x16x16_iu8 v[16:23], v[4:5], v[8:9], v[16:23] neg_lo:[0,1,0]",
                     "v_wmma_i32_16x16x16_iu8 v[16:19], v4, v8, v[16:19] neg_lo:[0,1,0]",
+                ],
+            ),
+            (
+                Op::VWmmaF3216x16x16Fp8Fp8,
+                [
+                    "v_wmma_f32_16x16x16_fp8_fp8 v[16:23], v[4:5], v[8:9], v[16:23]",
+                    "v_wmma_f32_16x16x16_fp8_fp8 v[16:19], v4, v8, v[16:19]",
                 ],
             ),
         ];

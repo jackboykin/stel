@@ -1084,15 +1084,28 @@ impl<'a> Emitter<'a> {
                             self.emit_vop3(op, vd, sa, zero, zero, Vop3Mods::default());
                             return Ok(());
                         }
-                        UnOp::CvtF32F16 => {
+                        UnOp::CvtF32F16 | UnOp::CvtF32Fp8 | UnOp::CvtF32Bf8 => {
                             let mut sa = sa;
                             if !matches!(sa, Src::Vgpr(_) | Src::Sgpr(_)) {
                                 let sv = self.scratch_vgpr();
                                 self.emit_v_mov(sv, sa);
                                 sa = Src::Vgpr(sv);
                             }
-                            let op = d::OP_V_CVT_F32_F16 + d::VOP3_FROM_VOP1;
+                            let base = match op {
+                                UnOp::CvtF32F16 => d::OP_V_CVT_F32_F16,
+                                UnOp::CvtF32Fp8 => d::OP_V_CVT_F32_FP8,
+                                _ => d::OP_V_CVT_F32_BF8,
+                            };
+                            let op = base + d::VOP3_FROM_VOP1;
                             self.emit_vop3(op, vd, sa, zero, zero, Vop3Mods::default());
+                            return Ok(());
+                        }
+                        UnOp::CvtFp8F32 | UnOp::CvtBf8F32 => {
+                            let hw = match op {
+                                UnOp::CvtFp8F32 => d::OP_V_CVT_PK_FP8_F32,
+                                _ => d::OP_V_CVT_PK_BF8_F32,
+                            };
+                            self.emit_vop3(hw, vd, sa, sa, zero, Vop3Mods::default());
                             return Ok(());
                         }
                         UnOp::BitCount => {
@@ -1349,6 +1362,18 @@ impl<'a> Emitter<'a> {
                     Factors::Halves => (d::OP_V_WMMA_F32_16X16X16_F16, [false; 3]),
                     Factors::Bytes { signed: [a, b] } => {
                         (d::OP_V_WMMA_I32_16X16X16_IU8, [a, b, false])
+                    }
+                    Factors::Fp8 {
+                        bf8: [false, false],
+                    } => (d::OP_V_WMMA_F32_16X16X16_FP8_FP8, [false; 3]),
+                    Factors::Fp8 { bf8: [false, true] } => {
+                        (d::OP_V_WMMA_F32_16X16X16_FP8_BF8, [false; 3])
+                    }
+                    Factors::Fp8 { bf8: [true, false] } => {
+                        (d::OP_V_WMMA_F32_16X16X16_BF8_FP8, [false; 3])
+                    }
+                    Factors::Fp8 { bf8: [true, true] } => {
+                        (d::OP_V_WMMA_F32_16X16X16_BF8_BF8, [false; 3])
                     }
                 };
                 let mods = Vop3pMods {

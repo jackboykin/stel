@@ -201,10 +201,10 @@ impl LowerCtx<'_> {
         let to = self.float_bits(dst_ty);
         let comps = self.get_val(blk, src_id)?.as_components()?;
         let each = comps.into_iter().map(|x| match (from, to) {
-            (Some(16 | 32), Some(16 | 32)) | (Some(64), Some(64)) => Ok(x),
-            (Some(16 | 32), Some(64)) => Ok(self.un(blk, D, UnOp::CvtF64F32, x)),
+            (Some(8 | 16 | 32), Some(8 | 16 | 32)) | (Some(64), Some(64)) => Ok(x),
+            (Some(8 | 16 | 32), Some(64)) => Ok(self.un(blk, D, UnOp::CvtF64F32, x)),
             (Some(64), Some(32)) => Ok(self.un(blk, V, UnOp::CvtF32F64, x)),
-            (Some(64), Some(16)) => Ok(self.odd_single(blk, x)),
+            (Some(64), Some(8 | 16)) => Ok(self.odd_single(blk, x)),
             _ => Err(CompileError::new(alloc::format!(
                 "unsupported float width conversion {from:?} -> {to:?}"
             ))),

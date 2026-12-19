@@ -865,8 +865,15 @@ impl Wave {
     /// Halves are summed in order onto the accumulator, each rounded; the
     /// card's order and rounding are not known, so its last bits may differ.
     fn wmma(&mut self, i: &Inst) -> Result<(), SimError> {
-        let bytes = i.op == Op::VWmmaI3216x16x16Iu8;
-        let signs = if bytes { 0b11 } else { 0 };
+        let iu8 = i.op == Op::VWmmaI3216x16x16Iu8;
+        let fp8 = match i.op {
+            Op::VWmmaF3216x16x16Fp8Fp8 => Some([false, false]),
+            Op::VWmmaF3216x16x16Fp8Bf8 => Some([false, true]),
+            Op::VWmmaF3216x16x16Bf8Fp8 => Some([true, false]),
+            Op::VWmmaF3216x16x16Bf8Bf8 => Some([true, true]),
+            _ => None,
+        };
+        let signs = if iu8 { 0b11 } else { 0 };
         let whole = self.exec() == u64::MAX >> (64 - self.lanes());
         let whole = whole && i.abs == 0 && i.neg & !signs == 0 && i.omod == 0 && !i.clamp;
         let bad = || {
@@ -882,7 +889,7 @@ impl Wave {
         let (Dst::Vgpr(d), [Src::Vgpr(a), Src::Vgpr(b), Src::Vgpr(c)]) = (i.dst, i.src) else {
             return Err(bad());
         };
-        let bits = if bytes { 8 } else { 16 };
+        let bits = if iu8 || fp8.is_some() { 8 } else { 16 };
         let elem = |sim: &Self, r: u8, lane: usize, k: usize| {
             let x = sim.v(usize::from(r) + k * bits / 32, lane)?;
             Ok::<u32, SimError>((x >> (k * bits % 32)) & ((1 << bits) - 1))
@@ -905,14 +912,23 @@ impl Wave {
             _ => x as i32,
         };
         let half = |x: u32| crate::math::f32_of_f16(x as u16);
+        let f8 = |x: u32, bf8: bool| match bf8 {
+            true => crate::math::f32_of_bf8(x as u8),
+            false => crate::math::f32_of_fp8(x as u8),
+        };
         for lane in 0..self.lanes() {
             let (col, base) = place(lane);
             for k in 0..per {
                 let row = base + k;
                 let (ar, acc) = (&ma[row], mc[row][col]);
-                let sum = if bytes {
+                let sum = if iu8 {
                     let term = |j: usize| byte(ar[j], 0).wrapping_mul(byte(mb[j][col], 1));
                     (0..16).fold(acc as i32, |t, j| t.wrapping_add(term(j))) as u32
+                } else if let Some([a_bf8, b_bf8]) = fp8 {
+                    let term = |j: usize| f8(ar[j], a_bf8) * f8(mb[j][col], b_bf8);
+                    (0..16)
+                        .fold(f32::from_bits(acc), |t, j| t + term(j))
+                        .to_bits()
                 } else {
                     let term = |j: usize| half(ar[j]) * half(mb[j][col]);
                     (0..16)
@@ -951,7 +967,7 @@ impl Wave {
         if let Op::VDot4I32Iu8 | Op::VDot4U32U8 = i.op {
             return self.dot4(i);
         }
-        if let Op::VWmmaF3216x16x16F16 | Op::VWmmaI3216x16x16Iu8 = i.op {
+        if i.op.is(stel_compiler::gfx12::isa_defs::MATRIX) {
             return self.wmma(i);
         }
         if i.op == Op::VFmaMixF32 {

@@ -44,6 +44,13 @@ pub struct Decorations {
     pub fp_rounding: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatEncoding {
+    Ieee,
+    E4M3,
+    E5M2,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpvType {
     Void,
@@ -54,6 +61,7 @@ pub enum SpvType {
     },
     Float {
         bits: u32,
+        encoding: FloatEncoding,
     },
     Vector {
         elem: u32,
@@ -595,12 +603,19 @@ impl SpvModule {
                     );
                 }
                 spv::OPTYPEFLOAT => {
-                    m.types.insert(
-                        need(ops, 0)?,
-                        SpvType::Float {
-                            bits: width(need(ops, 1)?, &[16, 32, 64])?,
-                        },
-                    );
+                    let bits = width(need(ops, 1)?, &[8, 16, 32, 64])?;
+                    let encoding = match (bits, ops.get(2).copied()) {
+                        (8, Some(spv::FP_ENCODING_FLOAT8E4M3EXT)) => FloatEncoding::E4M3,
+                        (8, Some(spv::FP_ENCODING_FLOAT8E5M2EXT)) => FloatEncoding::E5M2,
+                        (16 | 32 | 64, None) => FloatEncoding::Ieee,
+                        (_, enc) => {
+                            return Err(CompileError::new(format!(
+                                "unsupported float type: {bits} bits, encoding {enc:?}"
+                            )));
+                        }
+                    };
+                    m.types
+                        .insert(need(ops, 0)?, SpvType::Float { bits, encoding });
                 }
                 spv::OPTYPEVECTOR => {
                     m.types.insert(
@@ -906,9 +921,9 @@ impl SpvModule {
             Some(spv::COOP_USE_MATRIXAKHR | spv::COOP_USE_MATRIXBKHR)
         );
         let bits = match (self.ty(elem), factor) {
-            (Some(SpvType::Float { bits: 16 }), true) => Some(16),
-            (Some(SpvType::Int { bits: 8, .. }), true) => Some(8),
-            (Some(SpvType::Float { bits: 32 } | SpvType::Int { bits: 32, .. }), false)
+            (Some(SpvType::Float { bits: 16, .. }), true) => Some(16),
+            (Some(SpvType::Float { bits: 8, .. } | SpvType::Int { bits: 8, .. }), true) => Some(8),
+            (Some(SpvType::Float { bits: 32, .. } | SpvType::Int { bits: 32, .. }), false)
                 if usage.is_some() =>
             {
                 Some(32)
@@ -1043,11 +1058,13 @@ impl SpvModule {
                 | SpvType::Int {
                     bits: 8 | 16 | 32, ..
                 }
-                | SpvType::Float { bits: 16 | 32 },
+                | SpvType::Float {
+                    bits: 8 | 16 | 32, ..
+                },
             ) => Ok(1),
             Some(
                 SpvType::Int { bits: 64, .. }
-                | SpvType::Float { bits: 64 }
+                | SpvType::Float { bits: 64, .. }
                 | SpvType::Pointer {
                     storage: spv::STORAGE_PHYSICALSTORAGEBUFFER,
                     ..
@@ -1234,7 +1251,7 @@ impl SpvModule {
         };
         match self.ty(ty_id) {
             Some(SpvType::Bool) => Ok(4),
-            Some(SpvType::Int { bits, .. } | SpvType::Float { bits }) => Ok(bits / 8),
+            Some(SpvType::Int { bits, .. } | SpvType::Float { bits, .. }) => Ok(bits / 8),
             Some(SpvType::Pointer {
                 storage: spv::STORAGE_PHYSICALSTORAGEBUFFER,
                 ..

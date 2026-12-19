@@ -49,6 +49,79 @@ pub(crate) fn f16_of_f32(x: f32) -> u16 {
     sign | (base + kept + u32::from(up)) as u16
 }
 
+/// OCP FP8 E4M3FN (bias 7, no infinities, `0x7f`/`0xff` NaN) to f32.
+pub(crate) fn f32_of_fp8(b: u8) -> f32 {
+    let sign = u32::from(b & 0x80) << 24;
+    let (exp, frac) = (u32::from((b >> 3) & 0xf), u32::from(b & 0x7));
+    let magnitude = match (exp, frac) {
+        (0, _) => (frac as f32 * f32::from_bits(0x3b00_0000)).to_bits(),
+        (15, 7) => 0x7fc0_0000,
+        _ => ((exp + 120) << 23) | (frac << 20),
+    };
+    f32::from_bits(sign | magnitude)
+}
+
+/// OCP BF8 E5M2 (bias 15, IEEE-like infinities and NaNs) to f32.
+pub(crate) fn f32_of_bf8(b: u8) -> f32 {
+    let sign = u32::from(b & 0x80) << 24;
+    let (exp, frac) = (u32::from((b >> 2) & 0x1f), u32::from(b & 0x3));
+    let magnitude = match exp {
+        0 => (frac as f32 * f32::from_bits(0x3780_0000)).to_bits(),
+        31 => 0x7f80_0000 | (frac << 21),
+        _ => ((exp + 112) << 23) | (frac << 21),
+    };
+    f32::from_bits(sign | magnitude)
+}
+
+/// f32 to OCP FP8 E4M3FN, round to nearest even (overflow/Inf -> NaN).
+pub(crate) fn fp8_of_f32(x: f32) -> u8 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 24) & 0x80) as u8;
+    let (exp, frac) = (((bits >> 23) & 0xff) as i32, bits & 0x7f_ffff);
+    if exp == 255 {
+        return sign | 0x7f;
+    }
+    let e = exp - 120;
+    if e >= 16 {
+        return sign | 0x7f;
+    }
+    let (m, shift) = (frac | 0x80_0000, if e >= 1 { 20 } else { 21 - e });
+    if exp == 0 || shift > 25 {
+        return sign;
+    }
+    let kept = m >> shift;
+    let lost = m & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    let up = lost > half || (lost == half && kept & 1 == 1);
+    let base = if e >= 1 { (e as u32 - 1) << 3 } else { 0 };
+    let mag = (base + kept + u32::from(up)).min(0x7f);
+    sign | mag as u8
+}
+
+/// f32 to OCP BF8 E5M2, round to nearest even.
+pub(crate) fn bf8_of_f32(x: f32) -> u8 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 24) & 0x80) as u8;
+    let (exp, frac) = (((bits >> 23) & 0xff) as i32, bits & 0x7f_ffff);
+    if exp == 255 {
+        return sign | 0x7c | if frac != 0 { 0x02 } else { 0 };
+    }
+    let e = exp - 112;
+    if e >= 31 {
+        return sign | 0x7c;
+    }
+    let (m, shift) = (frac | 0x80_0000, if e >= 1 { 21 } else { 22 - e });
+    if exp == 0 || shift > 25 {
+        return sign;
+    }
+    let kept = m >> shift;
+    let lost = m & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    let up = lost > half || (lost == half && kept & 1 == 1);
+    let base = if e >= 1 { (e as u32 - 1) << 2 } else { 0 };
+    sign | (base + kept + u32::from(up)) as u8
+}
+
 pub(crate) fn trunc_f32(x: f32) -> f32 {
     let bits = x.to_bits();
     let exp = ((bits >> 23) & 0xff) as i32 - 127;
@@ -815,6 +888,42 @@ mod tests {
                 same_f32(cos_reduced(th) as f32, th.cos() as f32),
                 "cos_reduced({th:?})"
             );
+        }
+    }
+
+    #[test]
+    fn fp8_and_bf8_roundtrip_all_finite_values() {
+        for b in 0u8..=255 {
+            let f = f32_of_fp8(b);
+            if b & 0x7f == 0x7f {
+                assert!(f.is_nan(), "fp8 {b:#x} must be NaN");
+                assert_eq!(fp8_of_f32(f) & 0x7f, 0x7f);
+            } else {
+                assert_eq!(fp8_of_f32(f), b, "fp8 {b:#x} -> {f} roundtrip");
+            }
+            let bf = f32_of_bf8(b);
+            if b & 0x7f > 0x7c {
+                assert!(bf.is_nan(), "bf8 {b:#x} must be NaN");
+                assert!(bf8_of_f32(bf) & 0x7f > 0x7c);
+            } else {
+                assert_eq!(bf8_of_f32(bf), b, "bf8 {b:#x} -> {bf} roundtrip");
+            }
+        }
+        // E2M1 embedding values in E4M3FN and max finite 448.0.
+        let e2m1: &[(u8, f32)] = &[
+            (0x00, 0.0),
+            (0x30, 0.5),
+            (0x38, 1.0),
+            (0x3c, 1.5),
+            (0x40, 2.0),
+            (0x44, 3.0),
+            (0x48, 4.0),
+            (0x4c, 6.0),
+            (0x7e, 448.0),
+        ];
+        for &(byte, want) in e2m1 {
+            assert_eq!(f32_of_fp8(byte), want);
+            assert_eq!(f32_of_fp8(byte | 0x80), -want);
         }
     }
 }
