@@ -401,6 +401,28 @@ fn handoff_adopts_live_card_keeps_display_lit_and_runs_pm4() {
 }
 
 #[test]
+fn an_adopted_card_has_its_fence_interrupts_armed() {
+    use super::gc::v12_0_regs as r;
+    let dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
+    let card = dev.handoff().expect("handoff");
+    let sources = [
+        r::CP_INT_CNTL_RING0,
+        r::CP_ME1_PIPE0_INT_CNTL,
+        r::CP_ME1_PIPE1_INT_CNTL,
+    ];
+    for reg in sources {
+        card.gc_reg(reg, |_| 0);
+    }
+    let dev = Device::bring_up(card).expect("adoption");
+    assert_eq!(dev.found(), Found::HandedOff);
+    let armed = r::CP_ME1_PIPE0_INT_CNTL_TIME_STAMP_INT_ENABLE.mask()
+        | r::CP_ME1_PIPE0_INT_CNTL_GENERIC0_INT_ENABLE.mask();
+    for reg in sources {
+        assert_eq!(dev.platform().gc_reg(reg, |w| w) & armed, armed);
+    }
+}
+
+#[test]
 fn an_adopted_card_invalidates_whatever_brought_it_up() {
     use super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
     let dev = Device::bring_up(MockPlatform::new(false, true)).unwrap();
@@ -938,8 +960,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1667, 0xd7e1_0d0b_f8fb_219b), "cold");
-    assert_eq!(run(true), (1289, 0x8cbc_9d62_ff1d_9d9d), "warm");
+    assert_eq!(run(false), (1667, 0xb5b4_89e8_0c98_bed1), "cold");
+    assert_eq!(run(true), (1289, 0xc0c2_3315_7a52_6653), "warm");
 }
 
 #[test]

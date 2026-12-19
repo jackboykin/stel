@@ -437,10 +437,13 @@ pub(crate) async fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(),
         (AMDGPU_NAVI10_DOORBELL_USERQUEUE_END * 2) << 2,
     );
 
-    // A fence's end-of-pipe interrupt reaches the ih only with these set on
-    // the gfx and mec pipes, as amdgpu arms them for user queues
-    // (`gfx_v12_0_set_gfx_eop_interrupt_state`,
-    // `gfx_v12_0_set_compute_eop_interrupt_state`).
+    unhalt_cp(p, ips).await
+}
+
+/// A fence's end-of-pipe interrupt reaches the ih only with these set, as
+/// amdgpu arms them for user queues
+/// (`gfx_v12_0_set_gfx_eop_interrupt_state`).
+pub(crate) fn watch_fences<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     set_bits(
         p,
         ips.reg_offset(GC_HWID, r::CP_INT_CNTL_RING0)?,
@@ -455,8 +458,7 @@ pub(crate) async fn finish_init<P: Platform>(p: &P, ips: &IpTable) -> Result<(),
                 | r::CP_ME1_PIPE0_INT_CNTL_GENERIC0_INT_ENABLE.mask(),
         );
     }
-
-    unhalt_cp(p, ips).await
+    Ok(())
 }
 
 async fn unhalt_cp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {

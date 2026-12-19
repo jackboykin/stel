@@ -942,6 +942,16 @@ impl MockPlatform {
         self.state.borrow().aux[line].sink.clone()
     }
 
+    pub fn gc_reg(&self, reg: Reg, word: impl FnOnce(u32) -> u32) -> u32 {
+        let Some(at) = reg.at(BASE_GC) else {
+            panic!("the mock lists no base for the register");
+        };
+        let mut st = self.state.borrow_mut();
+        let was = st.reg(at.dword());
+        st.regs.insert(at.dword(), word(was));
+        was
+    }
+
     pub fn display_reg(&self, reg: Reg, word: impl FnOnce(u32) -> u32) {
         let Some(at) = reg.at(BASE_DMU) else {
             panic!("the mock lists no base for the register");

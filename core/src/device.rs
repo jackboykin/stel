@@ -3467,6 +3467,7 @@ impl<R: RawLock> Core<R> {
         let ips = &self.props.ips;
         nbif6::init_ih_control(p, ips, self.dummy_dma.device_addr)?;
         irq_slot.write(ih7::init(p, ips, &self.gmc, arena.ih_pages())?);
+        gc12::watch_fences(p, ips)?;
         if let Some(scan) = self.screen.get_mut().scan {
             scan.watch_flips(&PlatformIrqIo(p));
         }
