@@ -14,6 +14,13 @@ pub(crate) fn edges(func: &Function) -> (Vec<Vec<BlockId>>, Vec<Vec<usize>>) {
 
 pub(crate) const UNREACHED: usize = usize::MAX;
 
+pub(crate) fn dominates(idom: &[usize], a: usize, mut b: usize) -> bool {
+    while b != a && b != 0 && b != UNREACHED {
+        b = idom[b];
+    }
+    b == a
+}
+
 pub(crate) fn meet(idom: &[usize], num: &[usize], mut a: usize, mut b: usize) -> usize {
     while a != b {
         while num[a] < num[b] {

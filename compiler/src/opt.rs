@@ -2,7 +2,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::dom::{UNREACHED, dominators, edges, meet};
+use crate::dom::{UNREACHED, dominates, dominators, edges, meet};
 use crate::ir::{
     Bank, BinOp, Block, BlockId, CmpOp, Function, GlobalAddrMut, Inst, Op, Part, Term, TernOp,
     UnOp, Val, ValInfo,
@@ -129,18 +129,8 @@ fn unique_phi_input(phi: &crate::ir::Phi, instead: &[Option<Val>]) -> Option<Val
     same
 }
 
-/// Drops phis whose incoming values are all the same value (ignoring self),
-/// replacing uses with that value when it dominates the phi and bank/width match.
-fn eliminate_trivial_phis(func: &mut Function) {
-    let (succs, preds) = edges(func);
-    let (idom, _) = dominators(&succs, &preds);
-    let dominates = |a: usize, mut b: usize| {
-        while b != a && b != 0 && b != UNREACHED {
-            b = idom[b];
-        }
-        b == a
-    };
-    let mut def_block: Vec<Option<usize>> = vec![None; func.values.len()];
+fn defining_blocks(func: &Function, mut instruction: impl FnMut(Val, &Op)) -> Vec<Option<usize>> {
+    let mut def_block = vec![None; func.values.len()];
     for (bi, blk) in func.blocks.iter().enumerate() {
         for p in &blk.phis {
             def_block[p.dst.0 as usize] = Some(bi);
@@ -148,9 +138,17 @@ fn eliminate_trivial_phis(func: &mut Function) {
         for i in &blk.insts {
             if let Some(d) = i.dst {
                 def_block[d.0 as usize] = Some(bi);
+                instruction(d, &i.op);
             }
         }
     }
+    def_block
+}
+
+fn eliminate_trivial_phis(func: &mut Function) {
+    let (succs, preds) = edges(func);
+    let (idom, _) = dominators(&succs, &preds);
+    let def_block = defining_blocks(func, |_, _| {});
     let mut instead: Vec<Option<Val>> = vec![None; func.values.len()];
     let mut changed = true;
     while changed {
@@ -165,7 +163,7 @@ fn eliminate_trivial_phis(func: &mut Function) {
                 }
                 if let Some(u) = unique_phi_input(phi, &instead)
                     && func.values[u.0 as usize] == func.values[phi.dst.0 as usize]
-                    && def_block[u.0 as usize].is_some_and(|db| dominates(db, bi))
+                    && def_block[u.0 as usize].is_some_and(|db| dominates(&idom, db, bi))
                 {
                     instead[phi.dst.0 as usize] = Some(u);
                     changed = true;
@@ -1744,16 +1742,10 @@ pub(crate) fn single_of_half(h: u32) -> u32 {
 
 fn looped(succs: &[Vec<BlockId>], preds: &[Vec<usize>], idom: &[usize]) -> Vec<bool> {
     let n = succs.len();
-    let dominates = |head: usize, mut b: usize| {
-        while b != head && b != 0 {
-            b = idom[b];
-        }
-        b == head
-    };
     let mut looped = vec![false; n];
     for latch in (0..n).filter(|&b| idom[b] != UNREACHED) {
         for head in &succs[latch] {
-            if !dominates(head.0, latch) {
+            if !dominates(idom, head.0, latch) {
                 continue;
             }
             looped[head.0] = true;
@@ -1935,12 +1927,6 @@ struct First {
 fn share_values(func: &mut Function) {
     let (succs, preds) = edges(func);
     let (idom, _) = dominators(&succs, &preds);
-    let dominates = |a: usize, mut b: usize| {
-        while b != a && b != 0 && b != UNREACHED {
-            b = idom[b];
-        }
-        b == a
-    };
     let Function { values, blocks, .. } = func;
     let bank = |v: Val| values[v.0 as usize].bank;
     let mut again: Vec<Option<Val>> = vec![None; values.len()];
@@ -1971,7 +1957,7 @@ fn share_values(func: &mut Function) {
                 continue;
             };
             let reaches = |first: &&First| {
-                dominates(first.block, b)
+                dominates(&idom, first.block, b)
                     && match reach {
                         Reach::Dominated => true,
                         Reach::Lanes => core::iter::successors(Some(now), |&s| among[s])
@@ -2444,16 +2430,10 @@ fn natural_loops(func: &Function) -> Vec<NaturalLoop> {
     let (succs, preds) = edges(func);
     let (idom, _) = dominators(&succs, &preds);
     let n = func.blocks.len();
-    let dominates = |head: usize, mut b: usize| {
-        while b != head && b != 0 && b != UNREACHED {
-            b = idom[b];
-        }
-        b == head
-    };
     let mut latches: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for latch in (0..n).filter(|&b| idom[b] != UNREACHED) {
         for &s in &succs[latch] {
-            if dominates(s.0, latch) {
+            if dominates(&idom, s.0, latch) {
                 latches.entry(s.0).or_default().push(latch);
             }
         }
@@ -2525,25 +2505,13 @@ fn hoist_invariant(func: &mut Function) {
     if loops.is_empty() {
         return;
     }
-    let mut def_block: Vec<Option<usize>> = vec![None; func.values.len()];
-    let mut const_val: Vec<Option<u32>> = vec![None; func.values.len()];
-    for (bi, blk) in func.blocks.iter().enumerate() {
-        for p in &blk.phis {
-            def_block[p.dst.0 as usize] = Some(bi);
+    let mut konst = vec![None; func.values.len()];
+    let block = defining_blocks(func, |d, op| {
+        if let Op::Const(c) = op {
+            konst[d.0 as usize] = Some(*c);
         }
-        for inst in &blk.insts {
-            if let Some(d) = inst.dst {
-                def_block[d.0 as usize] = Some(bi);
-                if let Op::Const(c) = inst.op {
-                    const_val[d.0 as usize] = Some(c);
-                }
-            }
-        }
-    }
-    let mut defs = Defs {
-        block: def_block,
-        konst: const_val,
-    };
+    });
+    let mut defs = Defs { block, konst };
 
     for lp in loops {
         if lp.blocks.iter().any(|&b| {
