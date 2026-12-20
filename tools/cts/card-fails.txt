@@ -88,7 +88,6 @@ dEQP-VK.image.atomic_operations.min.buffer.*
 dEQP-VK.image.atomic_operations.or.buffer.*
 dEQP-VK.image.atomic_operations.sub.buffer.*
 dEQP-VK.image.atomic_operations.xor.buffer.*
-dEQP-VK.image.device_scope_access.comp_draw.1d.*
 dEQP-VK.image.extended_usage_bit_compatibility.image_format_properties.a8b8g8r8_srgb_pack32_linear_storage_bit
 dEQP-VK.image.extended_usage_bit_compatibility.image_format_properties.a8b8g8r8_srgb_pack32_optimal_storage_bit
 dEQP-VK.image.extended_usage_bit_compatibility.image_format_properties.b8g8r8a8_srgb_linear_storage_bit
