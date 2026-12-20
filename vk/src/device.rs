@@ -82,6 +82,22 @@ pub(crate) struct Device {
 }
 
 impl Device {
+    fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            lost: AtomicBool::new(false),
+            heap: Mutex::new(Heap::default()),
+            queues: Vec::new(),
+            turn: Turn::default(),
+            rings: OnceLock::new(),
+            scratch: Mutex::new(ScratchRings::default()),
+            pixel_tails: Mutex::new(HashMap::new()),
+            shader_cache: PipelineCache::empty(),
+            internal: Mutex::new(InternalPipelines::default()),
+            borders: Mutex::new(Borders::default()),
+        }
+    }
+
     /// Ensures the compute or graphics scratch ring holds at least
     /// `bytes_per_wave` per wave. Growing allocates a fresh ring; the old one
     /// lasts as long as the recordings that name it, which is why the caller
@@ -488,14 +504,14 @@ impl Device {
 }
 
 impl Queue {
-    fn open(device: &Device, handle: CoreQueue) -> VkQueue {
-        new_dispatchable(Queue {
+    fn new(device: &Device, handle: CoreQueue) -> Self {
+        Self {
             handle,
             device,
             last_seq: AtomicU64::new(0),
             drain: OnceLock::new(),
             held: Mutex::new(VecDeque::new()),
-        })
+        }
     }
 
     pub(crate) fn device(&self) -> &Device {
@@ -626,20 +642,7 @@ pub(crate) unsafe extern "system" fn create_device(
     }
     // SAFETY: this driver's physical device.
     let shared = Arc::clone(&unsafe { dispatchable::<PhysicalDevice>(phys) }.shared);
-    let device = Device {
-        shared,
-        lost: AtomicBool::new(false),
-        heap: Mutex::new(Heap::default()),
-        queues: Vec::new(),
-        turn: Turn::default(),
-        rings: OnceLock::new(),
-        scratch: Mutex::new(ScratchRings::default()),
-        pixel_tails: Mutex::new(HashMap::new()),
-        shader_cache: PipelineCache::empty(),
-        internal: Mutex::new(InternalPipelines::default()),
-        borders: Mutex::new(Borders::default()),
-    };
-    let h = new_dispatchable(device);
+    let h = new_dispatchable(Device::new(shared));
     // SAFETY: just made; it stays where it is until destroyed.
     let dev = unsafe { dispatchable_mut::<Device>(h) };
     // SAFETY: a valid create info, whose queue infos hold their count.
@@ -652,7 +655,7 @@ pub(crate) unsafe extern "system" fn create_device(
             report("creating a queue", &e);
             VK_ERROR_INITIALIZATION_FAILED
         })?;
-        dev.queues.push(Queue::open(dev, handle));
+        dev.queues.push(new_dispatchable(Queue::new(dev, handle)));
         Ok(())
     };
     let opened = engines[..1 + video as usize].iter().try_for_each(&mut open);
@@ -1044,27 +1047,42 @@ pub(crate) unsafe extern "system" fn device_wait_idle(h: VkDevice) -> VkResult {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
-
     use stel_core::iface::{Interface, Memory};
     use stel_core::props::DeviceProps;
 
     use super::*;
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Call {
+        Submit,
+        Wait,
+        Alloc,
+        Flush,
+    }
+
+    #[derive(Default)]
+    struct Probe {
+        fail: Option<Call>,
+        submits: u64,
+    }
+
     struct ToggleCard {
         props: DeviceProps,
         fence: Box<AtomicU64>,
-        fail_submit: Arc<AtomicBool>,
-        fail_wait: Arc<AtomicBool>,
-        fail_alloc: Arc<AtomicBool>,
-        fail_flush: Arc<AtomicBool>,
-        submits: Arc<AtomicUsize>,
-        next_seq: u64,
+        probe: Arc<Mutex<Probe>>,
     }
 
     impl ToggleCard {
-        fn lost(what: &'static str) -> Error {
-            ErrorKind::Lost.at(what, 0u8, 0u8)
+        fn call(&self, call: Call) -> Result<u64, Error> {
+            let mut probe = self.probe.lock().unwrap();
+            if call == Call::Submit {
+                probe.submits += 1;
+            }
+            if probe.fail == Some(call) {
+                probe.fail = None;
+                return Err(ErrorKind::Lost.at("one call", 0u8, 0u8));
+            }
+            Ok(probe.submits)
         }
     }
 
@@ -1076,9 +1094,7 @@ mod tests {
             0
         }
         fn alloc(&mut self, bytes: u64, _b: Blocks, _m: MemType) -> Result<Memory, Error> {
-            if self.fail_alloc.load(Ordering::Acquire) {
-                return Err(Self::lost("alloc"));
-            }
+            self.call(Call::Alloc)?;
             Ok(Memory {
                 va: 0x10000,
                 bytes,
@@ -1098,97 +1114,28 @@ mod tests {
             Ok(())
         }
         fn submit(&mut self, _queue: &CoreQueue, _ibs: &[IndirectBuffer]) -> Result<u64, Error> {
-            self.submits.fetch_add(1, Ordering::AcqRel);
-            if self.fail_submit.load(Ordering::Acquire) {
-                return Err(Self::lost("submit"));
-            }
-            self.next_seq += 1;
-            Ok(self.next_seq)
+            self.call(Call::Submit)
         }
         fn wait(&mut self, _queue: &CoreQueue, value: u64, _ns: u64) -> Result<bool, Error> {
-            if self.fail_wait.load(Ordering::Acquire) {
-                return Err(Self::lost("wait"));
-            }
+            self.call(Call::Wait)?;
             self.fence.store(value, Ordering::Release);
             Ok(true)
         }
         fn flush_hdp(&mut self) -> Result<(), Error> {
-            if self.fail_flush.load(Ordering::Acquire) {
-                return Err(Self::lost("flush"));
-            }
-            Ok(())
+            self.call(Call::Flush).map(drop)
         }
     }
 
-    struct Harness {
-        dev: VkDevice,
-        fail_submit: Arc<AtomicBool>,
-        fail_wait: Arc<AtomicBool>,
-        fail_alloc: Arc<AtomicBool>,
-        fail_flush: Arc<AtomicBool>,
-        submits: Arc<AtomicUsize>,
-    }
-
-    impl Harness {
-        fn new() -> Self {
-            let fail_submit = Arc::new(AtomicBool::new(false));
-            let fail_wait = Arc::new(AtomicBool::new(false));
-            let fail_alloc = Arc::new(AtomicBool::new(false));
-            let fail_flush = Arc::new(AtomicBool::new(false));
-            let submits = Arc::new(AtomicUsize::new(0));
-            let card = ToggleCard {
-                props: DeviceProps::new(),
-                fence: Box::new(AtomicU64::new(0)),
-                fail_submit: Arc::clone(&fail_submit),
-                fail_wait: Arc::clone(&fail_wait),
-                fail_alloc: Arc::clone(&fail_alloc),
-                fail_flush: Arc::clone(&fail_flush),
-                submits: Arc::clone(&submits),
-                next_seq: 0,
-            };
-            let shared = Arc::new(Shared::from_card(crate::Card {
-                calls: Box::new(card),
-                sleep: None,
-            }));
-            let device = Device {
-                shared,
-                lost: AtomicBool::new(false),
-                heap: Mutex::new(Heap::default()),
-                queues: Vec::new(),
-                turn: Turn::default(),
-                rings: OnceLock::new(),
-                scratch: Mutex::new(ScratchRings::default()),
-                pixel_tails: Mutex::new(HashMap::new()),
-                shader_cache: PipelineCache::empty(),
-                internal: Mutex::new(InternalPipelines::default()),
-                borders: Mutex::new(Borders::default()),
-            };
-            let h = new_dispatchable(device);
-            // SAFETY: freshly created handle live for the harness.
-            let dev = unsafe { dispatchable_mut::<Device>(h) };
-            let handle = dev.shared.card().create_queue(Engine::Graphics).unwrap();
-            dev.queues.push(Queue::open(dev, handle));
-            Self {
-                dev: h,
-                fail_submit,
-                fail_wait,
-                fail_alloc,
-                fail_flush,
-                submits,
-            }
-        }
-
-        fn device(&self) -> &Device {
-            // SAFETY: handle is live until `Drop`.
-            unsafe { dispatchable::<Device>(self.dev) }
-        }
-    }
-
-    impl Drop for Harness {
-        fn drop(&mut self) {
-            // SAFETY: owned by the harness and not used after.
-            unsafe { destroy_device(self.dev, core::ptr::null()) };
-        }
+    fn device(probe: &Arc<Mutex<Probe>>) -> Device {
+        let card = ToggleCard {
+            props: DeviceProps::new(),
+            fence: Box::new(AtomicU64::new(0)),
+            probe: Arc::clone(probe),
+        };
+        Device::new(Arc::new(Shared::from_card(crate::Card {
+            calls: Box::new(card),
+            sleep: None,
+        })))
     }
 
     #[test]
@@ -1197,54 +1144,37 @@ mod tests {
             va: 0x1000,
             dwords: 4,
         }];
-        for trigger in ["submit", "wait", "alloc", "flush"] {
-            let h = Harness::new();
-            let dev = h.device();
-            let q = dev.graphics();
+        for trigger in [Call::Submit, Call::Wait, Call::Alloc, Call::Flush] {
+            let probe = Arc::default();
+            let dev = device(&probe);
+            let handle = dev.shared.card().create_queue(Engine::Graphics).unwrap();
+            let q = Queue::new(&dev, handle);
             let seq = q.submit(&ib).unwrap();
-            assert_eq!(seq, 1);
-
+            probe.lock().unwrap().fail = Some(trigger);
             match trigger {
-                "submit" => {
-                    h.fail_submit.store(true, Ordering::Release);
-                    assert_eq!(q.submit(&ib), Err(VK_ERROR_DEVICE_LOST));
-                    h.fail_submit.store(false, Ordering::Release);
-                }
-                "wait" => {
-                    h.fail_wait.store(true, Ordering::Release);
-                    assert_eq!(q.wait(seq, 1), Err(VK_ERROR_DEVICE_LOST));
-                    h.fail_wait.store(false, Ordering::Release);
-                }
-                "alloc" => {
-                    h.fail_alloc.store(true, Ordering::Release);
-                    assert_eq!(
-                        dev.alloc(4096, 4096).err(),
-                        Some(VK_ERROR_OUT_OF_DEVICE_MEMORY)
-                    );
-                    h.fail_alloc.store(false, Ordering::Release);
-                }
-                "flush" => {
-                    h.fail_flush.store(true, Ordering::Release);
-                    dev.make_host_writes_visible();
-                    h.fail_flush.store(false, Ordering::Release);
-                }
-                _ => unreachable!(),
+                Call::Submit => assert_eq!(q.submit(&ib), Err(VK_ERROR_DEVICE_LOST)),
+                Call::Wait => assert_eq!(q.wait(seq, 1), Err(VK_ERROR_DEVICE_LOST)),
+                Call::Alloc => assert_eq!(
+                    dev.alloc(4096, 4096).err(),
+                    Some(VK_ERROR_OUT_OF_DEVICE_MEMORY)
+                ),
+                Call::Flush => dev.make_host_writes_visible(),
             }
 
             // Even after the underlying interface looks healthy again, the lost
             // device refuses every submit and wait without ever calling submit.
-            let calls_before = h.submits.load(Ordering::Acquire);
+            let calls_before = probe.lock().unwrap().submits;
             assert_eq!(q.submit(&ib), Err(VK_ERROR_DEVICE_LOST));
             assert_eq!(q.take(core::iter::empty(), 0), Err(VK_ERROR_DEVICE_LOST));
             assert_eq!(q.wait(0, 0), Err(VK_ERROR_DEVICE_LOST));
             assert_eq!(
-                h.submits.load(Ordering::Acquire),
+                probe.lock().unwrap().submits,
                 calls_before,
-                "trigger {trigger} let a submit reach the card after loss"
+                "submit reached the card after {trigger:?} lost the open"
             );
             assert!(
                 dev.shared.is_lost(),
-                "trigger {trigger} did not mark shared lost"
+                "{trigger:?} did not mark the open lost"
             );
         }
     }

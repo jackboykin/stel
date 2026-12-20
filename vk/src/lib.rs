@@ -81,8 +81,7 @@ impl Shared {
             return Ok(shared);
         }
         // SAFETY: the host defines this function with this signature.
-        let Card { calls, sleep } = unsafe { stel_open_card() }?;
-        let shared = Arc::new(Self::from_card(Card { calls, sleep }));
+        let shared = Arc::new(Self::from_card(unsafe { stel_open_card() }?));
         *open = Arc::downgrade(&shared);
         Ok(shared)
     }
