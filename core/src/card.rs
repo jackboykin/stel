@@ -168,12 +168,9 @@ impl Phase {
 /// Only `Card::live_open` and `Card::see_for` mint one, and `Slot::live`
 /// requires it so no submission can reach a queue of an ended or prior card.
 #[derive(Clone, Copy)]
-struct LiveOpen {
-    epoch: u64,
-}
+struct LiveOpen(());
 
 struct Owned<W> {
-    epoch: u64,
     serial: u64,
     work: W,
 }
@@ -187,11 +184,9 @@ enum Slot<W> {
 }
 
 impl<W> Slot<W> {
-    fn live(&mut self, live: LiveOpen, serial: u64) -> Option<&mut W> {
+    fn live(&mut self, _live: LiveOpen, serial: u64) -> Option<&mut W> {
         match self {
-            Self::Live(owned) if owned.epoch == live.epoch && owned.serial == serial => {
-                Some(&mut owned.work)
-            }
+            Self::Live(owned) if owned.serial == serial => Some(&mut owned.work),
             _ => None,
         }
     }
@@ -426,6 +421,10 @@ impl<R: RawLock> Card<R> {
         self.phase.mark_lost()
     }
 
+    pub fn check_open<X>(&self, open: &Open<X, R>) -> Result<(), Error> {
+        self.live_open(open).map(|_| ())
+    }
+
     /// Prove that `open` belongs to the card's current, live epoch.
     fn live_open<X>(&self, open: &Open<X, R>) -> Result<LiveOpen, Error> {
         let (epoch, lost) = self.phase.load();
@@ -435,7 +434,7 @@ impl<R: RawLock> Card<R> {
         if open.epoch != epoch {
             return Err(ErrorKind::Lost.at("open address space", open.epoch, epoch));
         }
-        Ok(LiveOpen { epoch })
+        Ok(LiveOpen(()))
     }
 
     /// Keep the whole for `f`, whatever state the card is in: no
@@ -477,14 +476,15 @@ impl<R: RawLock> Card<R> {
         let mut body = self.body.see(p, held).await;
         let got = p.now_ns();
         let (body, held) = body.parts();
+        let (epoch, lost) = self.phase.load();
         let out = match (body.state(), body.whole()) {
             (State::Down, _) => Err(ErrorKind::InvalidArgument.at("card is up", 0u8, 0u8)),
-            (State::Live, Some(whole)) if !self.lost() => {
+            (State::Live, Some(whole)) if !lost => {
                 let mut cx = Cx {
                     whole,
                     door: Parts { card: self },
                     held,
-                    epoch: self.epoch(),
+                    epoch,
                 };
                 let out = f(&mut cx).await;
                 if whole.ended() && self.phase.mark_lost() {
@@ -901,11 +901,7 @@ impl<R: RawLock> Card<R> {
         let serial = self.serial();
         let work = Ring::new(queue);
         place.with(cx.held, |at, _| {
-            *at = Slot::Live(Owned {
-                epoch: cx.epoch,
-                serial,
-                work,
-            });
+            *at = Slot::Live(Owned { serial, work });
         });
         Ok(Name {
             video: false,
@@ -929,11 +925,7 @@ impl<R: RawLock> Card<R> {
             let free = |slot: &&mut Slot<VideoQueue>| matches!(slot, Slot::Free);
             let slots = 0..VIDEO_SLOTS as u8;
             let (at, place) = slots.zip(&mut part.queues).find(|(_, s)| free(s))?;
-            *place = Slot::Live(Owned {
-                epoch: cx.epoch,
-                serial,
-                work,
-            });
+            *place = Slot::Live(Owned { serial, work });
             Some(at)
         });
         match put {
@@ -1034,45 +1026,44 @@ impl<R: RawLock> Card<R> {
     ) -> Result<bool, Error> {
         self.see_for(p, free, Op::Watch, open, async |cx, room| {
             let mut busy = false;
+            let live = LiveOpen(());
             for (id, name) in open.names() {
                 if name.video {
                     let hung = self.video.with(cx.held, |part, _| {
-                        let (queue, _) =
-                            part.queues.get(usize::from(name.slot))?.kept(name.serial)?;
+                        let queue = part
+                            .queues
+                            .get_mut(usize::from(name.slot))?
+                            .live(live, name.serial)?;
                         Some(part.ring.hung(queue.block))
                     });
-                    if hung == Some(true) {
-                        p.log(
-                            LogLevel::Error,
-                            format_args!("video queue hung, and is ended: pasid {}", open.pasid),
-                        );
-                        _ = open.drop_name(id);
-                        forgot(id, cx.held);
-                        let work = self.take_work(cx.held, name)?;
-                        self.end_work(p, cx, room, work).await?;
-                    }
-                    continue;
-                }
-                let Some(place) = self.rings.get(usize::from(name.slot)) else {
-                    continue;
-                };
-                let live = LiveOpen { epoch: cx.epoch };
-                let watched = place.with(cx.held, |slot, _| {
-                    Some(slot.live(live, name.serial)?.watch(p, elapsed_ms))
-                });
-                let hung = match watched {
-                    None => continue,
-                    Some(Ok(outstanding)) => {
-                        busy |= outstanding;
+                    if hung != Some(true) {
                         continue;
                     }
-                    Some(Err(e)) if e.kind == ErrorKind::QueueTimeout => e,
-                    Some(Err(e)) => return Err(e),
-                };
-                p.log(
-                    LogLevel::Error,
-                    format_args!("queue hung, and is taken off the card: {hung}"),
-                );
+                    p.log(
+                        LogLevel::Error,
+                        format_args!("video queue hung, and is ended: pasid {}", open.pasid),
+                    );
+                } else {
+                    let Some(place) = self.rings.get(usize::from(name.slot)) else {
+                        continue;
+                    };
+                    let watched = place.with(cx.held, |slot, _| {
+                        Some(slot.live(live, name.serial)?.watch(p, elapsed_ms))
+                    });
+                    let hung = match watched {
+                        None => continue,
+                        Some(Ok(outstanding)) => {
+                            busy |= outstanding;
+                            continue;
+                        }
+                        Some(Err(e)) if e.kind == ErrorKind::QueueTimeout => e,
+                        Some(Err(e)) => return Err(e),
+                    };
+                    p.log(
+                        LogLevel::Error,
+                        format_args!("queue hung, and is taken off the card: {hung}"),
+                    );
+                }
                 _ = open.drop_name(id);
                 forgot(id, cx.held);
                 let work = self.take_work(cx.held, name)?;
@@ -1289,11 +1280,7 @@ impl<R: RawLock> Card<R> {
         if self.lost() {
             return Err(unhealthy());
         }
-        self.hdp.with(free, |hdp, _| {
-            hdp.ok_or(ErrorKind::InvalidArgument.at("card is up", 0u8, 0u8))?
-                .flush(p);
-            Ok(())
-        })
+        self.flush_hdp_now(p, free)
     }
 
     /// Flush the host data path on behalf of `open`, which must belong to
@@ -1305,6 +1292,10 @@ impl<R: RawLock> Card<R> {
         open: &Open<X, R>,
     ) -> Result<(), Error> {
         let _live = self.live_open(open)?;
+        self.flush_hdp_now(p, free)
+    }
+
+    fn flush_hdp_now<P: Platform>(&self, p: &P, free: &mut Token<Free>) -> Result<(), Error> {
         self.hdp.with(free, |hdp, _| {
             hdp.ok_or(ErrorKind::InvalidArgument.at("card is up", 0u8, 0u8))?
                 .flush(p);

@@ -1135,9 +1135,7 @@ pub(crate) fn flush_open_hdp(c: &Card, o: &Open) -> Result<(), Error> {
 }
 
 pub(crate) fn mapping_va(c: &Card, o: &Open, key: u64) -> Result<u64, Error> {
-    if c.core.lost() || o.core.epoch() != c.core.epoch() {
-        return Err(ErrorKind::Lost.at("open address space", o.core.epoch(), c.core.epoch()));
-    }
+    c.core.check_open(&o.core)?;
     let found = c.run(async |kp, free| {
         let look = |maps: &mut KVec<Mapping>| maps.iter().find(|m| m.key == key).map(|m| m.va);
         c.core.kept(kp, free, &o.core, look).await

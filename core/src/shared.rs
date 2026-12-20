@@ -562,6 +562,7 @@ fn pre_reset_open_refuses_submit_and_flush_after_slot_reuse() {
         card.flush_open_hdp(&p, free, &old).unwrap_err().kind,
         ErrorKind::Lost
     );
+    assert_eq!(card.check_open(&old).unwrap_err().kind, ErrorKind::Lost);
 
     assert_eq!(
         block(&p, card.begin_reset(&p, free, async |_, _, _, _| ())),
@@ -595,6 +596,7 @@ fn pre_reset_open_refuses_submit_and_flush_after_slot_reuse() {
         card.flush_open_hdp(&p, free, &old).unwrap_err().kind,
         ErrorKind::Lost
     );
+    assert_eq!(card.check_open(&old).unwrap_err().kind, ErrorKind::Lost);
     assert_eq!(
         block(&p, queue(&p, &card, &old, Engine::Graphics))
             .unwrap_err()
