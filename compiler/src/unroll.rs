@@ -26,12 +26,9 @@ enum Kind {
     Weave,
     WeaveRuntime {
         bound: u32,
-        /// Extra read-only instructions in `header` (e.g. PushConstant
-        /// access-chain + load) to clone into `preheader` to produce `bound`.
-        bound_hoist: Vec<SpvInst>,
+        bound_hoist: Vec<u32>,
         init: u32,
         init_id: u32,
-        step: u32,
         signed: bool,
         int_ty: u32,
         bool_ty: u32,
@@ -51,7 +48,7 @@ struct Plan {
 }
 
 impl SpvModule {
-    pub(crate) fn unroll_constant_loops(&mut self) {
+    pub(crate) fn unroll_loops(&mut self) {
         loop {
             let mut any = false;
             for at in 0..self.functions.len() {
@@ -212,7 +209,7 @@ impl SpvModule {
                 spv::OPPHI | spv::OPLOOPMERGE | spv::OPBRANCHCONDITIONAL
             ) && inst.result != Some(cond)
                 && inst.result != Some(next)
-                && !bound_hoist.contains(inst)
+                && !inst.result.is_some_and(|v| bound_hoist.contains(&v))
             {
                 return None;
             }
@@ -232,11 +229,10 @@ impl SpvModule {
         } else {
             return None;
         };
-        let stride = trips.checked_mul(step)?;
         let fits = if signed {
-            (init as i32) >= 0 && (init as i32).checked_add(stride as i32).is_some()
+            (init as i32) >= 0 && (init as i32).checked_add(trips as i32).is_some()
         } else {
-            init.checked_add(stride).is_some()
+            init.checked_add(trips).is_some()
         };
         if !fits {
             return None;
@@ -254,7 +250,6 @@ impl SpvModule {
                 bound_hoist,
                 init,
                 init_id,
-                step,
                 signed,
                 int_ty: phi.ty?,
                 bool_ty: test.ty?,
@@ -317,7 +312,7 @@ impl SpvModule {
                 header_to: if last { plan.merge } else { plan.body },
                 onward: (!last).then(|| (header, headers[k + 1])),
             };
-            self.clone_blocks(f, plan, copied, edge, &mut map, &mut made);
+            self.clone_blocks(f, plan, copied, Some(edge), &mut map, &mut made);
         }
         let exit = map;
         let gone: BTreeSet<usize> = plan.blocks.iter().copied().collect();
@@ -362,7 +357,7 @@ impl SpvModule {
                 header_to: plan.body,
                 onward: Some((header, *headers.get(k + 1).unwrap_or(&hlabel))),
             };
-            self.clone_blocks(f, plan, &plan.blocks, edge, &mut map, &mut made);
+            self.clone_blocks(f, plan, &plan.blocks, Some(edge), &mut map, &mut made);
         }
         let last_latch = map[&plan.latch];
         let after = plan.blocks.iter().copied().max().unwrap_or(plan.header);
@@ -391,7 +386,6 @@ impl SpvModule {
             ref bound_hoist,
             init,
             init_id,
-            step,
             signed,
             int_ty,
             bool_ty,
@@ -400,21 +394,13 @@ impl SpvModule {
         else {
             return;
         };
-        let mut pre_hoist = Vec::with_capacity(bound_hoist.len());
-        let mut hoist_map: BTreeMap<u32, u32> = BTreeMap::new();
-        for inst in bound_hoist {
-            let mut c = inst.clone();
-            if let Some(r) = c.result {
-                hoist_map.insert(r, self.fresh_like(r));
-            }
-            rename(&mut c, &hoist_map);
-            pre_hoist.push(c);
-        }
-        let pre_bound = *hoist_map.get(&bound).unwrap_or(&bound);
         let hlabel = f.blocks[plan.header].label;
-        let stride = plan.trips * step;
-        let c_min = self.add_const_u32(int_ty, init.wrapping_add(stride));
-        let c_sub = self.add_const_u32(int_ty, stride - step);
+        let mut setup: Vec<_> = f.blocks[plan.header]
+            .insts
+            .extract_if(.., |i| i.result.is_some_and(|v| bound_hoist.contains(&v)))
+            .collect();
+        let c_min = self.add_const_u32(int_ty, init + plan.trips);
+        let c_sub = self.add_const_u32(int_ty, plan.trips - 1);
         let has_main = self.fresh_id();
         let sub_bound = self.fresh_id();
         let main_bound = self.fresh_id();
@@ -424,93 +410,20 @@ impl SpvModule {
             spv::OPUGREATERTHANEQUAL
         };
 
-        // Trip 0 of the main woven loop: deep copy of `plan.blocks`.
-        let mut map0: BTreeMap<u32, u32> = BTreeMap::new();
-        for &b in &plan.blocks {
-            let blk = &f.blocks[b];
-            for id in core::iter::once(blk.label).chain(blk.insts.iter().filter_map(|i| i.result)) {
-                map0.entry(id).or_insert_with(|| self.fresh_like(id));
-            }
-        }
-        let main_hdr = map0[&hlabel];
-        let main_body = map0[&plan.body];
-        let main_latch0 = map0[&plan.latch];
+        let mut map = BTreeMap::new();
+        let mut main_blocks = Vec::with_capacity(plan.blocks.len() + 1);
+        self.clone_blocks(f, plan, &plan.blocks, None, &mut map, &mut main_blocks);
         let bridge = self.fresh_like(hlabel);
-        let mut main_blocks: Vec<SpvBlock> =
-            Vec::with_capacity(plan.blocks.len() * plan.trips as usize + 1);
-        for &b in &plan.blocks {
-            let blk = &f.blocks[b];
-            let mut insts = Vec::with_capacity(blk.insts.len());
-            for inst in &blk.insts {
-                let is_cond = b == plan.header && inst.result == Some(cond);
-                let mut c = inst.clone();
-                rename(&mut c, &map0);
-                if b == plan.header {
-                    if is_cond {
-                        c.operands[1] = main_bound;
-                    } else if c.opcode == spv::OPLOOPMERGE {
-                        c.operands[0] = bridge;
-                        c.operands[2] |= DONT_UNROLL;
-                    } else if c.opcode == spv::OPBRANCHCONDITIONAL {
-                        c.operands[2] = bridge;
-                    }
-                }
-                insts.push(c);
-            }
-            main_blocks.push(SpvBlock {
-                label: map0[&blk.label],
-                insts,
-            });
-        }
-
-        // Weave trips 1..plan.trips into `main_blocks`.
-        let phis0 = header_phis(&main_blocks[0], plan.preheader);
-        let headers: Vec<u32> = (1..plan.trips).map(|_| self.fresh_like(main_hdr)).collect();
-        let Some(&second) = headers.first() else {
-            return;
+        let main = Plan {
+            header: plan.header,
+            blocks: (plan.header..plan.header + main_blocks.len()).collect(),
+            merge: bridge,
+            body: map[&plan.body],
+            latch: map[&plan.latch],
+            preheader: plan.preheader,
+            trips: plan.trips,
+            kind: Kind::Weave,
         };
-        let trip0_len = main_blocks.len();
-        let mut map: BTreeMap<u32, u32> = BTreeMap::new();
-        for (k, &header) in headers.iter().enumerate() {
-            map = step_phis(&phis0, &map);
-            map.insert(main_hdr, header);
-            let onward = Some((header, *headers.get(k + 1).unwrap_or(&main_hdr)));
-            let mut ids = Vec::new();
-            for blk in main_blocks.iter().take(trip0_len) {
-                ids.push(blk.label);
-                ids.extend(blk.insts.iter().filter_map(|i| i.result));
-            }
-            for id in ids {
-                map.entry(id).or_insert_with(|| self.fresh_like(id));
-            }
-            let mut copy = Vec::with_capacity(trip0_len);
-            for (idx, blk) in main_blocks.iter().enumerate().take(trip0_len) {
-                let to = (idx == 0).then_some(main_body);
-                let back = (blk.label == main_latch0).then_some(onward).flatten();
-                copy.push(copy_of(blk, &map, to, back));
-            }
-            main_blocks.extend(copy);
-        }
-        let last_latch = map[&main_latch0];
-        for inst in &mut main_blocks[0].insts {
-            match inst.opcode {
-                spv::OPPHI => {
-                    let at = latch_slot(inst, plan.preheader);
-                    let next = inst.operands[at];
-                    inst.operands[at] = *map.get(&next).unwrap_or(&next);
-                    inst.operands[at + 1] = last_latch;
-                }
-                spv::OPLOOPMERGE => inst.operands[1] = last_latch,
-                _ => {}
-            }
-        }
-        if let Some(end) = main_blocks[..trip0_len]
-            .iter_mut()
-            .find(|b| b.label == main_latch0)
-            .and_then(|b| b.insts.last_mut())
-        {
-            *end = branch(second);
-        }
 
         // Compute `main_bound` in the preheader and redirect it to `main_hdr`.
         if let Some(pre) = f.blocks.iter_mut().find(|b| b.label == plan.preheader) {
@@ -523,19 +436,18 @@ impl SpvModule {
             {
                 insert_at -= 1;
             }
-            let mut setup = pre_hoist;
             setup.extend([
                 SpvInst {
                     opcode: cmp_op,
                     ty: Some(bool_ty),
                     result: Some(has_main),
-                    operands: Vec::from([pre_bound, c_min]),
+                    operands: Vec::from([bound, c_min]),
                 },
                 SpvInst {
                     opcode: spv::OPISUB,
                     ty: Some(int_ty),
                     result: Some(sub_bound),
-                    operands: Vec::from([pre_bound, c_sub]),
+                    operands: Vec::from([bound, c_sub]),
                 },
                 SpvInst {
                     opcode: spv::OPSELECT,
@@ -546,11 +458,7 @@ impl SpvModule {
             ]);
             pre.insts.splice(insert_at..insert_at, setup);
             if let Some(term) = pre.insts.last_mut() {
-                term.map_id_operands(|id| {
-                    if *id == hlabel {
-                        *id = main_hdr;
-                    }
-                });
+                *term = branch(map[&hlabel]);
             }
         }
 
@@ -560,11 +468,11 @@ impl SpvModule {
                 spv::OPPHI => {
                     let pre_slot = 2 - latch_slot(inst, plan.preheader);
                     if let Some(d) = inst.result {
-                        inst.operands[pre_slot] = map0[&d];
+                        inst.operands[pre_slot] = map[&d];
                         inst.operands[pre_slot + 1] = bridge;
                     }
                 }
-                spv::OPLOOPMERGE => inst.operands[2] |= DONT_UNROLL,
+                spv::OPLOOPMERGE => inst.operands[2] = (inst.operands[2] & !UNROLL) | DONT_UNROLL,
                 _ => {}
             }
         }
@@ -574,6 +482,18 @@ impl SpvModule {
         });
 
         f.blocks.splice(plan.header..plan.header, main_blocks);
+        self.weave(f, &main);
+        for inst in &mut f.blocks[main.header].insts {
+            match inst.opcode {
+                spv::OPLOOPMERGE => {
+                    inst.operands[0] = bridge;
+                    inst.operands[2] = (inst.operands[2] & !UNROLL) | DONT_UNROLL;
+                }
+                spv::OPBRANCHCONDITIONAL => inst.operands[2] = bridge,
+                _ if inst.result == Some(map[&cond]) => inst.operands[1] = main_bound,
+                _ => {}
+            }
+        }
     }
 
     /// Returns the read-only header instructions needed to materialize `bound`
@@ -585,7 +505,7 @@ impl SpvModule {
         h: usize,
         blocks: &[usize],
         bound: u32,
-    ) -> Option<Vec<SpvInst>> {
+    ) -> Option<Vec<u32>> {
         let def_in_loop = |id: u32| {
             blocks
                 .iter()
@@ -612,7 +532,7 @@ impl SpvModule {
                 {
                     return None;
                 }
-                chain.push(ac.clone());
+                chain.push(ptr);
                 *ac.operands.first()?
             }
             _ => return None,
@@ -630,7 +550,7 @@ impl SpvModule {
             }
             _ => return None,
         }
-        chain.push(load.clone());
+        chain.push(bound);
         Some(chain)
     }
 
@@ -772,7 +692,7 @@ impl SpvModule {
         f: &SpvFunc,
         plan: &Plan,
         copied: &[usize],
-        edge: CopyEdge,
+        edge: Option<CopyEdge>,
         map: &mut BTreeMap<u32, u32>,
         made: &mut Vec<SpvBlock>,
     ) {
@@ -785,8 +705,10 @@ impl SpvModule {
         }
         for &b in copied {
             let blk = &f.blocks[b];
-            let to = (b == plan.header).then_some(edge.header_to);
-            let back = (blk.label == plan.latch).then_some(edge.onward).flatten();
+            let to = edge.filter(|_| b == plan.header).map(|e| e.header_to);
+            let back = edge
+                .filter(|_| blk.label == plan.latch)
+                .and_then(|e| e.onward);
             made.push(copy_of(blk, map, to, back));
         }
     }
@@ -1297,12 +1219,12 @@ mod tests {
     #[test]
     fn single_block_loop_keeps_its_exit_and_large_loop_weaves() {
         let mut single = module_with(64, true);
-        single.unroll_constant_loops();
+        single.unroll_loops();
         let hdr = &single.functions[13].as_ref().unwrap().blocks[1];
         assert_eq!(hdr.insts.last().unwrap().opcode, spv::OPBRANCHCONDITIONAL);
 
         let mut huge = module_with(2_000_000, false);
-        huge.unroll_constant_loops();
+        huge.unroll_loops();
         let f = huge.functions[13].as_ref().unwrap();
         let adds = f
             .blocks
@@ -1354,7 +1276,7 @@ mod tests {
                 .insts
                 .insert(0, inst(spv::OPLOAD, Some(1), Some(body_load), &[sb_var]));
         }
-        m.unroll_constant_loops();
+        m.unroll_loops();
         let f = m.functions[13].as_ref().unwrap();
         let adds = f
             .blocks

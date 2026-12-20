@@ -825,7 +825,7 @@ impl SpvModule {
         }
         module.promote_local_vars();
         module.fold_function_constants();
-        module.unroll_constant_loops();
+        module.unroll_loops();
         module.select_small_branches();
         for (ep, sizes) in local_size_ids {
             let size = |id: u32| {
