@@ -164,19 +164,23 @@ fn build_deps(run: &[Node]) -> ([u128; WINDOW], [u128; WINDOW]) {
     (raw_waw, deps)
 }
 
-#[derive(Clone, Copy)]
+fn indices(mut mask: u128) -> impl Iterator<Item = usize> {
+    core::iter::from_fn(move || {
+        if mask == 0 {
+            return None;
+        }
+        let i = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        Some(i)
+    })
+}
+
 struct Pair {
     a: usize,
     b: usize,
     words: [u32; 3],
     len: usize,
-}
-
-#[derive(Clone, Copy)]
-struct Choice {
     stall: u16,
-    mix: u8,
-    pair: Pair,
 }
 
 struct Window<'a> {
@@ -196,77 +200,40 @@ impl Window<'_> {
         s
     }
 
-    fn find_partner(&self, a: usize, remaining: u128) -> Option<Choice> {
-        let without_a = remaining & !(1u128 << a);
-        let bit_a = 1u128 << a;
-        let sa = self.stall(a);
-        let mut best: Option<Choice> = None;
-        let mut cand = without_a;
-        while cand != 0 {
-            let b = cand.trailing_zeros() as usize;
-            cand &= cand - 1;
-            if (self.deps[b] & without_a) != 0 || (self.raw_waw[b] & bit_a) != 0 {
-                continue;
-            }
-            let Some((words, len)) = try_encode_pair(&self.run[a], &self.run[b]) else {
-                continue;
-            };
-            let stall = sa.max(self.stall(b));
-            let mix = u8::from(self.run[a].opy_only != self.run[b].opy_only);
-            let better = best.is_none_or(|c| stall < c.stall || (stall == c.stall && mix > c.mix));
-            if better {
-                best = Some(Choice {
-                    stall,
-                    mix,
-                    pair: Pair { a, b, words, len },
-                });
-                if stall == 0 && mix == 1 {
-                    break;
-                }
-            }
-        }
-        best
-    }
-
-    fn pick_pair(&self, ready: u128, remaining: u128) -> Option<Choice> {
-        // Prefer zero-stall pairs first, then mixing OPY-only with OPX-capable
-        // instructions so scarce OPX partners are not spent before OPY-only ones.
-        let mut best: Option<Choice> = None;
-        for pass in 0..2 {
-            let mut r = ready;
-            while r != 0 {
-                let a = r.trailing_zeros() as usize;
-                r &= r - 1;
-                if pass == 0 && !self.run[a].opy_only {
+    fn pick_pair(&self, ready: u128, remaining: u128) -> Option<Pair> {
+        let mut best = None;
+        let mut rank = (u16::MAX, true);
+        for opy_only in [true, false] {
+            for a in indices(ready) {
+                if self.run[a].opy_only != opy_only {
                     continue;
                 }
-                let Some(c) = self.find_partner(a, remaining) else {
-                    continue;
-                };
-                let better =
-                    best.is_none_or(|b| c.stall < b.stall || (c.stall == b.stall && c.mix > b.mix));
-                if better {
-                    best = Some(c);
-                    if c.stall == 0 && c.mix == 1 {
-                        return Some(c);
+                let bit_a = 1u128 << a;
+                let without_a = remaining & !bit_a;
+                let sa = self.stall(a);
+                for b in indices(without_a) {
+                    if self.deps[b] & without_a != 0 || self.raw_waw[b] & bit_a != 0 {
+                        continue;
+                    }
+                    let stall = sa.max(self.stall(b));
+                    let score = (stall, opy_only == self.run[b].opy_only);
+                    if score >= rank {
+                        continue;
+                    }
+                    if let Some((words, len)) = try_encode_pair(&self.run[a], &self.run[b]) {
+                        best = Some(Pair {
+                            a,
+                            b,
+                            words,
+                            len,
+                            stall,
+                        });
+                        rank = score;
+                        if rank == (0, false) {
+                            return best;
+                        }
                     }
                 }
-            }
-        }
-        best
-    }
-
-    fn best_single(&self, ready: u128) -> (u16, usize) {
-        let mut r = ready;
-        let first = r.trailing_zeros() as usize;
-        let mut best = (self.stall(first), first);
-        r &= r - 1;
-        while r != 0 {
-            let i = r.trailing_zeros() as usize;
-            r &= r - 1;
-            let s = self.stall(i);
-            if s < best.0 {
-                best = (s, i);
             }
         }
         best
@@ -290,26 +257,24 @@ fn schedule_window(run: &[Node], src_code: &[u32], out: &mut Vec<u32>) {
     };
     while remaining != 0 {
         let mut ready = 0u128;
-        let mut rem = remaining;
-        while rem != 0 {
-            let i = rem.trailing_zeros() as usize;
-            rem &= rem - 1;
-            if (win.deps[i] & remaining) == 0 {
+        let mut single = (u16::MAX, 0);
+        for i in indices(remaining) {
+            if win.deps[i] & remaining == 0 {
                 ready |= 1u128 << i;
+                single = single.min((win.stall(i), i));
             }
         }
         let pair = win.pick_pair(ready, remaining);
-        let single = win.best_single(ready);
         // Only take a stalling pair if no zero-stall single op can fill the
         // pipeline latency first.
-        if let Some(c) = pair
-            && (c.stall == 0 || single.0 > 0)
+        if let Some(p) = pair
+            && (p.stall == 0 || single.0 > 0)
         {
-            out.extend_from_slice(&c.pair.words[..c.pair.len]);
-            win.step += c.stall + 1;
-            win.avail[usize::from(run[c.pair.a].write_v)] = win.step + 4;
-            win.avail[usize::from(run[c.pair.b].write_v)] = win.step + 4;
-            remaining &= !((1u128 << c.pair.a) | (1u128 << c.pair.b));
+            out.extend_from_slice(&p.words[..p.len]);
+            win.step += p.stall + 1;
+            win.avail[usize::from(run[p.a].write_v)] = win.step + 4;
+            win.avail[usize::from(run[p.b].write_v)] = win.step + 4;
+            remaining &= !((1u128 << p.a) | (1u128 << p.b));
         } else {
             let (ss, a) = single;
             out.extend_from_slice(&src_code[run[a].pc..run[a].pc + run[a].words]);
@@ -333,9 +298,7 @@ pub(super) fn pair_code(
     let mut run: Vec<Node> = Vec::new();
     let flush = |run: &mut Vec<Node>, out: &mut Vec<u32>| {
         if !run.is_empty() {
-            for chunk in run.chunks(WINDOW) {
-                schedule_window(chunk, code, out);
-            }
+            schedule_window(run, code, out);
             run.clear();
         }
     };
