@@ -2076,8 +2076,8 @@ impl<R: RawLock> Whole<R> {
                 block,
             )
         })?;
-        laid.map(p, space).map_err(|e| self.end(e))?;
         let gmc = &self.core.gmc;
+        laid.map(p, gmc, space).map_err(|e| self.end(e))?;
         self.hub(p, held, async |mes| laid.register(p, gmc, mes, space).await)
             .await
     }

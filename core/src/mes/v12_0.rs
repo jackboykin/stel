@@ -179,10 +179,6 @@ pub(crate) const SHOWN: Block = Block::new(
 );
 
 impl MesContext {
-    pub(crate) const fn hdp(&self) -> Hdp {
-        self.hdp
-    }
-
     pub(crate) const fn cause(&self) -> Option<Error> {
         self.ended
     }

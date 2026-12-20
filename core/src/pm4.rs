@@ -919,8 +919,12 @@ impl GfxQueue<Laid> {
         })
     }
 
-    /// Map the block into `space`. It fails only as the device ends.
-    pub fn map<P: Platform>(&self, p: &P, space: &AddressSpace) -> Result<(), Error> {
+    pub fn map<P: Platform>(
+        &self,
+        p: &P,
+        gmc: &GmcConfig,
+        space: &AddressSpace,
+    ) -> Result<(), Error> {
         // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
         // wptr stay coherent while ring and wptr stay read-only to the GPU.
         let block = self.mem_block;
@@ -930,11 +934,15 @@ impl GfxQueue<Laid> {
                 .find(|r| (r.offset..r.offset + r.len).contains(&at))
                 .map(|r| (Frame::Vram(block.offset() + at), r.perms))
         });
-        space.map_table(p, self.base_va, self.state.ptb, MemType::Uc, pages)
+        space.map_table(p, self.base_va, self.state.ptb, MemType::Uc, pages)?;
+        p.vram_zero(self.mem_block.at(0), 0x40000);
+        p.vram_zero(self.mqd.at(0), PAGE_SIZE as usize);
+        p.vram_zero(self.gang_ctx.at(0), PAGE_SIZE as usize);
+        init_gfx_mqd(p, gmc, self);
+        self.hdp.flush(p);
+        Ok(())
     }
 
-    /// Initialize `v12_gfx_mqd` and register the queue with MES 12. It
-    /// fails only as the device ends.
     pub async fn register<P: Platform>(
         self,
         p: &P,
@@ -951,19 +959,37 @@ impl GfxQueue<Laid> {
             hdp: self.hdp,
             state: Active,
         };
-        register_queue(p, gmc, mes, space, &q).await?;
+        let params = AddGfxQueueParams {
+            process_id: space.pasid.into(),
+            page_table_base_addr: space.root_pd_addr(),
+            process_context_mc: gmc.vram_to_mc(space.proc_ctx.offset()),
+            gang_context_mc: gmc.vram_to_mc(q.gang_ctx.offset()),
+            mqd_mc: gmc.vram_to_mc(q.mqd.offset()),
+            wptr_mc: gmc.vram_to_mc(q.wptr_vram().offset()),
+            doorbell_dword: q.doorbell_dword(),
+            queue_size_dwords: (GFX_RING_BYTES / 4) as u32,
+            vm_context_cntl: gmc.vm_cntx_cntl,
+        };
+        mes.add_gfx_queue(p, gmc, &params).await?;
         space.note_queue_added();
         Ok(q)
     }
 }
 
-impl GfxQueue {
+impl<S> GfxQueue<S> {
     /// Its doorbell's dword index, twice the qword's.
     #[inline]
     pub const fn doorbell_dword(&self) -> u32 {
         (AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START + self.slot as u32) << 1
     }
 
+    #[inline]
+    pub const fn fence_va(&self) -> u64 {
+        self.base_va + OFF_FENCE
+    }
+}
+
+impl GfxQueue {
     #[inline]
     pub const fn ring_va(&self) -> u64 {
         self.base_va + OFF_RING
@@ -984,11 +1010,6 @@ impl GfxQueue {
     #[inline]
     pub const fn wptr_vram(&self) -> VramAt {
         self.mem_block.at(OFF_WPTR)
-    }
-
-    #[inline]
-    pub const fn fence_va(&self) -> u64 {
-        self.base_va + OFF_FENCE
     }
 
     #[inline]
@@ -1027,36 +1048,7 @@ impl GfxQueue<Removed> {
     }
 }
 
-async fn register_queue<P: Platform>(
-    p: &P,
-    gmc: &GmcConfig,
-    mes: &mut MesContext,
-    space: &AddressSpace,
-    q: &GfxQueue,
-) -> Result<(), Error> {
-    // Covers 0..256 KiB (ring + ptrs + CSA + 72 KiB shadow).
-    p.vram_zero(q.mem_block.at(0), 0x40000);
-    p.vram_zero(q.mqd.at(0), PAGE_SIZE as usize);
-    p.vram_zero(q.gang_ctx.at(0), PAGE_SIZE as usize);
-
-    init_gfx_mqd(p, gmc, q);
-    mes.hdp().flush(p);
-
-    let params = AddGfxQueueParams {
-        process_id: space.pasid.into(),
-        page_table_base_addr: space.root_pd_addr(),
-        process_context_mc: gmc.vram_to_mc(space.proc_ctx.offset()),
-        gang_context_mc: gmc.vram_to_mc(q.gang_ctx.offset()),
-        mqd_mc: gmc.vram_to_mc(q.mqd.offset()),
-        wptr_mc: gmc.vram_to_mc(q.wptr_vram().offset()),
-        doorbell_dword: q.doorbell_dword(),
-        queue_size_dwords: (GFX_RING_BYTES / 4) as u32,
-        vm_context_cntl: gmc.vm_cntx_cntl,
-    };
-    mes.add_gfx_queue(p, gmc, &params).await
-}
-
-fn init_gfx_mqd<P: Platform>(p: &P, gmc: &GmcConfig, q: &GfxQueue) {
+fn init_gfx_mqd<P: Platform, S>(p: &P, gmc: &GmcConfig, q: &GfxQueue<S>) {
     let m = q.mqd;
     let mqd_mc = gmc.vram_to_mc(q.mqd.offset());
     let ring_va = q.base_va.saturating_add(OFF_RING) >> 8;
