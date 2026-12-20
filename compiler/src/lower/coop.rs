@@ -28,101 +28,56 @@ impl LowerCtx<'_> {
             spv::OPCOOPERATIVEMATRIXMULADDKHR => {
                 let res = need_result(inst, "OpCooperativeMatrixMulAddKHR")?;
                 let how = ops.get(3).copied().unwrap_or(0);
-                #[derive(Clone, Copy, Default)]
-                struct Elem {
-                    bits: u32,
-                    float: bool,
-                    bf8: bool,
+                if how & spv::COOP_OPERANDS_SATURATINGACCUMULATIONKHR != 0 {
+                    return Err(CompileError::new("a saturating cooperative matrix product"));
                 }
-                let mut kinds = [Elem::default(); 3];
-                let mut words = [Val(0); 3];
-                for (k, (kind, word)) in kinds.iter_mut().zip(&mut words).enumerate() {
+                let mut operand = |k| -> Result<_, CompileError> {
                     let id = need_op(ops, k, "OpCooperativeMatrixMulAddKHR")?;
                     let coop = self.coop_of(self.ty_of(id)?)?;
-                    let (float, bf8) = match self.spv.ty(coop.elem) {
-                        Some(&SpvType::Float { encoding, .. }) => {
-                            (true, encoding == FloatEncoding::E5M2)
-                        }
-                        _ => (false, false),
-                    };
                     let comps = self.get_val(blk, id)?.as_components()?;
                     let packed = self.packed(blk, coop.bits, &comps);
-                    *kind = Elem {
-                        bits: coop.bits,
-                        float,
-                        bf8,
-                    };
-                    *word = self.gathered(blk, &packed);
-                }
-                let signed = [
-                    spv::COOP_OPERANDS_MATRIXASIGNEDCOMPONENTSKHR,
-                    spv::COOP_OPERANDS_MATRIXBSIGNEDCOMPONENTSKHR,
-                ];
-                let of = match kinds {
-                    _ if how & spv::COOP_OPERANDS_SATURATINGACCUMULATIONKHR != 0 => None,
-                    [
-                        Elem {
-                            bits: 16,
-                            float: true,
-                            ..
-                        },
-                        Elem {
-                            bits: 16,
-                            float: true,
-                            ..
-                        },
-                        Elem {
-                            bits: 32,
-                            float: true,
-                            ..
-                        },
-                    ] => Some(Factors::Halves),
-                    [
-                        Elem {
-                            bits: 8,
-                            float: false,
-                            ..
-                        },
-                        Elem {
-                            bits: 8,
-                            float: false,
-                            ..
-                        },
-                        Elem {
-                            bits: 32,
-                            float: false,
-                            ..
-                        },
-                    ] => Some(Factors::Bytes {
-                        signed: signed.map(|bit| how & bit != 0),
-                    }),
-                    [
-                        Elem {
-                            bits: 8,
-                            float: true,
-                            bf8: a_bf8,
-                        },
-                        Elem {
-                            bits: 8,
-                            float: true,
-                            bf8: b_bf8,
-                        },
-                        Elem {
-                            bits: 32,
-                            float: true,
-                            ..
-                        },
-                    ] => Some(Factors::Fp8 {
-                        bf8: [a_bf8, b_bf8],
-                    }),
-                    _ => None,
+                    Ok((coop.elem, self.gathered(blk, &packed)))
                 };
-                let Some(of) = of else {
-                    return Err(CompileError::new(
-                        "a cooperative matrix product neither of halves or fp8 onto floats nor of bytes onto integers, wrapping",
-                    ));
+                let (ta, a) = operand(0)?;
+                let (tb, b) = operand(1)?;
+                let (tc, acc) = operand(2)?;
+                use SpvType::{Float, Int};
+                let of = match [ta, tb, tc].map(|ty| self.spv.ty(ty)) {
+                    [
+                        Some(Float { bits: 16, .. }),
+                        Some(Float { bits: 16, .. }),
+                        Some(Float { bits: 32, .. }),
+                    ] => Factors::Halves,
+                    [
+                        Some(Float {
+                            bits: 8,
+                            encoding: x,
+                        }),
+                        Some(Float {
+                            bits: 8,
+                            encoding: y,
+                        }),
+                        Some(Float { bits: 32, .. }),
+                    ] => Factors::Fp8 {
+                        bf8: [*x, *y].map(|e| e == FloatEncoding::E5M2),
+                    },
+                    [
+                        Some(Int { bits: 8, .. }),
+                        Some(Int { bits: 8, .. }),
+                        Some(Int { bits: 32, .. }),
+                    ] => Factors::Bytes {
+                        signed: [
+                            spv::COOP_OPERANDS_MATRIXASIGNEDCOMPONENTSKHR,
+                            spv::COOP_OPERANDS_MATRIXBSIGNEDCOMPONENTSKHR,
+                        ]
+                        .map(|bit| how & bit != 0),
+                    },
+                    _ => {
+                        return Err(CompileError::new(
+                            "incompatible cooperative matrix operands",
+                        ));
+                    }
                 };
-                let [a, b, acc] = words;
                 let whole = self.spv.wave.matrix_elems() as u8;
                 let sum = (self.func).emit(blk, ValInfo::vgpr(whole), Op::Wmma { a, b, acc, of });
                 let comps =

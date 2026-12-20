@@ -862,8 +862,8 @@ impl Wave {
     }
 
     /// Bytes sum exactly, wrapping; `neg_lo` marks the signed byte matrices.
-    /// Halves are summed in order onto the accumulator, each rounded; the
-    /// card's order and rounding are not known, so its last bits may differ.
+    /// Products of halves or fp8 are added in order, rounding each sum.
+    /// The card's order and rounding are not known, so its last bits may differ.
     fn wmma(&mut self, i: &Inst) -> Result<(), SimError> {
         let iu8 = i.op == Op::VWmmaI3216x16x16Iu8;
         let fp8 = match i.op {

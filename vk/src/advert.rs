@@ -111,8 +111,8 @@ const WIDTHS: Status = Proven;
 /// `VK_AMD_device_coherent_memory`: the suite has no case of it.
 pub(crate) const COHERENT_MEMORY: Status = Unproven;
 
-/// A subgroup's 16x16 matrices: two of halves multiplied onto one of floats,
-/// or two of bytes onto one of 32-bit integers.
+/// A subgroup's 16x16 matrices: halves or fp8 multiplied onto 32-bit
+/// floats, or bytes onto 32-bit integers.
 pub(crate) const MATRICES: Status = Proven;
 
 /// Attributes that step per instance by a divisor of their binding's.
