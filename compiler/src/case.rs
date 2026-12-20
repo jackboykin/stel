@@ -123,7 +123,11 @@ impl Pipeline {
             }
             ("regs", &[regs]) => self.regs = Regs::parse(regs).ok_or_else(bad)?,
             ("primitive_id", &[]) => self.primitive_id = true,
-            ("stage" | "entry" | "push_bytes" | "set" | "binding" | "spec" | "regs", _) => {
+            (
+                "stage" | "entry" | "push_bytes" | "set" | "binding" | "spec" | "regs"
+                | "primitive_id",
+                _,
+            ) => {
                 return Err(bad());
             }
             _ => return Ok(false),
@@ -191,16 +195,15 @@ mod tests {
             },
             primitive_id: true,
         };
-        let text = Pipeline::text("compute", "main", &spec, &layout);
+        let text = Pipeline::text("vertex", "main", &spec, &layout);
         let p = Pipeline::parse(&text).unwrap();
-        assert_eq!((p.stage.as_str(), p.entry.as_str()), ("compute", "main"));
+        assert_eq!((p.stage.as_str(), p.entry.as_str()), ("vertex", "main"));
+        assert!(p.spec().primitive_id);
+        assert!(Pipeline::default().line("primitive_id", "1").is_err());
         assert_eq!(p.layout, layout);
         assert_eq!(p.spec().value(7), Some(5));
         assert_eq!(p.spec().value(0), Some(32));
-        assert_eq!(
-            Pipeline::text("compute", "main", &p.spec(), &p.layout),
-            text
-        );
+        assert_eq!(Pipeline::text("vertex", "main", &p.spec(), &p.layout), text);
         assert!(Pipeline::parse("binding 0 SingleSlot 1").is_err());
         assert!(Pipeline::parse("groups 1 1 1").is_err());
     }
