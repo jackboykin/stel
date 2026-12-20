@@ -1222,6 +1222,7 @@ mod tests {
                 depth: None,
                 resolves: [None; TARGETS + 2],
                 area: rect(0, 0, 100, 60),
+                layers: 1,
                 view_mask: 0,
             }),
             draw: DrawState {
@@ -1542,6 +1543,7 @@ mod tests {
             depth: Some(ds_target),
             resolves: [None; TARGETS + 2],
             area: rect(0, 0, 100, 60),
+            layers: 1,
             view_mask: 0,
         };
         #[derive(Clone, Copy)]

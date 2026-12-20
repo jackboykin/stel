@@ -222,9 +222,6 @@ pub(crate) fn clear_draws(
     clear: &ClearSpec,
     mut emit: impl FnMut(ClearDraw),
 ) {
-    if !clear.any() || area.extent.width == 0 || area.extent.height == 0 {
-        return;
-    }
     let mut ds = r.depth.and_then(|target| {
         let depth = clear.depth.filter(|_| target.format != Z_INVALID);
         let stencil = clear.stencil.filter(|_| target.stencil);
@@ -259,6 +256,9 @@ pub(crate) fn record_clear(
     layers: core::ops::Range<u32>,
     clear: &ClearSpec,
 ) {
+    if !clear.any() || area.extent.width == 0 || area.extent.height == 0 {
+        return;
+    }
     let mut pipe = None;
     let mut draw = |r: &Rendering| {
         clear_draws(r, area, clear, |clear| {
@@ -402,6 +402,7 @@ fn clear_state(
         depth: depth.target,
         resolves: [None; TARGETS + 2],
         area,
+        layers: 1,
         view_mask,
     };
     let draw = DrawState {
@@ -1048,50 +1049,42 @@ pub(crate) fn record_resolves(c: &mut CommandBuffer, r: &Rendering) {
         // SAFETY: the views' images are this driver's and alive during recording.
         let (src_img, dst_img) =
             unsafe { (handle::<Image>(src_v.image), handle::<Image>(dst_v.image)) };
-        let mut emit_layer = |src_layer, dst_layer, layer_count| {
-            let reg = VkImageResolve {
-                srcSubresource: VkImageSubresourceLayers {
-                    aspectMask: res.aspect,
-                    mipLevel: src_v.base_level,
-                    baseArrayLayer: src_layer,
-                    layerCount: layer_count,
-                },
-                srcOffset: off,
-                dstSubresource: VkImageSubresourceLayers {
-                    aspectMask: res.aspect,
-                    mipLevel: dst_v.base_level,
-                    baseArrayLayer: dst_layer,
-                    layerCount: layer_count,
-                },
-                dstOffset: off,
-                extent: ext,
-            };
-            let params = ResolveParams {
-                src_img,
-                src: src_v.image,
-                src_fmt: src_v.vk_format,
-                dst_img,
-                dst: dst_v.image,
-                dst_fmt: dst_v.vk_format,
-                reg,
-                mode: res.mode,
-            };
-            if let Err((err, why)) = resolve_region(c, &params) {
-                c.fail(err, why);
-            }
-        };
-        if r.view_mask != 0 {
-            let mut m = r.view_mask;
-            while m != 0 {
-                let view = m.trailing_zeros();
-                m &= m - 1;
-                emit_layer(src_v.base_layer + view, dst_v.base_layer + view, 1);
-            }
-        } else {
-            let n = (src_v.last_layer - src_v.base_layer + 1)
-                .min(dst_v.last_layer - dst_v.base_layer + 1);
-            emit_layer(src_v.base_layer, dst_v.base_layer, n);
-        }
+        r.resolve_layers(
+            src_v.base_layer,
+            dst_v.base_layer,
+            |src_layer, dst_layer, layer_count| {
+                let reg = VkImageResolve {
+                    srcSubresource: VkImageSubresourceLayers {
+                        aspectMask: res.aspect,
+                        mipLevel: src_v.base_level,
+                        baseArrayLayer: src_layer,
+                        layerCount: layer_count,
+                    },
+                    srcOffset: off,
+                    dstSubresource: VkImageSubresourceLayers {
+                        aspectMask: res.aspect,
+                        mipLevel: dst_v.base_level,
+                        baseArrayLayer: dst_layer,
+                        layerCount: layer_count,
+                    },
+                    dstOffset: off,
+                    extent: ext,
+                };
+                let params = ResolveParams {
+                    src_img,
+                    src: src_v.image,
+                    src_fmt: src_v.vk_format,
+                    dst_img,
+                    dst: dst_v.image,
+                    dst_fmt: dst_v.vk_format,
+                    reg,
+                    mode: res.mode,
+                };
+                if let Err((err, why)) = resolve_region(c, &params) {
+                    c.fail(err, why);
+                }
+            },
+        );
     }
     c.emit(|p| p.compute_barrier());
 }

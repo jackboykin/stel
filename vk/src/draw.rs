@@ -28,10 +28,23 @@ pub(crate) struct Rendering {
     pub depth: Option<DepthTarget>,
     pub resolves: [Option<Resolve>; TARGETS + 2],
     pub area: VkRect2D,
+    pub layers: u32,
     pub view_mask: u32,
 }
 
 impl Rendering {
+    pub(crate) fn resolve_layers(&self, src: u32, dst: u32, mut emit: impl FnMut(u32, u32, u32)) {
+        let mut mask = self.view_mask;
+        if mask == 0 {
+            return emit(src, dst, self.layers);
+        }
+        while mask != 0 {
+            let view = mask.trailing_zeros();
+            emit(src + view, dst + view, 1);
+            mask &= mask - 1;
+        }
+    }
+
     pub(crate) fn view(&self, view: u32) -> Self {
         let mut r = *self;
         for t in r.colors.iter_mut().flatten() {

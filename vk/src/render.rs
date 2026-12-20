@@ -745,6 +745,7 @@ pub(crate) unsafe fn rendering(
             depth,
             resolves,
             area: info.renderArea,
+            layers: info.layerCount,
             view_mask: info.viewMask,
         },
         clear,
@@ -761,7 +762,7 @@ pub(crate) unsafe fn begin_rendering_on(c: &mut CommandBuffer, info: &VkRenderin
     match unsafe { rendering(info) } {
         Ok((r, clear)) => {
             c.state.rendering = Some(r);
-            record_clear(c, &r, r.area, 0..info.layerCount, &clear);
+            record_clear(c, &r, r.area, 0..r.layers, &clear);
         }
         Err(why) => c.fail(VK_ERROR_UNKNOWN, why),
     }
@@ -912,6 +913,26 @@ mod tests {
         VK_SUCCESS, VkExtent3D, VkImageCreateInfo, VkImageViewCreateInfo,
     };
     use super::*;
+
+    #[test]
+    fn resolves_touch_only_the_rendered_layers_of_each_view() {
+        let resolve = |layers, mask| {
+            let mut info: VkRenderingInfo = crate::vk_defs::zeroed();
+            info.layerCount = layers;
+            info.viewMask = mask;
+            // SAFETY: no attachments to dereference.
+            let (r, _) = unsafe { rendering(&info) }.unwrap();
+            let mut dst = [0; 6];
+            r.resolve_layers(3, 1, |src, base, count| {
+                for i in 0..count {
+                    dst[(base + i) as usize] = src + i;
+                }
+            });
+            dst
+        };
+        assert_eq!(resolve(2, 0), [0, 3, 4, 0, 0, 0]);
+        assert_eq!(resolve(1, 0b1010), [0, 0, 4, 0, 6, 0]);
+    }
 
     /// A mutable sRGB image drawn through a unorm view is drawn as unorm:
     /// an attachment's format is its view's (`VkRenderingAttachmentInfo`'s
