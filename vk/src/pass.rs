@@ -1,6 +1,6 @@
 use core::ffi::c_void;
 
-use super::cmd::cb;
+use super::cmd::{CommandBuffer, cb};
 use super::format_caps_defs::caps;
 use super::handle::{drop_handle, handle, new_handle, slice};
 use super::instance::find_in_chain;
@@ -51,22 +51,13 @@ pub(crate) struct Framebuffer {
     layers: u32,
 }
 
-/// What a pass was begun with, of any length: its clear values and, for a
-/// framebuffer without images, its views. The command buffer keeps it
-/// while the pass is recorded.
-#[derive(Default)]
-pub(crate) struct Begun {
-    clears: Vec<VkClearValue>,
-    views: Vec<VkImageView>,
-}
-
-#[derive(Clone, Copy)]
 pub(crate) struct InPass {
     pass: *const RenderPass,
     framebuffer: *const Framebuffer,
     subpass: u32,
     area: VkRect2D,
-    begun: *const Begun,
+    clears: Vec<VkClearValue>,
+    views: Vec<VkImageView>,
 }
 
 fn render_pass(
@@ -297,29 +288,27 @@ fn attachment(at: &InPass, a: u32, stencil: bool) -> VkRenderingAttachmentInfo {
     if a == VK_ATTACHMENT_UNUSED {
         return info;
     }
-    // SAFETY: a pass and framebuffer outlive the recording inside them, and
-    // the command buffer keeps what the pass began with.
+    // SAFETY: a pass and framebuffer outlive the recording inside them.
     let (pass, fb) = unsafe { (&*at.pass, &*at.framebuffer) };
-    // SAFETY: as above.
-    let begun = unsafe { &*at.begun };
     let d = &pass.attachments[a as usize];
-    let views = match begun.views.is_empty() {
-        true => &fb.views,
-        false => &begun.views,
+    let views = if at.views.is_empty() {
+        &fb.views
+    } else {
+        &at.views
     };
     info.imageView = views[a as usize];
     if pass.first_use[a as usize] == at.subpass {
         info.loadOp = if stencil { d.stencilLoadOp } else { d.loadOp };
-        if let Some(&value) = begun.clears.get(a as usize) {
+        if let Some(&value) = at.clears.get(a as usize) {
             info.clearValue = value;
         }
     }
     info
 }
 
-fn begin_subpass(h: VkCommandBuffer, at: InPass) {
-    // SAFETY: this driver's command buffer; the pass outlives the recording.
-    let (c, pass) = unsafe { (cb(h), &*at.pass) };
+fn begin_subpass(c: &mut CommandBuffer, at: InPass) {
+    // SAFETY: the pass outlives the recording.
+    let pass = unsafe { &*at.pass };
     let s = &pass.subpasses[at.subpass as usize];
     let colors: Vec<VkRenderingAttachmentInfo> = s
         .colors
@@ -375,7 +364,7 @@ fn begin_subpass(h: VkCommandBuffer, at: InPass) {
     }
     // SAFETY: the info names this driver's views, alive while it records.
     unsafe { begin_rendering_on(c, &info) };
-    c.state.pass = Some(at);
+    c.pass = Some(at);
 }
 
 pub(crate) unsafe extern "system" fn cmd_begin_render_pass(
@@ -386,10 +375,6 @@ pub(crate) unsafe extern "system" fn cmd_begin_render_pass(
     // SAFETY: valid begin info naming this driver's pass and framebuffer.
     let at = unsafe {
         let info = &*info;
-        let clears = match info.pClearValues.is_null() {
-            true => Vec::new(),
-            false => slice(info.pClearValues, info.clearValueCount).to_vec(),
-        };
         let views = find_in_chain(
             info.pNext as *mut c_void,
             VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO,
@@ -403,10 +388,12 @@ pub(crate) unsafe extern "system" fn cmd_begin_render_pass(
             framebuffer: handle::<Framebuffer>(info.framebuffer),
             subpass: 0,
             area: info.renderArea,
-            begun: cb(h).keep_begun(Begun { clears, views }),
+            clears: slice(info.pClearValues, info.clearValueCount).to_vec(),
+            views,
         }
     };
-    begin_subpass(h, at);
+    // SAFETY: this driver's command buffer.
+    begin_subpass(unsafe { cb(h) }, at);
 }
 
 pub(crate) unsafe extern "system" fn cmd_next_subpass(
@@ -415,16 +402,11 @@ pub(crate) unsafe extern "system" fn cmd_next_subpass(
 ) {
     // SAFETY: this driver's command buffer.
     let c = unsafe { cb(h) };
-    match c.state.pass {
-        Some(at) => {
+    match c.pass.take() {
+        Some(mut at) => {
             end_rendering_on(c);
-            begin_subpass(
-                h,
-                InPass {
-                    subpass: at.subpass + 1,
-                    ..at
-                },
-            );
+            at.subpass += 1;
+            begin_subpass(c, at);
         }
         None => c.fail(VK_ERROR_UNKNOWN, "next subpass outside a render pass"),
     }
@@ -433,7 +415,7 @@ pub(crate) unsafe extern "system" fn cmd_next_subpass(
 pub(crate) unsafe extern "system" fn cmd_end_render_pass(h: VkCommandBuffer) {
     // SAFETY: this driver's command buffer.
     let c = unsafe { cb(h) };
-    c.state.pass = None;
+    c.pass = None;
     end_rendering_on(c);
 }
 
@@ -497,14 +479,14 @@ mod tests {
         );
         // SAFETY: valid info; the handle is dropped below.
         unsafe { create_render_pass(core::ptr::null_mut(), &info, core::ptr::null(), &mut pass) };
-        let begun = Begun::default();
         let at = |subpass| InPass {
             // SAFETY: the handle just made.
             pass: unsafe { handle::<RenderPass>(pass) },
             framebuffer: &fb,
             subpass,
             area: zeroed(),
-            begun: &begun,
+            clears: Vec::new(),
+            views: Vec::new(),
         };
         let first = attachment(&at(0), 0, false);
         assert_eq!(

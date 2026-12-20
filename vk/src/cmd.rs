@@ -76,7 +76,6 @@ pub(crate) struct State {
     pub draw: DrawState,
     pub vertex_buffers: [Bound; MAX_VBS as usize],
     pub index: Option<IndexBuffer>,
-    pub pass: Option<InPass>,
     pub xfb: Xfb,
     pub active_occlusion_queries: u32,
 }
@@ -98,7 +97,6 @@ impl Default for State {
             draw: DrawState::default(),
             vertex_buffers: [Bound::default(); MAX_VBS as usize],
             index: None,
-            pass: None,
             xfb: Xfb::default(),
             active_occlusion_queries: 0,
         }
@@ -173,9 +171,7 @@ pub(crate) struct CommandBuffer {
     /// executing it began.
     continues: bool,
     late: Vec<Late>,
-    /// What the pass being recorded began with, where its state points: a
-    /// command buffer stays where it was made.
-    begun: super::pass::Begun,
+    pub pass: Option<InPass>,
     words: Vec<u32>,
     ibs: Vec<IndirectBuffer>,
     /// The memory of `ibs`, apart from `upload`, whose last piece is
@@ -309,6 +305,7 @@ impl CommandBuffer {
             unsafe { (*self.device).release_scratch(r) };
         }
         self.coding = None;
+        self.pass = None;
         self.emitted = None;
         self.pending_compute = None;
         self.query_writes.clear();
@@ -350,12 +347,6 @@ impl CommandBuffer {
         self.words.extend_from_slice(dwords);
     }
 
-    /// Keep what a pass began with until the next begins.
-    pub(crate) fn keep_begun(&mut self, begun: super::pass::Begun) -> *const super::pass::Begun {
-        self.begun = begun;
-        &raw const self.begun
-    }
-
     /// Buffers recorded elsewhere take their place after what is recorded
     /// here so far. What they left in the card's registers is not known.
     fn splice(&mut self, ibs: &[IndirectBuffer]) {
@@ -380,7 +371,6 @@ impl CommandBuffer {
             let queries = self.state.active_occlusion_queries;
             let st = State {
                 rendering: self.state.rendering,
-                pass: self.state.pass,
                 active_occlusion_queries: queries + l.state.active_occlusion_queries,
                 ..*l.state
             };
@@ -622,7 +612,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 secondary: (*info).level == VK_COMMAND_BUFFER_LEVEL_SECONDARY,
                 continues: false,
                 late: Vec::new(),
-                begun: Default::default(),
+                pass: None,
                 words: Vec::new(),
                 ibs: Vec::new(),
                 ib_memory: Vec::new(),
