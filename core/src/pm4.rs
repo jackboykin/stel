@@ -316,23 +316,39 @@ impl<'a> Pm4Builder<'a> {
         GLI_ALL,
     );
 
+    fn pws_release(&mut self, event: u32) -> Result<(), Error> {
+        let dw1 = field_set(event, PFP_RELEASE_MEM_PWS_ENABLE.1, 1);
+        self.put(&[Self::type3_header(PACKET3_RELEASE_MEM, 7), dw1, 0, 0, 0, 0, 0, 0])
+    }
+
+    fn pws_acquire(&mut self, stage: u32, counter: u32, gcr: u32) -> Result<(), Error> {
+        let mut dw1 = field_set(0, PFP_ACQUIRE_MEM_PWS_STAGE_SEL.1, stage);
+        dw1 = field_set(dw1, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL.1, counter);
+        dw1 = field_set(dw1, PFP_ACQUIRE_MEM_PWS_ENA2.1, 1);
+        let dw6 = field_set(0, PFP_ACQUIRE_MEM_PWS_ENA.1, 1);
+        self.put(&[
+            Self::type3_header(PACKET3_ACQUIRE_MEM, 7),
+            dw1,
+            0xffff_ffff,
+            0x01ff_ffff,
+            0,
+            0,
+            dw6,
+            gcr,
+        ])
+    }
+
     /// Marks prior compute waves for PWS tracking (`RELEASE_MEM` with
     /// `CS_DONE` and `PWS_ENABLE`). Non-blocking: upcoming shader register
     /// writes can be processed before `compute_acquire` waits on `CS_SELECT`.
     pub fn compute_release(&mut self) -> Result<(), Error> {
-        let mut rel_dw1 = field_set(0, PFP_RELEASE_MEM_EVENT_TYPE.1, CS_DONE);
-        rel_dw1 = field_set(
-            rel_dw1,
+        let mut event = field_set(0, PFP_RELEASE_MEM_EVENT_TYPE.1, CS_DONE);
+        event = field_set(
+            event,
             PFP_RELEASE_MEM_EVENT_INDEX.1,
             PFP_RELEASE_MEM_EVENT_INDEX_SHADER_DONE,
         );
-        rel_dw1 = field_set(rel_dw1, PFP_RELEASE_MEM_PWS_ENABLE.1, 1);
-        self.push(Self::type3_header(PACKET3_RELEASE_MEM, 7))?;
-        self.push(rel_dw1)?;
-        for _ in 0..6 {
-            self.push(0)?;
-        }
-        Ok(())
+        self.pws_release(event)
     }
 
     /// Waits in the micro-engine (`CP_ME`, without stalling the prefetch
@@ -341,28 +357,12 @@ impl<'a> Pm4Builder<'a> {
     /// `RELEASE_MEM(CS_DONE)` ignores GCR bits, so the L0 invalidation rides
     /// on this `ACQUIRE_MEM` instead.
     pub fn compute_acquire(&mut self, invalidate_l0: bool) -> Result<(), Error> {
-        let mut acq_dw1 = field_set(
-            0,
-            PFP_ACQUIRE_MEM_PWS_STAGE_SEL.1,
-            PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_ME,
-        );
-        acq_dw1 = field_set(
-            acq_dw1,
-            PFP_ACQUIRE_MEM_PWS_COUNTER_SEL.1,
-            PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_CS_SELECT,
-        );
-        acq_dw1 = field_set(acq_dw1, PFP_ACQUIRE_MEM_PWS_ENA2.1, 1);
-        let acq_dw6 = field_set(0, PFP_ACQUIRE_MEM_PWS_ENA.1, 1);
         let gcr = if invalidate_l0 { Self::LANE_CACHES } else { 0 };
-
-        self.push(Self::type3_header(PACKET3_ACQUIRE_MEM, 7))?;
-        self.push(acq_dw1)?;
-        self.push(0xffff_ffff)?;
-        self.push(0x01ff_ffff)?;
-        self.push(0)?;
-        self.push(0)?;
-        self.push(acq_dw6)?;
-        self.push(gcr)
+        self.pws_acquire(
+            PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_ME,
+            PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_CS_SELECT,
+            gcr,
+        )
     }
 
     /// Waits for prior compute waves via PWS `CS_DONE` in the micro-engine,
@@ -394,40 +394,18 @@ impl<'a> Pm4Builder<'a> {
             CS_PARTIAL_FLUSH,
             PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
         )?;
-        let mut rel_dw1 = EOP_FLUSH_EVENT;
-        rel_dw1 |= PACKET3_RELEASE_MEM_GCR_GLV_INV
+        let mut event = EOP_FLUSH_EVENT
+            | PACKET3_RELEASE_MEM_GCR_GLV_INV
             | PACKET3_RELEASE_MEM_GCR_GL2_INV
             | PACKET3_RELEASE_MEM_GCR_GL2_WB
             | PACKET3_RELEASE_MEM_GCR_SEQ;
-        rel_dw1 = field_set(rel_dw1, PFP_RELEASE_MEM_GLK_INV.1, 1);
-        rel_dw1 = field_set(rel_dw1, PFP_RELEASE_MEM_PWS_ENABLE.1, 1);
-        self.push(Self::type3_header(PACKET3_RELEASE_MEM, 7))?;
-        self.push(rel_dw1)?;
-        for _ in 0..6 {
-            self.push(0)?;
-        }
-
-        let mut acq_dw1 = field_set(
-            0,
-            PFP_ACQUIRE_MEM_PWS_STAGE_SEL.1,
+        event = field_set(event, PFP_RELEASE_MEM_GLK_INV.1, 1);
+        self.pws_release(event)?;
+        self.pws_acquire(
             PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP,
-        );
-        acq_dw1 = field_set(
-            acq_dw1,
-            PFP_ACQUIRE_MEM_PWS_COUNTER_SEL.1,
             PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_TS_SELECT,
-        );
-        acq_dw1 = field_set(acq_dw1, PFP_ACQUIRE_MEM_PWS_ENA2.1, 1);
-        let acq_dw6 = field_set(0, PFP_ACQUIRE_MEM_PWS_ENA.1, 1);
-
-        self.push(Self::type3_header(PACKET3_ACQUIRE_MEM, 7))?;
-        self.push(acq_dw1)?;
-        self.push(0xffff_ffff)?;
-        self.push(0x01ff_ffff)?;
-        self.push(0)?;
-        self.push(0)?;
-        self.push(acq_dw6)?;
-        self.push(0)
+            0,
+        )
     }
 
     pub fn num_instances(&mut self, count: u32) -> Result<(), Error> {
