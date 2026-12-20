@@ -286,6 +286,52 @@ pub(crate) unsafe extern "system" fn destroy_pipeline_layout(
     unsafe { drop_handle::<PipelineLayout>(l) };
 }
 
+fn cached_shader<T: Clone>(
+    dev: &Device,
+    explicit: Option<&PipelineCache>,
+    fail_on_compile: bool,
+    key: ShaderKey,
+    get: impl Fn(&PipelineCache, &ShaderKey) -> Option<T>,
+    insert: impl Fn(&PipelineCache, ShaderKey, T),
+    build: impl FnOnce() -> Option<T>,
+) -> Result<T, VkResult> {
+    if let Some(s) = explicit
+        .into_iter()
+        .chain((!fail_on_compile).then_some(&dev.shader_cache))
+        .find_map(|c| get(c, &key))
+    {
+        return Ok(s);
+    }
+    if fail_on_compile {
+        return Err(VK_PIPELINE_COMPILE_REQUIRED);
+    }
+    let s = build().ok_or(VK_ERROR_UNKNOWN)?;
+    if let Some(c) = explicit {
+        insert(c, key.clone(), s.clone());
+    }
+    insert(&dev.shader_cache, key, s.clone());
+    Ok(s)
+}
+
+fn pipeline_step(
+    slot: &mut VkPipeline,
+    flags: u32,
+    status: &mut VkResult,
+    built: Result<Pipeline, VkResult>,
+) -> Option<VkResult> {
+    match built {
+        Ok(p) => {
+            *slot = new_handle(p);
+            None
+        }
+        Err(VK_PIPELINE_COMPILE_REQUIRED) => {
+            *status = VK_PIPELINE_COMPILE_REQUIRED;
+            (flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0).then_some(*status)
+        }
+        Err(r) => Some(r),
+    }
+}
+
 pub(crate) unsafe extern "system" fn create_compute_pipelines(
     h: VkDevice,
     cache: VkPipelineCache,
@@ -328,39 +374,28 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
                 }
             };
             let key = ShaderKey::new(spirv, entry, &spec, &layout_desc, wave);
-            let cached = explicit.and_then(|c| c.get_compute(&key)).or_else(|| {
-                (!fail_on_compile)
-                    .then(|| dev.shader_cache.get_compute(&key))
-                    .flatten()
-            });
-            let shader = match cached {
-                Some(s) => s,
-                None if fail_on_compile => {
-                    status = VK_PIPELINE_COMPILE_REQUIRED;
-                    if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
-                        return status;
-                    }
-                    continue;
-                }
-                None => match compile(spirv, entry, &spec, layout, wave) {
-                    Ok(s) => {
-                        if let Some(c) = explicit {
-                            c.insert_compute(key.clone(), s.clone());
+            let built = (|| -> Result<Pipeline, VkResult> {
+                let shader = cached_shader(
+                    dev,
+                    explicit,
+                    fail_on_compile,
+                    key,
+                    PipelineCache::get_compute,
+                    PipelineCache::insert_compute,
+                    || match compile(spirv, entry, &spec, layout, wave) {
+                        Ok(s) => Some(s),
+                        Err(e) => {
+                            super::report("creating a compute pipeline", &e);
+                            None
                         }
-                        dev.shader_cache.insert_compute(key, s.clone());
-                        s
-                    }
-                    Err(e) => {
-                        super::report("creating a compute pipeline", &e);
-                        return VK_ERROR_UNKNOWN;
-                    }
-                },
-            };
-            let code = match upload_code(dev, &shader.code) {
-                Ok(c) => c,
-                Err(r) => return r,
-            };
-            *out.add(i) = new_handle(Pipeline::Compute(ComputePipeline { shader, code }));
+                    },
+                )?;
+                let code = upload_code(dev, &shader.code)?;
+                Ok(Pipeline::Compute(ComputePipeline { shader, code }))
+            })();
+            if let Some(r) = pipeline_step(&mut *out.add(i), info.flags, &mut status, built) {
+                return r;
+            }
         }
         status
     }
@@ -459,18 +494,14 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 eprintln!("[stel-vk] graphics pipeline missing vertex stage");
                 return VK_ERROR_UNKNOWN;
             };
-            let vs_entry = core::ffi::CStr::from_ptr(vs_stage.pName)
-                .to_str()
-                .unwrap_or("main");
-            let (vs_entries, vs_data) = stage_spec(vs_stage);
-            let vs_spirv = stage_spirv(vs_stage);
             struct StageInput<'a> {
                 spirv: &'a [u32],
                 entry: &'a str,
                 entries: Vec<SpecEntry>,
                 data: &'a [u8],
-                layout: PipelineLayoutDesc,
+                layout: &'a PipelineLayoutDesc,
             }
+            let empty = PipelineLayoutDesc::default();
             let ps_in = match ps_stage {
                 Some(s) => {
                     let entry = core::ffi::CStr::from_ptr(s.pName)
@@ -482,7 +513,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                         entry,
                         entries,
                         data,
-                        layout: layout_desc.clone(),
+                        layout: &layout_desc,
                     }
                 }
                 None => StageInput {
@@ -490,7 +521,7 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                     entry: "main",
                     entries: Vec::new(),
                     data: &[],
-                    layout: PipelineLayoutDesc::default(),
+                    layout: &empty,
                 },
             };
             let ps_spec = Spec {
@@ -503,89 +534,65 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 ps_in.spirv,
                 ps_in.entry,
                 &ps_spec,
-                &ps_in.layout,
+                ps_in.layout,
                 WaveSize::W32,
             );
-            let lookup_ps = explicit.and_then(|c| c.get_pixel(&ps_key)).or_else(|| {
-                (!fail_on_compile)
-                    .then(|| dev.shader_cache.get_pixel(&ps_key))
-                    .flatten()
-            });
-            // The vertex stage is compiled for what the pixel stage reads
-            // of it, so it is known only by a pixel stage already built.
-            let vs_spec = Spec {
-                entries: &vs_entries,
-                data: vs_data,
-                regs: regs_asked(),
-                primitive_id: lookup_ps.as_ref().is_some_and(|ps| ps.primitive_id()),
-            };
-            let vs_key =
-                |spec: &Spec| ShaderKey::new(vs_spirv, vs_entry, spec, &layout_desc, WaveSize::W32);
-            let lookup_vs = lookup_ps.as_ref().and_then(|_| {
-                let key = vs_key(&vs_spec);
-                explicit.and_then(|c| c.get_vertex(&key)).or_else(|| {
-                    (!fail_on_compile)
-                        .then(|| dev.shader_cache.get_vertex(&key))
-                        .flatten()
-                })
-            });
-            if fail_on_compile && (lookup_vs.is_none() || lookup_ps.is_none()) {
-                status = VK_PIPELINE_COMPILE_REQUIRED;
-                if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
-                    return status;
-                }
-                continue;
-            }
-            let ps = match lookup_ps {
-                Some(s) => s,
-                None => {
-                    if ps_stage.is_some() {
-                        dump_shader("pixel", ps_in.spirv, ps_in.entry, &ps_spec, &ps_in.layout);
+            let built = (|| -> Result<(VertexShader, PixelShader), VkResult> {
+                let ps = cached_shader(
+                    dev,
+                    explicit,
+                    fail_on_compile,
+                    ps_key,
+                    PipelineCache::get_pixel,
+                    PipelineCache::insert_pixel,
+                    || {
+                        if ps_stage.is_some() {
+                            dump_shader("pixel", ps_in.spirv, ps_in.entry, &ps_spec, ps_in.layout);
+                        }
+                        refusing(|| compile_pixel(ps_in.spirv, ps_in.entry, &ps_spec, ps_in.layout))
+                            .inspect_err(|e| eprintln!("[stel-vk] compiler (pixel): {e}"))
+                            .ok()
+                    },
+                )?;
+                let vs_entry = core::ffi::CStr::from_ptr(vs_stage.pName)
+                    .to_str()
+                    .unwrap_or("main");
+                let (vs_entries, vs_data) = stage_spec(vs_stage);
+                let vs_spirv = stage_spirv(vs_stage);
+                let vs_spec = Spec {
+                    entries: &vs_entries,
+                    data: vs_data,
+                    regs: regs_asked(),
+                    primitive_id: ps.primitive_id(),
+                };
+                let vs_key =
+                    ShaderKey::new(vs_spirv, vs_entry, &vs_spec, &layout_desc, WaveSize::W32);
+                let vs = cached_shader(
+                    dev,
+                    explicit,
+                    fail_on_compile,
+                    vs_key,
+                    PipelineCache::get_vertex,
+                    PipelineCache::insert_vertex,
+                    || {
+                        dump_shader("vertex", vs_spirv, vs_entry, &vs_spec, &layout_desc);
+                        refusing(|| compile_vertex(vs_spirv, vs_entry, &vs_spec, &layout_desc))
+                            .inspect_err(|e| eprintln!("[stel-vk] compiler (vertex): {e}"))
+                            .ok()
+                    },
+                )?;
+                Ok((vs, ps))
+            })();
+            let (vs, ps) = match built {
+                Ok(pair) => pair,
+                Err(VK_PIPELINE_COMPILE_REQUIRED) => {
+                    status = VK_PIPELINE_COMPILE_REQUIRED;
+                    if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
+                        return status;
                     }
-                    match refusing(|| {
-                        compile_pixel(ps_in.spirv, ps_in.entry, &ps_spec, &ps_in.layout)
-                    }) {
-                        Ok(s) => {
-                            if let Some(c) = explicit {
-                                c.insert_pixel(ps_key.clone(), s.clone());
-                            }
-                            dev.shader_cache.insert_pixel(ps_key, s.clone());
-                            s
-                        }
-                        Err(e) => {
-                            eprintln!("[stel-vk] compiler (pixel): {e}");
-                            return VK_ERROR_UNKNOWN;
-                        }
-                    }
+                    continue;
                 }
-            };
-            let vs_spec = Spec {
-                primitive_id: ps.primitive_id(),
-                ..vs_spec
-            };
-            let vs_key = vs_key(&vs_spec);
-            let lookup_vs = lookup_vs.or_else(|| {
-                let found = explicit.and_then(|c| c.get_vertex(&vs_key));
-                found.or_else(|| dev.shader_cache.get_vertex(&vs_key))
-            });
-            let vs = match lookup_vs {
-                Some(s) => s,
-                None => {
-                    dump_shader("vertex", vs_spirv, vs_entry, &vs_spec, &layout_desc);
-                    match refusing(|| compile_vertex(vs_spirv, vs_entry, &vs_spec, &layout_desc)) {
-                        Ok(s) => {
-                            if let Some(c) = explicit {
-                                c.insert_vertex(vs_key.clone(), s.clone());
-                            }
-                            dev.shader_cache.insert_vertex(vs_key, s.clone());
-                            s
-                        }
-                        Err(e) => {
-                            eprintln!("[stel-vk] compiler (vertex): {e}");
-                            return VK_ERROR_UNKNOWN;
-                        }
-                    }
-                }
+                Err(r) => return r,
             };
 
             let vs_code = match upload_code(dev, &vs.code) {
