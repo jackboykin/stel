@@ -77,7 +77,7 @@
         while read -r name hash; do
           printf 'url = "%s"\noutput = "%s"\n' "${pin.base}$name" "$out/$name"
         done < $filesPath > fetch
-        curl --config fetch --fail --location --parallel --parallel-max 16 \
+        curl --config fetch --fail --location --create-dirs --parallel --parallel-max 16 \
           --retry 5 --retry-all-errors --speed-limit 1024 --speed-time 20
         while read -r name hash; do
           [ "sha256-$(openssl dgst -sha256 -binary "$out/$name" | base64)" = "$hash" ] || {
@@ -86,6 +86,14 @@
           }
         done < $filesPath
       '';
+
+    # The streams the conformance suite's video decode cases read, laid out
+    # as the suite names them: it opens them from where it is started, not
+    # from its archive.
+    ctsData = pkgs.runCommand "vulkan-cts-data" {} ''
+      mkdir -p $out/vulkan
+      ln -s ${vectors ./tools/cts/video-samples.toml} $out/vulkan/video
+    '';
 
     h264Pin = builtins.fromTOML (builtins.readFile ./codec/judge/h264-vectors.toml);
     h264Vectors = keep: let
@@ -152,6 +160,7 @@
       STEL_AMD_ISA = "${pinned ./tools/extract-isa/pin.toml}";
       STEL_LLAMA = "${pinned ./diff/llama/pin.toml}";
       STEL_VULKAN_CTS = "${pkgs.vulkan-cts}";
+      STEL_VULKAN_CTS_DATA = "${ctsData}";
       # What the codec crate is written from, and what its judge decodes.
       STEL_AV1_SPEC = "${pinned ./codec/av1-spec.toml}";
       STEL_AV1_VECTORS = "${vectors ./codec/judge/av1-vectors.toml}";

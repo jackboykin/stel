@@ -339,6 +339,7 @@ fn spans(names: &[&str], took: &HashMap<String, f32>) -> Vec<Vec<u32>> {
 struct Run<'a> {
     names: &'a [&'a str],
     deqp: PathBuf,
+    data: PathBuf,
     scratch: PathBuf,
     env: &'a [(String, String)],
     outcomes: Vec<Option<Outcome>>,
@@ -374,7 +375,8 @@ impl Run<'_> {
             ))
             .arg("--deqp-shadercache-truncate=disable")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .current_dir(self.deqp.parent().unwrap_or(Path::new("/")))
+            // The video cases open their streams from where they run.
+            .current_dir(&self.data)
             .stdin(Stdio::null())
             .stdout(writer)
             .stderr(both)
@@ -516,6 +518,8 @@ fn drive(
     took: &HashMap<String, f32>,
 ) -> Result<Vec<Outcome>, String> {
     let cts = std::env::var("STEL_VULKAN_CTS").map_err(|_| "STEL_VULKAN_CTS is not set")?;
+    let data =
+        std::env::var("STEL_VULKAN_CTS_DATA").map_err(|_| "STEL_VULKAN_CTS_DATA is not set")?;
     let scratch = asked.out.join("scratch");
     // What a run that was cut short left behind.
     if scratch.exists() {
@@ -528,6 +532,7 @@ fn drive(
     let mut run = Run {
         names,
         deqp: Path::new(&cts).join("bin/deqp-vk"),
+        data: data.into(),
         scratch: scratch.clone(),
         env: &env,
         outcomes: names.iter().map(|_| None).collect(),
