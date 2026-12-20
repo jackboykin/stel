@@ -188,7 +188,7 @@ pub(crate) struct CommandBuffer {
     scratch: Vec<Arc<Chunk>>,
     query_writes: Vec<QueryWrite>,
     executed: Vec<Arc<Ended>>,
-    pub ended: Option<Arc<Ended>>,
+    ended: Option<Arc<Ended>>,
     coding: Option<Coding>,
     error: Option<VkResult>,
 }
@@ -532,7 +532,14 @@ impl CommandBuffer {
 }
 
 /// # Safety
-/// `h` is this driver's command buffer.
+/// `h` is this driver's command buffer, not being recorded or reset.
+pub(crate) unsafe fn ended(h: VkCommandBuffer) -> Option<Arc<Ended>> {
+    // SAFETY: per the contract above.
+    unsafe { dispatchable::<CommandBuffer>(h) }.ended.clone()
+}
+
+/// # Safety
+/// `h` is this driver's command buffer, exclusively accessible.
 pub(crate) unsafe fn cb<'a>(h: VkCommandBuffer) -> &'a mut CommandBuffer {
     // SAFETY: per the contract above.
     unsafe { dispatchable_mut::<CommandBuffer>(h) }
@@ -1063,12 +1070,11 @@ pub(crate) unsafe extern "system" fn cmd_execute_commands(
     n: u32,
     buffers: *const VkCommandBuffer,
 ) {
-    // SAFETY: `buffers` holds `n` of this driver's command buffers, none of
-    // them `h`.
-    for &b in unsafe { slice(buffers, n) } {
+    // SAFETY: this driver's recording primary and `n` executable secondaries.
+    let (c, buffers) = unsafe { (cb(h), slice(buffers, n)) };
+    for &b in buffers {
         // SAFETY: as above.
-        let (c, ended) = unsafe { (cb(h), cb(b).ended.clone()) };
-        match ended {
+        match unsafe { ended(b) } {
             Some(e) => c.execute(e),
             None => c.fail(
                 VK_ERROR_UNKNOWN,

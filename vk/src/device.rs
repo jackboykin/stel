@@ -9,7 +9,7 @@ use stel_core::gc::v12_0_surface::{Dim, Surface, Tiling, layout};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, MemType, MemoryKind, Queue as CoreQueue};
 use stel_core::pm4::{MAX_IBS, Pm4Builder};
 
-use super::cmd::{Ended, cb};
+use super::cmd::{Ended, ended};
 use super::gfx12::dispatch::ScratchRing;
 use super::gfx12::preamble;
 use super::handle::{
@@ -246,7 +246,7 @@ impl Batch {
                     (s, value)
                 })
                 .collect();
-            let recordings: Vec<Arc<Ended>> = buffers.filter_map(|b| cb(b).ended.clone()).collect();
+            let recordings: Vec<Arc<Ended>> = buffers.filter_map(|b| ended(b)).collect();
             for r in &recordings {
                 r.queued();
             }
