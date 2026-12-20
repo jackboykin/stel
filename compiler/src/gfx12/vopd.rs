@@ -220,18 +220,19 @@ impl Window<'_> {
                     if score >= rank {
                         continue;
                     }
-                    if let Some((words, len)) = try_encode_pair(&self.run[a], &self.run[b]) {
-                        best = Some(Pair {
-                            a,
-                            b,
-                            words,
-                            len,
-                            stall,
-                        });
-                        rank = score;
-                        if rank == (0, false) {
-                            return best;
-                        }
+                    let Some((words, len)) = try_encode_pair(&self.run[a], &self.run[b]) else {
+                        continue;
+                    };
+                    best = Some(Pair {
+                        a,
+                        b,
+                        words,
+                        len,
+                        stall,
+                    });
+                    rank = score;
+                    if rank == (0, false) {
+                        return best;
                     }
                 }
             }

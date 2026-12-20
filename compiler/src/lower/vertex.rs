@@ -133,6 +133,12 @@ pub fn lower_vertex(
     })
 }
 
+struct VertexAttrRsrc<'a> {
+    shares: &'a [Located],
+    rsrc: Val,
+    step: Val,
+}
+
 impl LowerCtx<'_> {
     /// The index an attribute is fetched at (the spec's vertex input
     /// address calculation): the vertex's, or for one that steps per
@@ -258,7 +264,7 @@ impl LowerCtx<'_> {
                 };
                 let rsrc = load(at);
                 let step = load(at + 16);
-                vtx_rsrcs.push((shares, rsrc, step));
+                vtx_rsrcs.push(VertexAttrRsrc { shares, rsrc, step });
             }
         }
 
@@ -309,7 +315,7 @@ impl LowerCtx<'_> {
             self.vs_instance_index = Some(self.func.emit(es_setup_blk, ValInfo::V1, v));
         }
 
-        for (shares, rsrc, step) in vtx_rsrcs {
+        for VertexAttrRsrc { shares, rsrc, step } in vtx_rsrcs {
             let width = shares
                 .iter()
                 .map(|s| s.component + s.comps)
