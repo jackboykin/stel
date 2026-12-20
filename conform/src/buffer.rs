@@ -193,13 +193,13 @@ fn through_secondaries(
     commands: Vec<Command>,
 ) -> Result<Vec<Command>, String> {
     let mut out = Vec::new();
-    let mut left = commands.into_iter().peekable();
-    while left.peek().is_some() {
-        match s.below(4) as usize {
+    let mut left = commands.into_iter();
+    while left.len() != 0 {
+        match (s.below(4) as usize).min(left.len()) {
             0 => out.extend(left.next()),
             n => {
-                let run: Vec<Command> = left.by_ref().take(n).collect();
-                out.push(Command::Execute(gpu.secondary(&run)?));
+                out.push(Command::Execute(gpu.secondary(&left.as_slice()[..n])?));
+                left.nth(n - 1);
             }
         }
     }
