@@ -2,8 +2,6 @@ dEQP-VK.api.copy_and_blit.copy_commands2.image_to_image.all_formats.depth_stenci
 dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.depth_stencil.2d_to_2d.d32_sfloat_s8_uint_d32_sfloat_s8_uint_depth_stencil_aspects.*
 dEQP-VK.api.copy_and_blit.dedicated_allocation.image_to_image.all_formats.depth_stencil.2d_to_2d.d32_sfloat_s8_uint_d32_sfloat_s8_uint_depth_stencil_aspects.*
 dEQP-VK.api.driver_properties.conformance_version
-dEQP-VK.api.fragment_shader_output.attachment_no_location.*
-dEQP-VK.api.fragment_shader_output.location_no_attachment.*
 dEQP-VK.api.get_device_proc_addr.*
 dEQP-VK.api.object_management.max_concurrent.device
 dEQP-VK.api.object_management.max_concurrent.device_group
