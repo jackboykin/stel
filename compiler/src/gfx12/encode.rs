@@ -508,9 +508,9 @@ impl Asm {
         self.code.push(sopp(op, imm16));
     }
 
-    /// Emit an `s_wait_*` SOPP, coalescing into the immediately preceding wait
+    /// Emit a counter wait, coalescing into the immediately preceding wait
     /// when no label or other instruction sits between them.
-    pub fn wait_sopp(&mut self, op: u32, imm16: u16) {
+    pub(super) fn wait_sopp(&mut self, op: u32, imm16: u16) {
         if let Some(at) = self.last_wait
             && at + 1 == self.code.len()
         {
@@ -1062,41 +1062,19 @@ const fn sopp(op: u32, imm16: u16) -> u32 {
 }
 
 fn merge_wait(a_op: u32, a_imm: u16, b_op: u32, b_imm: u16) -> Option<u32> {
-    if a_op == b_op {
-        return Some(match a_op {
-            d::OP_S_WAIT_LOADCNT_DSCNT => {
-                let l = (a_imm >> 8).min(b_imm >> 8);
-                let ds = (a_imm & 0xff).min(b_imm & 0xff);
-                sopp(a_op, (l << 8) | ds)
-            }
-            _ => sopp(a_op, a_imm.min(b_imm)),
-        });
+    use d::{OP_S_WAIT_DSCNT as DS, OP_S_WAIT_LOADCNT as LOAD, OP_S_WAIT_LOADCNT_DSCNT as BOTH};
+    if a_op == b_op && !matches!(a_op, BOTH | d::OP_S_WAIT_ALU) {
+        return Some(sopp(a_op, a_imm.min(b_imm)));
     }
-    match (a_op, b_op) {
-        (d::OP_S_WAIT_LOADCNT, d::OP_S_WAIT_DSCNT) => {
-            Some(sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (a_imm << 8) | b_imm))
-        }
-        (d::OP_S_WAIT_DSCNT, d::OP_S_WAIT_LOADCNT) => {
-            Some(sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (b_imm << 8) | a_imm))
-        }
-        (d::OP_S_WAIT_LOADCNT_DSCNT, d::OP_S_WAIT_LOADCNT) => Some(sopp(
-            d::OP_S_WAIT_LOADCNT_DSCNT,
-            ((a_imm >> 8).min(b_imm) << 8) | (a_imm & 0xff),
-        )),
-        (d::OP_S_WAIT_LOADCNT, d::OP_S_WAIT_LOADCNT_DSCNT) => Some(sopp(
-            d::OP_S_WAIT_LOADCNT_DSCNT,
-            ((b_imm >> 8).min(a_imm) << 8) | (b_imm & 0xff),
-        )),
-        (d::OP_S_WAIT_LOADCNT_DSCNT, d::OP_S_WAIT_DSCNT) => Some(sopp(
-            d::OP_S_WAIT_LOADCNT_DSCNT,
-            (a_imm & 0xff00) | (a_imm & 0xff).min(b_imm),
-        )),
-        (d::OP_S_WAIT_DSCNT, d::OP_S_WAIT_LOADCNT_DSCNT) => Some(sopp(
-            d::OP_S_WAIT_LOADCNT_DSCNT,
-            (b_imm & 0xff00) | (b_imm & 0xff).min(a_imm),
-        )),
+    let limits = |op, imm: u16| match op {
+        LOAD => Some((imm, u16::MAX)),
+        DS => Some((u16::MAX, imm)),
+        BOTH => Some((imm >> 8, imm & 0xff)),
         _ => None,
-    }
+    };
+    let (al, ad) = limits(a_op, a_imm)?;
+    let (bl, bd) = limits(b_op, b_imm)?;
+    Some(sopp(BOTH, (al.min(bl) << 8) | ad.min(bd)))
 }
 
 pub const EXP_MRT0: u8 = 0;

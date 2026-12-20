@@ -142,18 +142,10 @@ impl WaitState {
     }
 
     pub(super) fn wait_vgpr_read(&mut self, asm: &mut Asm, r: u8, w: u8) {
-        match (self.load.remaining(r, w), self.ds.remaining(r, w)) {
-            (Some(rl), Some(rd)) => {
-                asm.wait_sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (rl << 8) | rd);
-                self.load.settle(rl);
-                self.ds.settle(rd);
+        for counter in [&mut self.load, &mut self.ds, &mut self.sample] {
+            if let Some(remaining) = counter.remaining(r, w) {
+                counter.drain(asm, remaining);
             }
-            (Some(rl), None) => self.load.drain(asm, rl),
-            (None, Some(rd)) => self.ds.drain(asm, rd),
-            (None, None) => {}
-        }
-        if let Some(rs) = self.sample.remaining(r, w) {
-            self.sample.drain(asm, rs);
         }
         if (r..r.saturating_add(w)).any(|k| self.vgpr_exp_load[k as usize]) {
             self.drain_exp(asm);
@@ -198,21 +190,10 @@ impl WaitState {
     }
 
     pub(super) fn drain_all_for_barrier(&mut self, asm: &mut Asm) {
-        if self.km.pending() {
-            self.km.drain(asm, 0);
-        }
-        match (self.load.pending(), self.ds.pending()) {
-            (true, true) => {
-                asm.wait_sopp(d::OP_S_WAIT_LOADCNT_DSCNT, 0);
-                self.load.settle(0);
-                self.ds.settle(0);
+        for counter in [&mut self.km, &mut self.load, &mut self.ds, &mut self.sample] {
+            if counter.pending() {
+                counter.drain(asm, 0);
             }
-            (true, false) => self.load.drain(asm, 0),
-            (false, true) => self.ds.drain(asm, 0),
-            (false, false) => {}
-        }
-        if self.sample.pending() {
-            self.sample.drain(asm, 0);
         }
         self.drain_exp(asm);
         if self.store.pending() {
