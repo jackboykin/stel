@@ -6,7 +6,7 @@ use super::super::ledger::Wait;
 use super::super::mem::Page;
 use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
 use super::super::props::IpTable;
-use super::super::reg::{Field, Reg, RegAt};
+use super::super::reg::{Field, Reg};
 use super::super::state::{At, Block, Shown, shown};
 use super::super::step;
 use super::super::vm::MAX_VM_PFN;
@@ -96,6 +96,37 @@ fn check_hub_inputs(cfg: &GmcConfig, dummy_page_dma_addr: u64) -> Result<(), Err
     }
 }
 
+struct InvRegs {
+    sem: Option<Reg>,
+    req: Reg,
+    ack: Reg,
+    range: [Reg; 2],
+}
+
+impl InvRegs {
+    const fn for_engine(
+        sem0: Option<Reg>,
+        req0: Reg,
+        req1: Reg,
+        ack0: Reg,
+        range_lo0: Reg,
+        range_hi0: Reg,
+        range_lo1: Reg,
+    ) -> Self {
+        let eng = (req1.offset() - req0.offset()) * TLB_INV_ENG;
+        let range = (range_lo1.offset() - range_lo0.offset()) * TLB_INV_ENG;
+        Self {
+            sem: match sem0 {
+                Some(sem) => Some(sem.after(eng)),
+                None => None,
+            },
+            req: req0.after(eng),
+            ack: ack0.after(eng),
+            range: [range_lo0.after(range), range_hi0.after(range)],
+        }
+    }
+}
+
 struct HubRegs {
     hw_id: u16,
     agp_base: Reg,
@@ -138,6 +169,7 @@ struct HubRegs {
     l2_cntl5_default: u32,
     l2_smallk_frag: Field,
     identity_aperture: [Reg; 6],
+    inv: InvRegs,
     ctx0_start_lo: Reg,
     ctx0_start_hi: Reg,
     ctx0_end_lo: Reg,
@@ -196,6 +228,15 @@ const MMHUB_REGS: HubRegs = HubRegs {
     l2_cntl5: mh::MMVM_L2_CNTL5,
     l2_cntl5_default: mh::MMVM_L2_CNTL5_DEFAULT,
     l2_smallk_frag: mh::MMVM_L2_CNTL5_L2_CACHE_SMALLK_FRAGMENT_SIZE,
+    inv: InvRegs::for_engine(
+        Some(mh::MMVM_INVALIDATE_ENG0_SEM),
+        mh::MMVM_INVALIDATE_ENG0_REQ,
+        mh::MMVM_INVALIDATE_ENG1_REQ,
+        mh::MMVM_INVALIDATE_ENG0_ACK,
+        mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
+        mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
+        mh::MMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
+    ),
     identity_aperture: [
         mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32,
         mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32,
@@ -264,6 +305,15 @@ const GFXHUB_REGS: HubRegs = HubRegs {
     l2_cntl5: gh::GCVM_L2_CNTL5,
     l2_cntl5_default: gh::GCVM_L2_CNTL5_DEFAULT,
     l2_smallk_frag: gh::GCVM_L2_CNTL5_L2_CACHE_SMALLK_FRAGMENT_SIZE,
+    inv: InvRegs::for_engine(
+        None,
+        gh::GCVM_INVALIDATE_ENG0_REQ,
+        gh::GCVM_INVALIDATE_ENG1_REQ,
+        gh::GCVM_INVALIDATE_ENG0_ACK,
+        gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
+        gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
+        gh::GCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
+    ),
     identity_aperture: [
         gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32,
         gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32,
@@ -374,7 +424,24 @@ fn init_hub<P: Platform>(
     check_hub_inputs(cfg, dummy_page_dma_addr)?;
     init_hub_apertures(r, p, ips, cfg, scratch, dummy_page_dma_addr)?;
     init_hub_cache(r, p, ips)?;
+    init_hub_invalidation(r, p, ips)?;
     init_hub_contexts(r, p, ips, cfg, vmid0_pt)
+}
+
+pub(crate) fn adopt_invalidation<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+    init_hub_invalidation(&MMHUB_REGS, p, ips)?;
+    init_hub_invalidation(&GFXHUB_REGS, p, ips)
+}
+
+/// Give the engine the driver invalidates with all of memory as its range
+/// (`mmhub_v4_1_0_program_invalidation`). An engine forgets only within
+/// its range, and answers all the same: left as a reset leaves it, every
+/// invalidation is acknowledged and none is done.
+fn init_hub_invalidation<P: Platform>(r: &HubRegs, p: &P, ips: &IpTable) -> Result<(), Error> {
+    let [lo, hi] = r.inv.range;
+    wreg32(p, ips.reg_offset(r.hw_id, lo)?, 0xffff_ffff);
+    wreg32(p, ips.reg_offset(r.hw_id, hi)?, 0x0000_001f);
+    Ok(())
 }
 
 fn init_hub_apertures<P: Platform>(
@@ -523,16 +590,7 @@ pub(crate) async fn flush_gfxhub_tlb<P: Platform>(
     ips: &IpTable,
     vmid_mask: u16,
 ) -> Result<(), Error> {
-    let eng_dist = gh::GCVM_INVALIDATE_ENG1_REQ.offset() - gh::GCVM_INVALIDATE_ENG0_REQ.offset();
-    let addr_dist = gh::GCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32.offset()
-        - gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32.offset();
-    let eng = |reg, dist: u32| Ok(ips.reg_offset(GC_HWID, reg)?.after(dist * TLB_INV_ENG));
-    let req = eng(gh::GCVM_INVALIDATE_ENG0_REQ, eng_dist)?;
-    let ack = eng(gh::GCVM_INVALIDATE_ENG0_ACK, eng_dist)?;
-    let lo = eng(gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32, addr_dist)?;
-    let hi = eng(gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32, addr_dist)?;
-
-    flush_hub_tlb(p, None, req, ack, Some((lo, hi)), vmid_mask).await
+    flush_hub_tlb(&GFXHUB_REGS, p, ips, vmid_mask).await
 }
 
 pub(crate) async fn point_mmhub_context<P: Platform>(
@@ -582,26 +640,22 @@ pub(crate) async fn flush_mmhub_tlb<P: Platform>(
     ips: &IpTable,
     vmid_mask: u16,
 ) -> Result<(), Error> {
-    let eng_dist = mh::MMVM_INVALIDATE_ENG1_REQ.offset() - mh::MMVM_INVALIDATE_ENG0_REQ.offset();
-    let eng = |reg| {
-        Ok(ips
-            .reg_offset(MMHUB_HWID, reg)?
-            .after(eng_dist * TLB_INV_ENG))
-    };
-    let sem = eng(mh::MMVM_INVALIDATE_ENG0_SEM)?;
-    let req = eng(mh::MMVM_INVALIDATE_ENG0_REQ)?;
-    let ack = eng(mh::MMVM_INVALIDATE_ENG0_ACK)?;
-    flush_hub_tlb(p, Some(sem), req, ack, None, vmid_mask).await
+    flush_hub_tlb(&MMHUB_REGS, p, ips, vmid_mask).await
 }
 
 async fn flush_hub_tlb<P: Platform>(
+    r: &HubRegs,
     p: &P,
-    sem: Option<RegAt>,
-    req: RegAt,
-    ack: RegAt,
-    range: Option<(RegAt, RegAt)>,
+    ips: &IpTable,
     vmid_mask: u16,
 ) -> Result<(), Error> {
+    let sem = r
+        .inv
+        .sem
+        .map(|reg| ips.reg_offset(r.hw_id, reg))
+        .transpose()?;
+    let req = ips.reg_offset(r.hw_id, r.inv.req)?;
+    let ack = ips.reg_offset(r.hw_id, r.inv.ack)?;
     // A gone card reads all ones, which no answer can be.
     let held = |got: u32| got == mh::MMVM_INVALIDATE_ENG0_SEM_SEMAPHORE.mask();
     let fields = mh::MMVM_INVALIDATE_ENG0_ACK_PER_VMID_INVALIDATE_ACK.mask()
@@ -619,11 +673,6 @@ async fn flush_hub_tlb<P: Platform>(
         )
         .await
         .map_err(|got| ErrorKind::GmcTimeout.at("tlb invalidate semaphore", sem_reg, got))?;
-    }
-
-    if let Some((lo, hi)) = range {
-        wreg32(p, lo, 0xffff_ffff);
-        wreg32(p, hi, 0x0000_001f);
     }
 
     let mut req_val = 0u32;

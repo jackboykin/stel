@@ -53,6 +53,9 @@ pub(crate) const MMVM_INVALIDATE_ENG0_SEM: Reg = Reg::extracted(0, 0x0575);
 pub(crate) const MMVM_INVALIDATE_ENG0_REQ: Reg = Reg::extracted(0, 0x0587);
 pub(crate) const MMVM_INVALIDATE_ENG0_ACK: Reg = Reg::extracted(0, 0x0599);
 pub(crate) const MMVM_INVALIDATE_ENG1_REQ: Reg = Reg::extracted(0, 0x0588);
+pub(crate) const MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32: Reg = Reg::extracted(0, 0x05ab);
+pub(crate) const MMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32: Reg = Reg::extracted(0, 0x05ac);
+pub(crate) const MMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32: Reg = Reg::extracted(0, 0x05ad);
 
 pub(crate) const MMMC_VM_FB_LOCATION_BASE_FB_BASE: Field = Field::extracted(0, 0x00ffffff);
 pub(crate) const MMMC_VM_MX_L1_TLB_CNTL_ENABLE_L1_TLB: Field = Field::extracted(0, 0x00000001);

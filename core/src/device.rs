@@ -3184,6 +3184,7 @@ impl<R: RawLock> Core<R> {
         reserve_fw_regions(&mut self.books.get_mut().vram, arena, reserves)?;
 
         gmc12::set_dummy_page(p, &self.props.ips, self.dummy_dma.device_addr)?;
+        gmc12::adopt_invalidation(p, &self.props.ips)?;
 
         let smu_init = smu14::adopt(p, &self.props.ips, arena.smu_table()).await?;
         subs.smu.write(smu_init.smu);

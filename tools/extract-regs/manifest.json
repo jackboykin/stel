@@ -1695,7 +1695,10 @@
             "regMMVM_INVALIDATE_ENG0_SEM",
             "regMMVM_INVALIDATE_ENG0_REQ",
             "regMMVM_INVALIDATE_ENG0_ACK",
-            "regMMVM_INVALIDATE_ENG1_REQ"
+            "regMMVM_INVALIDATE_ENG1_REQ",
+            "regMMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32",
+            "regMMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32",
+            "regMMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32"
           ]
         }
       ],

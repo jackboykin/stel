@@ -395,6 +395,68 @@ fn handoff_adopts_live_card_keeps_display_lit_and_runs_pm4() {
 }
 
 #[test]
+fn an_adopted_card_invalidates_whatever_brought_it_up() {
+    use super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
+    let dev = Device::bring_up(MockPlatform::new(false, true)).unwrap();
+    let ips = &dev.props().ips;
+    let engine = |hub, [lo, hi, next]: [super::reg::Reg; 3]| {
+        let ours = (next.offset() - lo.offset()) * 17;
+        [lo, hi].map(|reg| ips.reg_offset(hub, reg).unwrap().after(ours))
+    };
+    let ranges = [
+        engine(
+            MMHUB_HWID,
+            [
+                mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
+                mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
+                mh::MMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
+            ],
+        ),
+        engine(
+            GC_HWID,
+            [
+                gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
+                gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
+                gh::GCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
+            ],
+        ),
+    ];
+    let card = dev.handoff().unwrap();
+    for at in ranges.as_flattened() {
+        wreg32(&card, *at, 0);
+    }
+
+    let mut dev = Device::bring_up(card).unwrap();
+    assert_eq!(dev.found(), Found::HandedOff);
+    for at in ranges.as_flattened() {
+        assert_ne!(rreg32(dev.platform(), *at), 0);
+    }
+    let spaces = [1, 2].map(|value| (dev.create_address_space().unwrap(), value));
+    for (mut space, value) in spaces {
+        let va = dev
+            .alloc_and_map(&mut space, 1, false, MemType::Nc)
+            .unwrap();
+        let block = space.mapped_block(dev.platform(), va).unwrap().unwrap();
+        let words = write_memory(va + VIDEO_WRITTEN, value);
+        dev.platform().vram_write_dwords(block.at(0), &words);
+        let mut queue = dev.create_video_queue(&mut space).unwrap();
+        let ib = IndirectBuffer {
+            va,
+            dwords: words.len() as u32,
+        };
+        dev.submit_video(&mut queue, &[ib]).unwrap();
+        while dev.pump_video().unwrap() {
+            dev.platform().run_gpu();
+        }
+        assert_eq!(dev.platform().take_refused(), None);
+        assert_eq!(dev.platform().vram_read32(block.at(VIDEO_WRITTEN)), value);
+        dev.destroy_video_queue(queue, &mut space).unwrap();
+        dev.unmap_and_free(&mut space, va, 1).unwrap();
+        dev.destroy_address_space(space).unwrap();
+    }
+}
+
+#[test]
 fn a_card_another_driver_has_run_since_the_handoff_is_reset_not_adopted() {
     let dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
     let ring_lo = dev
@@ -870,8 +932,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1662, 0xcd20_4ea8_e9bc_3d6b), "cold");
-    assert_eq!(run(true), (1284, 0xbe1c_ba40_9370_7327), "warm");
+    assert_eq!(run(false), (1664, 0xe8e8_c078_7fa1_4c95), "cold");
+    assert_eq!(run(true), (1286, 0x5318_bf2e_3463_2639), "warm");
 }
 
 #[test]

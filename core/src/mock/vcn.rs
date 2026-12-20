@@ -58,6 +58,12 @@ const ENGINE_DIST: u32 =
 const SEM: u32 = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_SEM) + ENGINE_DIST * ENGINE;
 const REQ: u32 = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_REQ) + ENGINE_DIST * ENGINE;
 const ACK: u32 = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ACK) + ENGINE_DIST * ENGINE;
+const RANGE_DIST: u32 = mh::MMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32.offset()
+    - mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32.offset();
+const RANGE_LO: u32 =
+    reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32) + RANGE_DIST * ENGINE;
+const RANGE_HI: u32 =
+    reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32) + RANGE_DIST * ENGINE;
 
 #[derive(Default)]
 pub(super) struct Vcn {
@@ -195,10 +201,15 @@ impl OracleState {
             }
             WPTR => self.vcn.wptr = val & vcn::UVD_RB_WPTR_RB_WPTR.mask(),
             SEM => self.vcn.sem = val & 1 != 0,
+            RANGE_LO | RANGE_HI => _ = self.regs.insert(addr, val),
             REQ => {
                 let contexts = field_get(val, mh::MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ);
                 let answered = if self.vcn.sem { contexts } else { 0 };
-                self.tlb_video_invalidated(answered);
+                // The engine answers whatever its range, and forgets only
+                // within it: one left as a reset leaves it forgets nothing.
+                if (self.reg(RANGE_LO), self.reg(RANGE_HI)) == (0xffff_ffff, 0x1f) {
+                    self.tlb_video_invalidated(answered);
+                }
                 self.regs.insert(ACK, answered);
             }
             _ => return false,
