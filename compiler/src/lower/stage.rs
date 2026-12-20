@@ -1130,6 +1130,33 @@ void main() { color = vec4(a + gl_PointCoord, gl_PrimitiveID, 1); }";
     }
 
     #[test]
+    fn one_vertex_fetch_gives_each_input_its_channels() {
+        let words = compile_glsl_stage(
+            "vert",
+            "#version 450
+layout(location = 0, component = 0) in float x;
+layout(location = 0, component = 2) in float z;
+void main() { gl_Position = vec4(x, z, 0, 1); }",
+        );
+        let m = SpvModule::parse(&words, &Spec::default(), crate::WaveSize::W32).unwrap();
+        let vs = crate::lower::lower_vertex(&m, "main", &PipelineLayoutDesc::default(), 0, false)
+            .unwrap();
+        let ops = vs.func.blocks.iter().flat_map(|b| &b.insts);
+        let mut fetches = ops.clone().filter_map(|i| match i.op {
+            Op::BufferLoadFormat { width, .. } => Some((i.dst?, width)),
+            _ => None,
+        });
+        let (fetch, width) = fetches.next().unwrap();
+        assert_eq!(width, 3);
+        assert!(fetches.next().is_none());
+        let channels = ops.filter_map(|i| match i.op {
+            Op::Extract(v, c) if v == fetch => Some(c),
+            _ => None,
+        });
+        assert_eq!(channels.collect::<Vec<_>>(), [0, 2]);
+    }
+
+    #[test]
     fn variables_that_share_a_location_share_its_slot() {
         let layout = PipelineLayoutDesc::default();
         let vert = "#version 450

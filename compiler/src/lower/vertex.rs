@@ -133,13 +133,6 @@ pub fn lower_vertex(
     })
 }
 
-#[derive(Clone, Copy)]
-struct VertexAttrRsrc {
-    share: Located,
-    rsrc: Val,
-    step: Val,
-}
-
 impl LowerCtx<'_> {
     /// The index an attribute is fetched at (the spec's vertex input
     /// address calculation): the vertex's, or for one that steps per
@@ -245,10 +238,10 @@ impl LowerCtx<'_> {
         self.register_common_globals()?;
 
         // Each location's entry: its descriptor, then how it steps.
-        let mut vtx_rsrcs: Vec<VertexAttrRsrc> = Vec::with_capacity(input_locs.len());
+        let mut vtx_rsrcs = Vec::with_capacity(input_locs.len());
         if let Some(vt_va) = vtx_table_va {
-            for &share in input_locs {
-                let at = i32::from(share.location) * VERTEX_ENTRY_DWORDS as i32 * 4;
+            for shares in input_locs.chunk_by(|a, b| a.location == b.location) {
+                let at = i32::from(shares[0].location) * VERTEX_ENTRY_DWORDS as i32 * 4;
                 let mut load = |offset| {
                     self.func.emit(
                         entry,
@@ -265,7 +258,7 @@ impl LowerCtx<'_> {
                 };
                 let rsrc = load(at);
                 let step = load(at + 16);
-                vtx_rsrcs.push(VertexAttrRsrc { share, rsrc, step });
+                vtx_rsrcs.push((shares, rsrc, step));
             }
         }
 
@@ -316,8 +309,12 @@ impl LowerCtx<'_> {
             self.vs_instance_index = Some(self.func.emit(es_setup_blk, ValInfo::V1, v));
         }
 
-        for VertexAttrRsrc { share, rsrc, step } in vtx_rsrcs {
-            let comps = share.comps;
+        for (shares, rsrc, step) in vtx_rsrcs {
+            let width = shares
+                .iter()
+                .map(|s| s.component + s.comps)
+                .max()
+                .unwrap_or(1) as u8;
             let idx = match (raw_iid, base_instance_sgpr) {
                 (Some(iid), Some(base)) => {
                     self.attribute_index(es_setup_blk, step, vtx_idx, iid, base)
@@ -326,36 +323,38 @@ impl LowerCtx<'_> {
             };
             let loaded = self.func.emit(
                 es_setup_blk,
-                ValInfo::vgpr(comps as u8),
+                ValInfo::vgpr(width),
                 Op::BufferLoadFormat {
                     rsrc,
                     vindex: idx,
                     offset: 0,
-                    width: comps as u8,
+                    width,
                 },
             );
-            let vals = if comps == 1 {
-                vec![loaded]
-            } else {
-                (0..comps)
-                    .map(|c| {
-                        self.func
-                            .emit(es_setup_blk, ValInfo::V1, Op::Extract(loaded, c as u8))
-                    })
-                    .collect()
-            };
-            if share.whole {
-                let input = Ptr::StageInput {
-                    vals,
-                    comp: None,
-                    interp: None,
+            for share in shares {
+                let vals = if width == 1 {
+                    vec![loaded]
+                } else {
+                    (share.component..share.component + share.comps)
+                        .map(|c| {
+                            self.func
+                                .emit(es_setup_blk, ValInfo::V1, Op::Extract(loaded, c as u8))
+                        })
+                        .collect()
                 };
-                self.set_val(share.gid, LoweredVal::Ptr(input));
-                continue;
-            }
-            let slot = self.stage_var(es_setup_blk, &share, None)?;
-            for (c, v) in vals.into_iter().enumerate() {
-                self.write_var(es_setup_blk, slot, share.first + c, v);
+                if share.whole {
+                    let input = Ptr::StageInput {
+                        vals,
+                        comp: None,
+                        interp: None,
+                    };
+                    self.set_val(share.gid, LoweredVal::Ptr(input));
+                    continue;
+                }
+                let slot = self.stage_var(es_setup_blk, share, None)?;
+                for (c, v) in vals.into_iter().enumerate() {
+                    self.write_var(es_setup_blk, slot, share.first + c, v);
+                }
             }
         }
 
@@ -453,7 +452,7 @@ impl LowerCtx<'_> {
         );
 
         if let Some(feed) = &feed {
-            let vals = self.captured(exit, cap, output_locs, &out_slots)?;
+            let vals = self.captured(exit, cap, &out_slots)?;
             self.store_vertex(exit, cap, feed, &vals);
         }
 
@@ -614,18 +613,20 @@ impl LowerCtx<'_> {
         &mut self,
         exit: BlockId,
         cap: &Capture,
-        output_locs: &[Located],
         out_slots: &[(usize, Located)],
     ) -> Result<Vec<Val>, CompileError> {
         let mut vals = Vec::with_capacity(cap.dwords.len());
         for d in &cap.dwords {
             let (slot, comp) = match d.from {
                 Source::Var { var, comp } => {
-                    let at = output_locs.iter().position(|spec| spec.gid == var);
-                    let at = at.ok_or_else(|| {
-                        CompileError::new(format!("captured output {var} has no location"))
-                    })?;
-                    (out_slots[at].0, comp)
+                    let &(slot, _) =
+                        out_slots
+                            .iter()
+                            .find(|(_, s)| s.gid == var)
+                            .ok_or_else(|| {
+                                CompileError::new(format!("captured output {var} has no location"))
+                            })?;
+                    (slot, comp)
                 }
                 Source::Builtin { builtin, comp } => {
                     let slot = self.vs_builtin_slot(builtin).ok_or_else(|| {
