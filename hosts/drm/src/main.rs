@@ -23,8 +23,9 @@
 //!                        frames summing as before each time
 //!   `stel-drm video`   - video jobs one at a time and back to back from two opens,
 //!                        waits and sync files on their points, a queue ended with
-//!                        jobs waiting, a process killed with jobs on the ring, and
-//!                        fresh opens on memory other than the last one's
+//!                        jobs waiting, a process killed with jobs on the ring,
+//!                        fresh opens on memory other than the last one's, and a
+//!                        job the block hangs on, which ends its queue alone
 //!   `stel-drm decode <stream>...` - h.264 streams, and av1 ones in ivf, decoded
 //!                        on the card, every picture judged by the cpu's
 //!                        (`stel_codec_card`)
@@ -1297,6 +1298,7 @@ fn stage_video() -> Result<(), String> {
     drop(b);
     drop(c);
 
+    let mut beside = Writer::open(&node)?;
     let mut d = DrmCard::open_path(&node).map_err(|e| format!("open d: {e}"))?;
     let qd = d
         .create_queue(Engine::Video)
@@ -1305,17 +1307,45 @@ fn stage_video() -> Result<(), String> {
         va: 1 << 40,
         dwords: 64,
     };
+    let t2 = Instant::now();
     let sd = d
         .submit(&qd, &[unmapped])
         .map_err(|e| format!("submit d: {e}"))?;
-    let t2 = Instant::now();
+    let va = beside.buf.va;
+    let behind = beside.queue(0, va, 0x5eed)?;
     let ended = d.wait_ioctl(&qd, sd, 5_000_000_000);
     println!(
         "video: a job reading memory never mapped: {ended:?} after {:?}",
         t2.elapsed()
     );
+    check(ended.is_err(), "a hung job's wait did not end in an error")?;
+    check(
+        d.submit(&qd, &[]).is_err(),
+        "a queue the block hung on took another job",
+    )?;
+    beside.wait(behind)?;
+    check(
+        read_dwords(beside.buf.cpu, 0, 1) == [0x5eed],
+        "the job behind a hung one wrote nothing",
+    )?;
+    println!(
+        "video: the job behind it ran {:?} after the hang began",
+        t2.elapsed()
+    );
+    let again = beside.queue(1, va, 0xfeed)?;
+    beside.wait(again)?;
+    check(
+        read_dwords(beside.buf.cpu, 0, 1) == [0xfeed],
+        "a job after a hang wrote nothing",
+    )?;
     drop(d);
-    let mut e = recovered(&node)?;
+    beside.close()?;
+    let idle = Instant::now();
+    let mut e = DrmCard::open_path(&node).map_err(|e| format!("open e: {e}"))?;
+    while e.free_vram() != free0 && idle.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    check(e.free_vram() == free0, "vram leaked by a hung video queue")?;
     let qe = e
         .create_queue(Engine::Video)
         .map_err(|e| format!("video queue e: {e}"))?;
