@@ -22,31 +22,37 @@ pub(crate) fn f32_of_f16(h: u16) -> f32 {
     f32::from_bits(sign | magnitude)
 }
 
-pub(crate) fn f16_of_f32(x: f32) -> u16 {
-    let bits = x.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let (exp, frac) = (((bits >> 23) & 0xff) as i32, bits & 0x7f_ffff);
-    if exp == 255 {
-        return sign | 0x7c00 | if frac != 0 { 0x200 } else { 0 };
+fn narrow(frac: u32, e: i32, width: u32) -> u32 {
+    let shift = 23 - width + (1 - e).max(0) as u32;
+    if shift > 24 {
+        return 0;
     }
-    let e = exp - 112;
-    if e >= 31 {
-        return sign | 0x7c00;
-    }
-    // The significand with its leading one, and how far down it moves: 13
-    // bits into a normal half's fraction, more into a subnormal's.
-    let (m, shift) = (frac | 0x80_0000, if e >= 1 { 13 } else { 14 - e });
-    if exp == 0 || shift > 25 {
-        return sign;
-    }
+    let m = frac | 0x80_0000;
     let kept = m >> shift;
     let lost = m & ((1 << shift) - 1);
     let half = 1 << (shift - 1);
     let up = lost > half || (lost == half && kept & 1 == 1);
-    // A normal half's leading one adds to an exponent field one less; a
-    // carry out of the fraction rounds into the exponent, up to infinity.
-    let base = if e >= 1 { (e as u32 - 1) << 10 } else { 0 };
-    sign | (base + kept + u32::from(up)) as u16
+    // The leading one of a normal supplies +1 to the exponent, and carry increments it.
+    let base = (e - 1).max(0) as u32;
+    (base << width) + kept + u32::from(up)
+}
+
+fn e5_of_f32(x: f32, width: u32) -> u16 {
+    let bits = x.to_bits();
+    let sign = (bits >> 31) << (5 + width);
+    let (exp, frac) = (((bits >> 23) & 0xff) as i32, bits & 0x7f_ffff);
+    let e = exp - 112;
+    let mag = if e >= 31 {
+        let nan = exp == 255 && frac != 0;
+        (31 << width) | (u32::from(nan) << (width - 1))
+    } else {
+        narrow(frac, e, width)
+    };
+    (sign | mag) as u16
+}
+
+pub(crate) fn f16_of_f32(x: f32) -> u16 {
+    e5_of_f32(x, 10)
 }
 
 /// OCP FP8 E4M3FN (bias 7, no infinities, `0x7f`/`0xff` NaN) to f32.
@@ -63,14 +69,7 @@ pub(crate) fn f32_of_fp8(b: u8) -> f32 {
 
 /// OCP BF8 E5M2 (bias 15, IEEE-like infinities and NaNs) to f32.
 pub(crate) fn f32_of_bf8(b: u8) -> f32 {
-    let sign = u32::from(b & 0x80) << 24;
-    let (exp, frac) = (u32::from((b >> 2) & 0x1f), u32::from(b & 0x3));
-    let magnitude = match exp {
-        0 => (frac as f32 * f32::from_bits(0x3780_0000)).to_bits(),
-        31 => 0x7f80_0000 | (frac << 21),
-        _ => ((exp + 112) << 23) | (frac << 21),
-    };
-    f32::from_bits(sign | magnitude)
+    f32_of_f16(u16::from(b) << 8)
 }
 
 /// f32 to OCP FP8 E4M3FN, round to nearest even (overflow/Inf -> NaN).
@@ -78,48 +77,16 @@ pub(crate) fn fp8_of_f32(x: f32) -> u8 {
     let bits = x.to_bits();
     let sign = ((bits >> 24) & 0x80) as u8;
     let (exp, frac) = (((bits >> 23) & 0xff) as i32, bits & 0x7f_ffff);
-    if exp == 255 {
-        return sign | 0x7f;
-    }
     let e = exp - 120;
     if e >= 16 {
         return sign | 0x7f;
     }
-    let (m, shift) = (frac | 0x80_0000, if e >= 1 { 20 } else { 21 - e });
-    if exp == 0 || shift > 25 {
-        return sign;
-    }
-    let kept = m >> shift;
-    let lost = m & ((1 << shift) - 1);
-    let half = 1 << (shift - 1);
-    let up = lost > half || (lost == half && kept & 1 == 1);
-    let base = if e >= 1 { (e as u32 - 1) << 3 } else { 0 };
-    let mag = (base + kept + u32::from(up)).min(0x7f);
-    sign | mag as u8
+    sign | narrow(frac, e, 3).min(0x7f) as u8
 }
 
 /// f32 to OCP BF8 E5M2, round to nearest even.
 pub(crate) fn bf8_of_f32(x: f32) -> u8 {
-    let bits = x.to_bits();
-    let sign = ((bits >> 24) & 0x80) as u8;
-    let (exp, frac) = (((bits >> 23) & 0xff) as i32, bits & 0x7f_ffff);
-    if exp == 255 {
-        return sign | 0x7c | if frac != 0 { 0x02 } else { 0 };
-    }
-    let e = exp - 112;
-    if e >= 31 {
-        return sign | 0x7c;
-    }
-    let (m, shift) = (frac | 0x80_0000, if e >= 1 { 21 } else { 22 - e });
-    if exp == 0 || shift > 25 {
-        return sign;
-    }
-    let kept = m >> shift;
-    let lost = m & ((1 << shift) - 1);
-    let half = 1 << (shift - 1);
-    let up = lost > half || (lost == half && kept & 1 == 1);
-    let base = if e >= 1 { (e as u32 - 1) << 2 } else { 0 };
-    sign | (base + kept + u32::from(up)) as u8
+    e5_of_f32(x, 2) as u8
 }
 
 pub(crate) fn trunc_f32(x: f32) -> f32 {
@@ -889,6 +856,20 @@ mod tests {
                 "cos_reduced({th:?})"
             );
         }
+    }
+
+    #[test]
+    fn eight_bit_floats_round_directly_not_through_half() {
+        let check = |last, widen: fn(u8) -> f32, round: fn(f32) -> u8| {
+            for b in 0..last {
+                let mid = (widen(b) + widen(b + 1)) * 0.5;
+                assert_eq!(round(mid.next_down()), b);
+                assert_eq!(round(mid), b + (b & 1));
+                assert_eq!(round(mid.next_up()), b + 1);
+            }
+        };
+        check(0x7e, f32_of_fp8, fp8_of_f32);
+        check(0x7b, f32_of_bf8, bf8_of_f32);
     }
 
     #[test]
