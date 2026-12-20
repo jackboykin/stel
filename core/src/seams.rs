@@ -89,6 +89,17 @@ const UNNOTICED: &[(&str, &str)] = &[
          register is not known",
     ),
     (
+        "mmio_write32 eef again",
+        "the video doorbell's route, which the bus interface keeps while the \
+         video block is gated: a power-up after the first writes what stands",
+    ),
+    (
+        "vram_zero = 400 again in pass",
+        "the psp's command buffer, zeroed before each command: the video \
+         block powered up after a hang is loaded by the command the power-up \
+         before it gave, which is the last the buffer held",
+    ),
+    (
         "vram_zero = a2000",
         "the video block's memory, zeroed at each power-up: the driver writes \
          every word of it the model reads, and what the firmware makes of \

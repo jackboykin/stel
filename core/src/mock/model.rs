@@ -1273,7 +1273,9 @@ impl OracleState {
             },
         );
         self.shaders = Some(shaders);
-        self.refused = ran.err();
+        if let Err(why) = ran {
+            self.refuse(why);
+        }
     }
 
     /// Run the packets in dwords `from..to` of a stream of user queue

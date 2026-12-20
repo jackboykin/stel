@@ -55,7 +55,8 @@ use super::state::{self, QueueState, State};
 use super::sync::{Before, Free, Lock, RawLock, Solo, Token, Turn, enter};
 use super::vbios::{self, Vbios};
 use super::vcn::v5_0_0::{
-    self as vcn5, Job, MAX_VIDEO_QUEUES, Pumped, VIDEO_IDLE_MS, VcnPowered, VideoDoor, VideoRing,
+    self as vcn5, Hung, Job, MAX_VIDEO_QUEUES, Pumped, Stop, VIDEO_IDLE_MS, VcnPowered, VideoDoor,
+    VideoRing, Wake,
 };
 use super::vm::{
     AddressSpace, BusCursor, BusRun, Frame, MemType, PagePerms, PasidMap, check_block_span,
@@ -379,17 +380,9 @@ impl Screen {
     }
 }
 
-/// The PSP retains the firmware across video power cycles.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Power {
-    Cold,
-    Off,
-    On,
-    Lost,
-}
-
 struct Video {
-    power: Power,
+    /// The PSP retains the firmware across video power cycles.
+    loaded: bool,
     queues: u32,
     idle: Stood,
 }
@@ -706,7 +699,7 @@ impl<R: RawLock> Whole<R> {
         // on `Ok`; writing the video's state completes `*ptr`.
         unsafe {
             Turn::make(&raw mut (*ptr).video).write(Video {
-                power: Power::Cold,
+                loaded: false,
                 queues: 0,
                 idle: Stood::UNSEEN,
             });
@@ -1108,21 +1101,23 @@ impl<R: RawLock> Whole<R> {
         v: &impl VideoDoor,
     ) -> Result<(), Error> {
         self.live()?;
-        match core::mem::replace(&mut video.power, Power::Lost) {
-            Power::Cold => match self.load_video(p, held).await {
-                Ok(()) => self.power_video(p, held, video, v).await,
-                Err(e) if e.kind == ErrorKind::PspTimeout => Err(self.end(e)),
-                Err(e) => {
-                    video.power = Power::Cold;
-                    Err(e)
+        match v.ring(held, VideoRing::begin_wake) {
+            Wake::Off => {
+                if !video.loaded {
+                    match self.load_video(p, held).await {
+                        Ok(()) => video.loaded = true,
+                        Err(e) if e.kind == ErrorKind::PspTimeout => return Err(self.end(e)),
+                        Err(e) => {
+                            v.ring(held, VideoRing::mark_off);
+                            return Err(e);
+                        }
+                    }
                 }
-            },
-            Power::Off => self.power_video(p, held, video, v).await,
-            Power::On => {
-                video.power = Power::On;
-                Ok(())
+                self.power_video(p, held, video, v).await
             }
-            Power::Lost => Err(self.end(ErrorKind::Lost.at("video block", 0u8, 0u8))),
+            Wake::Down(block) => self.power_video_on(p, held, video, v, block, true).await,
+            Wake::Running => Ok(()),
+            Wake::Lost => Err(self.end(ErrorKind::Lost.at("video block", 0u8, 0u8))),
         }
     }
 
@@ -1160,20 +1155,33 @@ impl<R: RawLock> Whole<R> {
         video: &mut Video,
         v: &impl VideoDoor,
     ) -> Result<(), Error> {
-        let block = match self.books(held, |books| books.vram.alloc_block()) {
-            Ok(block) => block,
+        match self.books(held, |books| books.vram.alloc_block()) {
+            Ok(block) => self.power_video_on(p, held, video, v, block, false).await,
             Err(e) => {
-                video.power = Power::Off;
-                return Err(e);
+                v.ring(held, VideoRing::mark_off);
+                Err(e)
             }
-        };
+        }
+    }
+
+    async fn power_video_on<P: Platform>(
+        &self,
+        p: &P,
+        held: &mut Token<level::Video>,
+        video: &mut Video,
+        v: &impl VideoDoor,
+        block: VramBlock,
+        keep_down: bool,
+    ) -> Result<(), Error> {
         let (ips, gmc) = (&self.core.props.ips, &self.core.gmc);
         let up = self.smu(p, held, async |smu| {
             VcnPowered::power_up(p, ips, smu, block).await
         });
         let powered = match up.await {
             Ok(powered) => powered,
-            Err((powered, e)) => return Err(self.rollback_video(p, held, video, powered, e).await),
+            Err((powered, e)) => {
+                return Err(self.rollback_video(p, held, v, powered, keep_down, e).await);
+            }
         };
         let gb_addr_config = self.core.props.gc.gb_addr_config;
         let ram = self.psp(p, held, async |psp| {
@@ -1182,16 +1190,17 @@ impl<R: RawLock> Whole<R> {
         match ram.await {
             Ok(()) => {}
             Err(e) if e.kind == ErrorKind::PspTimeout => return Err(self.end(e)),
-            Err(e) => return Err(self.rollback_video(p, held, video, powered, e).await),
+            Err(e) => {
+                return Err(self.rollback_video(p, held, v, powered, keep_down, e).await);
+            }
         }
         match powered.start_ring(p, ips, gmc) {
             Ok(vcn) => {
                 v.ring(held, |ring| ring.start(vcn));
-                video.power = Power::On;
                 video.idle = Stood::UNSEEN;
                 Ok(())
             }
-            Err((powered, e)) => Err(self.rollback_video(p, held, video, powered, e).await),
+            Err((powered, e)) => Err(self.rollback_video(p, held, v, powered, keep_down, e).await),
         }
     }
 
@@ -1199,17 +1208,23 @@ impl<R: RawLock> Whole<R> {
         &self,
         p: &P,
         held: &mut Token<level::Video>,
-        video: &mut Video,
+        v: &impl VideoDoor,
         powered: VcnPowered,
+        keep_down: bool,
         e: Error,
     ) -> Error {
         let ips = &self.core.props.ips;
-        let res = self.smu(p, held, async |smu| powered.power_down(p, ips, smu).await);
-        let res = res.await;
-        if let Err(stop) = self.finish_video_stop(held, res) {
-            return stop;
+        let res = self
+            .smu(p, held, async |smu| powered.power_down(p, ips, smu).await)
+            .await;
+        match res {
+            Ok(block) if keep_down => v.ring(held, |ring| ring.park(block)),
+            Ok(block) => {
+                self.books(held, |books| books.vram.free_block(block));
+                v.ring(held, VideoRing::mark_off);
+            }
+            Err(stop) => return self.end(stop),
         }
-        video.power = Power::Off;
         e
     }
 
@@ -1217,22 +1232,22 @@ impl<R: RawLock> Whole<R> {
         &self,
         p: &P,
         held: &mut Token<level::Video>,
-        video: &mut Video,
         v: &impl VideoDoor,
     ) -> Result<(), Error> {
-        match core::mem::replace(&mut video.power, Power::Lost) {
-            Power::On => {
-                let Some(vcn) = v.ring(held, VideoRing::stop) else {
-                    return Err(self.end(ErrorKind::Lost.at("video ring", 0u8, 0u8)));
-                };
+        match v.ring(held, VideoRing::begin_stop) {
+            Stop::Running(vcn) => {
                 let ips = &self.core.props.ips;
-                let res = self.smu(p, held, async |smu| vcn.stop(p, ips, smu).await);
-                let res = res.await;
+                let res = self
+                    .smu(p, held, async |smu| vcn.stop(p, ips, smu).await)
+                    .await;
                 self.finish_video_stop(held, res)?;
-                video.power = Power::Off;
+                v.ring(held, VideoRing::mark_off);
             }
-            idle @ (Power::Cold | Power::Off) => video.power = idle,
-            Power::Lost => {
+            Stop::Off => {}
+            Stop::Down(block) => {
+                self.books(held, |books| books.vram.free_block(block));
+            }
+            Stop::Lost => {
                 return Err(self.end(ErrorKind::Lost.at("video block", 0u8, 0u8)));
             }
         }
@@ -1381,9 +1396,6 @@ impl<R: RawLock> Whole<R> {
                 .at("video queues on the card", 0u8, video.queues)
                 .want(MAX_VIDEO_QUEUES));
         }
-        if video.power != Power::On {
-            return Err(ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8));
-        }
         let taken = match space.video_context() {
             Some(context) => Ok(context),
             None => {
@@ -1395,7 +1407,7 @@ impl<R: RawLock> Whole<R> {
             Ok(context) => context,
             Err(e) => {
                 if video.queues == 0 {
-                    self.stop_video(p, held, video, v).await?;
+                    self.stop_video(p, held, v).await?;
                 }
                 return Err(e);
             }
@@ -1476,11 +1488,62 @@ impl<R: RawLock> Whole<R> {
     pub async fn pump_video<P: Platform>(
         &self,
         p: &P,
-        held: &mut Token<impl Before<level::Part>>,
+        held: &mut Token<impl level::Outside>,
         v: &impl VideoDoor,
     ) -> Result<bool, Error> {
         self.live()?;
-        vcn5::pump(p, held, v).await.map_err(|e| self.end(e))
+        match vcn5::pump(p, held, v).await {
+            Ok(runs) => Ok(runs),
+            Err(hung) => self.video_hung(p, held, v, hung).await,
+        }
+    }
+
+    pub async fn video_hung<P: Platform>(
+        &self,
+        p: &P,
+        held: &mut Token<impl Before<level::Video>>,
+        v: &impl VideoDoor,
+        hung: Hung,
+    ) -> Result<bool, Error> {
+        self.live()?;
+        let mut video = self.video.take(p, held).await;
+        let (video, held) = video.parts();
+        self.fail_video(p, held, video, v, hung).await?;
+        Ok(false)
+    }
+
+    async fn fail_video<P: Platform>(
+        &self,
+        p: &P,
+        held: &mut Token<level::Video>,
+        video: &Video,
+        v: &impl VideoDoor,
+        hung: Hung,
+    ) -> Result<(), Error> {
+        let Some(vcn) = v.ring(held, |ring| ring.fail(p, hung)) else {
+            return Ok(());
+        };
+        p.log(
+            LogLevel::Error,
+            format_args!(
+                "video job hung, and its block is powered down: {}",
+                hung.why
+            ),
+        );
+        let ips = &self.core.props.ips;
+        let res = self.smu(p, held, async |smu| vcn.kill(p, ips, smu).await);
+        match res.await {
+            Ok(block) if video.queues == 0 => {
+                self.books(held, |books| books.vram.free_block(block));
+                v.ring(held, VideoRing::mark_off);
+                Ok(())
+            }
+            Ok(block) => {
+                v.ring(held, |ring| ring.park(block));
+                Ok(())
+            }
+            Err(e) => Err(self.end(e)),
+        }
     }
 
     /// Keep watching while this returns true, even after the last queue closes.
@@ -1494,23 +1557,36 @@ impl<R: RawLock> Whole<R> {
         self.live()?;
         let mut video = self.video.take(p, held).await;
         let (video, held) = video.parts();
-        if video.power == Power::On && video.queues == 0 {
+        if video.queues == 0 && v.ring(held, |r| r.is_down()) {
+            self.stop_video(p, held, v).await?;
+        }
+        if video.queues == 0 && v.ring(held, |r| r.running()) {
             if video.idle.watched((), elapsed_ms) < VIDEO_IDLE_MS {
                 return Ok(true);
             }
-            self.stop_video(p, held, video, v).await?;
+            self.stop_video(p, held, v).await?;
         }
-        if video.power != Power::On {
+        if v.ring(held, |r| r.is_off()) {
             return Ok(false);
         }
-        match v.ring(held, |ring| ring.watch(p, elapsed_ms)) {
-            Err(e) => Err(self.end(e)),
-            Ok(Pumped::Draining(drain)) => {
-                drain.wait(p).await.map_err(|e| self.end(e))?;
-                self.pump_video(p, held, v).await
+        let hung = match v.ring(held, |ring| ring.watch(p, elapsed_ms)) {
+            Err(hung) => Err(hung),
+            Ok(Pumped::Draining(drain)) => drain.wait(p, held, v).await,
+            Ok(Pumped::Running) => return Ok(true),
+            Ok(Pumped::Idle) => Ok(()),
+        };
+        if let Err(hung) = hung {
+            self.fail_video(p, held, video, v, hung).await?;
+        }
+        if v.ring(held, |r| r.down()) {
+            self.wake_video(p, held, video, v).await?;
+        }
+        match vcn5::pump(p, held, v).await {
+            Ok(runs) => Ok(runs),
+            Err(hung) => {
+                self.fail_video(p, held, video, v, hung).await?;
+                Ok(true)
             }
-            Ok(Pumped::Running) => Ok(true),
-            Ok(Pumped::Idle) => Ok(false),
         }
     }
 
@@ -1521,12 +1597,15 @@ impl<R: RawLock> Whole<R> {
         &self,
         p: &P,
         held: &mut Token<level::Video>,
+        video: &Video,
         v: &impl VideoDoor,
         context: Option<MmhubContext>,
     ) -> Result<(), Error> {
         let still = v.ring(held, VideoRing::still);
-        if let Some(drain) = still {
-            drain.wait(p).await?;
+        if let Some(drain) = still
+            && let Err(hung) = drain.wait(p, held, v).await
+        {
+            self.fail_video(p, held, video, v, hung).await?;
         }
         if let Some(context) = context {
             let ips = &self.core.props.ips;
@@ -1567,9 +1646,9 @@ impl<R: RawLock> Whole<R> {
         let (video, held) = video.parts();
         v.ring(held, |ring| ring.forget(queue.block));
         if !self.ended() {
-            let last = space.is_last_video_queue() && video.power == Power::On;
+            let last = space.is_last_video_queue();
             let context = space.video_context().filter(|_| last);
-            self.flush_video(p, held, v, context)
+            self.flush_video(p, held, video, v, context)
                 .await
                 .map_err(|e| self.end(e))?;
         }
@@ -1578,6 +1657,9 @@ impl<R: RawLock> Whole<R> {
         }
         video.queues = video.queues.saturating_sub(1);
         video.idle = Stood::UNSEEN;
+        if video.queues == 0 && v.ring(held, |r| r.is_down()) {
+            self.stop_video(p, held, v).await?;
+        }
         Ok(queue.block)
     }
 
@@ -1709,9 +1791,11 @@ impl<R: RawLock> Whole<R> {
         &self,
         p: &P,
         held: &mut Token<impl Before<level::Video>>,
+        v: &impl VideoDoor,
     ) -> State {
-        let video = self.video.take(p, held).await;
-        let blocks = if video.power == Power::On {
+        let mut video = self.video.take(p, held).await;
+        let (_, held) = video.parts();
+        let blocks = if v.ring(held, |r| r.running()) {
             state::VCN_POWERED
         } else {
             state::GC_POWERED
@@ -2027,8 +2111,8 @@ impl<R: RawLock> Whole<R> {
             .await?;
             if let Some(context) = space.video_context() {
                 let mut video = self.video.take(p, held).await;
-                let (_, held) = video.parts();
-                self.flush_video(p, held, v, Some(context)).await?;
+                let (video, held) = video.parts();
+                self.flush_video(p, held, video, v, Some(context)).await?;
             }
             self.books(held, |books| {
                 for &ptb in retired.as_slice() {
@@ -2246,8 +2330,8 @@ impl<R: RawLock> Whole<R> {
         self.live()?;
         {
             let mut video = self.video.take(p, held).await;
-            let (video, held) = video.parts();
-            self.stop_video(p, held, video, v).await?;
+            let (_, held) = video.parts();
+            self.stop_video(p, held, v).await?;
         }
         self.stop_micro(p, held).await?;
         let arena = Arena::at(self.core.props.vram_size_bytes);
@@ -2273,9 +2357,9 @@ impl<R: RawLock> Whole<R> {
         // Only reset can reclaim a block still in use by the PSP.
         {
             let mut video = self.video.take(p, held).await;
-            let (video, held) = video.parts();
-            if video.power == Power::On
-                && let Err(e) = self.stop_video(p, held, video, v).await
+            let (_, held) = video.parts();
+            if v.ring(held, |r| r.running())
+                && let Err(e) = self.stop_video(p, held, v).await
             {
                 p.log(
                     LogLevel::Error,
@@ -2507,6 +2591,15 @@ impl<P: Host> Device<P> {
         self.run(async |p, whole, v, free| whole.watch_video(p, free, v, elapsed_ms).await)
     }
 
+    pub fn video_hung(&mut self, queue: &VideoQueue) -> bool {
+        self.run(async |_, _, v, free| v.ring(free, |ring| ring.hung(queue.block)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_hung_report(&mut self, hung: Hung) -> Result<bool, Error> {
+        self.run(async |p, whole, v, free| whole.video_hung(p, free, v, hung).await)
+    }
+
     pub fn destroy_video_queue(
         &mut self,
         queue: VideoQueue,
@@ -2586,7 +2679,7 @@ impl<P: Host> Device<P> {
     }
 
     pub fn state(&mut self) -> State {
-        self.run(async |p, whole, _, free| whole.state(p, free).await)
+        self.run(async |p, whole, v, free| whole.state(p, free, v).await)
     }
 
     pub fn queue_state(&self, space: &AddressSpace, work: &Work) -> QueueState {

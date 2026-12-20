@@ -449,7 +449,10 @@ fn a_failed_bring_up_after_reset_leaves_the_card_lost() {
     let card = card(&p);
     let free = &mut Token::root();
     assert!(card.fault());
-    assert_eq!(block(&p, card.begin_reset(&p, free, async |_, _, _| ())), 1);
+    assert_eq!(
+        block(&p, card.begin_reset(&p, free, async |_, _, _, _| ())),
+        1
+    );
     p.set_override_pfp_ver(Some(3189));
     let (reset, raised) = block(
         &p,
@@ -476,17 +479,20 @@ fn a_reset_ends_what_was_made_before_it() {
     block(&p, reached(&p, &card, &old, id, seq));
     assert!(!card.queue(free, &old, id).unwrap().ended);
 
-    assert_eq!(block(&p, card.begin_reset(&p, free, async |_, _, _| ())), 0);
+    assert_eq!(
+        block(&p, card.begin_reset(&p, free, async |_, _, _, _| ())),
+        0
+    );
     assert!(card.fault());
     assert!(!card.fault());
     let mut noted = false;
     let over = block(
         &p,
-        card.begin_reset(&p, free, async |_, _, ended| noted = !ended),
+        card.begin_reset(&p, free, async |_, _, _, ended| noted = !ended),
     );
     assert!(noted, "the whole is shown as a fault ended it");
     assert_eq!((over, card.epoch()), (1, 2));
-    let again = block(&p, card.begin_reset(&p, free, async |_, _, _| ()));
+    let again = block(&p, card.begin_reset(&p, free, async |_, _, _, _| ()));
     assert_eq!(
         (again, card.epoch()),
         (0, 2),
@@ -557,7 +563,10 @@ fn pre_reset_open_refuses_submit_and_flush_after_slot_reuse() {
         ErrorKind::Lost
     );
 
-    assert_eq!(block(&p, card.begin_reset(&p, free, async |_, _, _| ())), 1);
+    assert_eq!(
+        block(&p, card.begin_reset(&p, free, async |_, _, _, _| ())),
+        1
+    );
     let (reset, raised) = block(&p, card.finish_reset(&p, free, |_, _| ()));
     assert!(reset);
     raised.expect("bring-up after reset");

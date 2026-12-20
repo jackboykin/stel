@@ -371,7 +371,7 @@ impl OracleState {
         let was_en = field_get(self.reg(CONTROL), dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN) != 0;
         let now_en = field_get(val, dcn::OTG0_OTG_CONTROL_OTG_MASTER_EN) != 0;
         if was_en && !now_en && self.stream_active_on_otg0() {
-            self.refused = Some("timing generator stopped under an active video stream".into());
+            self.refuse("timing generator stopped under an active video stream");
         }
         if !was_en && now_en {
             self.scan_found();
@@ -390,7 +390,7 @@ impl OracleState {
         ) != 0;
         let now_en = field_get(val, dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE) != 0;
         if was_en && !now_en && self.scanning() && !self.last_frame_black {
-            self.refused = Some("video stream stopped before a black frame scanned out".into());
+            self.refuse("video stream stopped before a black frame scanned out");
         }
         let status = dcn::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_STATUS;
         let word = field_set(val, status, field_get(self.reg(at), status));
@@ -424,11 +424,11 @@ impl OracleState {
                 && field_get(val, dcn::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE) == 0
         }) && self.feeds_a_live_link(fe)
         {
-            self.refused = Some("an encoder turned off under a live link".into());
+            self.refuse("an encoder turned off under a live link");
         }
         let lock = dcn::CUR_VUPDATE_LOCK_SET0_CUR_VUPDATE_LOCK_SET;
         if CURSOR.contains(&at) && self.scanning() && field_get(self.reg(CURSOR_LOCK), lock) == 0 {
-            self.refused = Some("the cursor written outside its lock".into());
+            self.refuse("the cursor written outside its lock");
         }
         if at == CONTROL {
             self.write_otg_control(val);

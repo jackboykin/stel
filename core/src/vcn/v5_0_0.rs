@@ -8,7 +8,7 @@ use super::super::mem::{PAGE_SIZE, VramBlock};
 use super::super::mes::v12_0::MES_VMIDS;
 use super::super::nbif::v6_3_1::{Hdp, VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
 use super::super::platform::{
-    Platform, field_get, field_set, flush_mmio_read, ring_doorbell32, rreg32, wreg32,
+    LogLevel, Platform, field_get, field_set, flush_mmio_read, ring_doorbell32, rreg32, wreg32,
 };
 use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE, Stood};
 use super::super::props::IpTable;
@@ -167,24 +167,42 @@ pub(crate) const SHOWN: Block = Block::new(
 );
 
 /// Where the ring's last job ends: the ring is free once it has read to
-/// there.
+/// there, or moved on to another job or state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Drain {
-    rptr: RegAt,
     end: u32,
+    pub(crate) start: u32,
+    handed: u64,
 }
 
 impl Drain {
-    /// Wait for the ring to have read to the end. One that does not has
+    /// Wait for the ring to have read to `self.end`, or for the ring to
+    /// have moved past this job. One that stays on it past `HANG_MS` has
     /// hung.
-    pub(crate) async fn wait<P: Platform>(self, p: &P) -> Result<(), Error> {
-        let read = || rreg32(p, self.rptr);
+    pub(crate) async fn wait<P: Platform>(
+        self,
+        p: &P,
+        held: &mut Token<impl Before<level::Part>>,
+        v: &impl VideoDoor,
+    ) -> Result<(), Hung> {
         let pace = (20_000, HANG_MS * 1000);
-        match step::until(p, Wait::VideoRing, pace, read, |read| read == self.end).await {
+        match step::until(
+            p,
+            Wait::VideoRing,
+            pace,
+            || v.ring(held, |ring| ring.draining(p, self)),
+            |r| r.is_none(),
+        )
+        .await
+        {
             Ok(_) => Ok(()),
-            Err(read) => Err(ErrorKind::QueueTimeout
-                .at("video ring read to", self.end, read)
-                .want(self.end)),
+            Err(read) => Err(Hung {
+                start: self.start,
+                handed: self.handed,
+                why: ErrorKind::QueueTimeout
+                    .at("video ring read to", self.end, read.unwrap_or(u32::MAX))
+                    .want(self.end),
+            }),
         }
     }
 }
@@ -199,17 +217,48 @@ pub(crate) enum Pumped {
     Draining(Drain),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Hung {
+    pub start: u32,
+    pub handed: u64,
+    pub why: Error,
+}
+
+pub(crate) enum Wake {
+    Off,
+    Down(VramBlock),
+    Running,
+    Lost,
+}
+
+pub(crate) enum Stop {
+    Off,
+    Running(Vcn),
+    Down(VramBlock),
+    Lost,
+}
+
+enum RingState {
+    Off,
+    Running(Vcn),
+    Down(Option<VramBlock>),
+    Lost,
+}
+
 /// The video block's ring once it is started, and the jobs that wait for
 /// it. A submission touches nothing else of the card, so this is kept
 /// apart from the rest: a submit adds its job and hands over the oldest
 /// if the ring is free, in a few instructions, whatever the card is
 /// being asked meanwhile.
 pub struct VideoRing {
-    vcn: Option<Vcn>,
+    state: RingState,
     waiting: Waiting,
     /// How many tasks hold the ring still, to change what its jobs read
     /// through: none is handed while one does.
     stills: u32,
+    free: u16,
+    starts: u32,
+    hung: List<VramBlock, { MAX_VIDEO_QUEUES as usize }>,
 }
 
 /// The way to the video ring, which a lock keeps.
@@ -227,10 +276,10 @@ pub(crate) async fn pump<P: Platform>(
     p: &P,
     held: &mut Token<impl Before<level::Part>>,
     v: &impl VideoDoor,
-) -> Result<bool, Error> {
+) -> Result<bool, Hung> {
     loop {
         match v.ring(held, |ring| ring.look(p)) {
-            Pumped::Draining(drain) => drain.wait(p).await?,
+            Pumped::Draining(drain) => drain.wait(p, held, v).await?,
             Pumped::Running => return Ok(true),
             Pumped::Idle => return Ok(false),
         }
@@ -252,18 +301,131 @@ impl VideoRing {
             seq: 0,
         };
         Self {
-            vcn: None,
+            state: RingState::Off,
             waiting: Waiting {
                 jobs: [(0, none); WAITING],
                 came: 0,
             },
             stills: 0,
+            free: CONTEXTS,
+            starts: 0,
+            hung: List::new(VramBlock(0)),
         }
     }
 
     pub(crate) fn start(&mut self, vcn: Vcn) {
-        *self = const { Self::new() };
-        self.vcn = Some(vcn);
+        self.starts = self.starts.wrapping_add(1);
+        self.state = RingState::Running(vcn);
+    }
+
+    pub(crate) fn fail<P: Platform>(&mut self, p: &P, hung: Hung) -> Option<Vcn> {
+        if self.starts != hung.start {
+            return None;
+        }
+        let vcn = match core::mem::replace(&mut self.state, RingState::Down(None)) {
+            RingState::Running(vcn)
+                if vcn.handed == hung.handed && rreg32(p, vcn.rptr) != vcn.wptr =>
+            {
+                vcn
+            }
+            other => {
+                self.state = other;
+                return None;
+            }
+        };
+        if let Some((queue, _)) = vcn.ran {
+            self.waiting.forget(queue);
+            if !self.hung(queue) {
+                _ = self.hung.push(queue);
+            }
+        }
+        Some(vcn)
+    }
+
+    pub(crate) fn park(&mut self, block: VramBlock) {
+        self.state = RingState::Down(Some(block));
+    }
+
+    pub(crate) fn mark_off(&mut self) {
+        self.state = RingState::Off;
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        matches!(self.state, RingState::Running(_))
+    }
+
+    pub(crate) fn is_off(&self) -> bool {
+        matches!(self.state, RingState::Off)
+    }
+
+    pub(crate) fn is_down(&self) -> bool {
+        matches!(self.state, RingState::Down(_))
+    }
+
+    pub(crate) fn down(&self) -> bool {
+        matches!(self.state, RingState::Down(_))
+            && self.waiting.jobs.iter().any(|(came, _)| *came != 0)
+    }
+
+    pub(crate) fn begin_wake(&mut self) -> Wake {
+        match core::mem::replace(&mut self.state, RingState::Lost) {
+            RingState::Off => Wake::Off,
+            RingState::Down(Some(block)) => {
+                self.state = RingState::Down(None);
+                Wake::Down(block)
+            }
+            RingState::Running(vcn) => {
+                self.state = RingState::Running(vcn);
+                Wake::Running
+            }
+            other @ (RingState::Down(None) | RingState::Lost) => {
+                self.state = other;
+                Wake::Lost
+            }
+        }
+    }
+
+    pub(crate) fn begin_stop(&mut self) -> Stop {
+        match core::mem::replace(&mut self.state, RingState::Lost) {
+            RingState::Off => {
+                self.state = RingState::Off;
+                Stop::Off
+            }
+            RingState::Running(vcn) => Stop::Running(vcn),
+            RingState::Down(Some(block)) => {
+                self.state = RingState::Off;
+                Stop::Down(block)
+            }
+            other @ (RingState::Down(None) | RingState::Lost) => {
+                self.state = other;
+                Stop::Lost
+            }
+        }
+    }
+
+    pub(crate) fn draining<P: Platform>(&self, p: &P, drain: Drain) -> Option<u32> {
+        let RingState::Running(vcn) = &self.state else {
+            return None;
+        };
+        if self.starts != drain.start || vcn.handed != drain.handed {
+            return None;
+        }
+        let rptr = rreg32(p, vcn.rptr);
+        (rptr != drain.end).then_some(rptr)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn starts(&self) -> u32 {
+        self.starts
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hung_queues(&self) -> &[VramBlock] {
+        self.hung.as_slice()
+    }
+
+    pub fn hung(&self, queue: VramBlock) -> bool {
+        self.hung.as_slice().contains(&queue)
     }
 
     /// Hand nothing more, whatever waits: the card this ring is on is
@@ -272,17 +434,14 @@ impl VideoRing {
         self.waiting = const { VideoRing::new() }.waiting;
     }
 
-    /// The ring, taken out to power the block down: nothing is handed to
-    /// it from here on.
-    pub(crate) const fn stop(&mut self) -> Option<Vcn> {
-        self.vcn.take()
-    }
-
     /// Add `job` behind its queue's others, and hand over the oldest if
     /// the ring is free for it.
     pub(crate) fn submit<P: Platform>(&mut self, p: &P, job: Job) -> Result<Pumped, Error> {
-        if self.vcn.is_none() {
+        if matches!(self.state, RingState::Off | RingState::Lost) {
             return Err(ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8));
+        }
+        if self.hung(job.queue) {
+            return Err(ErrorKind::QueueTimeout.at("video queue hung, at", 0u8, job.queue.0));
         }
         self.waiting.push(job)?;
         Ok(self.look(p))
@@ -290,15 +449,24 @@ impl VideoRing {
 
     pub(crate) fn forget(&mut self, queue: VramBlock) {
         self.waiting.forget(queue);
+        if let RingState::Running(vcn) = &mut self.state {
+            vcn.ran = vcn.ran.filter(|&(ran, _)| ran != queue);
+        }
+        let mut kept = List::new(VramBlock(0));
+        for &other in self.hung.as_slice().iter().filter(|&&q| q != queue) {
+            _ = kept.push(other);
+        }
+        self.hung = kept;
     }
 
     /// Hand the oldest waiting job to a ring that is free and not held
     /// still.
     pub(crate) fn look<P: Platform>(&mut self, p: &P) -> Pumped {
-        let Some(vcn) = &mut self.vcn else {
+        let starts = self.starts;
+        let RingState::Running(vcn) = &mut self.state else {
             return Pumped::Idle;
         };
-        match vcn.stands(p) {
+        match vcn.stands(p, starts) {
             Pumped::Idle if self.stills == 0 && vcn.hand_next(p, &mut self.waiting) => {
                 Pumped::Running
             }
@@ -308,29 +476,36 @@ impl VideoRing {
 
     /// As `look`, told that `elapsed_ms` passed since the last: a job
     /// that has stood on the ring for `HANG_MS` is the error.
-    pub(crate) fn watch<P: Platform>(&mut self, p: &P, elapsed_ms: u32) -> Result<Pumped, Error> {
-        let Some(vcn) = &mut self.vcn else {
+    pub(crate) fn watch<P: Platform>(&mut self, p: &P, elapsed_ms: u32) -> Result<Pumped, Hung> {
+        let starts = self.starts;
+        let RingState::Running(vcn) = &mut self.state else {
             return Ok(Pumped::Idle);
         };
-        if vcn.stands(p) != Pumped::Running {
+        if vcn.stands(p, starts) != Pumped::Running {
             return Ok(self.look(p));
         }
-        let stood = vcn.stood.watched(vcn.wptr, elapsed_ms);
+        let stood = vcn.stood.watched(vcn.handed, elapsed_ms);
         if stood < HANG_MS {
             return Ok(Pumped::Running);
         }
-        Err(ErrorKind::QueueTimeout
-            .at("video job on the ring, ms", vcn.wptr, stood)
-            .want(HANG_MS))
+        Err(Hung {
+            start: self.starts,
+            handed: vcn.handed,
+            why: ErrorKind::QueueTimeout
+                .at("video job on the ring, ms", vcn.wptr, stood)
+                .want(HANG_MS),
+        })
     }
 
     /// Hold the ring still: nothing more is handed until `release`. What
     /// to wait for, for the job that runs to have ended, or nothing if
     /// the ring is not started.
     pub(crate) fn still(&mut self) -> Option<Drain> {
-        let vcn = self.vcn.as_ref()?;
+        let RingState::Running(vcn) = &self.state else {
+            return None;
+        };
         self.stills = self.stills.saturating_add(1);
-        Some(vcn.drain())
+        Some(vcn.drain(self.starts))
     }
 
     pub(crate) fn release<P: Platform>(&mut self, p: &P) -> Pumped {
@@ -344,16 +519,16 @@ impl VideoRing {
         let full = ErrorKind::QueueFull
             .at("video contexts on the card", 0u8, CONTEXTS.count_ones())
             .want(CONTEXTS.count_ones());
-        let vcn = self.vcn.as_mut().ok_or(full)?;
-        let context = MmhubContext::lowest(vcn.free).ok_or(full)?;
-        vcn.free &= !context.mask();
+        if !matches!(self.state, RingState::Running(_)) {
+            return Err(full);
+        }
+        let context = MmhubContext::lowest(self.free).ok_or(full)?;
+        self.free &= !context.mask();
         Ok(context)
     }
 
     pub(crate) const fn free_context(&mut self, context: MmhubContext) {
-        if let Some(vcn) = &mut self.vcn {
-            vcn.free |= context.mask();
-        }
+        self.free |= context.mask();
     }
 }
 
@@ -362,9 +537,9 @@ pub(crate) struct Vcn {
     gmc: GmcConfig,
     hdp: Hdp,
     rptr: RegAt,
-    free: u16,
     wptr: u32,
-    stood: Stood<u32>,
+    handed: u64,
+    stood: Stood<u64>,
     ran: Option<(VramBlock, u64)>,
 }
 
@@ -481,6 +656,31 @@ impl Vcn {
         smu: &mut SmuState,
     ) -> Result<VramBlock, Error> {
         write_queue_mode(p, ips, self.block, FW_QUEUE_DPG_HOLD_OFF)?;
+        if let Err(e) = self.rest(p, ips).await {
+            if e.kind != ErrorKind::QueueTimeout {
+                return Err(e);
+            }
+            p.log(
+                LogLevel::Error,
+                format_args!("video block powered down hung: {e}"),
+            );
+        }
+        power_down_vcn(p, ips, smu).await?;
+        Ok(self.block)
+    }
+
+    pub(crate) async fn kill<P: Platform>(
+        self,
+        p: &P,
+        ips: &IpTable,
+        smu: &mut SmuState,
+    ) -> Result<VramBlock, Error> {
+        write_queue_mode(p, ips, self.block, FW_QUEUE_DPG_HOLD_OFF)?;
+        power_down_vcn(p, ips, smu).await?;
+        Ok(self.block)
+    }
+
+    async fn rest<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<(), Error> {
         let power = ips.reg_offset(UVD_HWID, UVD_POWER_STATUS)?;
         // A gone card reads all ones, whose low bit is also 1.
         let tiles_off = |got: u32| {
@@ -505,14 +705,21 @@ impl Vcn {
         if wptr == u32::MAX {
             return Err(ErrorKind::Lost.at("video ring write pointer", self.wptr, wptr));
         }
-        Drain {
-            rptr: self.rptr,
-            end: wptr,
+        let pace = (20_000, HANG_MS * 1000);
+        match step::until(
+            p,
+            Wait::VideoRing,
+            pace,
+            || rreg32(p, self.rptr),
+            |r| r == wptr,
+        )
+        .await
+        {
+            Ok(_) => Ok(()),
+            Err(read) => Err(ErrorKind::QueueTimeout
+                .at("video ring read to", wptr, read)
+                .want(wptr)),
         }
-        .wait(p)
-        .await?;
-        power_down_vcn(p, ips, smu).await?;
-        Ok(self.block)
     }
 }
 
@@ -631,8 +838,8 @@ impl Vcn {
             gmc: *gmc,
             hdp,
             rptr: rptr_reg,
-            free: CONTEXTS,
             wptr,
+            handed: 0,
             stood: Stood::UNSEEN,
             ran: None,
         })
@@ -680,24 +887,26 @@ impl Vcn {
         }
         self.hdp.flush(p);
         self.wptr = self.wptr.wrapping_add(need) % RING_WORDS;
+        self.handed = self.handed.wrapping_add(1);
         self.ran = Some((job.queue, job.seq));
         ring_doorbell32(p, DOORBELL, self.wptr);
     }
 
-    const fn drain(&self) -> Drain {
+    const fn drain(&self, start: u32) -> Drain {
         Drain {
-            rptr: self.rptr,
             end: self.wptr,
+            start,
+            handed: self.handed,
         }
     }
 
-    fn stands<P: Platform>(&self, p: &P) -> Pumped {
+    fn stands<P: Platform>(&self, p: &P, start: u32) -> Pumped {
         if rreg32(p, self.rptr) == self.wptr {
             return Pumped::Idle;
         }
         let done = |(queue, seq): (VramBlock, u64)| p.vram_read64(queue.at(OFF_FENCE)) >= seq;
         match self.ran.is_some_and(done) {
-            true => Pumped::Draining(self.drain()),
+            true => Pumped::Draining(self.drain(start)),
             false => Pumped::Running,
         }
     }

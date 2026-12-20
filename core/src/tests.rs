@@ -2012,6 +2012,273 @@ fn refused_alloc_past_a_gigabyte_flushes_the_tables_it_added() {
     card.close().unwrap();
 }
 
+#[test]
+fn a_hung_video_job_ends_its_queue_and_no_other() {
+    let mock = MockPlatform::new(false, false);
+    let mut card = Local::open(mock.clone()).unwrap();
+    let [hangs, runs] = [Engine::Video, Engine::Video].map(|e| card.create_queue(e).unwrap());
+    let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+
+    let nowhere = IndirectBuffer {
+        va: 1 << 40,
+        dwords: 9,
+    };
+    let stuck = card.submit(&hangs, &[nowhere]).unwrap();
+    let behind = card.submit(&runs, &[video_write(&mem, 1)]).unwrap();
+    let hung = card.wait(&hangs, stuck, 3_000_000_000);
+    assert_eq!(hung.map_err(|e| e.kind), Err(ErrorKind::QueueTimeout));
+    assert_eq!(hangs.completed(), 0);
+
+    assert!(card.wait(&runs, behind, 1_000_000_000).unwrap());
+    assert_eq!(video_written(&mem), 1);
+    let after = card.submit(&runs, &[video_write(&mem, 2)]).unwrap();
+    assert!(card.wait(&runs, after, 1_000_000_000).unwrap());
+    assert_eq!(video_written(&mem), 2);
+
+    let refused = card.submit(&hangs, &[]);
+    assert_eq!(refused.map_err(|e| e.kind), Err(ErrorKind::QueueTimeout));
+    card.destroy_queue(hangs).unwrap();
+    card.destroy_queue(runs).unwrap();
+    card.free(mem).unwrap();
+    assert_eq!(mock.ended_told(), 0);
+    mock.assert_never_violated();
+    card.close()
+        .expect("a card that shuts down as a sound one does");
+}
+
+#[test]
+fn a_queue_destroyed_with_its_job_hung_leaves_no_mark_behind() {
+    let mock = MockPlatform::new(false, false);
+    let mut card = Local::open(mock.clone()).unwrap();
+    let [hangs, keeps] = [Engine::Video, Engine::Video].map(|e| card.create_queue(e).unwrap());
+    let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    let nowhere = IndirectBuffer {
+        va: 1 << 40,
+        dwords: 9,
+    };
+    card.submit(&hangs, &[nowhere]).unwrap();
+    card.destroy_queue(hangs).unwrap();
+
+    let fresh = card.create_queue(Engine::Video).unwrap();
+    let job = card.submit(&fresh, &[video_write(&mem, 1)]).unwrap();
+    assert!(card.wait(&fresh, job, 3_000_000_000).unwrap());
+    assert_eq!(video_written(&mem), 1);
+
+    card.destroy_queue(fresh).unwrap();
+    card.destroy_queue(keeps).unwrap();
+    card.free(mem).unwrap();
+    assert_eq!(mock.ended_told(), 0);
+    mock.assert_never_violated();
+    card.close()
+        .expect("a card that shuts down as a sound one does");
+}
+
+#[test]
+fn a_block_not_powered_up_after_a_hang_is_tried_again() {
+    let mock = MockPlatform::new(false, false);
+    let mut card = Local::open(mock.clone()).unwrap();
+    let [hangs, runs] = [Engine::Video, Engine::Video].map(|e| card.create_queue(e).unwrap());
+    let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    let nowhere = IndirectBuffer {
+        va: 1 << 40,
+        dwords: 9,
+    };
+    let stuck = card.submit(&hangs, &[nowhere]).unwrap();
+    let behind = card.submit(&runs, &[video_write(&mem, 1)]).unwrap();
+    mock.otherwise(Which::Next(What::Firmware("smu", PPSMC_MSG_POWERUPVCN)), 1);
+    let refused = card.wait(&hangs, stuck, 3_000_000_000);
+    assert_eq!(refused.map_err(|e| e.kind), Err(ErrorKind::SmuFailed));
+
+    assert!(card.wait(&runs, behind, 1_000_000_000).unwrap());
+    assert_eq!(video_written(&mem), 1);
+    card.destroy_queue(hangs).unwrap();
+    card.destroy_queue(runs).unwrap();
+    card.free(mem).unwrap();
+    assert_eq!(mock.ended_told(), 0);
+    mock.assert_never_violated();
+    card.close()
+        .expect("a card that shuts down as a sound one does");
+}
+
+#[test]
+fn a_refused_power_up_after_a_hang_keeps_the_block_owed_to_waiting_jobs() {
+    let mock = MockPlatform::new(false, false);
+    let mut card = Local::open(mock.clone()).unwrap();
+    let [hangs, runs] = [Engine::Video, Engine::Video].map(|e| card.create_queue(e).unwrap());
+    let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    let nowhere = IndirectBuffer {
+        va: 1 << 40,
+        dwords: 9,
+    };
+    let stuck = card.submit(&hangs, &[nowhere]).unwrap();
+    let behind = card.submit(&runs, &[video_write(&mem, 1)]).unwrap();
+    mock.otherwise(Which::Next(What::Firmware("smu", PPSMC_MSG_POWERUPVCN)), 1);
+    let refused = card.wait(&hangs, stuck, 3_000_000_000);
+    assert_eq!(refused.map_err(|e| e.kind), Err(ErrorKind::SmuFailed));
+
+    let mut filled = Vec::new();
+    while let Ok(b) = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc) {
+        filled.push(b);
+    }
+
+    assert!(card.wait(&runs, behind, 1_000_000_000).unwrap());
+    assert_eq!(video_written(&mem), 1);
+    for b in filled {
+        card.free(b).unwrap();
+    }
+    card.destroy_queue(hangs).unwrap();
+    card.destroy_queue(runs).unwrap();
+    card.free(mem).unwrap();
+    assert_eq!(mock.ended_told(), 0);
+    mock.assert_never_violated();
+    card.close()
+        .expect("a card that shuts down as a sound one does");
+}
+
+#[test]
+fn a_video_drain_waiter_overtaken_by_another_submit_does_not_hang_the_ring() {
+    use std::boxed::Box;
+
+    use super::card::{Card, Open};
+    use super::ledger::Op;
+    use super::platform::Driver;
+    use super::pm4::OFF_FENCE;
+    use super::step;
+    use super::sync::{Solo, Token};
+
+    let p = MockPlatform::new(false, false);
+    p.hold_queues();
+    let card = Card::<Solo>::boxed();
+    block(&p, card.bring_up(&p, &mut Token::root(), |_, _| {})).unwrap();
+    let mut open_slot = Box::new(core::mem::MaybeUninit::<Open<(), Solo>>::uninit());
+    block(&p, async {
+        let mut free = Token::root();
+        // SAFETY: `open_slot` lives for the test and is never moved.
+        unsafe { card.open(&p, &mut free, open_slot.as_mut_ptr(), ()) }.await
+    })
+    .unwrap();
+    // SAFETY: initialized by `card.open`.
+    let open = unsafe { open_slot.assume_init_ref() };
+
+    let alloc_block = || {
+        let mut out = [VramBlock(0)];
+        block(
+            &p,
+            card.ask(&p, &mut Token::root(), Op::Alloc, async |w, _, h, _| {
+                w.alloc_blocks(h, &mut out, false)
+            }),
+        )
+        .unwrap();
+        out[0]
+    };
+    let b1 = alloc_block();
+    let b2 = alloc_block();
+    let q1 = block(
+        &p,
+        card.create_queue(&p, &mut Token::root(), open, Engine::Video, b1, |_, _| {}),
+    )
+    .unwrap();
+    let q2 = block(
+        &p,
+        card.create_queue(&p, &mut Token::root(), open, Engine::Video, b2, |_, _| {}),
+    )
+    .unwrap();
+
+    let s1 = card.submit(&p, &mut Token::root(), open, q1, &[]).unwrap();
+    p.vram_write64(b1.at(OFF_FENCE), s1);
+
+    let mut free = Token::root();
+    let mut overtaken = false;
+    let mut s2 = 0;
+    let ran = step::drive(card.pump(&p, &mut free), || {
+        if !overtaken {
+            overtaken = true;
+            p.run_gpu();
+            s2 = card.submit(&p, &mut Token::root(), open, q2, &[]).unwrap();
+            p.run_gpu();
+        }
+        p.wait(p.resume().take(), 0);
+    })
+    .unwrap();
+    assert!(overtaken);
+    assert_eq!(p.vram_read64(b2.at(OFF_FENCE)), s2);
+    assert!(!ran);
+
+    let mut hung = Vec::new();
+    let _ = block(
+        &p,
+        card.watch(&p, &mut Token::root(), open, 0, |id, _| hung.push(id)),
+    )
+    .unwrap();
+    assert!(hung.is_empty(), "innocent queue {hung:?} was marked hung");
+
+    block(&p, card.close(&p, &mut Token::root(), open, |_, _| {}));
+    assert!(block(&p, card.shut_down(&p, &mut Token::root())));
+    p.assert_never_violated();
+}
+
+#[test]
+fn a_stale_video_hang_report_does_not_kill_a_later_job() {
+    use super::vcn::v5_0_0::Hung;
+
+    let mock = MockPlatform::new(false, false);
+    mock.hold_queues();
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let mut q1 = dev.create_video_queue(&mut space).unwrap();
+    let mut q2 = dev.create_video_queue(&mut space).unwrap();
+
+    dev.submit_video(&mut q1, &[]).unwrap();
+    dev.platform().run_gpu();
+    assert!(!dev.pump_video().unwrap());
+    dev.submit_video(&mut q2, &[]).unwrap();
+
+    let stale = Hung {
+        start: 1,
+        handed: 1,
+        why: ErrorKind::QueueTimeout.at("stale hang", 0u8, 0u8),
+    };
+    assert!(!dev.video_hung_report(stale).unwrap());
+    assert!(!dev.video_hung(&q2), "stale hang report killed innocent q2");
+
+    dev.platform().run_gpu();
+    assert!(!dev.pump_video().unwrap());
+    dev.destroy_video_queue(q1, &mut space).unwrap();
+    dev.destroy_video_queue(q2, &mut space).unwrap();
+    dev.destroy_address_space(space).unwrap();
+    dev.shutdown().unwrap();
+}
+
+#[test]
+fn a_video_job_ending_at_a_reused_wptr_starts_a_fresh_hang_clock() {
+    let mock = MockPlatform::new(false, false);
+    mock.hold_queues();
+    let mut dev = Device::bring_up(mock.clone()).unwrap();
+    let mut space = dev.create_address_space().unwrap();
+    let mut queue = dev.create_video_queue(&mut space).unwrap();
+
+    dev.submit_video(&mut queue, &[]).unwrap();
+    assert!(dev.watch_video(0).unwrap());
+    assert!(dev.watch_video(HANG_MS - 1).unwrap());
+    dev.platform().run_gpu();
+    assert!(!dev.pump_video().unwrap());
+
+    for _ in 0..63 {
+        dev.submit_video(&mut queue, &[]).unwrap();
+        dev.platform().run_gpu();
+        assert!(!dev.pump_video().unwrap());
+    }
+    dev.submit_video(&mut queue, &[]).unwrap();
+    assert!(dev.watch_video(1).unwrap());
+    assert!(!dev.video_hung(&queue));
+
+    dev.platform().run_gpu();
+    assert!(!dev.pump_video().unwrap());
+    dev.destroy_video_queue(queue, &mut space).unwrap();
+    dev.destroy_address_space(space).unwrap();
+    dev.shutdown().unwrap();
+}
+
 fn video_job(mem: &Memory, words: &[u32]) -> IndirectBuffer {
     for (i, &w) in words.iter().enumerate() {
         // SAFETY: `mem` is live and its cpu view spans its blocks.

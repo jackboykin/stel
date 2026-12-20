@@ -374,8 +374,11 @@ extern "C" fn stel_card_begin_reset(p: *mut Card) -> u64 {
     let c = card(p);
     c.run(async |kp, free| {
         let mut text = KVec::new();
-        let note = async |whole: &Whole, held: &mut Token<level::Whole>, ended: bool| {
-            let state = whole.state(kp, held).await;
+        let note = async |whole: &Whole,
+                          v: &card::Parts<'_, KLock>,
+                          held: &mut Token<level::Whole>,
+                          ended: bool| {
+            let state = whole.state(kp, held, v).await;
             let why = match (state.cause, ended) {
                 (Some(e), _) => Why::EndedBy(e),
                 (None, false) => Why::Fault,
@@ -797,7 +800,7 @@ extern "C" fn stel_card_watch(p: *mut Card, elapsed_ms: u32) -> bool {
         });
         ask.await
     });
-    watched.unwrap_or(false)
+    watched.unwrap_or_else(|_| !c.core.lost())
 }
 
 #[unsafe(no_mangle)]
@@ -1186,12 +1189,13 @@ extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
     let c = card(p);
     let mut out = Seq(m);
     c.run(async |kp, free| {
-        let show = async |whole: Option<(&Whole, &mut Token<level::Whole>)>| {
-            let Some((whole, held)) = whole else {
+        let show = async |seen: Option<(&Whole, &card::Parts<'_, KLock>)>,
+                          held: &mut Token<level::Whole>| {
+            let Some((whole, v)) = seen else {
                 _ = writeln!(out, "down");
                 return;
             };
-            _ = writeln!(out, "{}", whole.state(kp, held).await);
+            _ = writeln!(out, "{}", whole.state(kp, held, v).await);
             match whole.read_metrics(kp, held).await {
                 Ok(s) => _ = writeln!(
                     out,

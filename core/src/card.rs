@@ -564,12 +564,17 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        f: impl AsyncFnOnce(Option<(&Whole<R>, &mut Token<level::Whole>)>) -> T,
+        f: impl AsyncFnOnce(Option<(&Whole<R>, &Parts<'_, R>)>, &mut Token<level::Whole>) -> T,
     ) -> T {
         let mut body = self.body.see(p, free).await;
         let (body, held) = body.parts();
         let up = matches!(body.state(), State::Live | State::Dead);
-        f(body.whole().filter(|_| up).map(|whole| (whole, held))).await
+        let door = Parts { card: self };
+        f(
+            body.whole().filter(|_| up).map(|whole| (whole, &door)),
+            held,
+        )
+        .await
     }
 
     /// As `look`, with no conversation beside it.
@@ -742,7 +747,7 @@ impl<R: RawLock> Card<R> {
         &self,
         p: &P,
         free: &mut Token<Free>,
-        note: impl AsyncFnOnce(&Whole<R>, &mut Token<level::Whole>, bool),
+        note: impl AsyncFnOnce(&Whole<R>, &Parts<'_, R>, &mut Token<level::Whole>, bool),
     ) -> u64 {
         self.keep(p, free, Op::Reset, async |body, held| {
             let ended = body.state() == State::Dead;
@@ -752,7 +757,8 @@ impl<R: RawLock> Card<R> {
             self.end_parts(held);
             let _ = self.phase.mark_lost();
             if let Some(whole) = body.whole() {
-                note(whole, held, ended).await;
+                let door = Parts { card: self };
+                note(whole, &door, held, ended).await;
             }
             let over = self.phase.advance();
             body.state = State::Resetting;
@@ -1015,7 +1021,9 @@ impl<R: RawLock> Card<R> {
     /// fence stood still with work behind it for `HANG_MS` has hung: the
     /// scheduler takes it off the card, the others left running, it is
     /// destroyed, and `forgot` is told its id. A scheduler that does not
-    /// give it up ends the card.
+    /// give it up ends the card. A video queue whose job the block hung
+    /// on is destroyed and told of likewise: the block was powered down
+    /// when it was found.
     pub async fn watch<P: Platform, X>(
         &self,
         p: &P,
@@ -1026,7 +1034,25 @@ impl<R: RawLock> Card<R> {
     ) -> Result<bool, Error> {
         self.see_for(p, free, Op::Watch, open, async |cx, room| {
             let mut busy = false;
-            for (id, name) in open.names().filter(|(_, name)| !name.video) {
+            for (id, name) in open.names() {
+                if name.video {
+                    let hung = self.video.with(cx.held, |part, _| {
+                        let (queue, _) =
+                            part.queues.get(usize::from(name.slot))?.kept(name.serial)?;
+                        Some(part.ring.hung(queue.block))
+                    });
+                    if hung == Some(true) {
+                        p.log(
+                            LogLevel::Error,
+                            format_args!("video queue hung, and is ended: pasid {}", open.pasid),
+                        );
+                        _ = open.drop_name(id);
+                        forgot(id, cx.held);
+                        let work = self.take_work(cx.held, name)?;
+                        self.end_work(p, cx, room, work).await?;
+                    }
+                    continue;
+                }
                 let Some(place) = self.rings.get(usize::from(name.slot)) else {
                     continue;
                 };
@@ -1305,7 +1331,7 @@ impl<R: RawLock> Card<R> {
     }
 
     /// Hand the video ring its next job, as its interrupt asks: whether a
-    /// job runs. Ends the card whose ring has hung.
+    /// job runs. A block found hung is powered down.
     pub async fn pump<P: Platform>(&self, p: &P, free: &mut Token<Free>) -> Result<bool, Error> {
         if self.lost() {
             return Err(unhealthy());
@@ -1313,9 +1339,11 @@ impl<R: RawLock> Card<R> {
         let pumped = vcn5::pump(p, free, &Parts { card: self }).await;
         match pumped {
             Ok(runs) => Ok(runs),
-            Err(e) => {
-                self.see_live(p, free, Op::Pump, async |cx| Err(cx.whole.end(e)))
-                    .await
+            Err(hung) => {
+                self.see_live(p, free, Op::Pump, async |cx| {
+                    cx.whole.video_hung(p, cx.held, &cx.door, hung).await
+                })
+                .await
             }
         }
     }
@@ -1349,6 +1377,15 @@ impl Card<super::sync::Solo> {
         self.rings[usize::from(name.slot)].with(free, |slot, _| {
             slot.kept(name.serial).map(|(ring, _)| read(ring))
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn on_video_ring<T>(
+        &self,
+        free: &mut Token<Free>,
+        read: impl FnOnce(&VideoRing) -> T,
+    ) -> T {
+        self.video.with(free, |part, _| read(&part.ring))
     }
 
     pub fn boxed() -> std::boxed::Box<Self> {

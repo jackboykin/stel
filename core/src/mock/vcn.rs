@@ -8,6 +8,7 @@ use std::vec::Vec;
 
 use super::super::gmc::mmhub_v4_1_0_regs as mh;
 use super::super::ih::v7_0_regs::{SOC21_IH_CLIENTID_VCN, VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE};
+use super::super::mem::{BLOCK_SIZE, VramBlock};
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::platform::field_get;
 use super::super::psp::gfx_if_defs::{GFX_FW_TYPE_VCN, GFX_FW_TYPE_VCN0_RAM};
@@ -65,6 +66,12 @@ const RANGE_LO: u32 =
 const RANGE_HI: u32 =
     reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32) + RANGE_DIST * ENGINE;
 
+enum VcnErr {
+    Silent,
+    Card(&'static str),
+    Message(&'static str),
+}
+
 #[derive(Default)]
 pub(super) struct Vcn {
     powered: bool,
@@ -98,15 +105,27 @@ impl OracleState {
         self.vcn.wedged
     }
 
+    /// The block holds a job it has not ended: one gated so is given up
+    /// on, and comes back sound. Whether the driver waited its leash out
+    /// first is the schedule's to judge.
+    const fn vcn_given_up(&self) -> bool {
+        self.vcn.hung || self.vcn.rptr != self.vcn.wptr
+    }
+
     pub(super) fn vcn_power(&mut self, on: bool) {
         if on {
             self.vcn.powered = true;
             self.vcn.posted = false;
             self.vcn.dpg_idle_ticks = 0;
         } else {
-            if self.vcn.powered && (self.vcn.posted || self.vcn.dpg_idle_ticks > 0) {
+            if self.vcn.powered
+                && (self.vcn.posted || (self.vcn.dpg_idle_ticks > 0 && !self.vcn_given_up()))
+            {
                 self.vcn.wedged = true;
             }
+            self.regs
+                .retain(|at, _| !(VCN_WINDOW_START..VCN_WINDOW_END).contains(at));
+            self.vcn.hung = false;
             self.vcn.powered = false;
             self.vcn.started = false;
             self.vcn.dpg_idle_ticks = 0;
@@ -171,7 +190,7 @@ impl OracleState {
                             & vcn::FW_QUEUE_DPG_HOLD_OFF
                             != 0
                     });
-                    if self.vcn.dpg_idle_ticks > 0 || !hold_off {
+                    if (self.vcn.dpg_idle_ticks > 0 && !self.vcn_given_up()) || !hold_off {
                         self.vcn.wedged = true;
                     }
                 }
@@ -341,7 +360,14 @@ impl OracleState {
                 *word = self.read_u32_vram(ring + u64::from((self.vcn.rptr + i) % words) * 4);
             }
             if !ended && let Err(why) = self.vcn_command(command) {
-                self.refused = self.refused.take().or(why.map(Into::into));
+                match why {
+                    VcnErr::Silent => {}
+                    VcnErr::Card(msg) => self.refuse_video(None, msg),
+                    VcnErr::Message(msg) => {
+                        let queue = self.vcn_job_queue(ring, words);
+                        self.refuse_video(queue, msg);
+                    }
+                }
                 self.vcn.hung = true;
                 return;
             }
@@ -349,11 +375,40 @@ impl OracleState {
             self.vcn.rptr = (self.vcn.rptr + len) % words;
         }
         if !ended {
-            self.refused = Some("the video ring was handed padding alone".into());
+            self.refuse("the video ring was handed padding alone");
         }
     }
 
-    fn vcn_command(&mut self, command: [u32; 5]) -> Result<(), Option<&'static str>> {
+    fn vcn_job_queue(&self, ring: u64, words: u32) -> Option<VramBlock> {
+        let mut at = self.vcn.rptr;
+        while at != self.vcn.wptr {
+            let op = self.read_u32_vram(ring + u64::from(at) * 4);
+            let len = match op {
+                vcn::VCN_ENC_CMD_REG_WRITE => 3,
+                vcn::VCN_ENC_CMD_REG_WAIT | vcn::VCN_ENC_CMD_FENCE => 4,
+                vcn::VCN_ENC_CMD_IB => 5,
+                _ => 1,
+            };
+            let left = self.vcn.wptr.wrapping_sub(at) % words;
+            if len > left {
+                return None;
+            }
+            if op == vcn::VCN_ENC_CMD_FENCE {
+                let lo = self.read_u32_vram(ring + u64::from((at + 1) % words) * 4);
+                let hi = self.read_u32_vram(ring + u64::from((at + 2) % words) * 4);
+                let off = (u64::from(lo) | u64::from(hi) << 32).checked_sub(MOCK_MC_BASE)?;
+                return (off < self.vram.len() as u64)
+                    .then_some(VramBlock((off / BLOCK_SIZE) as u32));
+            }
+            if op == vcn::VCN_ENC_CMD_END {
+                return None;
+            }
+            at = (at + len) % words;
+        }
+        None
+    }
+
+    fn vcn_command(&mut self, command: [u32; 5]) -> Result<(), VcnErr> {
         let [_, a, b, c, _] = command;
         match command[0] {
             vcn::VCN_ENC_CMD_NO_OP | vcn::VCN_ENC_CMD_END => {}
@@ -366,29 +421,38 @@ impl OracleState {
             vcn::VCN_ENC_CMD_FENCE => {
                 let at = (u64::from(a) | u64::from(b) << 32).wrapping_sub(MOCK_MC_BASE);
                 if at.saturating_add(4) > self.vram.len() as u64 {
-                    return Err(None);
+                    return Err(VcnErr::Silent);
                 }
                 self.write_u32_vram(at, c);
             }
             vcn::VCN_ENC_CMD_REG_WAIT => {
                 if self.reg(a >> 2) & b != c {
-                    return Err(None);
+                    return Err(VcnErr::Silent);
                 }
             }
-            vcn::VCN_ENC_CMD_REG_WRITE => return Err(Some("a video job wrote a register")),
+            vcn::VCN_ENC_CMD_REG_WRITE => return Err(VcnErr::Card("a video job wrote a register")),
             vcn::VCN_ENC_CMD_IB => {
                 let tables = self
                     .context_tables(a)
-                    .ok_or(Some("a video job named no context"))?;
+                    .ok_or(VcnErr::Card("a video job named no context"))?;
                 if tables == 0 {
-                    return Err(Some("a video job named a context pointing at no tables"));
+                    return Err(VcnErr::Card(
+                        "a video job named a context pointing at no tables",
+                    ));
                 }
-                let root = (tables & !0xfff).checked_sub(MOCK_FB_OFFSET).ok_or(None)?;
-                self.tlb_video_walk(a, root).map_err(Some)?;
+                let root = (tables & !0xfff)
+                    .checked_sub(MOCK_FB_OFFSET)
+                    .ok_or(VcnErr::Silent)?;
+                self.tlb_video_walk(a, root).map_err(VcnErr::Card)?;
                 let [_, _, lo, hi, dwords] = command;
-                return self.vcn_message(tables, u64::from(lo) | u64::from(hi) << 32, dwords);
+                return self
+                    .vcn_message(tables, u64::from(lo) | u64::from(hi) << 32, dwords)
+                    .map_err(|e| match e {
+                        Some(msg) => VcnErr::Message(msg),
+                        None => VcnErr::Silent,
+                    });
             }
-            _ => return Err(Some("a video command is not modelled")),
+            _ => return Err(VcnErr::Card("a video command is not modelled")),
         }
         Ok(())
     }

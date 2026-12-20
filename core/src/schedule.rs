@@ -108,6 +108,9 @@ struct Queue {
     /// Where the fence stood at the last time step, and how much of the
     /// program's time its work has been outstanding with it standing there.
     standing: (u64, u64),
+    /// A video queue handed a job that reads what its client does not
+    /// hold: the block hangs on it, and the queue is ended.
+    touched: bool,
 }
 
 /// A word a submission writes, known only once its queue's fence says the
@@ -189,7 +192,9 @@ struct Book {
     /// The card reported a fault, which a sound card does when a client
     /// touches what it does not hold.
     faulted: bool,
-    video_touched: bool,
+    /// Video queue blocks whose client freed memory while a job of theirs
+    /// stood behind another's that hung: that job alone may read garbage.
+    touched_video: BTreeSet<u32>,
     /// The queues run only when the gpu does, however much time passes.
     queues_held: bool,
     /// The video ring hung, as one on a card whose queues are held does
@@ -234,7 +239,7 @@ impl World {
             ended: None,
             dead: false,
             faulted: false,
-            video_touched: false,
+            touched_video: BTreeSet::new(),
             queues_held: false,
             hung: false,
             gone: false,
@@ -425,6 +430,7 @@ impl World {
         let b = &mut *self.book.borrow_mut();
         match made {
             Ok((id, block)) => {
+                b.touched_video.remove(&block.0);
                 let client = b.client_mut(c);
                 client.refresh();
                 let graphics = self
@@ -450,6 +456,7 @@ impl World {
                     lane,
                     seen: (!self.p.gone()).then_some(0),
                     standing: (0, 0),
+                    touched: false,
                 });
                 b.log += &format!("{step}: queue {c} {engine:?} on lane {lane}\n");
             }
@@ -546,6 +553,21 @@ impl World {
                     {
                         let b = &mut *self.book.borrow_mut();
                         b.settle();
+                        let p = &self.p;
+                        let mut touched = Vec::new();
+                        for queue in b
+                            .client_mut(c)
+                            .queues
+                            .iter_mut()
+                            .filter(|queue| queue.graphics.is_none())
+                        {
+                            let left = p.aside(|| queue.completed(p)) < queue.submitted;
+                            if left {
+                                queue.touched = true;
+                                touched.push(queue.block.0);
+                            }
+                        }
+                        b.touched_video.extend(touched);
                         let ours = |at: u64| blocks.contains(&(at & !(BLOCK_SIZE - 1)));
                         if let Err(broken) = b.written_holds(ours) {
                             b.broken.get_or_insert(broken);
@@ -908,7 +930,7 @@ impl World {
         let mut b = self.book.borrow_mut();
         if result.is_ok() {
             b.touches.push((pasid, va));
-            b.video_touched |= video;
+            b.client_mut(c).queues[q].touched |= video;
         }
         b.log += &format!("{step}: touch {c} {va:x}: {result:?}\n");
     }
@@ -920,6 +942,10 @@ impl World {
             b.log += &format!("{step}: video pumped: {:?}\n", e.kind);
         }
     }
+    fn hung_video(&self) -> Vec<VramBlock> {
+        (self.card).on_video_ring(&mut Token::root(), |ring| ring.hung_queues().to_vec())
+    }
+
     fn video_budget(&self) -> usize {
         self.book
             .borrow()
@@ -1020,7 +1046,16 @@ impl World {
                 return;
             }
         }
+        let seen = || {
+            (self.card).on_video_ring(&mut Token::root(), |ring| {
+                (ring.hung_queues().len(), ring.starts())
+            })
+        };
+        let before = seen();
         let watched = self.watch_video(ms).await;
+        let after = seen();
+        let judged = after.0 > before.0;
+        let began = after.1 != before.1;
         // The video work as the pass leaves it: a job the card ran within
         // the pass did not stand through it.
         let (mut video_moved, mut video_outstanding) = (false, false);
@@ -1041,13 +1076,22 @@ impl World {
             (false, _) => 0,
         };
         let stood = b.video_stood;
+        if (judged || watched.is_err())
+            && video_outstanding
+            && !self.p.gone()
+            && stood < u64::from(HANG_MS)
+        {
+            b.broken
+                .get_or_insert(format!("the video ring was judged hung after {stood} ms"));
+        }
         if let Err(e) = watched {
             b.refused(None, e);
-            if video_outstanding && !self.p.gone() && stood < u64::from(HANG_MS) {
-                b.broken
-                    .get_or_insert(format!("the video ring was judged hung after {stood} ms"));
-            }
             b.log += &format!("{step}: video watched: {:?}\n", e.kind);
+        } else if judged || began {
+            b.video_stood = 0;
+            if judged {
+                b.log += &format!("{step}: video job hung\n");
+            }
         } else if stood >= u64::from(3 * HANG_MS) {
             b.broken.get_or_insert(format!(
                 "the video ring stood {stood} ms with work outstanding"
@@ -1227,18 +1271,30 @@ impl World {
             .borrow_mut()
             .began
             .push((self.p.choices_made(), steps));
+        let hangs = {
+            let b = self.book.borrow();
+            let queues = b.clients.iter().flatten().flat_map(|cl| &cl.queues);
+            queues.filter(|queue| queue.touched).count()
+        };
+        for _ in 0..=hangs {
+            if !self.book.borrow().dead {
+                self.run_all(steps).await;
+                self.book.borrow_mut().observe_bus();
+            }
+            for _ in 0..2 {
+                if !self.book.borrow().dead {
+                    self.time(steps, HANG_MS).await;
+                    self.book.borrow_mut().observe_bus();
+                }
+            }
+        }
         if !self.book.borrow().dead {
             self.run_all(steps).await;
             self.book.borrow_mut().observe_bus();
         }
-        for _ in 0..2 {
-            if !self.book.borrow().dead {
-                self.time(steps, HANG_MS).await;
-                self.book.borrow_mut().observe_bus();
-            }
-        }
         self.check().await?;
-        self.book.borrow().finished()
+        let hung = self.hung_video();
+        self.book.borrow().finished(&hung)
     }
 
     async fn idle(&self, steps: u64) -> Result<(), String> {
@@ -1536,8 +1592,15 @@ impl Book {
                 self.heard
             ));
         }
-        if let Some(why) = p.take_refused() {
-            return Err(format!("the card refused what it was handed: {why}"));
+        if let Some(refused) = p.take_refused_detail()
+            && !refused
+                .video_queue
+                .is_some_and(|block| self.touched_video.contains(&block.0))
+        {
+            return Err(format!(
+                "the card refused what it was handed: {}",
+                refused.why
+            ));
         }
         // What the card reads of vram has been flushed to it.
         if let Some(at) = p.read_early() {
@@ -1654,7 +1717,7 @@ impl Book {
         }
     }
 
-    fn finished(&self) -> Result<(), String> {
+    fn finished(&self, hung: &[VramBlock]) -> Result<(), String> {
         if !self.dead {
             let p = &self.p;
             for (c, client) in self.clients.iter().enumerate() {
@@ -1662,7 +1725,7 @@ impl Book {
                     continue;
                 };
                 let speaks = |queue: &&Queue| {
-                    queue.seen.is_some() && !(self.video_touched && queue.graphics.is_none())
+                    queue.seen.is_some() && !queue.touched && !hung.contains(&queue.block)
                 };
                 for queue in client.queues.iter().filter(speaks) {
                     let done = p.aside(|| queue.completed(p));
@@ -1817,7 +1880,7 @@ pub(super) fn over_seeds(default: u64, each: impl Fn(u64, bool) -> Result<(), St
 fn run(seed: u64) -> Result<String, String> {
     let world = run_until_closed(seed, None)?;
     let b = world.book.borrow();
-    if b.dead && !b.faulted && !b.hung && !b.video_touched {
+    if b.dead && !b.faulted && !b.hung {
         return Err(format!(
             "a sound card's scheduler stopped answering\n{}",
             b.log
@@ -2049,6 +2112,19 @@ fn each_invariant_refuses_what_it_forbids() {
     };
     world.send(0, 0, &[nothing]).unwrap();
     block(&world.p, world.run_all(6));
+    broken(&mut world, "the card refused what it was handed");
+
+    let mut world = with_queue(Engine::Video);
+    block(&world.p, world.queue(0, 10, Engine::Video));
+    let touched = world.book.get_mut().client(0).queues[0].block;
+    world.book.get_mut().touched_video.insert(touched.0);
+    world.book.get_mut().client_mut(0).queues[0].touched = true;
+    let nothing = IndirectBuffer {
+        va: world.book.get_mut().client(0).mems[0].va + BLOCK_SIZE,
+        dwords: 9,
+    };
+    world.send(0, 1, &[nothing]).unwrap();
+    block(&world.p, world.run_all(12));
     broken(&mut world, "the card refused what it was handed");
 
     // A block handed to two mappings the host counted as one.

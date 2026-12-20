@@ -270,14 +270,14 @@ impl OracleState {
                     want_sel == Some(sel) && complete == 0
                 });
                 if !ok {
-                    self.refused = Some("sink told training pattern before source set it".into());
+                    self.refuse("sink told training pattern before source set it");
                 }
             }
             if let Some(&first_lane) = lane_bytes.first() {
                 let want_drive = first_lane & !0x24;
                 let ok = phy_idx.is_some_and(|phy| self.micro.phys[phy].drive == want_drive);
                 if !ok {
-                    self.refused = Some("sink told lane drive before source set it".into());
+                    self.refuse("sink told lane drive before source set it");
                 }
             }
             return;

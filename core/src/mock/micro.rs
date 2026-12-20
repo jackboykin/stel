@@ -270,7 +270,7 @@ impl OracleState {
                     }
                 }
                 0 if kind == defs::DMUB_CMD__VBIOS => self.micro_vbios(entry, header),
-                0 => self.refused = Some("a microcontroller command is not modelled".into()),
+                0 => self.refuse("a microcontroller command is not modelled"),
                 1 => {}
                 _ => {
                     self.micro.stuck = true;
@@ -291,7 +291,7 @@ impl OracleState {
         let sub = field_get(header, defs::CMD_HEADER_SUB_TYPE);
         let bytes = field_get(header, defs::CMD_HEADER_PAYLOAD_BYTES) as usize;
         if sub != defs::DMUB_CMD__VBIOS_DIG1_TRANSMITTER_CONTROL || bytes != defs::TX_CONTROL_SIZE {
-            self.refused = Some("unexpected vbios microcontroller command".into());
+            self.refuse("unexpected vbios microcontroller command");
             return;
         }
         let body = entry + defs::CMD_HEADER_SIZE as u64;
@@ -306,7 +306,7 @@ impl OracleState {
         let connobj_id = byte(defs::TX_CONTROL_CONNOBJ_ID);
         if phy >= dcn::DIG_INSTANCES || digfe_sel != 0 || hpdsel == 0 || hpdsel > dcn::HPD_INSTANCES
         {
-            self.refused = Some("invalid transmitter control target".into());
+            self.refuse("invalid transmitter control target");
             return;
         }
         let dig = |reg: Reg| Self::dmu_at(reg.after(u32::from(phy) * dcn::DIG_INSTANCE_DWORDS));
@@ -326,8 +326,7 @@ impl OracleState {
                     || !valid_lanes
                     || !ready
                 {
-                    self.refused =
-                        Some("transmitter enable with invalid parameters or setup".into());
+                    self.refuse("transmitter enable with invalid parameters or setup");
                     return;
                 }
                 let cntl_at = dig(dcn::DIG0_DIG_BE_CNTL);
@@ -359,7 +358,7 @@ impl OracleState {
                     || max_bits != 0
                     || swing + emph > 3
                 {
-                    self.refused = Some("transmitter drive command invalid".into());
+                    self.refuse("transmitter drive command invalid");
                     return;
                 }
                 slot.drive = mode_or_drive;
@@ -369,11 +368,11 @@ impl OracleState {
                 if mode_or_drive != defs::ATOM_ENCODER_MODE_DP
                     || connobj_id != CONNECTOR_OBJECT_ID_DISPLAYPORT as u8
                 {
-                    self.refused = Some("transmitter disable command invalid".into());
+                    self.refuse("transmitter disable command invalid");
                     return;
                 }
                 if self.sink_awake_on(hpd.into()) {
-                    self.refused = Some("a phy turned off under an awake sink".into());
+                    self.refuse("a phy turned off under an awake sink");
                     return;
                 }
                 let clk_at = dig(dcn::DIG0_DIG_BE_CLK_CNTL);
@@ -409,7 +408,7 @@ impl OracleState {
                 self.micro.phys[usize::from(phy)] = Phy::default();
             }
             _ => {
-                self.refused = Some("unmodelled transmitter control action".into());
+                self.refuse("unmodelled transmitter control action");
             }
         }
     }

@@ -480,15 +480,24 @@ impl<P: Host> Interface for Local<P> {
                 if work.completed(self.dev.platform()) >= value {
                     return Ok(true);
                 }
-                if let Work::Video(_) = work {
+                if let Work::Video(queue) = work {
                     self.dev.pump_video()?;
+                    if self.dev.video_hung(queue) {
+                        return Err(ErrorKind::QueueTimeout.at("video job", value, 0u8));
+                    }
                 }
                 let p = self.dev.platform();
                 block(p, step::pause_us(p, 20));
             }
             match work {
                 Work::Graphics(ring) => self.dev.watch(ring, 1)?,
-                Work::Video(_) => self.dev.watch_video(1)?,
+                Work::Video(queue) => {
+                    let busy = self.dev.watch_video(1)?;
+                    if self.dev.video_hung(queue) {
+                        return Err(ErrorKind::QueueTimeout.at("video job", value, 0u8));
+                    }
+                    busy
+                }
             };
         }
         Ok(work.completed(self.dev.platform()) >= value)

@@ -227,7 +227,7 @@ struct OracleState {
     /// The queues run as soon as they are rung.
     queues_eager: bool,
     shaders: Option<std::boxed::Box<dyn Shaders>>,
-    refused: Option<std::string::String>,
+    refused: Option<Refused>,
     mes_pipe_db: [u32; 2],
     mes_opcodes: Vec<(usize, u32)>,
     mes_gfx_hqd_mask: u32,
@@ -441,6 +441,27 @@ impl Default for OracleState {
             pixel_pipe_enable: 0,
         }
     }
+}
+
+impl OracleState {
+    pub(super) fn refuse(&mut self, why: impl Into<String>) {
+        self.refused = Some(Refused {
+            why: why.into(),
+            video_queue: None,
+        });
+    }
+
+    pub(super) fn refuse_video(&mut self, queue: Option<VramBlock>, why: impl Into<String>) {
+        self.refused.get_or_insert(Refused {
+            why: why.into(),
+            video_queue: queue,
+        });
+    }
+}
+
+pub struct Refused {
+    pub why: String,
+    pub video_queue: Option<VramBlock>,
 }
 
 impl OracleState {
@@ -920,6 +941,10 @@ impl MockPlatform {
     }
 
     pub fn take_refused(&self) -> Option<std::string::String> {
+        self.state.borrow_mut().refused.take().map(|r| r.why)
+    }
+
+    pub fn take_refused_detail(&self) -> Option<Refused> {
         self.state.borrow_mut().refused.take()
     }
 
