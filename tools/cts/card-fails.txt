@@ -1715,4 +1715,3 @@ dEQP-VK.spirv_assembly.type.scalar.u64.switch_vert
 dEQP-VK.transform_feedback.fuzz.*
 dEQP-VK.transform_feedback.simple.holes_extra_draw_vert
 dEQP-VK.transform_feedback.simple.holes_vert
-dEQP-VK.video.decode.*
