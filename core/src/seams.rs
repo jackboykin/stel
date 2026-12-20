@@ -3,6 +3,13 @@
 //! the program's log changes, or the card does not shut down as a sound one
 //! does. A kind of write no seed notices dropped is one the model does not
 //! understand, or, on the card, one the driver does not need.
+//!
+//! A kind is a call, its register, and the kind of step that made it. One
+//! listed as unnoticed may be cut otherwise, where a step makes one write
+//! for more than one end: it may name the value written (`= 100`), say
+//! `again` for a write of what the driver last wrote there, or both, and
+//! leave the step out for every step. All it names is then unnoticed, and the rest
+//! of the register's writes are counted without it.
 //! The ordinary suite runs 32 seeds, `scripts/gate.sh seams N` N of them.
 
 use std::collections::BTreeMap;
@@ -29,11 +36,27 @@ fn noticed(seed: u64, n: u64, sound: &str) -> bool {
 }
 
 /// A kind of write: the call, the register or doorbell for those that name
-/// one, and the kind of step that made it.
-fn kind(call: &str, at: u64, step: &str) -> String {
-    match call {
-        "mmio_write32" | "pci_write_u16" | "pci_write_u32" => format!("{call} {at:x} in {step}"),
-        _ => format!("{call} in {step}"),
+/// one, and the kind of step that made it; or the listed kind that names
+/// this write.
+fn kind(call: &str, at: u64, val: u64, again: bool, step: &str) -> String {
+    let what = match call {
+        "mmio_write32" | "pci_write_u16" | "pci_write_u32" => format!("{call} {at:x}"),
+        _ => call.into(),
+    };
+    let cuts = [
+        Some(what.clone()),
+        Some(format!("{what} = {val:x}")),
+        again.then(|| format!("{what} again")),
+        again.then(|| format!("{what} = {val:x} again")),
+    ];
+    let named = |cut: &String| {
+        let stepped = format!("{cut} in {step}");
+        (UNNOTICED.iter())
+            .find_map(|&(listed, _)| (listed == cut || listed == stepped).then_some(listed))
+    };
+    match cuts.iter().flatten().find_map(named) {
+        Some(listed) => listed.into(),
+        None => format!("{what} in {step}"),
     }
 }
 
@@ -49,26 +72,30 @@ const UNNOTICED: &[(&str, &str)] = &[
         "a closing client's entries are cleared and its space destroyed next, \
          so no queue walks them again",
     ),
-    ("mmio_write32 16292 in closing", SMU_ARGUMENT),
-    ("mmio_write32 16292 in pass", SMU_ARGUMENT),
-    ("mmio_write32 7e02 in closing", DYNAMIC_GATING),
-    ("mmio_write32 7e02 in pass", DYNAMIC_GATING),
     (
-        "mmio_write32 7eac in queue",
+        "mmio_write32 16292 again",
+        "the smu's argument to a video power message, which the one before \
+         it left the same; no program asks the smu anything between, but on \
+         the card a display clock can, and `SetSoftMinByFreq` names its clock \
+         in the high half, which these read as the instance",
+    ),
+    ("mmio_write32 7e02 = 100", DYNAMIC_GATING),
+    ("mmio_write32 7e02 = 101", DYNAMIC_GATING),
+    (
+        "mmio_write32 7eac",
         "the driver reads the video ring's read pointer back and starts there, \
          so the ring runs from wherever it stood; amdgpu writes it under \
          `FW_QUEUE_RING_RESET`, and what the firmware does with it beyond the \
          register is not known",
     ),
+    (
+        "vram_zero = a2000",
+        "the video block's memory, zeroed at each power-up: the driver writes \
+         every word of it the model reads, and what the firmware makes of \
+         what else it finds there is not known",
+    ),
 ];
 
-/// The smu's argument to a video power-down.
-const SMU_ARGUMENT: &str = "the power-up before it left 0 there too, and no program \
-    asks the smu anything between; on the card a display clock can, and \
-    `SetSoftMinByFreq` names its clock in the high half, which a power-down \
-    reads as the instance";
-
-/// `UVD_PG_MODE` cleared before the smu gates the video block.
 const DYNAMIC_GATING: &str = "amdgpu leaves dynamic gating before the smu gates the \
     block (`vcn_v5_0_0_stop_dpg_mode`); what gating it in that mode does is not \
     known, so the model has no rule for it";
@@ -79,15 +106,18 @@ fn each_kind_of_write_dropped_is_noticed() {
     schedule::over_seeds(32, |seed, _| {
         let sound = schedule::run_until_closed(seed, None)?;
         let log = sound.log();
+        let mut last = BTreeMap::new();
         for pc in sound.program() {
             let What::Write(call, at, val) = pc.choice.what else {
                 continue;
             };
+            let again = last.insert((call, at), val) == Some(val);
             let prefix = format!("{}:", pc.step);
             let line = (log.lines())
                 .find(|line| line.starts_with(&prefix))
                 .unwrap_or("closing");
-            let key = kind(call, at, line.split(' ').nth(1).unwrap_or("closing"));
+            let step = line.split(' ').nth(1).unwrap_or("closing");
+            let key = kind(call, at, val, again, step);
             if kinds.lock().expect("no thread panics").get(&key) == Some(&None) {
                 continue;
             }
