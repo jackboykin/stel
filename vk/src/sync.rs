@@ -28,7 +28,6 @@ use super::handle::{
     dispatchable, drop_handle, drop_shared, handle, new_handle, new_shared, own, shared, slice,
 };
 use super::instance::find_in_chain;
-use super::report;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INVALID_EXTERNAL_HANDLE, VK_ERROR_UNKNOWN,
     VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, VK_FENCE_CREATE_SIGNALED_BIT, VK_NOT_READY,
@@ -75,8 +74,6 @@ pub(crate) enum Lies {
     Unsent,
 }
 
-/// What a device's sleepers wake on when no queue has their work: a count
-/// of the calls that may have given it one, or signalled it outright.
 #[derive(Default)]
 pub(crate) struct Turn {
     /// The count, and how many sleep on it.
@@ -180,8 +177,9 @@ pub(crate) fn until<T>(
     look: impl Fn() -> Look<T>,
 ) -> Result<T, VkResult> {
     loop {
+        // Sample before pump so a loss on this turn is not missed.
+        let turn = dev.shared.turn.now();
         dev.pump()?;
-        let turn = dev.turn.now();
         let (mut points, open) = match look() {
             Look::Found(found) => return Ok(found),
             Look::Wait(points, open) => (points, open),
@@ -208,7 +206,7 @@ fn sleep(
     left: Option<Duration>,
 ) -> Result<(), VkResult> {
     let Some(first) = points.first() else {
-        dev.turn.wait(turn, left);
+        dev.shared.turn.wait(turn, left);
         return Ok(());
     };
     let (mut soonest, mut alone) = (first, !open);
@@ -549,8 +547,7 @@ pub(crate) unsafe extern "system" fn get_semaphore_fd(
                 }
             }
             Err(e) => {
-                dev.note_lost(&e);
-                report("exporting a sync file", &e);
+                dev.shared.report("exporting a sync file", &e);
                 if e.kind == ErrorKind::Lost {
                     VK_ERROR_DEVICE_LOST
                 } else {
@@ -577,7 +574,7 @@ pub(crate) unsafe extern "system" fn import_semaphore_fd(
         if i.fd >= 0
             && let Err(e) = dev.shared.wait_file(i.fd as u64)
         {
-            report("waiting on an imported sync file", &e);
+            dev.shared.report("waiting on an imported sync file", &e);
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
         }
         shared::<Semaphore>(i.semaphore).signal(None);

@@ -68,6 +68,7 @@ pub struct Shared {
     props: DeviceProps,
     host_bytes: u64,
     lost: AtomicBool,
+    turn: sync::Turn,
 }
 
 /// The card this process has open, if any. A process holds a card once,
@@ -95,6 +96,7 @@ impl Shared {
             props,
             host_bytes,
             lost: AtomicBool::new(false),
+            turn: sync::Turn::default(),
         }
     }
 
@@ -102,8 +104,12 @@ impl Shared {
         self.lost.load(Ordering::Acquire)
     }
 
-    pub(crate) fn mark_lost(&self) {
-        self.lost.store(true, Ordering::Release);
+    fn report(&self, what: &str, e: &Error) {
+        if e.kind == ErrorKind::Lost {
+            self.lost.store(true, Ordering::Release);
+            self.turn.pass();
+        }
+        report(what, e);
     }
 
     pub(crate) fn has_host_memory(&self) -> bool {

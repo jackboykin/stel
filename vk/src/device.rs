@@ -22,7 +22,7 @@ use super::memory::{Chunk, Heap, Kind, PAGE, write_words};
 use super::physical::{GRAPHICS_FAMILY, PhysicalDevice, SHARE_HANDLES, VIDEO_FAMILY};
 use super::pipeline_cache::PipelineCache;
 use super::shader::{ComputePipeline, GraphicsPipeline, refusing, upload_code};
-use super::sync::{self, Fence, Lies, Look, Point, Semaphore, Turn};
+use super::sync::{self, Fence, Lies, Look, Point, Semaphore};
 use super::view::Borders;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
@@ -72,7 +72,6 @@ pub(crate) struct Device {
     lost: AtomicBool,
     pub heap: Mutex<Heap>,
     pub queues: Vec<VkQueue>,
-    pub turn: Turn,
     pub rings: OnceLock<(Chunk, u32)>,
     pub scratch: Mutex<ScratchRings>,
     pub pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
@@ -88,7 +87,6 @@ impl Device {
             lost: AtomicBool::new(false),
             heap: Mutex::new(Heap::default()),
             queues: Vec::new(),
-            turn: Turn::default(),
             rings: OnceLock::new(),
             scratch: Mutex::new(ScratchRings::default()),
             pixel_tails: Mutex::new(HashMap::new()),
@@ -351,18 +349,9 @@ impl Live<'_> {
 impl Device {
     pub(crate) fn live(&self) -> Result<Live<'_>, VkResult> {
         if self.lost.load(Ordering::Acquire) || self.shared.is_lost() {
-            self.lost.store(true, Ordering::Release);
             return Err(VK_ERROR_DEVICE_LOST);
         }
         Ok(Live(self))
-    }
-
-    pub(crate) fn note_lost(&self, e: &Error) {
-        if e.kind == ErrorKind::Lost {
-            self.lost.store(true, Ordering::Release);
-            self.shared.mark_lost();
-            self.turn.pass();
-        }
     }
 
     pub(crate) fn heap(&self) -> MutexGuard<'_, Heap> {
@@ -414,27 +403,26 @@ impl Device {
     /// After a call that may have given a sleeper its work.
     pub(crate) fn signalled(&self) -> Result<(), VkResult> {
         let lost = self.pump();
-        self.turn.pass();
+        self.shared.turn.pass();
         lost
     }
 
     fn failed(&self, what: &str, e: &Error) -> VkResult {
-        report(what, e);
-        if e.kind == ErrorKind::Unsupported {
-            return VK_ERROR_UNKNOWN;
+        self.shared.report(what, e);
+        match e.kind {
+            ErrorKind::Unsupported => return VK_ERROR_UNKNOWN,
+            ErrorKind::Lost => {}
+            _ => {
+                self.lost.store(true, Ordering::Release);
+                self.shared.turn.pass();
+            }
         }
-        self.lost.store(true, Ordering::Release);
-        if e.kind == ErrorKind::Lost {
-            self.shared.mark_lost();
-        }
-        self.turn.pass();
         VK_ERROR_DEVICE_LOST
     }
 
     pub(crate) fn make_host_writes_visible(&self) {
         if let Err(e) = self.shared.card().flush_hdp() {
-            self.note_lost(&e);
-            report("flushing host writes", &e);
+            self.shared.report("flushing host writes", &e);
         }
     }
 
@@ -465,8 +453,7 @@ impl Device {
         self.heap()
             .alloc(&mut **card, bytes, align, place, mtype)
             .map_err(|e| {
-                self.note_lost(&e);
-                report("allocating device memory", &e);
+                self.shared.report("allocating device memory", &e);
                 VK_ERROR_OUT_OF_DEVICE_MEMORY
             })
     }
@@ -474,7 +461,7 @@ impl Device {
     pub(crate) fn free(&self, chunk: Chunk) {
         let mut card = self.shared.card();
         if let Err(e) = self.heap().free(&mut **card, chunk) {
-            report("freeing device memory", &e);
+            self.shared.report("freeing device memory", &e);
         }
     }
 
@@ -586,7 +573,7 @@ impl Queue {
         }
         drop(held);
         if moved {
-            self.device().turn.pass();
+            self.device().shared.turn.pass();
         }
         (moved, lost)
     }
@@ -652,7 +639,7 @@ pub(crate) unsafe extern "system" fn create_device(
     let engines = [Engine::Graphics, Engine::Video];
     let mut open = |&engine: &Engine| {
         let handle = dev.shared.card().create_queue(engine).map_err(|e| {
-            report("creating a queue", &e);
+            dev.shared.report("creating a queue", &e);
             VK_ERROR_INITIALIZATION_FAILED
         })?;
         dev.queues.push(new_dispatchable(Queue::new(dev, handle)));
@@ -687,7 +674,7 @@ pub(crate) unsafe extern "system" fn destroy_device(
         let mut hung = false;
         for q in dev.queues() {
             if let Err(e) = card.destroy_queue(q.handle) {
-                report("destroying a queue", &e);
+                dev.shared.report("destroying a queue", &e);
                 hung = true;
             }
         }
@@ -699,7 +686,7 @@ pub(crate) unsafe extern "system" fn destroy_device(
             if let Some((rings, _)) = dev.rings.take()
                 && let Err(e) = dev.heap().free(&mut **card, rings)
             {
-                report("freeing the geometry rings", &e);
+                dev.shared.report("freeing the geometry rings", &e);
             }
             let scratch =
                 core::mem::take(&mut *dev.scratch.lock().unwrap_or_else(|e| e.into_inner()));
@@ -707,10 +694,12 @@ pub(crate) unsafe extern "system" fn destroy_device(
                 if let Some(chunk) = Arc::into_inner(slot.chunk)
                     && let Err(e) = dev.heap().free(&mut **card, chunk)
                 {
-                    report("freeing a scratch ring", &e);
+                    dev.shared.report("freeing a scratch ring", &e);
                 }
             }
-            dev.heap().release(&mut **card);
+            if let Err(e) = dev.heap().release(&mut **card) {
+                dev.shared.report("releasing device memory", &e);
+            }
         }
         drop(card);
         for &q in &dev.queues {
@@ -808,8 +797,7 @@ impl Device {
     fn alloc_shared(&self, bytes: u64, place: Blocks, mtype: MemType) -> Result<Chunk, VkResult> {
         let mem = self.shared.card().alloc(bytes, place, mtype);
         mem.map(Chunk::shared).map_err(|e| {
-            self.note_lost(&e);
-            report("allocating shareable memory", &e);
+            self.shared.report("allocating shareable memory", &e);
             VK_ERROR_OUT_OF_DEVICE_MEMORY
         })
     }
@@ -819,9 +807,8 @@ impl Device {
     fn accept(&self, fd: i32) -> Result<Chunk, VkResult> {
         let mem = self.shared.card().accept(fd as u32 as u64);
         mem.map(Chunk::shared).map_err(|e| {
-            self.note_lost(&e);
             if e.kind != ErrorKind::Unsupported {
-                report("importing memory", &e);
+                self.shared.report("importing memory", &e);
             }
             match e.kind {
                 ErrorKind::OutOfVram => VK_ERROR_OUT_OF_DEVICE_MEMORY,
@@ -842,13 +829,14 @@ pub(crate) unsafe extern "system" fn get_memory_fd(
             eprintln!("[stel-vk] getting a memory fd: the memory was not made shareable");
             return VK_ERROR_TOO_MANY_OBJECTS;
         };
-        match dispatchable::<Device>(h).shared.card().share(&mem) {
+        let dev = dispatchable::<Device>(h);
+        match dev.shared.card().share(&mem) {
             Ok(name) => {
                 *fd = name as i32;
                 VK_SUCCESS
             }
             Err(e) => {
-                report("sharing memory", &e);
+                dev.shared.report("sharing memory", &e);
                 VK_ERROR_TOO_MANY_OBJECTS
             }
         }
@@ -1136,6 +1124,21 @@ mod tests {
             calls: Box::new(card),
             sleep: None,
         })))
+    }
+
+    #[test]
+    fn losing_an_open_wakes_a_sibling_waiting_without_a_point() {
+        let probe = Arc::default();
+        let dev = device(&probe);
+        let sibling = Device::new(dev.shared.clone());
+        let result = sync::until(&sibling, None, || {
+            let seen = sibling.shared.turn.now();
+            probe.lock().unwrap().fail = Some(Call::Flush);
+            dev.make_host_writes_visible();
+            assert_ne!(sibling.shared.turn.now(), seen);
+            Look::<()>::Wait(Vec::new(), true)
+        });
+        assert_eq!(result, Err(VK_ERROR_DEVICE_LOST));
     }
 
     #[test]

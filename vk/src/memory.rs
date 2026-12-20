@@ -1,4 +1,4 @@
-use stel_core::error::Error;
+use stel_core::error::{Error, ErrorKind};
 use stel_core::iface::{Blocks, Interface, MemType, Memory, MemoryKind};
 use stel_core::mem::BLOCK_SIZE;
 
@@ -198,8 +198,8 @@ impl Heap {
         }
         match card.alloc(need, place, mtype) {
             Ok(mem) => Ok(mem),
-            Err(_) if !self.pool.is_empty() => {
-                self.drain_pool(card);
+            Err(e) if e.kind != ErrorKind::Lost && !self.pool.is_empty() => {
+                self.drain_pool(card)?;
                 card.alloc(need, place, mtype)
             }
             Err(e) => Err(e),
@@ -221,14 +221,9 @@ impl Heap {
         card.free(mem)
     }
 
-    fn drain_pool(&mut self, card: &mut dyn Interface) {
+    fn drain_pool(&mut self, card: &mut dyn Interface) -> Result<(), Error> {
         self.pool_bytes = 0;
-        for p in self.pool.drain(..) {
-            let va = p.mem.va;
-            if let Err(e) = card.free(p.mem) {
-                eprintln!("[stel-vk] releasing pooled block at {va:#x}: {e}");
-            }
-        }
+        release_blocks(card, self.pool.drain(..).map(|p| p.mem))
     }
 
     pub(crate) fn alloc(
@@ -305,17 +300,28 @@ impl Heap {
         }
     }
 
-    pub(crate) fn release(&mut self, card: &mut dyn Interface) {
-        for slab in self.slabs.drain(..) {
-            // The device is going away; a slab that will not free keeps its
-            // blocks reserved, which is the safe side.
-            let va = slab.mem.va;
-            if let Err(e) = card.free(slab.mem) {
-                eprintln!("[stel-vk] releasing the slab at {va:#x}: {e}");
+    pub(crate) fn release(&mut self, card: &mut dyn Interface) -> Result<(), Error> {
+        let slabs = release_blocks(card, self.slabs.drain(..).map(|s| s.mem));
+        slabs.and(self.drain_pool(card))
+    }
+}
+
+fn release_blocks(
+    card: &mut dyn Interface,
+    blocks: impl Iterator<Item = Memory>,
+) -> Result<(), Error> {
+    let mut result = Ok(());
+    for mem in blocks {
+        let va = mem.va;
+        if let Err(e) = card.free(mem) {
+            if e.kind == ErrorKind::Lost {
+                result = Err(e);
+            } else {
+                eprintln!("[stel-vk] releasing block at {va:#x}: {e}");
             }
         }
-        self.drain_pool(card);
     }
+    result
 }
 
 fn is_used(used: &[u64], bit: usize) -> bool {
@@ -493,7 +499,7 @@ mod tests {
         assert_eq!(big2.va, big.va);
         assert_eq!(card.allocs.len(), 3);
         heap.free(&mut card, big2).unwrap();
-        heap.release(&mut card);
+        heap.release(&mut card).unwrap();
         assert_eq!(card.freed.len(), 3);
     }
 }
