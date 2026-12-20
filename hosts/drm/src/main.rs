@@ -23,7 +23,8 @@
 //!                        frames summing as before each time
 //!   `stel-drm video`   - video jobs one at a time and back to back from two opens,
 //!                        waits and sync files on their points, a queue ended with
-//!                        jobs waiting, and a process killed with jobs on the ring
+//!                        jobs waiting, a process killed with jobs on the ring, and
+//!                        fresh opens on memory other than the last one's
 //!   `stel-drm decode <stream>...` - h.264 streams, and av1 ones in ivf, decoded
 //!                        on the card, every picture judged by the cpu's
 //!                        (`stel_codec_card`)
@@ -1281,6 +1282,8 @@ fn stage_video() -> Result<(), String> {
     println!("video: a process killed ({status}) with jobs on the ring; the next open's ran");
     video_writes_own(&node)?;
 
+    video_fresh_opens(&node)?;
+
     c.destroy_queue(qc).map_err(|e| format!("destroy c: {e}"))?;
     b.destroy_queue(qb).map_err(|e| format!("destroy b: {e}"))?;
     // The video block keeps a block of its own until it has stood idle
@@ -1437,6 +1440,30 @@ fn video_writes_own(node: &Path) -> Result<(), String> {
     println!(
         "video: {JOBS} jobs of two opens laid out alike, back to back, wrote only their own memory; a remapped address its new buffer"
     );
+    Ok(())
+}
+
+fn video_fresh_opens(node: &Path) -> Result<(), String> {
+    const OPENS: u32 = 400;
+    let mut other = DrmCard::open_path(node).map_err(|e| format!("open: {e}"))?;
+    let mut kept = Vec::new();
+    for n in 1..=OPENS {
+        let mut w = Writer::open(node)?;
+        let seq = w.queue(0, w.buf.va, n)?;
+        w.wait(seq).map_err(|e| format!("fresh open {n}: {e}"))?;
+        let landed = read_dwords(w.buf.cpu, 0, 1)[0];
+        check(
+            landed == n,
+            &format!("fresh open {n}'s word is {landed:#x}"),
+        )?;
+        w.close()?;
+        let block = other.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc);
+        kept.push(block.map_err(|e| format!("alloc: {e}"))?);
+    }
+    for block in kept {
+        other.free(block).map_err(|e| format!("free: {e}"))?;
+    }
+    println!("video: {OPENS} fresh opens, each on other memory than the last, wrote their own");
     Ok(())
 }
 
