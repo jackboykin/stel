@@ -347,15 +347,20 @@ impl CommandBuffer {
         self.words.extend_from_slice(dwords);
     }
 
+    fn close_run(&mut self) -> Result<(), VkResult> {
+        self.flush_pending_compute();
+        if let Some(r) = self.error {
+            return Err(r);
+        }
+        self.flush_ib()
+            .inspect_err(|&r| self.fail(r, "no memory for indirect buffer"))
+    }
+
     /// Buffers recorded elsewhere take their place after what is recorded
     /// here so far. What they left in the card's registers is not known.
     fn splice(&mut self, ibs: &[IndirectBuffer]) {
-        if ibs.is_empty() {
+        if ibs.is_empty() || self.close_run().is_err() {
             return;
-        }
-        self.flush_pending_compute();
-        if let Err(r) = self.flush_ib() {
-            return self.fail(r, "no memory for indirect buffer");
         }
         self.ibs.extend_from_slice(ibs);
         self.emitted = None;
@@ -387,9 +392,8 @@ impl CommandBuffer {
         if !self.continues {
             return op.record(self);
         }
-        self.flush_pending_compute();
-        if let Err(r) = self.flush_ib() {
-            return self.fail(r, "no memory for indirect buffer");
+        if self.close_run().is_err() {
+            return;
         }
         self.late.push(Late {
             after: self.ibs.len(),
@@ -686,11 +690,7 @@ pub(crate) unsafe extern "system" fn reset_command_buffer(
 pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> VkResult {
     // SAFETY: this driver's command buffer.
     let c = unsafe { cb(h) };
-    if let Some(r) = c.error {
-        return r;
-    }
-    c.flush_pending_compute();
-    if let Err(r) = c.flush_ib() {
+    if let Err(r) = c.close_run() {
         return r;
     }
     let mut memory = core::mem::take(&mut c.upload);
