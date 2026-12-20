@@ -5,6 +5,7 @@
 //! uniform and divergent and nested; `*_o.spv` are glslang's `-Os` builds
 //! of the same source, which reach the compiler as phis instead of variables.
 //! Rebuild them with `glslangValidator -V --target-env vulkan1.0 [-Os]`.
+//! `runtime.comp` needs `--target-env vulkan1.2` for the ballot.
 //! A `.spv` beside a `.spvasm` is assembled from it by `spirv-as`.
 
 use std::cell::{Cell, RefCell};
@@ -1640,6 +1641,32 @@ fn a_long_loop_with_a_short_body_runs_eight_trips_a_turn() {
         ops(&compiled(spv)).iter().filter(is_load).count()
     };
     assert_eq!((loads("weave.spv"), loads("weave_o.spv")), (8, 8));
+}
+
+#[test]
+fn weaving_preserves_header_visits_and_ballot_participants() {
+    let spv = "runtime.spv";
+    let ia = inputs();
+    for n in [0, 1, 3, 4, 5, 7, 8] {
+        let got = outputs(spv, [n, 0]);
+        let sum = ia[..n as usize]
+            .iter()
+            .copied()
+            .fold(0u32, u32::wrapping_add);
+        for lane in 0..LANES {
+            assert_eq!(got[lane], sum.wrapping_mul(3).wrapping_add(n + 1), "n={n}");
+            let extra = if lane & 1 != 0 {
+                ia[n as usize].wrapping_mul(16)
+            } else {
+                0
+            };
+            assert_eq!(
+                got[lane + LANES],
+                sum.wrapping_mul(32).wrapping_add(extra),
+                "n={n} lane={lane}"
+            );
+        }
+    }
 }
 
 fn continued(ia: &[u32], i: usize, pu0: u32) -> u32 {

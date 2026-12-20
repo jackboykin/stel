@@ -872,6 +872,14 @@ impl SpvModule {
         self.constants.get(id as usize).and_then(Option::as_ref)
     }
 
+    pub(crate) fn uniform_buffer(&self, pointee: u32) -> bool {
+        let ty = match self.ty(pointee) {
+            Some(&SpvType::Array { elem, .. } | &SpvType::RuntimeArray { elem }) => elem,
+            _ => pointee,
+        };
+        !self.decoration(ty).is_some_and(|d| d.buffer_block)
+    }
+
     pub fn global(&self, id: u32) -> Option<&GlobalVar> {
         self.globals.get(id as usize).and_then(Option::as_ref)
     }

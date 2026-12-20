@@ -195,10 +195,28 @@ impl SpvModule {
             spv::OPSLESSTHAN => true,
             _ => return None,
         };
-        if step != 1 || cont != latch || latch == hlabel {
+        if !matches!(
+            self.ty(phi.ty?),
+            Some(crate::spirv::SpvType::Int { bits: 32, .. })
+        ) || step != 1
+            || cont != latch
+            || latch == hlabel
+        {
             return None;
         }
         let bound_hoist = self.hoistable_bound(f, h, &blocks, bound_id)?;
+        // Both the main exit and tail entry visit the header, so only the counter and test may sit there.
+        for inst in &blk.insts {
+            if !matches!(
+                inst.opcode,
+                spv::OPPHI | spv::OPLOOPMERGE | spv::OPBRANCHCONDITIONAL
+            ) && inst.result != Some(cond)
+                && inst.result != Some(next)
+                && !bound_hoist.contains(inst)
+            {
+                return None;
+            }
+        }
         let locals = self.local_ptrs(f);
         if !can_weave_runtime(f, h, preheader, &blocks, &locals) {
             return None;
@@ -577,7 +595,7 @@ impl SpvModule {
         let Some((b, load)) = def_in_loop(bound) else {
             return Some(Vec::new());
         };
-        if b != h || load.opcode != spv::OPLOAD {
+        if b != h || load.opcode != spv::OPLOAD || load.operands.len() != 1 {
             return None;
         }
         let ptr = *load.operands.first()?;
@@ -599,18 +617,18 @@ impl SpvModule {
             }
             _ => return None,
         };
-        let readonly = self
-            .globals
-            .get(base_ptr as usize)
-            .and_then(|g| g.as_ref())
-            .is_some_and(|g| {
-                matches!(
-                    g.storage,
-                    spv::STORAGE_PUSHCONSTANT | spv::STORAGE_UNIFORM | spv::STORAGE_INPUT
-                )
-            });
-        if !readonly {
-            return None;
+        let g = self.global(base_ptr)?;
+        match g.storage {
+            spv::STORAGE_PUSHCONSTANT | spv::STORAGE_INPUT => {}
+            spv::STORAGE_UNIFORM => {
+                let crate::spirv::SpvType::Pointer { pointee, .. } = self.ty(g.ptr_ty)? else {
+                    return None;
+                };
+                if !self.uniform_buffer(*pointee) {
+                    return None;
+                }
+            }
+            _ => return None,
         }
         chain.push(load.clone());
         Some(chain)
@@ -708,7 +726,7 @@ impl SpvModule {
         let mut load_regs = 0usize;
         for &b in blocks {
             for inst in &f.blocks[b].insts {
-                if inst.opcode == spv::OPSTORE {
+                if matches!(inst.opcode, spv::OPSTORE | spv::OPCOPYMEMORY) {
                     if let Some(&p) = inst.operands.first()
                         && locals.contains(&p)
                     {
@@ -1078,29 +1096,21 @@ fn can_weave_runtime(
     let in_loop: BTreeSet<usize> = blocks.iter().copied().collect();
     for &b in blocks {
         for inst in &f.blocks[b].insts {
-            let mem_store = inst.opcode == spv::OPSTORE
+            let mem_store = matches!(inst.opcode, spv::OPSTORE | spv::OPCOPYMEMORY)
                 && inst.operands.first().is_none_or(|p| !locals.contains(p));
             let forbidden = mem_store
                 || matches!(
                     inst.opcode,
-                    spv::OPCONTROLBARRIER
-                        | spv::OPMEMORYBARRIER
-                        | spv::OPCOOPERATIVEMATRIXSTOREKHR
-                        | spv::OPIMAGEWRITE
-                        | spv::OPATOMICSTORE
-                        | spv::OPATOMICEXCHANGE
-                        | spv::OPATOMICCOMPAREEXCHANGE
-                        | spv::OPATOMICIINCREMENT
-                        | spv::OPATOMICIDECREMENT
-                        | spv::OPATOMICIADD
-                        | spv::OPATOMICISUB
-                        | spv::OPATOMICSMIN
-                        | spv::OPATOMICUMIN
-                        | spv::OPATOMICSMAX
-                        | spv::OPATOMICUMAX
-                        | spv::OPATOMICAND
-                        | spv::OPATOMICOR
-                        | spv::OPATOMICXOR
+                    // Lanes can take the same trip in different loops.
+                    spv::OPGROUPNONUNIFORMELECT..=spv::OPGROUPNONUNIFORMLOGICALXOR
+                        | spv::OPDPDX..=spv::OPFWIDTHCOARSE
+                        | spv::OPIMAGESAMPLEIMPLICITLOD | spv::OPIMAGESAMPLEPROJIMPLICITLOD
+                        | spv::OPIMAGESAMPLEDREFIMPLICITLOD | spv::OPIMAGESAMPLEPROJDREFIMPLICITLOD
+                        | spv::OPIMAGEQUERYLOD | spv::OPFUNCTIONCALL
+                        | spv::OPDEMOTETOHELPERINVOCATION | spv::OPKILL | spv::OPTERMINATEINVOCATION
+                        | spv::OPCONTROLBARRIER | spv::OPMEMORYBARRIER
+                        | spv::OPCOOPERATIVEMATRIXSTOREKHR | spv::OPIMAGEWRITE
+                        | spv::OPATOMICLOAD..=spv::OPATOMICXOR
                 )
                 || (b != h && inst.opcode == spv::OPLOOPMERGE);
             if forbidden {
@@ -1123,7 +1133,7 @@ fn can_weave_runtime(
         if let Some(term) = blk.insts.last() {
             let hits = term.targets().into_iter().filter(|&t| t == hlabel).count();
             if hits > 0 {
-                if blk.label != preheader || hits != 1 {
+                if blk.label != preheader || term.opcode != spv::OPBRANCH {
                     return false;
                 }
                 outside_preds += 1;
@@ -1308,17 +1318,12 @@ mod tests {
         let mut m = module_with(0, false);
         // Replace constant bound (5) with a PushConstant load inside the header,
         // and add a StorageBuffer load in the body so the loop qualifies.
-        let p_ty = m.fresh_id();
         let ptr_pc_u32 = m.fresh_id();
         let pc_var = m.fresh_id();
         let bound_load = m.fresh_id();
         let ptr_sb_u32 = m.fresh_id();
         let sb_var = m.fresh_id();
         let body_load = m.fresh_id();
-        m.types[p_ty as usize] = Some(SpvType::Int {
-            bits: 32,
-            signed: false,
-        });
         m.types[ptr_pc_u32 as usize] = Some(SpvType::Pointer {
             storage: spv::STORAGE_PUSHCONSTANT,
             pointee: 1,
@@ -1366,5 +1371,64 @@ mod tests {
             .filter(|i| i.opcode == spv::OPLOOPMERGE)
             .count();
         assert_eq!(loops, 2);
+    }
+
+    #[test]
+    fn runtime_bounded_loop_with_copy_memory_to_buffer_is_not_woven() {
+        let mut m = module_with(0, false);
+        let ptr_pc_u32 = m.fresh_id();
+        let pc_var = m.fresh_id();
+        let bound_load = m.fresh_id();
+        let ptr_sb_u32 = m.fresh_id();
+        let sb_src = m.fresh_id();
+        let sb_dst = m.fresh_id();
+        let body_load = m.fresh_id();
+        m.types[ptr_pc_u32 as usize] = Some(SpvType::Pointer {
+            storage: spv::STORAGE_PUSHCONSTANT,
+            pointee: 1,
+        });
+        m.globals[pc_var as usize] = Some(crate::spirv::GlobalVar {
+            id: pc_var,
+            ptr_ty: ptr_pc_u32,
+            storage: spv::STORAGE_PUSHCONSTANT,
+            init: None,
+        });
+        m.types[ptr_sb_u32 as usize] = Some(SpvType::Pointer {
+            storage: spv::STORAGE_STORAGEBUFFER,
+            pointee: 1,
+        });
+        for id in [sb_src, sb_dst] {
+            m.globals[id as usize] = Some(crate::spirv::GlobalVar {
+                id,
+                ptr_ty: ptr_sb_u32,
+                storage: spv::STORAGE_STORAGEBUFFER,
+                init: None,
+            });
+        }
+        {
+            let f = m.functions[13].as_mut().unwrap();
+            let hdr = &mut f.blocks[1];
+            hdr.insts
+                .insert(1, inst(spv::OPLOAD, Some(1), Some(bound_load), &[pc_var]));
+            hdr.insts[2].operands[1] = bound_load;
+            f.blocks[2]
+                .insts
+                .insert(0, inst(spv::OPLOAD, Some(1), Some(body_load), &[sb_src]));
+            f.blocks[2]
+                .insts
+                .insert(1, inst(spv::OPCOPYMEMORY, None, None, &[sb_dst, sb_src]));
+        }
+        m.unroll_loops();
+        let f = m.functions[13].as_ref().unwrap();
+        let loops = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter(|i| i.opcode == spv::OPLOOPMERGE)
+            .count();
+        assert_eq!(
+            loops, 1,
+            "OpCopyMemory to StorageBuffer must block runtime weaving"
+        );
     }
 }

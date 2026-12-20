@@ -263,17 +263,7 @@ impl LowerCtx<'_> {
                     }
                     let coherent = dec.is_some_and(|d| d.coherent);
                     let storage = gvar.storage;
-                    let pointee_ty = match self.spv.ty(pointee) {
-                        Some(&(SpvType::Array { elem, .. } | SpvType::RuntimeArray { elem })) => {
-                            elem
-                        }
-                        _ => pointee,
-                    };
-                    let ubo = storage == spv::STORAGE_UNIFORM
-                        && !self
-                            .spv
-                            .decoration(pointee_ty)
-                            .is_some_and(|d| d.buffer_block);
+                    let ubo = storage == spv::STORAGE_UNIFORM && self.spv.uniform_buffer(pointee);
                     let readonly = ubo || dec.is_some_and(|d| d.non_writable);
                     let ptr = match self.spv.ty(pointee) {
                         Some(&(SpvType::Array { elem, .. } | SpvType::RuntimeArray { elem })) => {
