@@ -163,7 +163,8 @@ fn eliminate_trivial_phis(func: &mut Function) {
                 }
                 if let Some(u) = unique_phi_input(phi, &instead)
                     && func.values[u.0 as usize] == func.values[phi.dst.0 as usize]
-                    && def_block[u.0 as usize].is_some_and(|db| dominates(&idom, db, bi))
+                    && def_block[u.0 as usize]
+                        .is_some_and(|db| db != bi && dominates(&idom, db, bi))
                 {
                     instead[phi.dst.0 as usize] = Some(u);
                     changed = true;
@@ -2483,11 +2484,9 @@ fn is_hoistable_pure(op: &Op, info: ValInfo) -> bool {
         op,
         Op::WorkgroupId(_)
             | Op::LaneId
-            | Op::DataAddr
             | Op::Copy(_)
             | Op::Un(_, _)
             | Op::Bin(_, _, _)
-            | Op::Select { .. }
             | Op::BfeU32 { .. }
             | Op::BfeI32 { .. }
             | Op::VLshlAddU32 { .. }
@@ -2495,7 +2494,51 @@ fn is_hoistable_pure(op: &Op, info: ValInfo) -> bool {
             | Op::VFma(_, _, _)
             | Op::VFmaMix { .. }
             | Op::Dot4 { .. }
-    )
+    ) || (matches!(op, Op::Select { .. }) && info.bank == Bank::Vgpr)
+}
+
+fn scc_live_out(func: &Function, blk: usize) -> bool {
+    let mut scc_defs = Vec::new();
+    for inst in &func.blocks[blk].insts {
+        if let Some(d) = inst.dst
+            && func.values[d.0 as usize].bank == Bank::Scc
+        {
+            scc_defs.push(d);
+        }
+    }
+    if scc_defs.is_empty() {
+        return false;
+    }
+    let mut used = false;
+    func.blocks[blk]
+        .term
+        .visit_uses(|u| used |= scc_defs.contains(&u));
+    if used {
+        return true;
+    }
+    for (bi, b) in func.blocks.iter().enumerate() {
+        if bi == blk {
+            continue;
+        }
+        for phi in &b.phis {
+            for &(_, v) in &phi.incoming {
+                if scc_defs.contains(&v) {
+                    return true;
+                }
+            }
+        }
+        for inst in &b.insts {
+            inst.op.visit_uses(|u| used |= scc_defs.contains(&u));
+            if used {
+                return true;
+            }
+        }
+        b.term.visit_uses(|u| used |= scc_defs.contains(&u));
+        if used {
+            return true;
+        }
+    }
+    false
 }
 
 /// Hoists loop-invariant pure arithmetic and address bases into each natural
@@ -2576,6 +2619,7 @@ fn hoist_pure_in_loop(
     defs: &mut Defs,
     pre_consts: &mut BTreeMap<(ValInfo, u32), Val>,
 ) {
+    let pre_scc_live = scc_live_out(func, lp.pre);
     let mut changed = true;
     while changed {
         changed = false;
@@ -2587,7 +2631,10 @@ fn hoist_pure_in_loop(
                     kept.push(inst);
                     continue;
                 };
-                if !is_hoistable_pure(&inst.op, func.values[d.0 as usize]) {
+                let info = func.values[d.0 as usize];
+                if !is_hoistable_pure(&inst.op, info)
+                    || (pre_scc_live && crate::gfx12::clobbers_scc(&inst.op, Some(info.bank)))
+                {
                     kept.push(inst);
                     continue;
                 }
@@ -2637,6 +2684,7 @@ fn reassociate_invariant_adds(
         }
     }
 
+    let pre_scc_live = scc_live_out(func, lp.pre);
     for &b in &lp.blocks {
         let held = scc_held(&func.blocks[b], &func.values);
         let old = core::mem::take(&mut func.blocks[b].insts);
@@ -2675,7 +2723,9 @@ fn reassociate_invariant_adds(
                 out.push(inst);
                 continue;
             }
-            if var.len() > 1 && dst_info.bank == Bank::Sgpr && held[i] {
+            if (var.len() > 1 && dst_info.bank == Bank::Sgpr && held[i])
+                || (pre_scc_live && dst_info.bank == Bank::Sgpr)
+            {
                 out.push(inst);
                 continue;
             }
@@ -2700,7 +2750,8 @@ fn reassociate_invariant_adds(
             inv_mapped.sort_by_key(|v| (func.values[v.0 as usize].bank != Bank::Sgpr, v.0));
             let mut acc = inv_mapped[0];
             for &next in &inv_mapped[1..] {
-                let bank = if func.values[acc.0 as usize].bank == Bank::Vgpr
+                let bank = if pre_scc_live
+                    || func.values[acc.0 as usize].bank == Bank::Vgpr
                     || func.values[next.0 as usize].bank == Bank::Vgpr
                 {
                     Bank::Vgpr
@@ -3416,6 +3467,92 @@ mod tests {
             matches!(last.op, Op::Copy(v) if v == d),
             "expected reassembly of Or result to collapse to Copy({d:?}), got {:?}",
             last.op
+        );
+    }
+
+    #[test]
+    fn eliminate_trivial_phis_does_not_replace_with_same_block_inst() {
+        let mut f = Function::new(0, 0, 0);
+        let b0 = f.new_block();
+        let p = f.new_val(ValInfo::V1);
+        let c1 = f.emit(b0, ValInfo::V1, Op::Const(1));
+        let use_p = f.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, p, c1));
+        let u = f.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, c1, c1));
+        f.blocks[b0.0].phis.push(Phi {
+            dst: p,
+            incoming: vec![(b0, u)],
+        });
+        f.blocks[b0.0].term = Term::Branch(b0);
+
+        eliminate_trivial_phis(&mut f);
+        assert_eq!(
+            f.blocks[b0.0].phis.len(),
+            1,
+            "same-block instruction cannot replace phi before its definition"
+        );
+        let kept = f.blocks[b0.0]
+            .insts
+            .iter()
+            .find(|i| i.dst == Some(use_p))
+            .unwrap();
+        assert!(matches!(kept.op, Op::Bin(BinOp::Add, a, _) if a == p));
+    }
+
+    #[test]
+    fn hoist_invariant_preserves_preheader_scc_liveness() {
+        let mut f = Function::new(0, 0, 0);
+        let pre = f.new_block();
+        let head = f.new_block();
+        let body = f.new_block();
+        let exit = f.new_block();
+
+        let s0 = f.emit(pre, ValInfo::S1, Op::WorkgroupId(0));
+        let s1 = f.emit(pre, ValInfo::S1, Op::Const(7));
+        let s2 = f.emit(pre, ValInfo::S1, Op::Const(3));
+        let bound = f.emit(pre, ValInfo::S1, Op::Const(10));
+        let zero = f.emit(pre, ValInfo::S1, Op::Const(0));
+        let one = f.emit(pre, ValInfo::S1, Op::Const(1));
+        let flag = f.emit(pre, ValInfo::SCC, Op::Cmp(CmpOp::LtU32, s0, s1));
+        f.blocks[pre.0].term = Term::Branch(head);
+
+        let k = f.new_val(ValInfo::S1);
+        let k_next = f.emit(body, ValInfo::S1, Op::Bin(BinOp::Add, k, one));
+        let sum = f.emit(body, ValInfo::S1, Op::Bin(BinOp::Add, s0, s2));
+        let sel = f.emit(
+            body,
+            ValInfo::S1,
+            Op::Select {
+                cond: flag,
+                if_true: sum,
+                if_false: s1,
+            },
+        );
+        let _keep = f.emit(body, ValInfo::V1, Op::Copy(sel));
+        f.blocks[body.0].term = Term::Branch(head);
+
+        f.blocks[head.0].phis.push(Phi {
+            dst: k,
+            incoming: vec![(pre, zero), (body, k_next)],
+        });
+        let cond = f.emit(head, ValInfo::SCC, Op::Cmp(CmpOp::LtU32, k, bound));
+        f.blocks[head.0].term = Term::CondBranchScc {
+            cond,
+            if_true: body,
+            if_false: exit,
+        };
+        f.blocks[exit.0].term = Term::EndPgm;
+
+        hoist_invariant(&mut f);
+        let pre_insts = &f.blocks[pre.0].insts;
+        let flag_pos = pre_insts.iter().position(|i| i.dst == Some(flag)).unwrap();
+        let clobbered = pre_insts[flag_pos + 1..]
+            .iter()
+            .any(|i| crate::gfx12::clobbers_scc(&i.op, i.dst.map(|d| f.values[d.0 as usize].bank)));
+        assert!(!clobbered, "hoist clobbered live SCC at end of preheader");
+        let hoisted_sel = pre_insts.iter().any(|i| i.dst == Some(sel));
+        assert!(
+            !hoisted_sel,
+            "hoist moved scalar SCC-reading Select into preheader"
         );
     }
 }
