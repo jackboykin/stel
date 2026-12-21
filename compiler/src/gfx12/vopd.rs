@@ -364,4 +364,37 @@ mod tests {
         assert_eq!(insts[2].dst, Dst::Vgpr(11));
         assert!(insts[2].dual.is_none());
     }
+
+    #[test]
+    fn vopd_forbids_opx_overwriting_opy_source() {
+        let x = VopdOp {
+            op: d::OP_V_DUAL_FMAC_F32,
+            vdst: 11,
+            src0: Src::Vgpr(15),
+            vsrc1: 13,
+        };
+        let y = VopdOp {
+            op: d::OP_V_DUAL_ADD_NC_U32,
+            vdst: 12,
+            src0: Src::Vgpr(14),
+            vsrc1: 11,
+        };
+        assert!(vopd_words(x, y).is_none(), "OPX overwriting OPY vsrc1");
+        let y_src0 = VopdOp {
+            op: d::OP_V_DUAL_ADD_NC_U32,
+            vdst: 12,
+            src0: Src::Vgpr(11),
+            vsrc1: 14,
+        };
+        assert!(vopd_words(x, y_src0).is_none(), "OPX overwriting OPY src0");
+
+        let mut a = Asm::new();
+        a.vop2(d::OP_V_ADD_NC_U32, 12, Src::Vgpr(14), 11);
+        a.vop2(d::OP_V_FMAC_F32, 11, Src::Vgpr(15), 13);
+        a.sopp(d::OP_S_ENDPGM, 0);
+        a.pair_vopd(WaveSize::W32).unwrap();
+        let insts: Vec<_> = decode::insts(a.dwords()).map(|r| r.unwrap().1).collect();
+        let duals = insts.iter().filter(|i| i.dual.is_some()).count();
+        assert_eq!(duals, 0, "flipped WAR pair into OPX: {insts:?}");
+    }
 }

@@ -333,6 +333,9 @@ pub fn vopd_words(x: VopdOp, y: VopdOp) -> Option<([u32; 3], usize)> {
         return None;
     }
     let uses_v1 = |op: u32| op != d::OP_V_DUAL_MOV_B32;
+    if y.src0 == Src::Vgpr(x.vdst) || (uses_v1(y.op) && y.vsrc1 == x.vdst) {
+        return None;
+    }
     if uses_v1(x.op) && uses_v1(y.op) && x.vsrc1 != y.vsrc1 && (x.vsrc1 & 3) == (y.vsrc1 & 3) {
         return None;
     }
