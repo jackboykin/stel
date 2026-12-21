@@ -1769,7 +1769,17 @@ impl<R: RawLock> Whole<R> {
         self.live()?;
         let va = space.reserve_va(count as usize)?;
         self.books(held, |books| {
-            let run = match reserve_blocks(p, books, space, va, count, contiguous) {
+            let run = space
+                .ensure_tables(
+                    p,
+                    &mut books.vram,
+                    &mut books.carver,
+                    self.core.hdp,
+                    va,
+                    count as usize,
+                )
+                .and_then(|()| reserve_blocks(books, count, contiguous));
+            let run = match run {
                 Ok(run) => run,
                 Err(e) => {
                     space.release_va(va, count as usize);
@@ -1893,7 +1903,14 @@ impl<R: RawLock> Whole<R> {
         self.live()?;
         let va = space.reserve_va(blocks.len())?;
         let tables = self.books(held, |books| {
-            space.ensure_tables(p, &mut books.vram, &mut books.carver, va, blocks.len())
+            space.ensure_tables(
+                p,
+                &mut books.vram,
+                &mut books.carver,
+                self.core.hdp,
+                va,
+                blocks.len(),
+            )
         });
         if let Err(e) = tables {
             space.release_va(va, blocks.len());
@@ -1925,7 +1942,14 @@ impl<R: RawLock> Whole<R> {
         let (slots, ptbs_needed) = validate_bus_runs(runs)?;
         let va = space.reserve_va(slots)?;
         let ready = self.books(held, |books| {
-            space.ensure_tables(p, &mut books.vram, &mut books.carver, va, slots)?;
+            space.ensure_tables(
+                p,
+                &mut books.vram,
+                &mut books.carver,
+                self.core.hdp,
+                va,
+                slots,
+            )?;
             let avail = books.carver.available_pages(&books.vram);
             if avail < ptbs_needed {
                 return Err(ErrorKind::OutOfVram
@@ -2273,15 +2297,11 @@ pub struct Showing {
 
 /// The last of a mapping that can be refused: the tables that lead to it,
 /// and the blocks, taken now if they must be adjacent and counted if not.
-fn reserve_blocks<P: Platform>(
-    p: &P,
+fn reserve_blocks(
     books: &mut Books,
-    space: &mut AddressSpace,
-    va: u64,
     count: u32,
     contiguous: bool,
 ) -> Result<Option<VramBlock>, Error> {
-    space.ensure_tables(p, &mut books.vram, &mut books.carver, va, count as usize)?;
     if contiguous {
         return books.vram.alloc_contiguous(count).map(Some);
     }

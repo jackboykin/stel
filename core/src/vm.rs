@@ -6,6 +6,7 @@ use super::mem::{
     BLOCK_SIZE, BlockAllocator, MAX_BLOCKS, PAGE_SIZE, PAGES_PER_BLOCK, Page, PageCarver, VramAt,
     VramBlock,
 };
+use super::nbif::v6_3_1::Hdp;
 use super::platform::Platform;
 use super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_IS_PTE, AMDGPU_PTE_READABLE,
@@ -373,28 +374,48 @@ impl AddressSpace {
     }
 
     /// Make the tables that lead to `count` blocks' entries from `va` on,
-    /// where they are missing. A table holds nothing until an entry is
-    /// written to it, so one made here is safe to leave behind if the caller
-    /// goes no further. This is the last step of a mapping that can be
-    /// refused.
-    pub fn ensure_tables<P: Platform>(
+    /// where they are missing, and flush the host data path if any new table
+    /// was linked. A table holds nothing until an entry is written to it, so
+    /// one made here is safe to leave behind if the caller goes no further.
+    /// This is the last step of a mapping that can be refused.
+    pub(crate) fn ensure_tables<P: Platform>(
         &mut self,
         p: &P,
         vram: &mut BlockAllocator,
         carver: &mut PageCarver,
+        hdp: Hdp,
         va: u64,
         count: usize,
     ) -> Result<(), Error> {
         let end = check_block_span(va, count)?;
         // One table of 2 MiB entries serves a gigabyte: each is visited once.
+        let mut wrote = false;
         let mut at = va;
-        while at < end {
+        let res = loop {
+            if at >= end {
+                break Ok(());
+            }
             let [idx2, idx1, _] = table_indexes(at);
-            let pdb1 = self.ensure_child_table(p, vram, carver, self.root.at(idx2 * 8))?;
-            self.ensure_child_table(p, vram, carver, pdb1.at(idx1 * 8))?;
+            let pdb1 = match self.ensure_child_table(
+                p,
+                vram,
+                carver,
+                self.root.at(idx2 * 8),
+                &mut wrote,
+            ) {
+                Ok(pdb1) => pdb1,
+                Err(e) => break Err(e),
+            };
+            if let Err(e) = self.ensure_child_table(p, vram, carver, pdb1.at(idx1 * 8), &mut wrote)
+            {
+                break Err(e);
+            }
             at = (at | ((1 << 30) - 1)).saturating_add(1);
+        };
+        if wrote {
+            hdp.flush(p);
         }
-        Ok(())
+        res
     }
 
     /// Write `va`'s entry as a 2 MiB leaf naming `frame`, in tables
@@ -585,6 +606,7 @@ impl AddressSpace {
         vram: &mut BlockAllocator,
         carver: &mut PageCarver,
         entry: VramAt,
+        wrote: &mut bool,
     ) -> Result<Page, Error> {
         let cur = p.vram_read64(entry);
         if cur & AMDGPU_PTE_VALID != 0 {
@@ -614,6 +636,7 @@ impl AddressSpace {
         let pde =
             (self.gmc.vram_to_phys(child.offset()) & 0x0000_ffff_ffff_f000) | AMDGPU_PTE_VALID;
         p.vram_write64(entry, pde);
+        *wrote = true;
         Ok(child)
     }
 

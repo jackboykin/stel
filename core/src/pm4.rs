@@ -318,7 +318,16 @@ impl<'a> Pm4Builder<'a> {
 
     fn pws_release(&mut self, event: u32) -> Result<(), Error> {
         let dw1 = field_set(event, PFP_RELEASE_MEM_PWS_ENABLE.1, 1);
-        self.put(&[Self::type3_header(PACKET3_RELEASE_MEM, 7), dw1, 0, 0, 0, 0, 0, 0])
+        self.put(&[
+            Self::type3_header(PACKET3_RELEASE_MEM, 7),
+            dw1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ])
     }
 
     fn pws_acquire(&mut self, stage: u32, counter: u32, gcr: u32) -> Result<(), Error> {
@@ -877,7 +886,7 @@ impl GfxQueue<Laid> {
         }
         let base_va = space.reserve_va(1)?;
         let pages = space
-            .ensure_tables(p, vram, carver, base_va, 1)
+            .ensure_tables(p, vram, carver, hdp, base_va, 1)
             .and_then(|()| carver.alloc_pages(vram));
         let [mqd, gang_ctx, ptb] = match pages {
             Ok(pages) => pages,

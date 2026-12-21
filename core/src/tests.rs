@@ -176,8 +176,11 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
     let b1 = vram.alloc_block().unwrap();
     let va = space.reserve_va(2).unwrap();
 
+    let mut props = DeviceProps::new();
+    parse_discovery_binary(NAVI48_DISCOVERY, &mut props).unwrap();
+    let hdp = super::nbif::v6_3_1::Hdp::find(&props.ips).unwrap();
     space
-        .ensure_tables(&p, &mut vram, &mut carver, va, 2)
+        .ensure_tables(&p, &mut vram, &mut carver, hdp, va, 2)
         .unwrap();
     space.map_block(&p, va, b0, MemType::Uc).unwrap();
     space
@@ -212,7 +215,7 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
     assert!(far.is_multiple_of(1 << 30));
     let edge = far + 511 * BLOCK_SIZE;
     space
-        .ensure_tables(&p, &mut vram, &mut carver, edge, 2)
+        .ensure_tables(&p, &mut vram, &mut carver, hdp, edge, 2)
         .unwrap();
     space.map_block(&p, edge, b0, MemType::Uc).unwrap();
     space
@@ -255,11 +258,14 @@ fn an_address_space_reuses_the_va_it_unmapped() {
     let blk = vram.alloc_block().unwrap();
     let first = space.reserve_va(1).unwrap();
     space.unmap_blocks(&p, first, 1).unwrap();
+    let mut props = DeviceProps::new();
+    parse_discovery_binary(NAVI48_DISCOVERY, &mut props).unwrap();
+    let hdp = super::nbif::v6_3_1::Hdp::find(&props.ips).unwrap();
     for _ in 0..40_000 {
         let va = space.reserve_va(1).unwrap();
         assert_eq!(va, first);
         space
-            .ensure_tables(&p, &mut vram, &mut carver, va, 1)
+            .ensure_tables(&p, &mut vram, &mut carver, hdp, va, 1)
             .unwrap();
         space.map_block(&p, va, blk, MemType::Nc).unwrap();
         space.unmap_blocks(&p, va, 1).unwrap();
@@ -932,8 +938,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1664, 0xe8e8_c078_7fa1_4c95), "cold");
-    assert_eq!(run(true), (1286, 0x5318_bf2e_3463_2639), "warm");
+    assert_eq!(run(false), (1665, 0x39d7_31d6_1dda_6010), "cold");
+    assert_eq!(run(true), (1287, 0x8a20_1ba3_5c8e_841a), "warm");
 }
 
 #[test]
@@ -1970,6 +1976,40 @@ fn video_jobs_run_one_at_a_time_in_order() {
         mock.take_refused().as_deref(),
         Some("video decode is not modelled")
     );
+}
+
+#[test]
+fn refused_alloc_past_a_gigabyte_flushes_the_tables_it_added() {
+    let mock = MockPlatform::new(false, false);
+    let mut card = Local::open(mock.clone()).unwrap();
+    let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
+    let queue = card.create_queue(Engine::Graphics).unwrap();
+
+    let mut buf = [0u32; 8];
+    let mut pm4 = Pm4Builder::new(&mut buf);
+    pm4.write_data(USER_VA_BASE + (1 << 30), &[1], true)
+        .unwrap();
+    for (i, &dw) in pm4.dwords().iter().enumerate() {
+        // SAFETY: `mem` is live and its cpu view spans its blocks.
+        unsafe { core::ptr::write_volatile(mem.cpu.cast::<u32>().add(i), dw) };
+    }
+    let ib = IndirectBuffer {
+        va: mem.va,
+        dwords: pm4.dwords().len() as u32,
+    };
+    card.submit(&queue, &[ib]).unwrap();
+
+    let err = card
+        .alloc(1024 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::OutOfVram);
+
+    mock.run_gpu();
+    assert_eq!(mock.read_early(), None);
+
+    card.destroy_queue(queue).unwrap();
+    card.free(mem).unwrap();
+    card.close().unwrap();
 }
 
 fn video_job(mem: &Memory, words: &[u32]) -> IndirectBuffer {
