@@ -1282,6 +1282,110 @@ void main() {
         }
     }
 
+    #[test]
+    fn sample_and_fetch_pack_64bit_integer_offsets_per_component() {
+        use crate::spirv_defs as spv;
+        let mut w = vec![0x0723_0203, 0x0001_0300, 0, 40, 0];
+        let mut emit = |op: u16, ops: &[u32]| {
+            w.push((((ops.len() + 1) as u32) << 16) | u32::from(op));
+            w.extend_from_slice(ops);
+        };
+        emit(spv::OPCAPABILITY, &[1]);
+        emit(spv::OPCAPABILITY, &[11]);
+        emit(spv::OPMEMORYMODEL, &[0, 1]);
+        emit(spv::OPENTRYPOINT, &[5, 4, 0x6e69_616d, 0]);
+        emit(spv::OPEXECUTIONMODE, &[4, 17, 1, 1, 1]);
+        emit(spv::OPDECORATE, &[10, spv::DEC_DESCRIPTORSET, 0]);
+        emit(spv::OPDECORATE, &[10, spv::DEC_BINDING, 0]);
+        emit(spv::OPDECORATE, &[21, spv::DEC_ARRAYSTRIDE, 16]);
+        emit(spv::OPMEMBERDECORATE, &[22, 0, spv::DEC_OFFSET, 0]);
+        emit(spv::OPDECORATE, &[22, spv::DEC_BLOCK]);
+        emit(spv::OPDECORATE, &[24, spv::DEC_DESCRIPTORSET, 0]);
+        emit(spv::OPDECORATE, &[24, spv::DEC_BINDING, 1]);
+        emit(spv::OPTYPEVOID, &[2]);
+        emit(spv::OPTYPEFUNCTION, &[3, 2]);
+        emit(spv::OPTYPEFLOAT, &[5, 32]);
+        emit(spv::OPTYPEVECTOR, &[6, 5, 4]);
+        emit(spv::OPTYPEVECTOR, &[7, 5, 2]);
+        emit(spv::OPTYPEIMAGE, &[8, 5, 1, 0, 0, 0, 1, 0]);
+        emit(spv::OPTYPESAMPLEDIMAGE, &[9, 8]);
+        emit(spv::OPTYPEPOINTER, &[11, spv::STORAGE_UNIFORMCONSTANT, 9]);
+        emit(spv::OPVARIABLE, &[11, 10, spv::STORAGE_UNIFORMCONSTANT]);
+        emit(spv::OPTYPEINT, &[12, 64, 1]);
+        emit(spv::OPTYPEVECTOR, &[13, 12, 2]);
+        emit(spv::OPCONSTANT, &[12, 14, 1, 0]);
+        emit(spv::OPCONSTANT, &[12, 15, 2, 0]);
+        emit(spv::OPCONSTANTCOMPOSITE, &[13, 16, 14, 15]);
+        emit(spv::OPCONSTANT, &[5, 17, 0]);
+        emit(spv::OPCONSTANTCOMPOSITE, &[7, 18, 17, 17]);
+        emit(spv::OPTYPEINT, &[19, 32, 1]);
+        emit(spv::OPCONSTANT, &[19, 20, 0]);
+        emit(spv::OPTYPERUNTIMEARRAY, &[21, 6]);
+        emit(spv::OPTYPESTRUCT, &[22, 21]);
+        emit(spv::OPTYPEPOINTER, &[23, spv::STORAGE_STORAGEBUFFER, 22]);
+        emit(spv::OPVARIABLE, &[23, 24, spv::STORAGE_STORAGEBUFFER]);
+        emit(spv::OPTYPEPOINTER, &[25, spv::STORAGE_STORAGEBUFFER, 6]);
+        emit(spv::OPTYPEVECTOR, &[30, 19, 2]);
+        emit(spv::OPCONSTANT, &[19, 31, 5]);
+        emit(spv::OPCONSTANT, &[19, 32, 6]);
+        emit(spv::OPCONSTANTCOMPOSITE, &[30, 33, 31, 32]);
+        emit(spv::OPCONSTANT, &[19, 34, 1]);
+        emit(spv::OPFUNCTION, &[2, 4, 0, 3]);
+        emit(spv::OPLABEL, &[26]);
+        emit(spv::OPLOAD, &[9, 27, 10]);
+        emit(
+            spv::OPIMAGESAMPLEEXPLICITLOD,
+            &[
+                6,
+                28,
+                27,
+                18,
+                spv::IMAGE_OPERANDS_LOD | spv::IMAGE_OPERANDS_CONSTOFFSET,
+                17,
+                16,
+            ],
+        );
+        emit(spv::OPACCESSCHAIN, &[25, 29, 24, 20, 20]);
+        emit(spv::OPSTORE, &[29, 28]);
+        emit(spv::OPIMAGE, &[8, 35, 27]);
+        emit(
+            spv::OPIMAGEFETCH,
+            &[6, 36, 35, 33, spv::IMAGE_OPERANDS_CONSTOFFSET, 16],
+        );
+        emit(spv::OPACCESSCHAIN, &[25, 37, 24, 20, 34]);
+        emit(spv::OPSTORE, &[37, 36]);
+        emit(spv::OPRETURN, &[]);
+        emit(spv::OPFUNCTIONEND, &[]);
+
+        let layout = PipelineLayoutDesc {
+            sets: vec![SetLayoutDesc {
+                bindings: vec![
+                    BindingDesc {
+                        binding: 0,
+                        kind: BindingKind::CombinedImageSampler,
+                        count: 1,
+                    },
+                    BindingDesc {
+                        binding: 1,
+                        kind: BindingKind::SingleSlot,
+                        count: 1,
+                    },
+                ],
+            }],
+            push_bytes: 0,
+        };
+        let cs = compile_compute(&w, "main", &Spec::default(), &layout, WaveSize::W32).unwrap();
+        let dis = disassemble_gfx12(&cs.code[..cs.exec_size / 4]);
+        assert!(
+            dis.contains("0x201"),
+            "expected packed i64vec2(1, 2) offset 0x201:\n{dis}"
+        );
+        assert!(
+            dis.contains("0x8") || dis.contains(", 8"),
+            "expected fetch y coord 6 + 2 = 8:\n{dis}"
+        );
+    }
+
     /// A gather compares and offsets as a sample does, and one with an
     /// offset for each texel is four gathers.
     #[test]

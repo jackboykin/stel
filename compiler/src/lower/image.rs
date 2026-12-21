@@ -332,16 +332,32 @@ impl LowerCtx<'_> {
         Ok(self.func.emit(blk, ValInfo::vgpr(results), op))
     }
 
+    fn offset_vals(&mut self, blk: BlockId, id: u32, n: usize) -> Result<Vec<Val>, CompileError> {
+        let step = if self.is_int64_id(id) { 2 } else { 1 };
+        let all = self.get_val(blk, id)?.as_components()?;
+        if all.len() < n * step {
+            return Err(CompileError::new(format!(
+                "an image offset of {} components where {n} are needed",
+                all.len() / step
+            )));
+        }
+        Ok((0..n)
+            .map(|i| self.ensure_vgpr(blk, all[i * step]))
+            .collect())
+    }
+
     /// An offset in texels as the card takes it: six bits of each of its
     /// `n` components, a byte apart (`aco_select_nir.cpp`, `pack_const`).
     fn packed_offset(&mut self, blk: BlockId, id: u32, n: usize) -> Result<Val, CompileError> {
+        let step = if self.is_int64_id(id) { 2 } else { 1 };
         if let Some(words) = self.spv.const_words(id) {
-            let packed = self.emit_const_s(blk, pack_offset(&words[..n.min(words.len())]));
+            let lows: Vec<u32> = words.iter().step_by(step).take(n).copied().collect();
+            let packed = self.emit_const_s(blk, pack_offset(&lows));
             return Ok(self.ensure_vgpr(blk, packed));
         }
         let six = self.emit_const_s(blk, 0x3f);
         let mut packed = None;
-        for (i, c) in self.coords(blk, id, n)?.into_iter().enumerate() {
+        for (i, c) in self.offset_vals(blk, id, n)?.into_iter().enumerate() {
             let mut part = self.bin(blk, ValInfo::V1, BinOp::And, c, six);
             if i > 0 {
                 let by = self.emit_const_s(blk, 8 * i as u32);
@@ -663,9 +679,8 @@ impl LowerCtx<'_> {
         let ops = Self::image_operands(inst, 2, takes, "a fetch")?;
         if let Some(offset) = ops.offset {
             // A fetch names whole texels, so its offset is a sum.
-            let by = self.get_val(blk, offset)?.as_components()?;
+            let by = self.offset_vals(blk, offset, address_count(img.dim, false))?;
             for (c, o) in coords.iter_mut().zip(by) {
-                let o = self.ensure_vgpr(blk, o);
                 *c = self.func.emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, *c, o));
             }
         }
