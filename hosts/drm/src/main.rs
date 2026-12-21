@@ -944,12 +944,14 @@ fn stage_fault() -> Result<(), String> {
         .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
         .map_err(|e| format!("alloc A: {e}"))?;
     write_dwords(bo_a.cpu, 0, &[0x1234_5678]);
-    let qa = a
-        .create_queue(Engine::Graphics)
-        .map_err(|e| format!("qA: {e}"))?;
+    // Create B's queue first so it claims slot 0, which post-recovery open C
+    // reuses below.
     let qb = b
         .create_queue(Engine::Graphics)
         .map_err(|e| format!("qB: {e}"))?;
+    let qa = a
+        .create_queue(Engine::Graphics)
+        .map_err(|e| format!("qA: {e}"))?;
 
     let sb0 = b
         .submit(&qb, &[])
@@ -1370,15 +1372,15 @@ struct Writer {
 impl Writer {
     fn open(node: &Path) -> Result<Self, String> {
         let mut card = DrmCard::open_path(node).map_err(|e| format!("open: {e}"))?;
-        let queue = card
-            .create_queue(Engine::Video)
-            .map_err(|e| format!("queue: {e}"))?;
         let buf = card
             .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
             .map_err(|e| format!("buf: {e}"))?;
         let ib = card
             .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
             .map_err(|e| format!("ib: {e}"))?;
+        let queue = card
+            .create_queue(Engine::Video)
+            .map_err(|e| format!("queue: {e}"))?;
         Ok(Self {
             card,
             queue,
@@ -1477,8 +1479,18 @@ fn video_fresh_opens(node: &Path) -> Result<(), String> {
     const OPENS: u32 = 400;
     let mut other = DrmCard::open_path(node).map_err(|e| format!("open: {e}"))?;
     let mut kept = Vec::new();
+    let mut layout = None;
     for n in 1..=OPENS {
         let mut w = Writer::open(node)?;
+        let cur = (w.buf.va, w.ib.va);
+        if let Some(first) = layout {
+            check(
+                cur == first,
+                &format!("fresh open {n} laid out at {cur:x?}, want {first:x?}"),
+            )?;
+        } else {
+            layout = Some(cur);
+        }
         let seq = w.queue(0, w.buf.va, n)?;
         w.wait(seq).map_err(|e| format!("fresh open {n}: {e}"))?;
         let landed = read_dwords(w.buf.cpu, 0, 1)[0];
@@ -1487,8 +1499,15 @@ fn video_fresh_opens(node: &Path) -> Result<(), String> {
             &format!("fresh open {n}'s word is {landed:#x}"),
         )?;
         w.close()?;
-        let block = other.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc);
-        kept.push(block.map_err(|e| format!("alloc: {e}"))?);
+        let free_before = other.free_vram();
+        let block = other
+            .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
+            .map_err(|e| format!("alloc: {e}"))?;
+        check(
+            other.free_vram() < free_before,
+            &format!("kept block {n} did not consume vram"),
+        )?;
+        kept.push(block);
     }
     for block in kept {
         other.free(block).map_err(|e| format!("free: {e}"))?;
@@ -2616,13 +2635,62 @@ mod pass {
         map: *mut u8,
     }
 
-    fn entry(a: u32, b: u32) -> i8 {
-        (((a.wrapping_add(b)) & 3) + 1) as i8
+    fn a_row(row: u32) -> i8 {
+        ((row.wrapping_mul(37).wrapping_add(row >> 8)) % 7) as i8 - 3
     }
 
-    fn expected_sum(row: u32, col: u32, k: u32) -> i32 {
-        const PERIOD: [i32; 4] = [30, 24, 22, 24];
-        PERIOD[(row.wrapping_sub(col) & 3) as usize] * (k / 4) as i32
+    fn a_k(kk: u32) -> i8 {
+        ((kk.wrapping_mul(13).wrapping_add(kk >> 6)) % 5) as i8 - 2
+    }
+
+    fn b_k(kk: u32) -> i8 {
+        ((kk.wrapping_mul(19).wrapping_add(kk >> 6)) % 7) as i8 - 3
+    }
+
+    fn b_col(col: u32) -> i8 {
+        (col.wrapping_mul(11) % 5) as i8 - 2
+    }
+
+    fn entry_w(row: u32, kk: u32) -> i8 {
+        a_row(row) + a_k(kk)
+    }
+
+    fn entry_x(kk: u32, col: u32) -> i8 {
+        b_k(kk) + b_col(col)
+    }
+
+    struct Sums {
+        k: i32,
+        a_k: i32,
+        b_k: i32,
+        dot: i32,
+    }
+
+    impl Sums {
+        fn new(k: u32) -> Self {
+            let mut sa = 0i32;
+            let mut sb = 0i32;
+            let mut dot = 0i32;
+            for kk in 0..k {
+                let a = i32::from(a_k(kk));
+                let b = i32::from(b_k(kk));
+                sa += a;
+                sb += b;
+                dot += a * b;
+            }
+            Self {
+                k: k as i32,
+                a_k: sa,
+                b_k: sb,
+                dot,
+            }
+        }
+
+        fn at(&self, row: u32, col: u32) -> i32 {
+            let ar = i32::from(a_row(row));
+            let bc = i32::from(b_col(col));
+            self.k * ar * bc + ar * self.b_k + bc * self.a_k + self.dot
+        }
     }
 
     fn ok(what: &str, r: VkResult) -> Result<(), String> {
@@ -2835,8 +2903,8 @@ mod pass {
         let x = pass.alloc_buf(opened.mem_type, u64::from(k) * u64::from(n))?;
         let y = pass.alloc_buf(opened.mem_type, u64::from(m) * u64::from(n) * 4)?;
 
-        fill_i8(&w, m, k);
-        fill_i8(&x, k, n);
+        fill_i8(&w, m, k, entry_w);
+        fill_i8(&x, k, n, entry_x);
         for idx in 0..(m * n) as usize {
             // SAFETY: `y.map` spans `m * n * 4` bytes.
             unsafe { y.map.cast::<i32>().add(idx).write_volatile(-1) };
@@ -2848,17 +2916,12 @@ mod pass {
         Ok(dt)
     }
 
-    fn fill_i8(buf: &Buf, rows: u32, cols: u32) {
+    fn fill_i8(buf: &Buf, rows: u32, cols: u32, val: fn(u32, u32) -> i8) {
         for row in 0..rows {
             for col in 0..cols {
                 let idx = (row * cols + col) as usize;
                 // SAFETY: `buf.map` spans `rows * cols` bytes.
-                unsafe {
-                    buf.map
-                        .cast::<i8>()
-                        .add(idx)
-                        .write_volatile(entry(row, col))
-                };
+                unsafe { buf.map.cast::<i8>().add(idx).write_volatile(val(row, col)) };
             }
         }
     }
@@ -3161,6 +3224,7 @@ mod pass {
     }
 
     fn check_output(y: &Buf, shape: Shape) -> Result<(), String> {
+        let sums = Sums::new(shape.k);
         let mut bad = 0u64;
         let mut first: Option<Wrong> = None;
         for row in 0..shape.m {
@@ -3168,7 +3232,7 @@ mod pass {
                 let idx = (row * shape.n + col) as usize;
                 // SAFETY: `y.map` spans `m * n * 4` bytes and GPU work has completed.
                 let got = unsafe { y.map.cast::<i32>().add(idx).read_volatile() };
-                let want = expected_sum(row, col, shape.k);
+                let want = sums.at(row, col);
                 if got != want {
                     bad += 1;
                     first.get_or_insert(Wrong {
@@ -3201,18 +3265,33 @@ mod pass {
         fn closed_form_matches_direct_matmul() {
             let shape = Shape {
                 m: 32,
-                k: 48,
+                k: 128,
                 n: 32,
             };
+            let sums = Sums::new(shape.k);
             for row in 0..shape.m {
                 for col in 0..shape.n {
                     let mut sum = 0i32;
                     for kk in 0..shape.k {
-                        sum += i32::from(entry(row, kk)) * i32::from(entry(kk, col));
+                        sum += i32::from(entry_w(row, kk)) * i32::from(entry_x(kk, col));
                     }
-                    assert_eq!(sum, expected_sum(row, col, shape.k), "({row}, {col})");
+                    assert_eq!(sum, sums.at(row, col), "({row}, {col})");
                 }
             }
+            let page_w = |p: u32| -> Vec<i8> {
+                (p * 4..(p + 1) * 4)
+                    .flat_map(|r| (0..1024).map(move |kk| entry_w(r, kk)))
+                    .collect()
+            };
+            assert_ne!(page_w(0), page_w(1));
+            assert_ne!(page_w(0), page_w(2));
+            let page_x = |p: u32| -> Vec<i8> {
+                (p * 64..(p + 1) * 64)
+                    .flat_map(|kk| (0..64).map(move |c| entry_x(kk, c)))
+                    .collect()
+            };
+            assert_ne!(page_x(0), page_x(1));
+            assert_ne!(page_x(0), page_x(2));
         }
     }
 }
