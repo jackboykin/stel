@@ -22,7 +22,7 @@ use super::internal::{ClearSpec, clear_attachments};
 use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES, VIDEO_FAMILY};
-use super::query::{QueryTrack, QueryWrite, end_occlusion};
+use super::query::{QueryTrack, QueryWrite, end_occlusion, write_timestamp};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image};
 use super::shader::{ComputePipeline, GraphicsPipeline, Pipeline};
@@ -115,6 +115,7 @@ pub(crate) enum InRendering {
     Draw(Draw),
     Clear(VkClearRect, ClearSpec),
     EndQuery(VkQueryPool, u32),
+    WriteTimestamp(VkQueryPool, u32),
 }
 
 impl InRendering {
@@ -123,6 +124,7 @@ impl InRendering {
             Self::Draw(draw) => record_draw_on(c, draw),
             Self::Clear(rect, clear) => clear_attachments(c, &rect, &clear),
             Self::EndQuery(pool, query) => end_occlusion(c, pool, query),
+            Self::WriteTimestamp(pool, query) => write_timestamp(c, pool, query),
         }
     }
 }

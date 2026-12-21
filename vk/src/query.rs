@@ -455,8 +455,7 @@ pub(crate) unsafe extern "system" fn cmd_write_timestamp(
     query: u32,
 ) {
     // SAFETY: this driver's command buffer and query pool.
-    let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(pool)) };
-    write_timestamp_on(c, pool, query);
+    unsafe { queue_timestamp(cb(h), pool, query) };
 }
 
 pub(crate) unsafe extern "system" fn cmd_write_timestamp2(
@@ -466,17 +465,24 @@ pub(crate) unsafe extern "system" fn cmd_write_timestamp2(
     query: u32,
 ) {
     // SAFETY: this driver's command buffer and query pool.
-    let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(pool)) };
-    write_timestamp_on(c, pool, query);
+    unsafe { queue_timestamp(cb(h), pool, query) };
 }
 
-fn write_timestamp_on(c: &mut CommandBuffer, pool: &QueryPool, query: u32) {
+unsafe fn queue_timestamp(c: &mut CommandBuffer, p: VkQueryPool, query: u32) {
+    // SAFETY: this driver's query pool.
+    let pool = unsafe { handle::<QueryPool>(p) };
     if pool.kind != VK_QUERY_TYPE_TIMESTAMP {
         return c.fail(
             VK_ERROR_FEATURE_NOT_PRESENT,
             "timestamp on non-timestamp pool",
         );
     }
+    c.in_rendering(InRendering::WriteTimestamp(p, query));
+}
+
+pub(crate) fn write_timestamp(c: &mut CommandBuffer, p: VkQueryPool, query: u32) {
+    // SAFETY: this driver's query pool, alive while it is recorded.
+    let pool = unsafe { handle::<QueryPool>(p) };
     let views = c
         .state
         .rendering
@@ -526,4 +532,161 @@ pub(crate) unsafe extern "system" fn cmd_copy_query_pool_results(
         pool.rbs,
     ];
     dispatch_query_copy(c, src_va, src_bytes, dst_va, dst_bytes, push);
+}
+
+#[cfg(test)]
+mod tests {
+    use core::ptr::{null, null_mut};
+
+    use stel_core::error::Error;
+    use stel_core::iface::{
+        Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, MemoryKind, Queue as CoreQueue,
+    };
+    use stel_core::props::DeviceProps;
+
+    use super::*;
+    use crate::Shared;
+    use crate::cmd::{
+        allocate_command_buffers, begin_command_buffer, cmd_execute_commands, create_command_pool,
+        destroy_command_pool, end_command_buffer, ended,
+    };
+    use crate::device::Device;
+    use crate::draw::Rendering;
+    use crate::handle::{drop_dispatchable, new_dispatchable};
+    use crate::vk_defs::{
+        VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_LEVEL_SECONDARY,
+        VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT, VkCommandBufferAllocateInfo,
+        VkCommandBufferBeginInfo, VkCommandBufferInheritanceInfo, VkCommandPool,
+        VkCommandPoolCreateInfo, zeroed,
+    };
+
+    struct MemCard {
+        props: DeviceProps,
+        bufs: Vec<Vec<u8>>,
+    }
+
+    impl Interface for MemCard {
+        fn props(&self) -> &DeviceProps {
+            &self.props
+        }
+        fn free_vram(&mut self) -> u64 {
+            1 << 24
+        }
+        fn alloc(&mut self, bytes: u64, _b: Blocks, _m: MemType) -> Result<Memory, Error> {
+            let mut buf = vec![0u8; bytes as usize];
+            let cpu = buf.as_mut_ptr();
+            let handle = self.bufs.len() as u64 + 1;
+            let va = 0x10000 + handle * 0x10_0000;
+            self.bufs.push(buf);
+            Ok(Memory {
+                va,
+                bytes,
+                cpu,
+                handle,
+                kind: MemoryKind::Vram,
+            })
+        }
+        fn free(&mut self, _mem: Memory) -> Result<(), Error> {
+            Ok(())
+        }
+        fn create_queue(&mut self, _engine: Engine) -> Result<CoreQueue, Error> {
+            unreachable!()
+        }
+        fn destroy_queue(&mut self, _queue: CoreQueue) -> Result<(), Error> {
+            Ok(())
+        }
+        fn submit(&mut self, _queue: &CoreQueue, _ibs: &[IndirectBuffer]) -> Result<u64, Error> {
+            Ok(1)
+        }
+        fn wait(&mut self, _queue: &CoreQueue, _value: u64, _ns: u64) -> Result<bool, Error> {
+            Ok(true)
+        }
+        fn flush_hdp(&mut self) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn timestamp_in_continuing_secondary_writes_one_query_per_view() {
+        let card = MemCard {
+            props: DeviceProps::new(),
+            bufs: Vec::new(),
+        };
+        let dev = new_dispatchable(Device::new(Arc::new(Shared::from_card(crate::Card {
+            calls: Box::new(card),
+            sleep: None,
+        }))));
+
+        let mut qci: VkQueryPoolCreateInfo = zeroed();
+        qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qci.queryCount = 4;
+        let mut qpool: VkQueryPool = 0;
+        let mut cpci: VkCommandPoolCreateInfo = zeroed();
+        cpci.queueFamilyIndex = 0;
+        let mut cpool: VkCommandPool = 0;
+        let mut primary: VkCommandBuffer = null_mut();
+        let mut secondary: VkCommandBuffer = null_mut();
+        // SAFETY: valid Vulkan objects owned by this test.
+        unsafe {
+            assert_eq!(create_query_pool(dev, &qci, null(), &mut qpool), VK_SUCCESS);
+            assert_eq!(
+                create_command_pool(dev, &cpci, null(), &mut cpool),
+                VK_SUCCESS
+            );
+            let mut ai: VkCommandBufferAllocateInfo = zeroed();
+            ai.commandPool = cpool;
+            ai.commandBufferCount = 1;
+            ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            assert_eq!(allocate_command_buffers(dev, &ai, &mut primary), VK_SUCCESS);
+            ai.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+            assert_eq!(
+                allocate_command_buffers(dev, &ai, &mut secondary),
+                VK_SUCCESS
+            );
+
+            let inh: VkCommandBufferInheritanceInfo = zeroed();
+            let mut bi: VkCommandBufferBeginInfo = zeroed();
+            bi.flags = VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+            bi.pInheritanceInfo = &inh;
+            assert_eq!(begin_command_buffer(secondary, &bi), VK_SUCCESS);
+            cmd_write_timestamp(secondary, 0, qpool, 0);
+            assert_eq!(end_command_buffer(secondary), VK_SUCCESS);
+
+            let pbi: VkCommandBufferBeginInfo = zeroed();
+            assert_eq!(begin_command_buffer(primary, &pbi), VK_SUCCESS);
+            cb(primary).state.rendering = Some(Rendering {
+                colors: [None; 8],
+                depth: None,
+                resolves: [None; 10],
+                area: zeroed(),
+                layers: 1,
+                view_mask: 0b111,
+            });
+            cmd_execute_commands(primary, 1, &secondary);
+            cb(primary).state.rendering = None;
+            assert_eq!(end_command_buffer(primary), VK_SUCCESS);
+
+            let e = ended(primary).expect("ended primary");
+            e.queued();
+            let track = &handle::<QueryPool>(qpool).track;
+            let pending: Vec<u32> = track
+                .slots
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|s| s.pending)
+                .collect();
+            e.abandoned();
+            drop(e);
+            assert_eq!(
+                pending,
+                vec![1, 1, 1],
+                "expected 3 views' timestamps tracked"
+            );
+
+            destroy_command_pool(dev, cpool, null());
+            destroy_query_pool(dev, qpool, null());
+            drop_dispatchable::<Device>(dev);
+        }
+    }
 }

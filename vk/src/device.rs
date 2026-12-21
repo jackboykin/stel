@@ -81,7 +81,7 @@ pub(crate) struct Device {
 }
 
 impl Device {
-    fn new(shared: Arc<Shared>) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self {
             shared,
             lost: AtomicBool::new(false),
