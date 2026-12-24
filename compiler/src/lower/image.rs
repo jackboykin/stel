@@ -69,6 +69,21 @@ struct Image {
     coherent: bool,
 }
 
+impl Image {
+    /// The components an offset or a gradient moves: never the layer.
+    fn moving_count(&self) -> usize {
+        match self.dim {
+            0 | 4 => 1,
+            1 | 5 | 6 | 7 => 2,
+            _ => 3,
+        }
+    }
+
+    fn address_count(&self) -> usize {
+        self.moving_count() + usize::from(self.arrayed)
+    }
+}
+
 impl LowerCtx<'_> {
     pub(super) fn lower_image(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
         let target = self.get_val(blk, need_op(&inst.operands, 0, "an image instruction")?)?;
@@ -381,7 +396,7 @@ impl LowerCtx<'_> {
         let res = need_result(inst, what)?;
         let img = self.image(blk, need_op(&inst.operands, 0, what)?)?;
         let coord_id = need_op(&inst.operands, 1, what)?;
-        let n = address_count(img.dim, img.arrayed);
+        let n = img.address_count();
         // The eight samples are numbered by what each is: one bit for a
         // level that is given, one for a value to compare, one for an
         // address that is projected.
@@ -412,12 +427,7 @@ impl LowerCtx<'_> {
             }
             false => None,
         };
-        // A layer is no part of how an address changes.
-        let changing = match img.dim {
-            0 | 4 => 1,
-            1 | 5 => 2,
-            _ => 3,
-        };
+        let changing = img.moving_count();
         let mut grads = Vec::new();
         for id in ops.grad.iter().flatten() {
             grads.push(self.coords(blk, *id, changing)?);
@@ -518,7 +528,7 @@ impl LowerCtx<'_> {
         };
         let takes = OFFSET | spv::IMAGE_OPERANDS_CONSTOFFSETS;
         let ops = Self::image_operands(inst, 3, takes, what)?;
-        let mut coords = self.coords(blk, coord_id, address_count(img.dim, img.arrayed))?;
+        let mut coords = self.coords(blk, coord_id, img.address_count())?;
         if img.dim == CUBE {
             coords = self.cube_address(blk, &coords, img.arrayed, &[]).0;
         }
@@ -536,7 +546,7 @@ impl LowerCtx<'_> {
             None => Vec::new(),
         };
         let one = match ops.offset {
-            Some(id) => Some(self.packed_offset(blk, id, 2)?),
+            Some(id) => Some(self.packed_offset(blk, id, img.moving_count())?),
             None => None,
         };
         let op = match (compare.is_some(), one.is_some() || !each.is_empty()) {
@@ -654,11 +664,10 @@ impl LowerCtx<'_> {
                 on_face.truncate(2);
                 (1, on_face)
             }
-            4 | 5 => (
-                img.dim - 4,
-                self.coords(blk, coord_id, usize::from(img.dim - 3))?,
-            ),
-            dim => (dim, self.coords(blk, coord_id, address_count(dim, false))?),
+            dim => {
+                let layerless = if matches!(dim, 4 | 5) { dim - 4 } else { dim };
+                (layerless, self.coords(blk, coord_id, img.moving_count())?)
+            }
         };
         let got = self.sample(blk, d::OP_IMAGE_GET_LOD, (&img, dim), coords, 0b11, 2)?;
         let each = (0..2).map(|c| self.func.emit(blk, ValInfo::V1, Op::Extract(got, c)));
@@ -673,13 +682,13 @@ impl LowerCtx<'_> {
         let mut coords = self.coords(
             blk,
             need_op(&inst.operands, 1, "OpImageFetch")?,
-            address_count(img.dim, img.arrayed),
+            img.address_count(),
         )?;
         let takes = OFFSET | spv::IMAGE_OPERANDS_LOD | spv::IMAGE_OPERANDS_SAMPLE;
         let ops = Self::image_operands(inst, 2, takes, "a fetch")?;
         if let Some(offset) = ops.offset {
             // A fetch names whole texels, so its offset is a sum.
-            let by = self.offset_vals(blk, offset, address_count(img.dim, false))?;
+            let by = self.offset_vals(blk, offset, img.moving_count())?;
             for (c, o) in coords.iter_mut().zip(by) {
                 *c = self.func.emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, *c, o));
             }
@@ -1022,13 +1031,4 @@ impl LowerCtx<'_> {
 fn pack_offset(words: &[u32]) -> u32 {
     let each = words.iter().enumerate();
     each.fold(0, |k, (i, &w)| k | (w & 0x3f) << (8 * i))
-}
-
-fn address_count(dim: u8, arrayed: bool) -> usize {
-    match (dim, arrayed) {
-        (0, _) => 1,
-        (1 | 4 | 6, _) => 2,
-        (CUBE, true) => 4,
-        _ => 3,
-    }
 }

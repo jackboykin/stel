@@ -1345,6 +1345,33 @@ void main() {
     }
 
     #[test]
+    fn a_fetch_from_an_array_is_offset_within_its_layer() {
+        for (sampler, fetch) in [
+            ("sampler1DArray", "texelFetchOffset(s, ivec2(p.xy), 0, 3)"),
+            (
+                "sampler2DArray",
+                "texelFetchOffset(s, ivec3(p), 0, ivec2(3, 5))",
+            ),
+        ] {
+            let spv = compile_glsl(&format!(
+                r#"
+                #version 450
+                layout(local_size_x = 8) in;
+                layout(set = 0, binding = 0) uniform {sampler} s;
+                layout(set = 0, binding = 1) buffer Out {{ vec4 d[]; }};
+                void main() {{
+                    uvec3 p = gl_GlobalInvocationID;
+                    d[p.x] = {fetch};
+                }}
+                "#
+            ));
+            let mut layout = ssbo_layout(2, 0);
+            layout.sets[0].bindings[0].kind = BindingKind::CombinedImageSampler;
+            compile_compute(&spv, "main", &Spec::default(), &layout, WaveSize::W32).unwrap();
+        }
+    }
+
+    #[test]
     fn sample_and_fetch_pack_64bit_integer_offsets_per_component() {
         use crate::spirv_defs as spv;
         let mut w = vec![0x0723_0203, 0x0001_0300, 0, 40, 0];
