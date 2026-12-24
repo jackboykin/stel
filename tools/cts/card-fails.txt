@@ -19,7 +19,6 @@ dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.multiple_interpolation.*
 dEQP-VK.draw.renderpass.implicit_sample_shading.sample_id_static_use
 dEQP-VK.draw.renderpass.implicit_sample_shading.sample_position_static_use
 dEQP-VK.draw.renderpass.multiple_interpolation.*
-dEQP-VK.glsl.440.linkage.varying.component.vert_in.*
 dEQP-VK.glsl.builtin_var.simple.fragcoord_w
 dEQP-VK.glsl.struct.local.dynamic_loop_nested_struct_array_fragment
 dEQP-VK.glsl.struct.local.dynamic_loop_nested_struct_array_vertex
@@ -72,7 +71,6 @@ dEQP-VK.glsl.texture_functions.query.texturesize.usampler1darray_fragment
 dEQP-VK.glsl.texture_functions.query.texturesize.usampler1darray_vertex
 dEQP-VK.glsl.texture_functions.query.texturesizems.*
 dEQP-VK.graphicsfuzz.cov-matching-if-always-true-inside-loop
-dEQP-VK.graphicsfuzz.cov-read-matrix-push-constant
 dEQP-VK.graphicsfuzz.spv-stable-maze-flatten-copy-composite
 dEQP-VK.graphicsfuzz.two-loops-mat-add
 dEQP-VK.graphicsfuzz.uninit-element-cast-in-loop
@@ -1620,10 +1618,6 @@ dEQP-VK.pipeline.monolithic.multisample_interpolation.offset_interpolation_at_sa
 dEQP-VK.pipeline.monolithic.multisample_interpolation.offset_interpolation_at_sample_position.pushc_component_1.*
 dEQP-VK.pipeline.monolithic.multisample_interpolation.sample_interpolation_consistency.pushc_component_0.*
 dEQP-VK.pipeline.monolithic.multisample_interpolation.sample_interpolation_consistency.pushc_component_1.*
-dEQP-VK.pipeline.monolithic.push_constant.graphics_pipeline.dynamic_index_frag
-dEQP-VK.pipeline.monolithic.push_constant.graphics_pipeline.dynamic_index_vert
-dEQP-VK.pipeline.monolithic.push_constant.graphics_pipeline.range_size_128
-dEQP-VK.pipeline.monolithic.push_constant.graphics_pipeline.range_size_max
 dEQP-VK.pipeline.monolithic.sampler.border_swizzle.d32_sfloat_s8_uint_stencil.rgbi.custom.gather_0.*
 dEQP-VK.pipeline.monolithic.sampler.border_swizzle.d32_sfloat_s8_uint_stencil.rgbi.custom.no_gather.*
 dEQP-VK.pipeline.monolithic.sampler.border_swizzle.s8_uint_stencil.igba.custom.gather_0.*
