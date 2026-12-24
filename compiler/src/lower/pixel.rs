@@ -195,6 +195,7 @@ pub fn lower_pixel(
     let sets = sgprs.sets();
     let push = sgprs.push(
         layout.push_bytes,
+        analysis.push_indexed,
         MAX_GRAPHICS_USER_SGPRS,
         "pixel ",
         "SPI_SHADER_USER_DATA_PS",
@@ -305,15 +306,7 @@ pub fn lower_pixel(
     let min_vgprs = (next_vgpr as u32).max(1);
     let mut func = Function::new(0, min_sgprs, min_vgprs);
 
-    let mut ctx = LowerCtx::new(
-        spv,
-        spv_fn,
-        layout,
-        &mut func,
-        analysis,
-        Vec::new(),
-        ud.push,
-    );
+    let mut ctx = LowerCtx::new(spv, spv_fn, layout, &mut func, analysis, Vec::new());
     ctx.rows = (rows > 0).then_some(0);
     ctx.most_rows = rows;
     ctx.whole_quads = whole_quads;

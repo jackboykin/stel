@@ -619,6 +619,34 @@ OpFunctionEnd
     }
 
     #[test]
+    fn push_constants_indexed_as_the_shader_runs_are_read_from_memory() {
+        let pushed = |index: &str| {
+            let spv = compile_glsl(&format!(
+                r#"
+                #version 450
+                layout(local_size_x = 64) in;
+                layout(set = 0, binding = 0) buffer Out {{ uint d[]; }};
+                layout(push_constant) uniform PC {{ uint k[4]; }} pc;
+                void main() {{ d[gl_GlobalInvocationID.x] = pc.k[{index}]; }}
+                "#
+            ));
+            let layout = ssbo_layout(1, 16);
+            compile_compute(&spv, "main", &Spec::default(), &layout, WaveSize::W32).unwrap()
+        };
+        let named = pushed("2").user_data.push;
+        assert!(matches!(named, PushLoc::Inline { .. }), "{named:?}");
+        for (index, load) in [
+            ("gl_WorkGroupID.y", "s_load_b32"),
+            ("gl_LocalInvocationID.x & 3u", "global_load_b32"),
+        ] {
+            let sh = pushed(index);
+            assert!(matches!(sh.user_data.push, PushLoc::Indirect { .. }));
+            let dis = disassemble_gfx12(&sh.code[..sh.exec_size / 4]);
+            assert!(dis.contains(load), "{index}:\n{dis}");
+        }
+    }
+
+    #[test]
     fn a_three_word_vector_moves_through_a_device_address_in_one_access() {
         let spv = compile_glsl(
             r#"

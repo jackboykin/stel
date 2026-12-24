@@ -5,7 +5,7 @@ use alloc::{format, vec};
 
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, UnOp, Val, ValInfo};
 use crate::record::{
-    CompileError, ComputeUserData, MAX_SETS, PipelineLayoutDesc, PixelUserData, PsInput, PushLoc,
+    CompileError, ComputeUserData, MAX_SETS, PipelineLayoutDesc, PixelUserData, PsInput,
     VertexUserData,
 };
 use crate::spirv::{Constant, Lay, SpvBlock, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
@@ -419,6 +419,7 @@ struct Analysis<'a> {
     trees: Vec<Option<Rc<Body>>>,
     types: Vec<Option<u32>>,
     referenced: Vec<bool>,
+    push_indexed: bool,
     div: divergence::Divergence,
 }
 
@@ -502,12 +503,23 @@ fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'
     }
     let div = divergence::analyze(spv, &funcs, &blocks, &trees);
     let referenced = collect_referenced_ids(spv, &funcs);
+    let into_push = |i: &&SpvInst| {
+        let chain = matches!(i.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN);
+        let storage = match i.ty.and_then(|ty| spv.ty(ty)) {
+            Some(&SpvType::Pointer { storage, .. }) => Some(storage),
+            _ => None,
+        };
+        chain && storage == Some(spv::STORAGE_PUSHCONSTANT)
+    };
+    let push_indexed = (insts(&funcs).filter(into_push))
+        .any(|i| i.operands.iter().skip(1).any(|&k| known(k).is_none()));
     Ok(Analysis {
         funcs,
         blocks,
         trees,
         types,
         referenced,
+        push_indexed,
         div,
     })
 }
@@ -586,7 +598,6 @@ struct LowerCtx<'a> {
     func: &'a mut Function,
     analysis: Analysis<'a>,
     lds_offsets: Vec<Option<u32>>,
-    push_loc: PushLoc,
     entry_blk: BlockId,
     exit_blk: BlockId,
     vals: Vec<Option<LoweredVal>>,
@@ -667,7 +678,6 @@ impl<'a> LowerCtx<'a> {
         func: &'a mut Function,
         analysis: Analysis<'a>,
         lds_offsets: Vec<Option<u32>>,
-        push_loc: PushLoc,
     ) -> Self {
         let id_count = spv.id_count;
         Self {
@@ -677,7 +687,6 @@ impl<'a> LowerCtx<'a> {
             func,
             analysis,
             lds_offsets,
-            push_loc,
             entry_blk: BlockId(0),
             exit_blk: BlockId(0),
             vals: vec![None; id_count],

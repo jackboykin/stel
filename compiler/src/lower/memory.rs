@@ -5,7 +5,7 @@ use super::{
     AddrExpr, Elem, LowerCtx, LoweredVal, Mem, Passed, Ptr, Rows, Slot, need_op, need_result,
 };
 use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Lane, Op, Part, Val, ValInfo};
-use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
+use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES};
 use crate::spirv::{Lay, SpvInst, SpvType};
 use crate::spirv_defs as spv;
 
@@ -1213,7 +1213,7 @@ impl LowerCtx<'_> {
         let idx = self.bin(blk, self.like(&[idx]), BinOp::MinU, idx, last);
         let scaled = self.scale_by_const(blk, idx, (words * 4) as u32);
         let base = self.func.emit(blk, ValInfo::sgpr(2), Op::DataAddr);
-        let base = [0, 1].map(|k| self.func.emit(blk, ValInfo::S1, Op::Extract(base, k)));
+        let mem = self.constant_memory(blk, base);
         let (first, count) = (part.start, part.len());
         let mut vs = Vec::with_capacity(count);
         let mut k = 0;
@@ -1225,16 +1225,19 @@ impl LowerCtx<'_> {
                 offset: off,
                 align: 4,
             };
-            let mem = Mem::Global {
-                base,
-                coherent: false,
-                readonly: true,
-                align: 4,
-            };
             vs.extend(self.load_run(blk, mem, run, take, Part::Dwords)?);
             k += take;
         }
         Ok(LoweredVal::from_components(vs))
+    }
+
+    fn constant_memory(&mut self, blk: BlockId, va: Val) -> Mem {
+        Mem::Global {
+            base: [0, 1].map(|k| self.func.emit(blk, ValInfo::S1, Op::Extract(va, k))),
+            coherent: false,
+            readonly: true,
+            align: 4,
+        }
     }
 
     /// The whole sum; `opt::global_addresses` splits it into saddr, word and
@@ -1269,39 +1272,20 @@ impl LowerCtx<'_> {
         }
         let loaded = match mem {
             Mem::PushConst => {
+                if let Some(va) = self.push_indirect_va {
+                    let mem = self.constant_memory(blk, va);
+                    return self.load_run(blk, mem, at, width, part);
+                }
                 let AddrExpr::Const(at) = at else {
                     return Err(CompileError::new(
-                        "dynamic push-constant indexing unsupported",
+                        "push constants in registers indexed as the shader runs",
                     ));
                 };
-                match self.push_loc {
-                    PushLoc::Inline { .. } => {
-                        let first = (at / 4) as usize;
-                        let words = self.push_inline_sgprs.get(first..first + width);
-                        return words.map(<[Val]>::to_vec).ok_or_else(|| {
-                            CompileError::new("push constant offset out of pipeline layout range")
-                        });
-                    }
-                    PushLoc::Indirect { .. } => {
-                        let base = self.push_indirect_va.ok_or_else(|| {
-                            CompileError::new(
-                                "internal: indirect push constant load without base VA user SGPR",
-                            )
-                        })?;
-                        let load = Op::SLoad {
-                            base,
-                            soffset: None,
-                            offset: at as i32,
-                            width: width as u8,
-                            part: Part::Dwords,
-                            coherent: false,
-                        };
-                        self.func.emit(blk, ValInfo::sgpr(width as u8), load)
-                    }
-                    PushLoc::None => {
-                        return Err(CompileError::new("push constant read without PushLoc"));
-                    }
-                }
+                let first = (at / 4) as usize;
+                let words = self.push_inline_sgprs.get(first..first + width);
+                return words.map(<[Val]>::to_vec).ok_or_else(|| {
+                    CompileError::new("push constant offset out of pipeline layout range")
+                });
             }
             Mem::Buffer {
                 rsrc,

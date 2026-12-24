@@ -86,6 +86,7 @@ pub fn lower_vertex(
     let xfb = (!capture.dwords.is_empty()).then(|| sgprs.take_va());
     let push = sgprs.push(
         layout.push_bytes,
+        analysis.push_indexed,
         MAX_GRAPHICS_USER_SGPRS,
         "vertex ",
         "SPI_SHADER_USER_DATA_GS",
@@ -108,15 +109,7 @@ pub fn lower_vertex(
     let mut func = Function::new(8, min_sgprs, min_vgprs);
     func.lds_bytes = capture.lds_bytes();
 
-    let mut ctx = LowerCtx::new(
-        spv,
-        spv_fn,
-        layout,
-        &mut func,
-        analysis,
-        Vec::new(),
-        ud.push,
-    );
+    let mut ctx = LowerCtx::new(spv, spv_fn, layout, &mut func, analysis, Vec::new());
     ctx.rows = (rows > 0).then_some(0);
     ctx.most_rows = rows;
     ctx.lower_vertex_entry(&ud, &input_locs, &output_locs, &capture, prim_param)?;

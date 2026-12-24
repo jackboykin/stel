@@ -64,6 +64,7 @@ pub fn lower_compute(
     let grid_size = uses_grid_size.then(|| sgprs.take(3));
     let push = sgprs.push(
         layout.push_bytes,
+        analysis.push_indexed,
         MAX_COMPUTE_USER_SGPRS,
         "",
         "COMPUTE_USER_DATA",
@@ -80,15 +81,7 @@ pub fn lower_compute(
     func.workgroup = workgroup;
     func.lds_bytes = lds_bytes;
 
-    let mut ctx = LowerCtx::new(
-        spv,
-        spv_fn,
-        layout,
-        &mut func,
-        analysis,
-        lds_offsets,
-        user_data.push,
-    );
+    let mut ctx = LowerCtx::new(spv, spv_fn, layout, &mut func, analysis, lds_offsets);
     ctx.rows = (rows > 0).then_some(0);
     ctx.most_rows = rows;
     ctx.lower_entry(&user_data, zero_lds)?;
@@ -159,11 +152,12 @@ impl UserSgprs {
     }
 
     /// Push constants last: in the sgprs themselves where they fit under the
-    /// stage's `limit`, else as the address of an upload. `stage` and
-    /// `registers` name the stage in the refusal.
+    /// stage's `limit` and are never `indexed`, else as the address of an
+    /// upload. `stage` and `registers` name the stage in the refusal.
     pub(super) fn push(
         &mut self,
         push_bytes: u32,
+        indexed: bool,
         limit: u8,
         stage: &str,
         registers: &str,
@@ -171,7 +165,7 @@ impl UserSgprs {
         let mut loc = PushLoc::None;
         if self.uses_push {
             let dwords = push_bytes.div_ceil(4).max(1);
-            if dwords <= (limit - self.next) as u32 {
+            if !indexed && dwords <= (limit - self.next) as u32 {
                 let dwords = dwords as u8;
                 let sgpr = self.take(dwords);
                 loc = PushLoc::Inline { sgpr, dwords };
