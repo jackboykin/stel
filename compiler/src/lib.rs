@@ -584,6 +584,40 @@ OpFunctionEnd
         assert!(dis.contains("s_load_b32"));
     }
 
+    fn picks_an_image_by(index: &str) -> Result<String, CompileError> {
+        let spv = compile_glsl(&format!(
+            r#"
+            #version 450
+            #extension GL_EXT_nonuniform_qualifier : require
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0, rgba8) uniform writeonly image2D planes[4];
+            layout(push_constant) uniform PC {{ uint n; }} pc;
+            void main() {{
+                imageStore(planes[{index}], ivec2(gl_GlobalInvocationID.xy), vec4(1.0));
+            }}
+            "#
+        ));
+        let mut layout = ssbo_layout(1, 4);
+        layout.sets[0].bindings[0].count = 4;
+        let sh = compile_compute(&spv, "main", &Spec::default(), &layout, WaveSize::W32)?;
+        Ok(disassemble_gfx12(&sh.code[..sh.exec_size / 4]))
+    }
+
+    #[test]
+    fn a_descriptor_is_picked_by_an_index_every_lane_shares() {
+        let known = picks_an_image_by("nonuniformEXT(pc.n)").unwrap();
+        assert!(known.contains("s_load_b256"), "{known}");
+        assert!(!known.contains("v_readfirstlane"), "{known}");
+        let promised =
+            picks_an_image_by("gl_LocalInvocationID.y + gl_LocalInvocationID.x").unwrap();
+        assert!(promised.contains("v_readfirstlane"), "{promised}");
+        let varies = picks_an_image_by("nonuniformEXT(gl_LocalInvocationID.x & 3u)").unwrap_err();
+        assert!(
+            varies.to_string().contains("differs between lanes"),
+            "{varies}"
+        );
+    }
+
     #[test]
     fn a_three_word_vector_moves_through_a_device_address_in_one_access() {
         let spv = compile_glsl(

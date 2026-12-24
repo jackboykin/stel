@@ -289,6 +289,7 @@ pub const DEC_BINDING: u32 = 33;
 pub const DEC_OFFSET: u32 = 35;
 pub const DEC_NONWRITABLE: u32 = 24;
 pub const DEC_NONREADABLE: u32 = 25;
+pub const DEC_NONUNIFORM: u32 = 5300;
 pub const DEC_COHERENT: u32 = 23;
 pub const DEC_MATRIXSTRIDE: u32 = 7;
 pub const DEC_ROWMAJOR: u32 = 4;

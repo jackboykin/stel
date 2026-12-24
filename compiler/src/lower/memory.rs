@@ -1,7 +1,9 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::{AddrExpr, LowerCtx, LoweredVal, Mem, Passed, Ptr, Rows, Slot, need_op, need_result};
+use super::{
+    AddrExpr, Elem, LowerCtx, LoweredVal, Mem, Passed, Ptr, Rows, Slot, need_op, need_result,
+};
 use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Lane, Op, Part, Val, ValInfo};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES, PushLoc};
 use crate::spirv::{Lay, SpvInst, SpvType};
@@ -32,24 +34,44 @@ impl LowerCtx<'_> {
                 "descriptor set {set} binding {binding} missing from pipeline layout"
             )));
         };
-        if elem >= held.count {
-            return Err(CompileError::new(format!(
-                "descriptor {elem} of set {set} binding {binding}, which holds {}",
-                held.count
-            )));
-        }
-        let offset = first + elem * held.kind.stride_bytes() + skip;
+        let (count, stride) = (held.count, held.kind.stride_bytes());
+        let mut offset = first + skip;
+        let (blk, soffset) = match elem {
+            Elem::At(k) if k < count => {
+                offset += k * stride;
+                (self.entry_blk, None)
+            }
+            Elem::At(k) => {
+                return Err(CompileError::new(format!(
+                    "descriptor {k} of set {set} binding {binding}, which holds {count}"
+                )));
+            }
+            Elem::Chosen(blk, k) => (blk, Some(self.scale_by_const(blk, k, stride))),
+        };
         let load = Op::SLoad {
             base,
-            soffset: None,
+            soffset,
             offset: offset as i32,
             width: dwords,
             part: Part::Dwords,
             coherent: false,
         };
-        let v = self.func.emit(self.entry_blk, ValInfo::sgpr(dwords), load);
+        let v = self.func.emit(blk, ValInfo::sgpr(dwords), load);
         self.descriptors.insert((at, skip), v);
         Ok(v)
+    }
+
+    fn chosen(&mut self, blk: BlockId, id: u32) -> Result<Elem, CompileError> {
+        let idx = self.index(blk, id)?;
+        // Vulkan promises an index not decorated `NonUniform` is the same in
+        // every lane.
+        let varies = self.spv.decorations.iter().flatten().any(|d| d.non_uniform);
+        if varies && self.func.info(idx).bank == Bank::Vgpr {
+            return Err(CompileError::new(
+                "a descriptor chosen by an index that differs between lanes",
+            ));
+        }
+        Ok(Elem::Chosen(blk, self.ensure_bank(blk, idx, Bank::Sgpr)))
     }
 
     pub(super) fn bind(
@@ -490,9 +512,10 @@ impl LowerCtx<'_> {
                 let (&first, rest) = indices
                     .split_first()
                     .ok_or_else(|| CompileError::new("an access chain of no steps"))?;
-                let elem = self.known(first).ok_or_else(|| {
-                    CompileError::new("a binding's descriptors indexed as the shader runs")
-                })?;
+                let elem = match self.known(first) {
+                    Some(k) => Elem::At(k),
+                    None => self.chosen(blk, first)?,
+                };
                 let at = Slot { set, binding, elem };
                 let one = self
                     .bind(storage, at, elem_ty, coherent, readonly)?

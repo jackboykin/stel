@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use super::{AddrExpr, LowerCtx, LoweredCompute, LoweredVal, Mem, Ptr, Slot, analyze, reach};
+use super::{AddrExpr, Elem, LowerCtx, LoweredCompute, LoweredVal, Mem, Ptr, Slot, analyze, reach};
 use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Part, Phi, Term, UnOp, Val, ValInfo};
 use crate::record::{
     CompileError, ComputeUserData, MAX_COMPUTE_USER_SGPRS, MAX_SETS, PipelineLayoutDesc, PushLoc,
@@ -280,7 +280,7 @@ impl LowerCtx<'_> {
                             let at = Slot {
                                 set,
                                 binding,
-                                elem: 0,
+                                elem: Elem::At(0),
                             };
                             self.bind(storage, at, pointee, coherent, readonly)?
                         }

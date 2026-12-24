@@ -137,7 +137,13 @@ enum Ptr {
 struct Slot {
     set: u32,
     binding: u32,
-    elem: u32,
+    elem: Elem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Elem {
+    At(u32),
+    Chosen(BlockId, Val),
 }
 
 #[derive(Debug, Clone, Copy)]
