@@ -624,6 +624,18 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::vulkanMemoryModel, Proven),
     (Feature::vulkanMemoryModelDeviceScope, Proven),
     (Feature::bufferDeviceAddress, Proven),
+    (Feature::shaderUniformBufferArrayDynamicIndexing, Proven),
+    (Feature::shaderSampledImageArrayDynamicIndexing, Proven),
+    (Feature::shaderStorageBufferArrayDynamicIndexing, Proven),
+    (Feature::shaderStorageImageArrayDynamicIndexing, Proven),
+    (
+        Feature::shaderUniformTexelBufferArrayDynamicIndexing,
+        Proven,
+    ),
+    (
+        Feature::shaderStorageTexelBufferArrayDynamicIndexing,
+        Proven,
+    ),
 ];
 
 const STATUS: [Option<Status>; Feature::COUNT] = {
@@ -800,17 +812,11 @@ mod tests {
             "vkCmdSetRenderingInputAttachmentIndices",
             "samplerAnisotropy",
             "shaderStorageImageExtendedFormats",
-            "shaderUniformBufferArrayDynamicIndexing",
-            "shaderSampledImageArrayDynamicIndexing",
-            "shaderStorageBufferArrayDynamicIndexing",
-            "shaderStorageImageArrayDynamicIndexing",
             "largePoints",
             "samplerYcbcrConversion",
             "variablePointers",
             "variablePointersStorageBuffer",
             "samplerMirrorClampToEdge",
-            "shaderUniformTexelBufferArrayDynamicIndexing",
-            "shaderStorageTexelBufferArrayDynamicIndexing",
             "globalPriorityQuery",
             "shaderSubgroupRotate",
             "shaderSubgroupRotateClustered",
