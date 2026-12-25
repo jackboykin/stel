@@ -1,7 +1,7 @@
 {
   description = "the toolchain and external tools stel builds, tests and checks itself with, at pinned versions";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/c40f3fa4eb374e1d5ee89ffe8a72ba531397d257";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/4365aeb21ac258ef204a20bb47ad3c797ffdca85";
 
   outputs = {nixpkgs, ...}: let
     system = "x86_64-linux";
@@ -121,7 +121,7 @@
       ("mkdir $out\n" + pkgs.lib.concatStrings (pkgs.lib.mapAttrsToList unpack streams));
 
     # nixpkgs builds its kernel with Rust but without the firmware loader's abstractions.
-    kernel = pkgs.linux_7_3.override {
+    kernel = pkgs.linux_7_4.override {
       structuredExtraConfig.RUST_FW_LOADER_ABSTRACTIONS = pkgs.lib.kernel.yes;
     };
   in {

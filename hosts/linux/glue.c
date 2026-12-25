@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /*
  * The C half of the kernel host: the kernel objects Rust has no abstraction
- * for in v7.3. The pci driver binds the card and maps its bars; the drm
+ * for in v7.4. The pci driver binds the card and maps its bars; the drm
  * driver (gem, modeset, atomic, render node) owns the device file, its gem
  * objects and their mappings; the interrupt wakes fence waiters and signals
  * sync files' fences; kms adopts the pipe the firmware left lit. Card logic
@@ -26,6 +26,7 @@
 #include <linux/workqueue.h>
 
 #include <drm/clients/drm_client_setup.h>
+#include <drm/clients/drm_fbdev_helper.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic_uapi.h>
@@ -36,7 +37,6 @@
 #include <drm/drm_drv.h>
 #include <drm/drm_dumb_buffers.h>
 #include <drm/drm_edid.h>
-#include <drm/drm_fb_helper.h>
 #include <drm/drm_file.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
@@ -49,7 +49,6 @@
 #include <drm/drm_prime.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
-#include <drm/drm_simple_kms_helper.h>
 #include <drm/drm_vblank.h>
 
 #include "stel.h"
@@ -1253,7 +1252,7 @@ static const struct drm_plane_funcs stel_plane_funcs = {
 	.update_plane = drm_atomic_helper_update_plane,
 	.disable_plane = drm_atomic_helper_disable_plane,
 	.destroy = drm_plane_cleanup,
-	.reset = drm_atomic_helper_plane_reset,
+	.atomic_create_state = drm_atomic_helper_plane_create_state,
 	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
 };
@@ -1524,7 +1523,7 @@ static const struct drm_crtc_helper_funcs stel_crtc_helper_funcs = {
 };
 
 static const struct drm_crtc_funcs stel_crtc_funcs = {
-	.reset = drm_atomic_helper_crtc_reset,
+	.atomic_create_state = drm_atomic_helper_crtc_create_state,
 	.destroy = drm_crtc_cleanup,
 	.set_config = drm_atomic_helper_set_config,
 	.page_flip = drm_atomic_helper_page_flip,
@@ -1598,6 +1597,10 @@ static void stel_pulse_work_fn(struct work_struct *work)
 	drm_modeset_unlock_all(&sd->drm);
 }
 
+static const struct drm_encoder_funcs stel_encoder_funcs = {
+	.destroy = drm_encoder_cleanup,
+};
+
 static const struct drm_connector_funcs stel_connector_funcs = {
 	.detect = stel_connector_detect,
 	.fill_modes = drm_helper_probe_single_connector_modes,
@@ -1659,7 +1662,7 @@ static int stel_kms_init(struct stel_device *sd)
 	if (r)
 		return r;
 	drm_crtc_helper_add(&sd->crtc, &stel_crtc_helper_funcs);
-	r = drm_simple_encoder_init(dev, &sd->encoder, DRM_MODE_ENCODER_TMDS);
+	r = drm_encoder_init(dev, &sd->encoder, &stel_encoder_funcs, DRM_MODE_ENCODER_TMDS, NULL);
 	if (r)
 		return r;
 	sd->encoder.possible_crtcs = 1;
