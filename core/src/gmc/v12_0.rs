@@ -245,14 +245,13 @@ pub(crate) fn adopt_invalidation<P: Platform>(bus: Bus<'_, P>) -> Result<(), Err
 }
 
 impl Hub {
-    pub(crate) async fn init<P: Platform>(
+    pub(crate) fn init<P: Platform>(
         &self,
         bus: Bus<'_, P>,
         cfg: &GmcConfig,
         scratch: Page,
         vmid0_pt: Page,
         dummy: u64,
-        flushed: u16,
     ) -> Result<(), Error> {
         for (what, at) in [("framebuffer base", cfg.fb_base), ("dummy page", dummy)] {
             if at == 0 {
@@ -295,7 +294,7 @@ impl Hub {
                 bus.write(reg.after(i * 2), word)?;
             }
         }
-        self.flush_tlb(bus, flushed).await
+        Ok(())
     }
 
     /// Give the engine the driver invalidates with all of memory as its range

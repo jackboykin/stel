@@ -2582,16 +2582,14 @@ impl<R: RawLock> Core<R> {
 
         let own = OwnPages::init(p, arena);
 
-        gmc12::MMHUB
-            .init(
-                self.bus(p),
-                &self.gmc,
-                own.scratch,
-                own.vmid0_pt,
-                self.dummy_dma.device_addr,
-                1,
-            )
-            .await?;
+        gmc12::MMHUB.init(
+            self.bus(p),
+            &self.gmc,
+            own.scratch,
+            own.vmid0_pt,
+            self.dummy_dma.device_addr,
+        )?;
+        gmc12::MMHUB.flush_tlb(self.bus(p), 1).await?;
 
         let mut hasher = HandoffHasher::for_layout(self.props.vram_size_bytes);
         let (mut psp, sos_name) = boot_psp_package(
@@ -2648,16 +2646,14 @@ impl<R: RawLock> Core<R> {
         gc12::init_golden_and_constants(self.bus(p), rev_strap)?;
         gc12::init_csb(self.bus(p), &self.gmc, own.csb)?;
         gc12::config_rs64(self.bus(p), fw_out.rs64)?;
-        gmc12::GFXHUB
-            .init(
-                self.bus(p),
-                &self.gmc,
-                own.scratch,
-                own.vmid0_pt,
-                self.dummy_dma.device_addr,
-                0xffff,
-            )
-            .await?;
+        gmc12::GFXHUB.init(
+            self.bus(p),
+            &self.gmc,
+            own.scratch,
+            own.vmid0_pt,
+            self.dummy_dma.device_addr,
+        )?;
+        gmc12::GFXHUB.flush_tlb(self.bus(p), 0xffff).await?;
         gc12::finish_init(self.bus(p)).await?;
         self.start_interrupts(p, arena, plugs, irq_slot)
     }
