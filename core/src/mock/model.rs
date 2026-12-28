@@ -75,7 +75,7 @@ use super::super::vm_defs::{
     AMDGPU_PTE_SYSTEM, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE,
 };
 use super::{
-    BASE_DMU, BASE_GC, BASE_MP0, BASE_MP1, BASE_NBIF, BASE_SMUIO, MOCK_FB_OFFSET,
+    BASE_DMU, BASE_GC, BASE_MP0, BASE_MP1, BASE_NBIF, BASE_SMUIO, DMU_LIT, MOCK_FB_OFFSET,
     MOCK_FW_RESERVE_BYTES, MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_ROM_OFFSET,
     MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, Target, What, smuio,
 };
@@ -93,12 +93,9 @@ impl OracleState {
         self.regs.get(&at).copied().unwrap_or(0)
     }
 
-    /// Have the display block hold what a read of the card found there:
-    /// each line the index of a register's base, its dword offset from
-    /// that, its name, and the word it held, the numbers in hex.
     pub(super) fn display_as(&mut self, read: &str) {
         let hex = |word: &str| u32::from_str_radix(word.trim_start_matches("0x"), 16);
-        for line in read.lines() {
+        for line in DMU_LIT.lines().chain(read.lines()) {
             let mut words = line.split(' ');
             let (Some(base), Some(offset)) = (words.next(), words.next()) else {
                 panic!("a display read's line is not four words: {line}");
@@ -109,10 +106,15 @@ impl OracleState {
             let (Ok(base), Ok(offset)) = (hex(base), hex(offset)) else {
                 panic!("a display read's line has a number not in hex: {line}");
             };
+            let at = BASE_DMU[base as usize] + offset;
+            if value == "-" {
+                self.regs.remove(&at);
+                continue;
+            }
             let Ok(value) = hex(value) else {
                 panic!("a display read's line has a number not in hex: {line}");
             };
-            self.regs.insert(BASE_DMU[base as usize] + offset, value);
+            self.regs.insert(at, value);
         }
         self.micro_found();
         self.scan_found();
