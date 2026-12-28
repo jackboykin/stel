@@ -2035,13 +2035,7 @@ impl<R: RawLock> Whole<R> {
                 va,
                 slots,
             )?;
-            let avail = books.carver.available_pages(&books.vram);
-            if avail < ptbs_needed {
-                return Err(ErrorKind::OutOfVram
-                    .at("ptb pages", 0u8, avail)
-                    .want(ptbs_needed));
-            }
-            Ok(())
+            books.carver.promise(&mut books.vram, ptbs_needed)
         });
         if let Err(e) = ready {
             space.release_va(va, slots);
@@ -2054,7 +2048,7 @@ impl<R: RawLock> Whole<R> {
                 Some(bus) => space.map_leaf(p, slot_va, Frame::Bus(bus), perms, mtype),
                 None => {
                     let ptb = self
-                        .books(held, |books| books.carver.alloc_page(&mut books.vram))
+                        .books(held, |books| books.carver.take())
                         .map_err(|e| self.end(e))?;
                     let pages = core::iter::from_fn(|| cursor.next_page())
                         .map(|bus| Some((Frame::Bus(bus), perms)));

@@ -159,6 +159,45 @@ fn the_carver_gives_every_page_asked_for_or_none() {
 }
 
 #[test]
+fn what_the_carver_promised_no_other_gets() {
+    let mut vram = BlockAllocator::new();
+    vram.init(3 * BLOCK_SIZE).unwrap();
+    let mut carver = PageCarver::new();
+    let first = carver.alloc_page(&mut vram).unwrap();
+    let count = PAGES_PER_BLOCK + 7;
+    carver.promise(&mut vram, count).unwrap();
+    carver.free_page(&mut vram, first);
+    assert_eq!(vram.free_blocks(), 1);
+
+    let mut others = Vec::new();
+    while let Ok(page) = carver.alloc_page(&mut vram) {
+        others.push(page);
+    }
+    assert_eq!(others.len(), 3 * PAGES_PER_BLOCK - count);
+    let promised: Vec<_> = (0..count).map(|_| carver.take().unwrap()).collect();
+
+    for page in others.into_iter().chain(promised) {
+        carver.free_page(&mut vram, page);
+    }
+    assert_eq!(vram.free_blocks(), 3);
+}
+
+#[test]
+fn a_block_carved_for_a_promise_kept_from_another_goes_back() {
+    let mut vram = BlockAllocator::new();
+    vram.init(2 * BLOCK_SIZE).unwrap();
+    let mut carver = PageCarver::new();
+    let pages: Vec<_> = (0..PAGES_PER_BLOCK)
+        .map(|_| carver.alloc_page(&mut vram).unwrap())
+        .collect();
+    carver.promise(&mut vram, 1).unwrap();
+    carver.free_page(&mut vram, pages[0]);
+    let taken = carver.take().unwrap();
+    carver.free_page(&mut vram, taken);
+    assert_eq!(vram.free_blocks(), 1);
+}
+
+#[test]
 fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
     let p = MockPlatform::new(false, false);
     let mut vram = BlockAllocator::new();

@@ -194,6 +194,8 @@ struct CarvedBlock {
 #[derive(Debug, Clone, Copy)]
 pub struct PageCarver {
     slabs: [Option<CarvedBlock>; MAX_CARVED_BLOCKS],
+    /// Pages promised and not yet taken: at least as many are free.
+    promised: usize,
 }
 
 impl Default for PageCarver {
@@ -206,44 +208,59 @@ impl PageCarver {
     pub const fn new() -> Self {
         Self {
             slabs: [None; MAX_CARVED_BLOCKS],
+            promised: 0,
         }
     }
 
-    pub fn available_pages(&self, vram: &BlockAllocator) -> usize {
-        let mut in_slabs = 0usize;
-        let mut empty_slots = 0usize;
-        for slot in &self.slabs {
-            match slot {
-                Some(slab) => in_slabs = in_slabs.saturating_add(slab.pages.count_clear() as usize),
-                None => empty_slots = empty_slots.saturating_add(1),
-            }
+    fn spare(&self) -> usize {
+        let free = self.slabs.iter().flatten().fold(0usize, |free, slab| {
+            free.saturating_add(slab.pages.count_clear() as usize)
+        });
+        free.saturating_sub(self.promised)
+    }
+
+    /// Set `count` pages aside for the caller to `take`, or refuse them all.
+    pub fn promise(&mut self, vram: &mut BlockAllocator, count: usize) -> Result<(), Error> {
+        let short = count.saturating_sub(self.spare());
+        let wanted = short.saturating_add(PAGES_PER_BLOCK - 1) / PAGES_PER_BLOCK;
+        let unused = self.slabs.iter().fold(0usize, |unused, slot| {
+            unused.saturating_add(usize::from(slot.is_none()))
+        });
+        let room = unused.min(vram.free_blocks() as usize);
+        if wanted > room {
+            return Err(ErrorKind::OutOfVram
+                .at("blocks to carve pages of", 0u8, room)
+                .want(wanted));
         }
-        in_slabs.saturating_add(
-            empty_slots
-                .min(vram.free_blocks() as usize)
-                .saturating_mul(PAGES_PER_BLOCK),
-        )
+        let unused = self.slabs.iter_mut().filter(|slot| slot.is_none());
+        for slot in unused.take(wanted) {
+            *slot = Some(CarvedBlock {
+                block: vram.alloc_block()?,
+                pages: Bits::clear_below(PAGES_PER_BLOCK as u32),
+            });
+        }
+        self.promised = self.promised.saturating_add(count);
+        Ok(())
+    }
+
+    /// A promised page: it fails only where none was.
+    pub fn take(&mut self) -> Result<Page, Error> {
+        let none = ErrorKind::OutOfVram.at("promised pages", 0u8, self.promised);
+        self.promised = self.promised.checked_sub(1).ok_or(none)?;
+        let mut slabs = self.slabs.iter_mut().flatten();
+        let taken = slabs.find_map(|slab| {
+            let page = slab.pages.first_clear(0, PAGES_PER_BLOCK as u32)?;
+            slab.pages.set(page);
+            Some(slab.block.page(page as usize))
+        });
+        taken.ok_or(none)
     }
 
     /// One free 4 KiB page: of a block already carved while one has room,
     /// then of a block taken from `vram`.
     pub fn alloc_page(&mut self, vram: &mut BlockAllocator) -> Result<Page, Error> {
-        for slab in self.slabs.iter_mut().flatten() {
-            if let Some(page) = slab.pages.first_clear(0, PAGES_PER_BLOCK as u32) {
-                slab.pages.set(page);
-                return Ok(slab.block.page(page as usize));
-            }
-        }
-        let unused = self
-            .slabs
-            .iter_mut()
-            .find(|slot| slot.is_none())
-            .ok_or(ErrorKind::OutOfVram.at("carved block slots", 0u8, MAX_CARVED_BLOCKS))?;
-        let block = vram.alloc_block()?;
-        let mut pages = Bits::clear_below(PAGES_PER_BLOCK as u32);
-        pages.set(0);
-        *unused = Some(CarvedBlock { block, pages });
-        Ok(block.page(0))
+        self.promise(vram, 1)?;
+        self.take()
     }
 
     /// `N` pages, or none: what was taken goes back if not all can be had.
@@ -267,21 +284,23 @@ impl PageCarver {
     }
 
     /// Give back `page`. A block whose pages are all free again returns to
-    /// `vram`.
+    /// `vram`, unless a promise rests on it.
     pub fn free_page(&mut self, vram: &mut BlockAllocator, page: Page) {
         let blk_id = page.0 >> (BLOCK_SHIFT - PAGE_SHIFT);
         let page = page.0 % PAGES_PER_BLOCK as u32;
+        let whole = |slab: &CarvedBlock| slab.pages.count_clear() as usize == PAGES_PER_BLOCK;
+        let mut slabs = self.slabs.iter_mut().flatten();
+        if let Some(slab) = slabs.find(|slab| slab.block.0 == blk_id) {
+            slab.pages.clear(page);
+        }
+        let mut spare = self.spare();
         for slot in &mut self.slabs {
-            if let Some(slab) = slot
-                && slab.block.0 == blk_id
-            {
-                slab.pages.clear(page);
-                if slab.pages.count_clear() as usize == PAGES_PER_BLOCK {
-                    let blk = slab.block;
-                    *slot = None;
-                    vram.free_block(blk);
-                }
+            if spare < PAGES_PER_BLOCK {
                 return;
+            }
+            if let Some(slab) = slot.take_if(|slab| whole(slab)) {
+                vram.free_block(slab.block);
+                spare -= PAGES_PER_BLOCK;
             }
         }
     }
