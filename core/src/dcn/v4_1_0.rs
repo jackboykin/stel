@@ -712,14 +712,13 @@ pub(crate) fn gated<P: Platform>(bus: Bus<'_, P>, route: Route) -> Result<bool, 
 /// as `dcn32_hubp_pg_control` does, holding the gates' request line only
 /// while it asks.
 async fn power_up<P: Platform>(pipe: Bus<'_, P>) -> Result<(), Error> {
-    let was = pipe.read(r::DC_IP_REQUEST_CNTL)?;
-    pipe.update(&[
-        (r::DC_IP_REQUEST_CNTL_IP_REQUEST_EN, 1),
-        (r::DOMAIN0_PG_CONFIG_DOMAIN_POWER_GATE, 0),
-    ])?;
+    let gates = pipe.nth(0);
+    let was = gates.read(r::DC_IP_REQUEST_CNTL)?;
+    gates.update(&[(r::DC_IP_REQUEST_CNTL_IP_REQUEST_EN, 1)])?;
+    pipe.update(&[(r::DOMAIN0_PG_CONFIG_DOMAIN_POWER_GATE, 0)])?;
     let status = r::DOMAIN0_PG_STATUS_DOMAIN_PGFSM_PWR_STATUS;
-    let on = wait(pipe, status, 0, 1, 1000).await;
-    pipe.write(r::DC_IP_REQUEST_CNTL, was)?;
+    let on = wait(&pipe, status, 0, 1, 1000).await;
+    gates.write(r::DC_IP_REQUEST_CNTL, was)?;
     on
 }
 
@@ -800,8 +799,8 @@ async fn rest<P: Platform>(bus: Bus<'_, P>, route: Route) -> Result<(), Error> {
         route.pipe,
         route.otg,
     ))?;
+    bus.update(&[(*dppclk, 1)])?;
     pipe.update(&[
-        (*dppclk, 1),
         (r::HUBP0_HUBP_CLK_CNTL_HUBP_CLOCK_ENABLE, 1),
         (r::DPP_TOP0_DPP_CONTROL_DPP_CLOCK_ENABLE, 1),
     ])?;
@@ -1349,7 +1348,10 @@ fn axis(held: [u32; 6]) -> Option<(Axis, bool)> {
 fn pixel_clock<P: Platform>(otg: Bus<'_, P>) -> Option<u32> {
     need(otg.on(r::OTG0_PIXEL_RATE_CNTL_DP_DTO0_ENABLE) == Ok(true))?;
     let [phase, modulo] = (otg.gets([r::DP_DTO0_PHASE.whole(), r::DP_DTO0_MODULO.whole()])).ok()?;
-    let whole = otg.get(*DP_DTO_INT.get(usize::from(otg.nth))?).ok()?;
+    let whole = otg
+        .nth(0)
+        .get(*DP_DTO_INT.get(usize::from(otg.nth))?)
+        .ok()?;
     need(modulo != 0)?;
     let hz = u64::from(whole) * u64::from(modulo) + u64::from(phase);
     u32::try_from(hz).ok().filter(|&hz| hz != 0)
@@ -1628,20 +1630,20 @@ pub(crate) async fn stop_timing<P: Platform>(bus: Bus<'_, P>, route: Route) -> R
         (r::VTG0_CONTROL_VTG0_ENABLE, 0),
     ])?;
     let state = r::OTG0_OTG_CONTROL_OTG_CURRENT_MASTER_EN_STATE;
-    wait(otg, state, 0, 10, 15_000).await?;
-    wait(otg, r::OTG0_OTG_CLOCK_CONTROL_OTG_BUSY, 0, 1, 150_000).await
+    wait(&otg, state, 0, 10, 15_000).await?;
+    wait(&otg, r::OTG0_OTG_CLOCK_CONTROL_OTG_BUSY, 0, 1, 150_000).await
 }
 
 pub(crate) async fn blank_picture<P: Platform>(bus: Bus<'_, P>, route: Route) -> Result<(), Error> {
     let Way { otg, opp, pipe, .. } = route.on(bus);
     black(opp, active(&timing(otg).ok_or(no_timing(route))?))?;
     let pending = r::DPG0_DPG_STATUS_DPG_DOUBLE_BUFFER_PENDING;
-    wait(opp, pending, 0, 10, BLANK_POLLS).await?;
+    wait(&opp, pending, 0, 10, BLANK_POLLS).await?;
     // Let one full black frame scan out before the stream can be cut.
     let count = r::OTG0_OTG_STATUS_FRAME_COUNT_OTG_FRAME_COUNT;
     let before = otg.get(count)?;
     wait_until(
-        otg,
+        &otg,
         count,
         (10, BLANK_POLLS),
         "a display frame to complete",
@@ -1650,7 +1652,7 @@ pub(crate) async fn blank_picture<P: Platform>(bus: Bus<'_, P>, route: Route) ->
     )
     .await?;
     let idle = r::HUBP0_DCHUBP_CNTL_HUBP_NO_OUTSTANDING_REQ;
-    wait(pipe, idle, 1, 1, 100_000).await?;
+    wait(&pipe, idle, 1, 1, 100_000).await?;
     pipe.update(&PIPE_BLANK)
 }
 
@@ -1709,7 +1711,7 @@ pub(crate) async fn start_stream<P: Platform>(
     fe.set(&[(r::DP0_DP_VID_N_DP_VID_N, STREAM_N), m])?;
     fe.update(&[(r::DP0_DP_VID_TIMING_DP_VID_M_N_GEN_EN, 1)])?;
 
-    stream_off(fe, 5_000).await?;
+    stream_off(&fe, 5_000).await?;
     step::pause_us(bus.p, 10).await;
     fe.update(&[(r::DP0_DP_STEER_FIFO_DP_STEER_FIFO_RESET, 0)])?;
     fe.update(&[
@@ -1729,7 +1731,7 @@ pub(crate) async fn start_stream<P: Platform>(
     for level in [1, 0] {
         fe.update(&[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET, level)])?;
         let done = r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_RESET_DONE;
-        wait(fe, done, level, 10, 5_000).await?;
+        wait(&fe, done, level, 10, 5_000).await?;
     }
     fe.update(&[(r::DIG0_DIG_FIFO_CTRL0_DIG_FIFO_ENABLE, 1)])?;
     step::pause_us(bus.p, 100).await;
@@ -1745,7 +1747,7 @@ pub(crate) async fn stop_stream<P: Platform>(bus: Bus<'_, P>, route: Route) -> R
         r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_DIS_DEFER,
         STREAM_OFF_AT_BLANK,
     )])?;
-    stream_off(fe, BLANK_POLLS).await?;
+    stream_off(&fe, BLANK_POLLS).await?;
     // Sinks need 60 ms on the idle pattern (`dce110_blank_stream`).
     step::pause_us(bus.p, STREAM_IDLE_MS * 1000).await;
     Ok(())
@@ -1820,11 +1822,11 @@ fn timing_plan(route: Route, mode: &Mode) -> Result<List<RegWrite, 48>, Error> {
             (r::DP_DTO0_PHASE.whole(), to.pixel_clock_hz % DPREFCLK_HZ),
         ],
     )?;
+    put(0, kept, &[(int, to.pixel_clock_hz / DPREFCLK_HZ)])?;
     put(
         otg,
         kept,
         &[
-            (int, to.pixel_clock_hz / DPREFCLK_HZ),
             (r::OTG0_PIXEL_RATE_CNTL_DP_DTO0_ENABLE, 1),
             (r::OTG0_PIXEL_RATE_CNTL_PIPE0_DTO_SRC_SEL, 1),
         ],
@@ -1926,6 +1928,12 @@ fn timing_plan(route: Route, mode: &Mode) -> Result<List<RegWrite, 48>, Error> {
             ),
             (r::HUBPREQ0_DCN_GLOBAL_TTU_CNTL_MIN_TTU_VBLANK, fetch.ttu),
             (r::HUBPREQ0_DCN_GLOBAL_TTU_CNTL_QOS_LEVEL_FLIP, QOS_FLIP),
+        ],
+    )?;
+    put(
+        0,
+        new,
+        &[
             (r::DCHUBBUB_ARB_FRAC_URG_BW_NOM_A.whole(), fetch.share),
             (r::DCHUBBUB_ARB_FRAC_URG_BW_NOM_B.whole(), fetch.share),
             (r::DCHUBBUB_ARB_FRAC_URG_BW_FLIP_A.whole(), fetch.share),
@@ -1935,11 +1943,9 @@ fn timing_plan(route: Route, mode: &Mode) -> Result<List<RegWrite, 48>, Error> {
     Ok(plan)
 }
 
-fn stream_plan(
-    route: Route,
-    mode: &Mode,
-    link_mbps: u32,
-) -> Result<([(RegField, u32); 12], (RegField, u32)), Error> {
+type Set = (RegField, u32);
+
+fn stream_plan(route: Route, mode: &Mode, link_mbps: u32) -> Result<([Set; 12], Set), Error> {
     let g = Geometry::of(mode)?;
     let Timing {
         pixel_clock_hz,
@@ -2140,7 +2146,7 @@ fn at_one_blank<P: Platform>(
 }
 
 async fn wait<P: Platform>(
-    bus: Bus<'_, P>,
+    bus: &Bus<'_, P>,
     field: RegField,
     want: u32,
     us: u32,
@@ -2151,7 +2157,7 @@ async fn wait<P: Platform>(
 }
 
 async fn wait_until<P: Platform>(
-    bus: Bus<'_, P>,
+    bus: &Bus<'_, P>,
     field: RegField,
     (us, polls): (u32, u32),
     what: &'static str,
@@ -2184,7 +2190,7 @@ fn black<P: Platform>(opp: Bus<'_, P>, [width, height]: [u32; 2]) -> Result<(), 
     ])
 }
 
-async fn stream_off<P: Platform>(fe: Bus<'_, P>, polls: u32) -> Result<(), Error> {
+async fn stream_off<P: Platform>(fe: &Bus<'_, P>, polls: u32) -> Result<(), Error> {
     fe.update(&[(r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_ENABLE, 0)])?;
     let status = r::DP0_DP_VID_STREAM_CNTL_DP_VID_STREAM_STATUS;
     wait(fe, status, 0, 10, polls).await?;
@@ -3176,7 +3182,7 @@ mod tests {
             let plan = timing_plan(Route::of(2), &mode).expect("a schedule");
             for (reg, amdgpu) in regs.into_iter().zip(words) {
                 let &RegWrite { mask, word, .. } = (plan.as_slice().iter())
-                    .find(|e| e.reg == reg)
+                    .find(|e| Some(e.reg) == reg.nth(0))
                     .expect("in the schedule");
                 assert_eq!(
                     word,

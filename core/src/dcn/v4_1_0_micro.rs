@@ -92,9 +92,9 @@ impl Micro {
         image: &MicroImage<'_>,
         vbios: &[u8],
     ) -> Result<Self, Error> {
-        let Bus { p, ips, .. } = regs;
+        let p = regs.p;
         Self::stop(regs).await?;
-        psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_DMUB, image.code)
+        psp.load_ip_fw(regs, gmc, GFX_FW_TYPE_DMUB, image.code)
             .await?;
 
         let align = |n: u64, step: u64| n.saturating_add(step - 1) & !(step - 1);
@@ -116,7 +116,7 @@ impl Micro {
         }
         p.vram_zero(block.at(0), end as usize);
         p.vram_write_bytes(block.at(vbios_at), vbios);
-        flush_hdp(p, ips)?;
+        flush_hdp(regs)?;
 
         let mc = |at: u64| split(gmc.vram_to_mc(block.offset().wrapping_add(at)));
         let window = |n: u8, base: u32, at: u64, bytes: u32| {
@@ -315,7 +315,7 @@ impl Micro {
             self.block.at(self.inbox.wrapping_add(u64::from(self.wptr))),
             command,
         );
-        flush_hdp(regs.p, regs.ips)?;
+        flush_hdp(regs)?;
         self.wptr = self.wptr.wrapping_add(DMUB_RB_CMD_SIZE) % DMUB_RB_SIZE;
         regs.write(r::DMCUB_INBOX1_WPTR, self.wptr)?;
         wait(

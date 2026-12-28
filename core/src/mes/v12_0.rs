@@ -1,3 +1,4 @@
+use super::super::bus::Bus;
 use super::super::discovery_defs::{GC_HWID, MMHUB_HWID, OSSSYS_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::gc::v12_0::grbm_select;
@@ -31,7 +32,7 @@ use super::super::gc::v12_0_regs::{
     CP_MES_DOORBELL_CONTROL2, CP_MES_DOORBELL_CONTROL3, CP_MES_DOORBELL_CONTROL4,
     CP_MES_DOORBELL_CONTROL5, CP_MES_GP3_LO, CP_MES_INSTR_PNTR, CP_MES_PRGRM_CNTR_START,
     CP_MES_PRGRM_CNTR_START_HI, CP_MQD_BASE_ADDR, CP_MQD_BASE_ADDR_HI, CP_MQD_CONTROL,
-    CP_MQD_CONTROL_DEFAULT, CP_MQD_CONTROL_VMID, CP_UNMAPPED_DOORBELL, CP_UNMAPPED_DOORBELL_ENABLE,
+    CP_MQD_CONTROL_DEFAULT, CP_MQD_CONTROL_VMID, CP_UNMAPPED_DOORBELL_ENABLE,
     CP_UNMAPPED_DOORBELL_PROC_LSB, RLC_CP_SCHEDULERS,
 };
 use super::super::gmc::v12_0::GmcConfig;
@@ -41,7 +42,7 @@ use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
 };
-use super::super::platform::{Platform, ring_doorbell, rreg32, wreg32};
+use super::super::platform::{Platform, ring_doorbell};
 use super::super::props::IpTable;
 use super::super::reg::Reg;
 use super::super::state::{At, Block, Shown, shown};
@@ -223,79 +224,76 @@ impl MesContext {
     }
 
     pub fn adopt<P: Platform>(
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         [sched, kiq]: [[Page; PIPE_PAGES]; 2],
     ) -> Result<Option<Self>, Error> {
+        let p = bus.p;
         let sched = adopt_pipe(p, sched, AMDGPU_NAVI10_DOORBELL_MES_RING0 << 1);
         let kiq = adopt_pipe(p, kiq, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1);
         let mqd_mc = gmc.vram_to_mc(kiq.mqd_vram.offset());
-        let mqd_lo = ips.reg_at(CP_MQD_BASE_ADDR)?;
-        let mqd_hi = ips.reg_at(CP_MQD_BASE_ADDR_HI)?;
-        grbm_select(p, ips, 3, Pipe::Kiq as u32, 0, 0)?;
-        let lo = rreg32(p, mqd_lo);
-        let hi = rreg32(p, mqd_hi);
-        grbm_select(p, ips, 0, 0, 0, 0)?;
+        grbm_select(bus, 3, Pipe::Kiq as u32, 0, 0)?;
+        let lo = bus.read(CP_MQD_BASE_ADDR)?;
+        let hi = bus.read(CP_MQD_BASE_ADDR_HI)?;
+        grbm_select(bus, 0, 0, 0, 0)?;
         if lo != mqd_mc as u32 || hi != (mqd_mc >> 32) as u32 {
             return Ok(None);
         }
-        let mut ctx = Self::new(ips, [sched, kiq])?;
-        ctx.kiq_version = read_mes_version(p, ips, Pipe::Kiq as u32)?;
-        ctx.sched_version = read_mes_version(p, ips, Pipe::Sched as u32)?;
+        let mut ctx = Self::new(bus.ips, [sched, kiq])?;
+        ctx.kiq_version = read_mes_version(bus, Pipe::Kiq as u32)?;
+        ctx.sched_version = read_mes_version(bus, Pipe::Sched as u32)?;
         Ok(Some(ctx))
     }
 
     pub async fn init<P: Platform>(
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         [sched, kiq]: [[Page; PIPE_PAGES]; 2],
         ucode_start_addr: u64,
     ) -> Result<Self, Error> {
+        let p = bus.p;
         let mut ctx = Self::new(
-            ips,
+            bus.ips,
             [
                 init_pipe(p, sched, AMDGPU_NAVI10_DOORBELL_MES_RING0 << 1),
                 init_pipe(p, kiq, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1),
             ],
         )?;
-        ctx.init_pipes(p, ips, gmc, ucode_start_addr).await?;
+        ctx.init_pipes(bus, gmc, ucode_start_addr).await?;
         Ok(ctx)
     }
 
     async fn init_pipes<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         ucode_start_addr: u64,
     ) -> Result<(), Error> {
-        enable_mes_pipes(p, ips, false, ucode_start_addr).await?;
+        let p = bus.p;
+        enable_mes_pipes(bus, false, ucode_start_addr).await?;
 
         // Configure `RLC_CP_SCHEDULERS` BEFORE enabling MES pipes (`mes_v12_0.c:1961-1985`).
-        let sched_reg = ips.reg_at(RLC_CP_SCHEDULERS)?;
-        let mut sched_val = rreg32(p, sched_reg) & 0xffff_ff00;
+        let mut sched_val = bus.read(RLC_CP_SCHEDULERS)? & 0xffff_ff00;
         sched_val |= (3 << 5) | (1 << 3) | 0x80;
-        wreg32(p, sched_reg, sched_val);
+        bus.write(RLC_CP_SCHEDULERS, sched_val)?;
 
-        enable_mes_pipes(p, ips, true, ucode_start_addr).await?;
+        enable_mes_pipes(bus, true, ucode_start_addr).await?;
 
         init_pipe_mqd(p, gmc, &self.pipes[Pipe::Kiq as usize]);
-        init_kiq_hqd_regs(p, ips, &self.pipes[Pipe::Kiq as usize])?;
-        self.kiq_version = read_mes_version(p, ips, Pipe::Kiq as u32)?;
+        init_kiq_hqd_regs(bus, &self.pipes[Pipe::Kiq as usize])?;
+        self.kiq_version = read_mes_version(bus, Pipe::Kiq as u32)?;
 
-        self.set_hw_resources(p, ips, gmc, Pipe::Kiq).await?;
+        self.set_hw_resources(p, bus.ips, gmc, Pipe::Kiq).await?;
         self.set_hw_resources_1(p, gmc, Pipe::Kiq).await?;
-        enable_unmapped_doorbell(p, ips, true)?;
+        enable_unmapped_doorbell(bus, true)?;
 
         init_pipe_mqd(p, gmc, &self.pipes[Pipe::Sched as usize]);
         self.map_sched_pipe(p, gmc).await?;
-        self.sched_version = read_mes_version(p, ips, Pipe::Sched as u32)?;
+        self.sched_version = read_mes_version(bus, Pipe::Sched as u32)?;
 
-        self.set_hw_resources(p, ips, gmc, Pipe::Sched).await?;
+        self.set_hw_resources(p, bus.ips, gmc, Pipe::Sched).await?;
         self.set_hw_resources_1(p, gmc, Pipe::Sched).await?;
-        init_aggregated_doorbells(p, ips, &self.aggregated_doorbells)?;
+        init_aggregated_doorbells(bus, &self.aggregated_doorbells)?;
         self.query_scheduler_status(p, gmc, Pipe::Sched).await
     }
 
@@ -688,48 +686,44 @@ fn init_pipe<P: Platform>(p: &P, pages: [Page; PIPE_PAGES], doorbell_dword: u32)
 }
 
 async fn enable_mes_pipes<P: Platform>(
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     enable: bool,
     ucode_start_addr: u64,
 ) -> Result<(), Error> {
-    let cntl_reg = ips.reg_at(CP_MES_CNTL)?;
+    let p = bus.p;
     if !enable {
-        let mut data = rreg32(p, cntl_reg);
-        data = CP_MES_CNTL_MES_PIPE0_ACTIVE.set(data, 0);
-        data = CP_MES_CNTL_MES_PIPE1_ACTIVE.set(data, 0);
-        data = CP_MES_CNTL_MES_INVALIDATE_ICACHE.set(data, 1);
-        data = CP_MES_CNTL_MES_PIPE0_RESET.set(data, 1);
-        data = CP_MES_CNTL_MES_PIPE1_RESET.set(data, 1);
-        data = CP_MES_CNTL_MES_HALT.set(data, 1);
-        wreg32(p, cntl_reg, data);
+        bus.update(&[
+            (CP_MES_CNTL_MES_PIPE0_ACTIVE, 0),
+            (CP_MES_CNTL_MES_PIPE1_ACTIVE, 0),
+            (CP_MES_CNTL_MES_INVALIDATE_ICACHE, 1),
+            (CP_MES_CNTL_MES_PIPE0_RESET, 1),
+            (CP_MES_CNTL_MES_PIPE1_RESET, 1),
+            (CP_MES_CNTL_MES_HALT, 1),
+        ])?;
         return Ok(());
     }
-
-    let start_lo = ips.reg_at(CP_MES_PRGRM_CNTR_START)?;
-    let start_hi = ips.reg_at(CP_MES_PRGRM_CNTR_START_HI)?;
     let pc = ucode_start_addr >> 2;
 
     for pipe in 0..2u32 {
-        grbm_select(p, ips, 3, pipe, 0, 0)?;
-        let mut data = rreg32(p, cntl_reg);
+        grbm_select(bus, 3, pipe, 0, 0)?;
+        let mut data = bus.read(CP_MES_CNTL)?;
         data = if pipe == 0 {
             CP_MES_CNTL_MES_PIPE0_RESET.set(data, 1)
         } else {
             CP_MES_CNTL_MES_PIPE1_RESET.set(data, 1)
         };
-        wreg32(p, cntl_reg, data);
+        bus.write(CP_MES_CNTL, data)?;
 
-        wreg32(p, start_lo, pc as u32);
-        wreg32(p, start_hi, (pc >> 32) as u32);
+        bus.write(CP_MES_PRGRM_CNTR_START, pc as u32)?;
+        bus.write(CP_MES_PRGRM_CNTR_START_HI, (pc >> 32) as u32)?;
 
         let mut active = CP_MES_CNTL_MES_PIPE0_ACTIVE.set(0, 1);
         if pipe == 1 {
             active = CP_MES_CNTL_MES_PIPE1_ACTIVE.set(active, 1);
         }
-        wreg32(p, cntl_reg, active);
+        bus.write(CP_MES_CNTL, active)?;
     }
-    grbm_select(p, ips, 0, 0, 0, 0)?;
+    grbm_select(bus, 0, 0, 0, 0)?;
     step::pause_us(p, 500).await;
     Ok(())
 }
@@ -816,86 +810,64 @@ fn init_pipe_mqd<P: Platform>(p: &P, gmc: &GmcConfig, ps: &MesPipeState) {
     p.vram_write32(m.at(CMQD_RESERVED_184), 1 << 15);
 }
 
-fn init_kiq_hqd_regs<P: Platform>(p: &P, ips: &IpTable, ps: &MesPipeState) -> Result<(), Error> {
+fn init_kiq_hqd_regs<P: Platform>(bus: Bus<'_, P>, ps: &MesPipeState) -> Result<(), Error> {
+    let p = bus.p;
     let m = ps.mqd_vram;
-    grbm_select(p, ips, 3, Pipe::Kiq as u32, 0, 0)?;
+    grbm_select(bus, 3, Pipe::Kiq as u32, 0, 0)?;
+    bus.write(CP_HQD_VMID, CP_HQD_VMID_VMID.set(bus.read(CP_HQD_VMID)?, 0))?;
+    bus.write(
+        CP_HQD_PQ_DOORBELL_CONTROL,
+        CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN.set(bus.read(CP_HQD_PQ_DOORBELL_CONTROL)?, 0),
+    )?;
 
-    let vmid_reg = ips.reg_at(CP_HQD_VMID)?;
-    wreg32(p, vmid_reg, CP_HQD_VMID_VMID.set(rreg32(p, vmid_reg), 0));
-
-    let db_reg = ips.reg_at(CP_HQD_PQ_DOORBELL_CONTROL)?;
-    wreg32(
-        p,
-        db_reg,
-        CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN.set(rreg32(p, db_reg), 0),
-    );
-
-    wreg32(
-        p,
-        ips.reg_at(CP_MQD_BASE_ADDR)?,
+    bus.write(
+        CP_MQD_BASE_ADDR,
         p.vram_read32(m.at(CMQD_CP_MQD_BASE_ADDR_LO)),
-    );
-    wreg32(
-        p,
-        ips.reg_at(CP_MQD_BASE_ADDR_HI)?,
+    )?;
+    bus.write(
+        CP_MQD_BASE_ADDR_HI,
         p.vram_read32(m.at(CMQD_CP_MQD_BASE_ADDR_HI)),
-    );
-    wreg32(p, ips.reg_at(CP_MQD_CONTROL)?, 0);
-    wreg32(
-        p,
-        ips.reg_at(CP_HQD_PQ_BASE)?,
-        p.vram_read32(m.at(CMQD_CP_HQD_PQ_BASE_LO)),
-    );
-    wreg32(
-        p,
-        ips.reg_at(CP_HQD_PQ_BASE_HI)?,
+    )?;
+    bus.write(CP_MQD_CONTROL, 0)?;
+    bus.write(CP_HQD_PQ_BASE, p.vram_read32(m.at(CMQD_CP_HQD_PQ_BASE_LO)))?;
+    bus.write(
+        CP_HQD_PQ_BASE_HI,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_BASE_HI)),
-    );
-    wreg32(
-        p,
-        ips.reg_at(CP_HQD_PQ_RPTR_REPORT_ADDR)?,
+    )?;
+    bus.write(
+        CP_HQD_PQ_RPTR_REPORT_ADDR,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_LO)),
-    );
-    wreg32(
-        p,
-        ips.reg_at(CP_HQD_PQ_RPTR_REPORT_ADDR_HI)?,
+    )?;
+    bus.write(
+        CP_HQD_PQ_RPTR_REPORT_ADDR_HI,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_HI)),
-    );
-    wreg32(
-        p,
-        ips.reg_at(CP_HQD_PQ_CONTROL)?,
+    )?;
+    bus.write(
+        CP_HQD_PQ_CONTROL,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_CONTROL)),
-    );
-    wreg32(
-        p,
-        ips.reg_at(CP_HQD_PQ_WPTR_POLL_ADDR)?,
+    )?;
+    bus.write(
+        CP_HQD_PQ_WPTR_POLL_ADDR,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_LO)),
-    );
-    wreg32(
-        p,
-        ips.reg_at(CP_HQD_PQ_WPTR_POLL_ADDR_HI)?,
+    )?;
+    bus.write(
+        CP_HQD_PQ_WPTR_POLL_ADDR_HI,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_HI)),
-    );
-    wreg32(
-        p,
-        db_reg,
+    )?;
+    bus.write(
+        CP_HQD_PQ_DOORBELL_CONTROL,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_DOORBELL_CONTROL)),
-    );
-    wreg32(
-        p,
-        ips.reg_at(CP_HQD_PERSISTENT_STATE)?,
+    )?;
+    bus.write(
+        CP_HQD_PERSISTENT_STATE,
         p.vram_read32(m.at(CMQD_CP_HQD_PERSISTENT_STATE)),
-    );
-    wreg32(p, ips.reg_at(CP_HQD_ACTIVE)?, 1);
+    )?;
+    bus.write(CP_HQD_ACTIVE, 1)?;
 
-    grbm_select(p, ips, 0, 0, 0, 0)
+    grbm_select(bus, 0, 0, 0, 0)
 }
 
-fn init_aggregated_doorbells<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    dbs: &[u32; 5],
-) -> Result<(), Error> {
+fn init_aggregated_doorbells<P: Platform>(bus: Bus<'_, P>, dbs: &[u32; 5]) -> Result<(), Error> {
     const REGS: [Reg; 5] = [
         CP_MES_DOORBELL_CONTROL1,
         CP_MES_DOORBELL_CONTROL2,
@@ -903,31 +875,31 @@ fn init_aggregated_doorbells<P: Platform>(
         CP_MES_DOORBELL_CONTROL4,
         CP_MES_DOORBELL_CONTROL5,
     ];
-    for (reg, &db) in REGS.iter().zip(dbs.iter()) {
-        let off = ips.reg_at(*reg)?;
-        let mut val = rreg32(p, off);
-        val = CP_MES_DOORBELL_CONTROL1_DOORBELL_OFFSET.set(val, db);
-        val = CP_MES_DOORBELL_CONTROL1_DOORBELL_EN.set(val, 1);
-        val = CP_MES_DOORBELL_CONTROL1_DOORBELL_HIT.set(val, 0);
-        wreg32(p, off, val);
+    for (reg, &db) in REGS.into_iter().zip(dbs) {
+        bus.update(&[
+            (CP_MES_DOORBELL_CONTROL1_DOORBELL_OFFSET.of(reg), db),
+            (CP_MES_DOORBELL_CONTROL1_DOORBELL_EN.of(reg), 1),
+            (CP_MES_DOORBELL_CONTROL1_DOORBELL_HIT.of(reg), 0),
+        ])?;
     }
-    let gfx_ctl = ips.reg_at(CP_HQD_GFX_CONTROL)?;
-    wreg32(p, gfx_ctl, CP_HQD_GFX_CONTROL_DB_UPDATED_MSG_EN.set(0, 1));
+    bus.write(
+        CP_HQD_GFX_CONTROL,
+        CP_HQD_GFX_CONTROL_DB_UPDATED_MSG_EN.set(0, 1),
+    )?;
     Ok(())
 }
 
-fn enable_unmapped_doorbell<P: Platform>(p: &P, ips: &IpTable, enable: bool) -> Result<(), Error> {
-    let reg = ips.reg_at(CP_UNMAPPED_DOORBELL)?;
-    let mut val = rreg32(p, reg);
-    val = CP_UNMAPPED_DOORBELL_PROC_LSB.set(val, 0xd);
-    val = CP_UNMAPPED_DOORBELL_ENABLE.set(val, u32::from(enable));
-    wreg32(p, reg, val);
+fn enable_unmapped_doorbell<P: Platform>(bus: Bus<'_, P>, enable: bool) -> Result<(), Error> {
+    bus.update(&[
+        (CP_UNMAPPED_DOORBELL_PROC_LSB, 0xd),
+        (CP_UNMAPPED_DOORBELL_ENABLE, u32::from(enable)),
+    ])?;
     Ok(())
 }
 
-fn read_mes_version<P: Platform>(p: &P, ips: &IpTable, pipe: u32) -> Result<u32, Error> {
-    grbm_select(p, ips, 3, pipe, 0, 0)?;
-    let ver = rreg32(p, ips.reg_at(CP_MES_GP3_LO)?);
-    grbm_select(p, ips, 0, 0, 0, 0)?;
+fn read_mes_version<P: Platform>(bus: Bus<'_, P>, pipe: u32) -> Result<u32, Error> {
+    grbm_select(bus, 3, pipe, 0, 0)?;
+    let ver = bus.read(CP_MES_GP3_LO)?;
+    grbm_select(bus, 0, 0, 0, 0)?;
     Ok(ver)
 }

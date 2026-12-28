@@ -1,5 +1,6 @@
 use core::marker::PhantomData;
 
+use super::super::bus::Bus;
 use super::super::discovery_defs::MP0_HWID;
 use super::super::error::{Error, ErrorKind};
 use super::super::fw::PspPackage;
@@ -12,8 +13,8 @@ use super::super::gmc::v12_0::GmcConfig;
 use super::super::ledger::Wait;
 use super::super::mem::{BLOCK_SIZE, PAGE_SIZE, Page, VramBlock};
 use super::super::nbif::v6_3_1::flush_hdp;
-use super::super::platform::{Platform, rreg32, wreg32};
-use super::super::props::{IpTable, IpVersion};
+use super::super::platform::{Platform, rreg32};
+use super::super::props::IpVersion;
 use super::super::reg::RegAt;
 use super::super::state::{At, Block, Shown, shown};
 use super::super::step;
@@ -84,9 +85,8 @@ pub(crate) struct FwReserveRegion {
 }
 
 /// Returns true if PSP secure OS is already alive (`MPASP_SMN_C2PMSG_81 != 0`).
-pub(crate) fn is_sos_alive<P: Platform>(p: &P, ips: &IpTable) -> Result<bool, Error> {
-    let reg = ips.reg_at(MPASP_SMN_C2PMSG_81)?;
-    Ok(rreg32(p, reg) != 0)
+pub(crate) fn is_sos_alive<P: Platform>(bus: Bus<'_, P>) -> Result<bool, Error> {
+    Ok(bus.read(MPASP_SMN_C2PMSG_81)? != 0)
 }
 
 pub(crate) const SHOWN: Block = Block::new(
@@ -153,22 +153,20 @@ impl PspContext<Allocated> {
 
     async fn boot_sos_if_needed<P: Platform>(
         self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         sos_blob: &[u8],
         pkg: &PspPackage,
     ) -> Result<PspContext<SosReady>, Error> {
-        if !is_sos_alive(p, ips)? {
-            self.boot_sos_chain(p, ips, gmc, sos_blob, pkg).await?;
+        if !is_sos_alive(bus)? {
+            self.boot_sos_chain(bus, gmc, sos_blob, pkg).await?;
         }
         Ok(self.into_state())
     }
 
     async fn boot_sos_chain<P: Platform>(
         &self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         sos_blob: &[u8],
         pkg: &PspPackage,
@@ -187,26 +185,25 @@ impl PspContext<Allocated> {
 
         for &(fw_type, bl_cmd) in &STAGES {
             if let Some(bytes) = pkg.entry_bytes(sos_blob, fw_type)? {
-                self.bootloader_load(p, ips, gmc, bytes, bl_cmd).await?;
+                self.bootloader_load(bus, gmc, bytes, bl_cmd).await?;
             }
         }
 
         let sos = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_SOS)?.ok_or(
             ErrorKind::FirmwareMalformed.at("sos entry in psp package", 0u8, PSP_FW_TYPE_PSP_SOS),
         )?;
-        self.bootloader_load_sos(p, ips, gmc, sos).await
+        self.bootloader_load_sos(bus, gmc, sos).await
     }
 
     async fn bootloader_load<P: Platform>(
         &self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         bytes: &[u8],
         bl_cmd: u32,
     ) -> Result<(), Error> {
-        let c35 = ips.reg_at(MPASP_SMN_C2PMSG_35)?;
-        let c36 = ips.reg_at(MPASP_SMN_C2PMSG_36)?;
+        let p = bus.p;
+        let c35 = bus.at(MPASP_SMN_C2PMSG_35)?;
 
         wait_mbox_ok(
             p,
@@ -217,11 +214,11 @@ impl PspContext<Allocated> {
         )
         .await?;
         self.stage(p, "bootloader stage size", bl_cmd, bytes)?;
-        flush_hdp(p, ips)?;
+        flush_hdp(bus)?;
 
         let mc_mb = (gmc.vram_to_mc(self.fw_pri_block.offset()) >> 20) as u32;
-        wreg32(p, c36, mc_mb);
-        wreg32(p, c35, bl_cmd);
+        bus.write(MPASP_SMN_C2PMSG_36, mc_mb)?;
+        bus.write(MPASP_SMN_C2PMSG_35, bl_cmd)?;
         // Check both READY bit and zero status in low 16 bits (`MBOX_STATUS_MASK`).
         wait_mbox_ok(
             p,
@@ -235,14 +232,13 @@ impl PspContext<Allocated> {
 
     async fn bootloader_load_sos<P: Platform>(
         &self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         sos: &[u8],
     ) -> Result<(), Error> {
-        let c35 = ips.reg_at(MPASP_SMN_C2PMSG_35)?;
-        let c36 = ips.reg_at(MPASP_SMN_C2PMSG_36)?;
-        let c81 = ips.reg_at(MPASP_SMN_C2PMSG_81)?;
+        let p = bus.p;
+        let c35 = bus.at(MPASP_SMN_C2PMSG_35)?;
+        let c81 = bus.at(MPASP_SMN_C2PMSG_81)?;
 
         wait_mbox_ok(
             p,
@@ -253,12 +249,12 @@ impl PspContext<Allocated> {
         )
         .await?;
         self.stage(p, "sos size", PSP_BL__LOAD_SOSDRV, sos)?;
-        flush_hdp(p, ips)?;
+        flush_hdp(bus)?;
 
-        let before = rreg32(p, c81);
+        let before = bus.read(MPASP_SMN_C2PMSG_81)?;
         let mc_mb = (gmc.vram_to_mc(self.fw_pri_block.offset()) >> 20) as u32;
-        wreg32(p, c36, mc_mb);
-        wreg32(p, c35, PSP_BL__LOAD_SOSDRV);
+        bus.write(MPASP_SMN_C2PMSG_36, mc_mb)?;
+        bus.write(MPASP_SMN_C2PMSG_35, PSP_BL__LOAD_SOSDRV)?;
         step::pause_us(p, 20 * 1000).await;
 
         let read = || (rreg32(p, c35), rreg32(p, c81));
@@ -283,18 +279,15 @@ impl PspContext<Allocated> {
 impl PspContext<SosReady> {
     async fn create_km_ring<P: Platform>(
         self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
     ) -> Result<PspContext<Ready>, Error> {
-        let c64 = ips.reg_at(MPASP_SMN_C2PMSG_64)?;
-        let c69 = ips.reg_at(MPASP_SMN_C2PMSG_69)?;
-        let c70 = ips.reg_at(MPASP_SMN_C2PMSG_70)?;
-        let c71 = ips.reg_at(MPASP_SMN_C2PMSG_71)?;
+        let p = bus.p;
+        let c64 = bus.at(MPASP_SMN_C2PMSG_64)?;
 
         // If an earlier KM ring was left active on sOS, destroy it before re-creating.
-        if rreg32(p, c71) != 0 {
-            wreg32(p, c64, GFX_CTRL_CMD_ID_DESTROY_RINGS);
+        if bus.read(MPASP_SMN_C2PMSG_71)? != 0 {
+            bus.write(MPASP_SMN_C2PMSG_64, GFX_CTRL_CMD_ID_DESTROY_RINGS)?;
             step::pause_us(p, 20 * 1000).await;
             wait_mbox_ok(
                 p,
@@ -315,10 +308,10 @@ impl PspContext<SosReady> {
         )
         .await?;
         let ring_mc = gmc.vram_to_mc(self.ring_vram_offset.offset());
-        wreg32(p, c69, ring_mc as u32);
-        wreg32(p, c70, (ring_mc >> 32) as u32);
-        wreg32(p, c71, PSP_RING_SIZE);
-        wreg32(p, c64, PSP_RING_TYPE__KM << 16);
+        bus.write(MPASP_SMN_C2PMSG_69, ring_mc as u32)?;
+        bus.write(MPASP_SMN_C2PMSG_70, (ring_mc >> 32) as u32)?;
+        bus.write(MPASP_SMN_C2PMSG_71, PSP_RING_SIZE)?;
+        bus.write(MPASP_SMN_C2PMSG_64, PSP_RING_TYPE__KM << 16)?;
         step::pause_us(p, 20 * 1000).await;
 
         wait_mbox_ok(
@@ -335,15 +328,15 @@ impl PspContext<SosReady> {
 
 impl PspContext<Ready> {
     pub(crate) fn adopt<P: Platform>(
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         backing: PspBacking,
     ) -> Result<Option<Self>, Error> {
+        let p = bus.p;
         let ring_mc = gmc.vram_to_mc(backing.ring.offset());
-        let lo = rreg32(p, ips.reg_at(MPASP_SMN_C2PMSG_69)?);
-        let hi = rreg32(p, ips.reg_at(MPASP_SMN_C2PMSG_70)?);
-        let size = rreg32(p, ips.reg_at(MPASP_SMN_C2PMSG_71)?);
+        let lo = bus.read(MPASP_SMN_C2PMSG_69)?;
+        let hi = bus.read(MPASP_SMN_C2PMSG_70)?;
+        let size = bus.read(MPASP_SMN_C2PMSG_71)?;
         if lo != ring_mc as u32 || hi != (ring_mc >> 32) as u32 || size != PSP_RING_SIZE {
             return Ok(None);
         }
@@ -354,37 +347,37 @@ impl PspContext<Ready> {
     }
 
     pub(crate) async fn start<P: Platform>(
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         backing: PspBacking,
         sos_blob: &[u8],
         pkg: &PspPackage,
     ) -> Result<(Self, Option<[FwReserveRegion; 2]>), Error> {
+        let p = bus.p;
         let mut ctx = PspContext::<Allocated>::new(p, backing)
-            .boot_sos_if_needed(p, ips, gmc, sos_blob, pkg)
+            .boot_sos_if_needed(bus, gmc, sos_blob, pkg)
             .await?
-            .create_km_ring(p, ips, gmc)
+            .create_km_ring(bus, gmc)
             .await?;
         let reserves = ctx
-            .query_fw_reserves_for_ver(p, ips, gmc, Self::sos_fw_version(pkg, sos_blob))
+            .query_fw_reserves_for_ver(bus, gmc, Self::sos_fw_version(pkg, sos_blob))
             .await?;
         if let Some(toc) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_TOC)? {
-            ctx.load_toc(p, ips, gmc, toc).await?;
+            ctx.load_toc(bus, gmc, toc).await?;
         }
         Ok((ctx, reserves))
     }
 
     pub(crate) async fn load_ip_fw<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         fw_type: u32,
         bytes: &[u8],
     ) -> Result<(), Error> {
+        let p = bus.p;
         self.prepare_ip_fw(p, gmc, fw_type, bytes)?;
-        self.submit_cmd(p, ips, gmc).await
+        self.submit_cmd(bus, gmc).await
     }
 
     fn prepare_ip_fw(
@@ -418,26 +411,24 @@ impl PspContext<Ready> {
 
     pub(crate) async fn autoload_rlc<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
     ) -> Result<(), Error> {
+        let p = bus.p;
         self.prepare_cmd(p, GFX_CMD_ID_AUTOLOAD_RLC);
-        self.submit_cmd(p, ips, gmc).await
+        self.submit_cmd(bus, gmc).await
     }
 
     /// Load the PSP register list (`RL`) after RLC autoload (`amdgpu_psp.c:3627`).
     pub(crate) async fn load_reg_list<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         sos_blob: &[u8],
         pkg: &PspPackage,
     ) -> Result<(), Error> {
         if let Some(rl) = pkg.entry_bytes(sos_blob, PSP_FW_TYPE_PSP_RL)? {
-            self.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_REG_LIST, rl)
-                .await?;
+            self.load_ip_fw(bus, gmc, GFX_FW_TYPE_REG_LIST, rl).await?;
         }
         Ok(())
     }
@@ -456,12 +447,11 @@ impl PspContext<Ready> {
     /// would hand the firmware's memory out.
     pub(crate) async fn query_fw_reserves_for_ver<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         sos_ver: u32,
     ) -> Result<Option<[FwReserveRegion; 2]>, Error> {
-        let supported = match ips.version(MP0_HWID, 0) {
+        let supported = match bus.ips.version(MP0_HWID, 0) {
             Some(IpVersion {
                 major: 14,
                 minor: 0,
@@ -478,22 +468,22 @@ impl PspContext<Ready> {
             return Ok(None);
         }
         Ok(Some([
-            self.query_one_fw_reserve(p, ips, gmc, GFX_CMD_ID_FB_FW_RESERV_ADDR)
+            self.query_one_fw_reserve(bus, gmc, GFX_CMD_ID_FB_FW_RESERV_ADDR)
                 .await?,
-            self.query_one_fw_reserve(p, ips, gmc, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR)
+            self.query_one_fw_reserve(bus, gmc, GFX_CMD_ID_FB_FW_RESERV_EXT_ADDR)
                 .await?,
         ]))
     }
 
     async fn query_one_fw_reserve<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         cmd_id: u32,
     ) -> Result<FwReserveRegion, Error> {
+        let p = bus.p;
         self.prepare_cmd(p, cmd_id);
-        self.submit_cmd(p, ips, gmc).await?;
+        self.submit_cmd(bus, gmc).await?;
 
         let hi = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_FW_RESERV_HI)) as u64;
         let lo = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_FW_RESERV_LO)) as u64;
@@ -514,11 +504,11 @@ impl PspContext<Ready> {
 
     async fn load_toc<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         toc: &[u8],
     ) -> Result<u32, Error> {
+        let p = bus.p;
         self.stage(p, "toc size", PSP_FW_TYPE_PSP_TOC, toc)?;
 
         let mc = gmc.vram_to_mc(self.fw_pri_block.offset());
@@ -535,7 +525,7 @@ impl PspContext<Ready> {
             self.cmd_vram_offset.at(PSP_CMD_RESP_LOAD_TOC_SIZE),
             toc.len() as u32,
         );
-        self.submit_cmd(p, ips, gmc).await?;
+        self.submit_cmd(bus, gmc).await?;
 
         Ok(p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_RESP_TMR_SIZE)))
     }
@@ -548,16 +538,15 @@ impl PspContext<Ready> {
 
     async fn submit_cmd<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
     ) -> Result<(), Error> {
-        let c67 = ips.reg_at(MPASP_SMN_C2PMSG_67)?;
+        let p = bus.p;
         let ring_size_dw = PSP_RING_SIZE / 4;
         let frame_dw = (PSP_RB_FRAME_SIZE as u32) / 4;
         // Where the card says its ring's writes end, taken into the ring:
         // a card that has gone says all ones.
-        let cur_wptr = rreg32(p, c67) % ring_size_dw;
+        let cur_wptr = bus.read(MPASP_SMN_C2PMSG_67)? % ring_size_dw;
         let frame = u64::from(cur_wptr / frame_dw) * PSP_RB_FRAME_SIZE;
 
         self.fence_seq = self.fence_seq.wrapping_add(1);
@@ -590,10 +579,10 @@ impl PspContext<Ready> {
             self.ring_vram_offset.at(frame + PSP_RB_FRAME_FENCE_VALUE),
             seq,
         );
-        flush_hdp(p, ips)?;
+        flush_hdp(bus)?;
 
         let next_wptr = (cur_wptr + frame_dw) % ring_size_dw;
-        wreg32(p, c67, next_wptr);
+        bus.write(MPASP_SMN_C2PMSG_67, next_wptr)?;
 
         let cmd_id = p.vram_read32(self.cmd_vram_offset.at(PSP_CMD_RESP_CMD_ID));
         let read = || p.vram_read32(self.fence_vram_offset.at(0));

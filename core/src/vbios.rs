@@ -1,8 +1,9 @@
+use super::bus::Bus;
 use super::error::{Error, ErrorKind};
 use super::le::Le;
 use super::nbif::v6_3_1 as nbif6;
-use super::platform::{Platform, rreg32, wreg32};
-use super::props::{ConnectorKind, IpTable};
+use super::platform::{Platform, rreg32};
+use super::props::ConnectorKind;
 use super::smuio::v14_0_2_regs::{ROM_DATA, ROM_INDEX};
 use super::vbios_defs::{
     ATOM_CONNECTOR_SPEED_UPTO, ATOM_DATA_TABLES_DISPLAYOBJECTINFO, ATOM_DATA_TABLES_GPIO_PIN_LUT,
@@ -72,14 +73,10 @@ pub(crate) struct Vbios<'a> {
 }
 
 impl<'a> Vbios<'a> {
-    pub(crate) fn read<P: Platform>(
-        p: &P,
-        ips: &IpTable,
-        buf: &'a mut [u8],
-    ) -> Result<Self, Error> {
-        let index = ips.reg_at(ROM_INDEX)?;
-        let data = ips.reg_at(ROM_DATA)?;
-        wreg32(p, index, nbif6::vbios_rom_offset(p, ips)?);
+    pub(crate) fn read<P: Platform>(bus: Bus<'_, P>, buf: &'a mut [u8]) -> Result<Self, Error> {
+        let p = bus.p;
+        let data = bus.at(ROM_DATA)?;
+        bus.write(ROM_INDEX, nbif6::vbios_rom_offset(bus)?)?;
         let first = rreg32(p, data).to_le_bytes();
         let len = length(&Le::new(&first, ErrorKind::VbiosInvalid))?;
         let size = buf.len();

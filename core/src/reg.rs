@@ -48,8 +48,11 @@ impl Reg {
     }
 
     pub const fn nth(self, i: u8) -> Option<Self> {
-        if i < self.instances || self.instances == 1 {
-            Some(self.after((i as u32).wrapping_mul(self.dwords)))
+        if i < self.instances {
+            Some(Self {
+                instances: 1,
+                ..self.after((i as u32).wrapping_mul(self.dwords))
+            })
         } else {
             None
         }

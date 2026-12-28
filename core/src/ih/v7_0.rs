@@ -1,16 +1,16 @@
+use super::super::bus::Bus;
 use super::super::error::Error;
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::mem::{PAGE_SIZE, Page, VramAt};
 use super::super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_IH;
 use super::super::platform::{Platform, flush_mmio_read, ring_doorbell, rreg32, wreg32};
-use super::super::props::IpTable;
 use super::super::reg::RegAt;
 use super::v7_0_regs::{
-    GFX_12_0_0__SRCID__UTCL2_FAULT, IH_DOORBELL_RPTR, IH_DOORBELL_RPTR_ENABLE,
-    IH_DOORBELL_RPTR_OFFSET, IH_INT_FLOOD_CNTL, IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE, IH_RB_BASE,
-    IH_RB_BASE_HI, IH_RB_CNTL, IH_RB_CNTL_ENABLE_INTR, IH_RB_CNTL_MC_RO, IH_RB_CNTL_MC_SNOOP,
-    IH_RB_CNTL_MC_SPACE, IH_RB_CNTL_MC_VMID, IH_RB_CNTL_RB_ENABLE, IH_RB_CNTL_RB_SIZE,
-    IH_RB_CNTL_RPTR_REARM, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, IH_RB_CNTL_WPTR_OVERFLOW_ENABLE,
+    GFX_12_0_0__SRCID__UTCL2_FAULT, IH_DOORBELL_RPTR_ENABLE, IH_DOORBELL_RPTR_OFFSET,
+    IH_INT_FLOOD_CNTL, IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE, IH_RB_BASE, IH_RB_BASE_HI, IH_RB_CNTL,
+    IH_RB_CNTL_ENABLE_INTR, IH_RB_CNTL_MC_RO, IH_RB_CNTL_MC_SNOOP, IH_RB_CNTL_MC_SPACE,
+    IH_RB_CNTL_MC_VMID, IH_RB_CNTL_RB_ENABLE, IH_RB_CNTL_RB_SIZE, IH_RB_CNTL_RPTR_REARM,
+    IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, IH_RB_CNTL_WPTR_OVERFLOW_ENABLE,
     IH_RB_CNTL_WPTR_WRITEBACK_ENABLE, IH_RB_RPTR, IH_RB_WPTR, IH_RB_WPTR_ADDR_HI,
     IH_RB_WPTR_ADDR_LO, IH_RB_WPTR_RB_OVERFLOW, IH_STORM_CLIENT_LIST_CNTL,
     IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT, SOC21_IH_CLIENTID_GFX,
@@ -151,110 +151,98 @@ impl IrqHandler {
     }
 }
 
-pub fn stop<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
-    let reg_cntl = ips.reg_at(IH_RB_CNTL)?;
-    let mut cntl = rreg32(p, reg_cntl);
-    cntl = IH_RB_CNTL_RB_ENABLE.set(cntl, 0);
-    cntl = IH_RB_CNTL_ENABLE_INTR.set(cntl, 0);
-    wreg32(p, reg_cntl, cntl);
+pub fn stop<P: Platform>(bus: Bus<'_, P>) -> Result<(), Error> {
+    let p = bus.p;
+    let reg_cntl = bus.at(IH_RB_CNTL)?;
+    bus.update(&[(IH_RB_CNTL_RB_ENABLE, 0), (IH_RB_CNTL_ENABLE_INTR, 0)])?;
     flush_mmio_read(p, reg_cntl);
     Ok(())
 }
 
 pub fn init<P: Platform>(
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     gmc: &GmcConfig,
     [ring, wptr]: [Page; PAGES],
 ) -> Result<IrqHandler, Error> {
+    let p = bus.p;
     p.vram_zero(ring.at(0), IH_RING_BYTES);
     p.vram_zero(wptr.at(0), PAGE_SIZE as usize);
 
-    let reg_cntl = ips.reg_at(IH_RB_CNTL)?;
-    let reg_wptr = ips.reg_at(IH_RB_WPTR)?;
-
-    let mut cntl = rreg32(p, reg_cntl);
-    cntl = IH_RB_CNTL_RB_ENABLE.set(cntl, 0);
-    cntl = IH_RB_CNTL_ENABLE_INTR.set(cntl, 0);
-    cntl = IH_RB_CNTL_WPTR_OVERFLOW_CLEAR.set(cntl, 0);
-    wreg32(p, reg_cntl, cntl);
+    let was = bus.read(IH_RB_CNTL)?;
+    let off = [
+        (IH_RB_CNTL_RB_ENABLE, 0),
+        (IH_RB_CNTL_ENABLE_INTR, 0),
+        (IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 0),
+    ];
+    bus.over(was, &off)?;
 
     let ring_mc = gmc.vram_to_mc(ring.offset());
     let wptr_mc = gmc.vram_to_mc(wptr.offset());
     let doorbell_dword = AMDGPU_NAVI10_DOORBELL_IH << 1;
-    program_ih_ring_regs(p, ips, ring_mc, wptr_mc, doorbell_dword)?;
+    program_ih_ring_regs(bus, ring_mc, wptr_mc, doorbell_dword)?;
 
-    // Enable ring with writeback into VRAM (MC_SPACE = 4 -> VRAM/FB).
-    cntl = IH_RB_CNTL_RB_SIZE.set(cntl, IH_RING_SIZE_LOG2_DW);
-    cntl = IH_RB_CNTL_WPTR_WRITEBACK_ENABLE.set(cntl, 1);
-    cntl = IH_RB_CNTL_WPTR_OVERFLOW_ENABLE.set(cntl, 1);
-    cntl = IH_RB_CNTL_WPTR_OVERFLOW_CLEAR.set(cntl, 1);
-    cntl = IH_RB_CNTL_MC_SPACE.set(cntl, 4);
-    cntl = IH_RB_CNTL_MC_SNOOP.set(cntl, 0);
-    cntl = IH_RB_CNTL_MC_RO.set(cntl, 0);
-    cntl = IH_RB_CNTL_MC_VMID.set(cntl, 0);
-    cntl = IH_RB_CNTL_RB_ENABLE.set(cntl, 1);
-    cntl = IH_RB_CNTL_ENABLE_INTR.set(cntl, 1);
-    // A read-pointer write that leaves entries behind raises the msi again,
-    // so a handler may stop after a bounded drain. A polling host never sees it.
-    cntl = IH_RB_CNTL_RPTR_REARM.set(cntl, 1);
-    wreg32(p, reg_cntl, cntl);
     // The overflow flag clears as `WPTR_OVERFLOW_CLEAR` goes from 0 to 1,
     // and while it stays 1 no overflow is flagged: on the card a reader
     // lapped twice over saw no flag (`ih_v6_0.c` clears it; `ih_v7_0.c`
     // leaves it set).
-    wreg32(p, reg_cntl, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR.set(cntl, 0));
+    for clear in [1, 0] {
+        // Enable ring with writeback into VRAM (MC_SPACE = 4 -> VRAM/FB).
+        let on = [
+            (IH_RB_CNTL_RB_SIZE, IH_RING_SIZE_LOG2_DW),
+            (IH_RB_CNTL_WPTR_WRITEBACK_ENABLE, 1),
+            (IH_RB_CNTL_WPTR_OVERFLOW_ENABLE, 1),
+            (IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, clear),
+            (IH_RB_CNTL_MC_SPACE, 4),
+            (IH_RB_CNTL_MC_SNOOP, 0),
+            (IH_RB_CNTL_MC_RO, 0),
+            (IH_RB_CNTL_MC_VMID, 0),
+            (IH_RB_CNTL_RB_ENABLE, 1),
+            (IH_RB_CNTL_ENABLE_INTR, 1),
+            // Raises the msi again if entries are left behind, so a handler
+            // may stop early.
+            (IH_RB_CNTL_RPTR_REARM, 1),
+        ];
+        bus.over(was, &on)?;
+    }
 
     Ok(IrqHandler {
         ring,
         wptr,
         rptr: 0,
         doorbell_dword,
-        reg_ih_rb_cntl: reg_cntl,
-        reg_ih_rb_wptr: reg_wptr,
+        reg_ih_rb_cntl: bus.at(IH_RB_CNTL)?,
+        reg_ih_rb_wptr: bus.at(IH_RB_WPTR)?,
     })
 }
 
 fn program_ih_ring_regs<P: Platform>(
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     ring_mc: u64,
     wptr_mc: u64,
     doorbell_dword: u32,
 ) -> Result<(), Error> {
-    wreg32(p, ips.reg_at(IH_RB_BASE)?, (ring_mc >> 8) as u32);
-    wreg32(
-        p,
-        ips.reg_at(IH_RB_BASE_HI)?,
-        ((ring_mc >> 40) & 0xff) as u32,
-    );
-    wreg32(p, ips.reg_at(IH_RB_WPTR_ADDR_LO)?, wptr_mc as u32);
-    wreg32(
-        p,
-        ips.reg_at(IH_RB_WPTR_ADDR_HI)?,
-        ((wptr_mc >> 32) & 0xffff) as u32,
-    );
-    wreg32(p, ips.reg_at(IH_RB_RPTR)?, 0);
-    wreg32(p, ips.reg_at(IH_RB_WPTR)?, 0);
+    bus.write(IH_RB_BASE, (ring_mc >> 8) as u32)?;
+    bus.write(IH_RB_BASE_HI, ((ring_mc >> 40) & 0xff) as u32)?;
+    bus.write(IH_RB_WPTR_ADDR_LO, wptr_mc as u32)?;
+    bus.write(IH_RB_WPTR_ADDR_HI, ((wptr_mc >> 32) & 0xffff) as u32)?;
+    bus.write(IH_RB_RPTR, 0)?;
+    bus.write(IH_RB_WPTR, 0)?;
 
-    let mut db = 0u32;
-    db = IH_DOORBELL_RPTR_OFFSET.set(db, doorbell_dword);
-    db = IH_DOORBELL_RPTR_ENABLE.set(db, 1);
-    wreg32(p, ips.reg_at(IH_DOORBELL_RPTR)?, db);
+    bus.set(&[
+        (IH_DOORBELL_RPTR_OFFSET, doorbell_dword),
+        (IH_DOORBELL_RPTR_ENABLE, 1),
+    ])?;
 
     // Enable storm/flood control matching `ih_v7_0.c:353-360`.
-    let storm_reg = ips.reg_at(IH_STORM_CLIENT_LIST_CNTL)?;
-    wreg32(
-        p,
-        storm_reg,
-        IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT.set(rreg32(p, storm_reg), 1),
-    );
-    let flood_reg = ips.reg_at(IH_INT_FLOOD_CNTL)?;
-    wreg32(
-        p,
-        flood_reg,
-        IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE.set(rreg32(p, flood_reg), 1),
-    );
+    bus.write(
+        IH_STORM_CLIENT_LIST_CNTL,
+        IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT
+            .set(bus.read(IH_STORM_CLIENT_LIST_CNTL)?, 1),
+    )?;
+    bus.write(
+        IH_INT_FLOOD_CNTL,
+        IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE.set(bus.read(IH_INT_FLOOD_CNTL)?, 1),
+    )?;
     Ok(())
 }
 

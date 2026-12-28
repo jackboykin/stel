@@ -992,7 +992,7 @@ impl<R: RawLock> Whole<R> {
     /// keeps.
     async fn display_clocks<P: Platform>(&self, p: &P, mhz: u16) -> Result<(), Error> {
         for clock in [DisplayClock::Disp, DisplayClock::Dpp] {
-            let runs = smu14::display_clock_at_least(p, &self.core.props.ips, clock, mhz).await?;
+            let runs = smu14::display_clock_at_least(self.core.bus(p), clock, mhz).await?;
             let name = match clock {
                 DisplayClock::Disp => "display",
                 DisplayClock::Dpp => "pipe",
@@ -1110,8 +1110,9 @@ impl<R: RawLock> Whole<R> {
         p: &P,
         held: &mut Token<level::Video>,
     ) -> Result<(), Error> {
-        let ips = &self.core.props.ips;
-        let version = ips
+        let bus = self.core.bus(p);
+        let version = bus
+            .ips
             .version(UVD_HWID, 0)
             .ok_or(ErrorKind::UnsupportedHardware.at("ip block in discovery", UVD_HWID, 0u8))?;
         let name = FwName::format("vcn", version, None)?;
@@ -1122,7 +1123,7 @@ impl<R: RawLock> Whole<R> {
             let firmware = CommonHeader::parse(blob)?.payload(blob)?;
             let gmc = &self.core.gmc;
             self.psp(p, held, async |psp| {
-                psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_VCN, firmware).await
+                psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_VCN, firmware).await
             })
             .await
         }
@@ -1156,9 +1157,9 @@ impl<R: RawLock> Whole<R> {
         block: VramBlock,
         keep_down: bool,
     ) -> Result<(), Error> {
-        let (ips, gmc) = (&self.core.props.ips, &self.core.gmc);
+        let (bus, gmc) = (self.core.bus(p), &self.core.gmc);
         let up = self.smu(p, held, async |smu| {
-            VcnPowered::power_up(p, ips, smu, block).await
+            VcnPowered::power_up(bus, smu, block).await
         });
         let powered = match up.await {
             Ok(powered) => powered,
@@ -1168,7 +1169,7 @@ impl<R: RawLock> Whole<R> {
         };
         let gb_addr_config = self.core.props.gc.gb_addr_config;
         let ram = self.psp(p, held, async |psp| {
-            powered.load_ram(p, ips, gmc, psp, gb_addr_config).await
+            powered.load_ram(bus, gmc, psp, gb_addr_config).await
         });
         match ram.await {
             Ok(()) => {}
@@ -1177,7 +1178,7 @@ impl<R: RawLock> Whole<R> {
                 return Err(self.rollback_video(p, held, v, powered, keep_down, e).await);
             }
         }
-        match powered.start_ring(p, ips, gmc) {
+        match powered.start_ring(bus, gmc) {
             Ok(vcn) => {
                 v.ring(held, |ring| ring.start(vcn));
                 video.idle = Stood::UNSEEN;
@@ -1196,9 +1197,9 @@ impl<R: RawLock> Whole<R> {
         keep_down: bool,
         e: Error,
     ) -> Error {
-        let ips = &self.core.props.ips;
+        let bus = self.core.bus(p);
         let res = self
-            .smu(p, held, async |smu| powered.power_down(p, ips, smu).await)
+            .smu(p, held, async |smu| powered.power_down(bus, smu).await)
             .await;
         match res {
             Ok(block) if keep_down => v.ring(held, |ring| ring.park(block)),
@@ -1219,9 +1220,9 @@ impl<R: RawLock> Whole<R> {
     ) -> Result<(), Error> {
         match v.ring(held, VideoRing::begin_stop) {
             Stop::Running(vcn) => {
-                let ips = &self.core.props.ips;
+                let bus = self.core.bus(p);
                 let res = self
-                    .smu(p, held, async |smu| vcn.stop(p, ips, smu).await)
+                    .smu(p, held, async |smu| vcn.stop(bus, smu).await)
                     .await;
                 self.finish_video_stop(held, res)?;
                 v.ring(held, VideoRing::mark_off);
@@ -1281,7 +1282,7 @@ impl<R: RawLock> Whole<R> {
         p: &P,
         held: &mut Token<level::Display>,
     ) -> Result<Micro, Error> {
-        let (ips, gmc) = (&self.core.props.ips, &self.core.gmc);
+        let (bus, gmc) = (self.core.bus(p), &self.core.gmc);
         let block = self.books(held, |books| books.vram.alloc_block())?;
         let started = match p.scratch_alloc(FW_STAGING_BYTES).await {
             Ok(mut staging) => {
@@ -1294,7 +1295,7 @@ impl<R: RawLock> Whole<R> {
                             .at("microcontroller firmware length", 0u8, len)
                             .want(FW_STAGING_BYTES),
                     )?;
-                    let vbios = Vbios::read(p, ips, rest)?.image()?;
+                    let vbios = Vbios::read(bus, rest)?.image()?;
                     let image = MicroImage::parse(blob)?;
                     self.psp(p, held, async |psp| {
                         Micro::start(self.core.bus(p), gmc, psp, block, &image, vbios).await
@@ -1496,8 +1497,8 @@ impl<R: RawLock> Whole<R> {
                 hung.why
             ),
         );
-        let ips = &self.core.props.ips;
-        let res = self.smu(p, held, async |smu| vcn.kill(p, ips, smu).await);
+        let bus = self.core.bus(p);
+        let res = self.smu(p, held, async |smu| vcn.kill(bus, smu).await);
         match res.await {
             Ok(block) if video.queues == 0 => {
                 self.books(held, |books| books.vram.free_block(block));
@@ -2244,7 +2245,7 @@ impl<R: RawLock> Whole<R> {
         self.stop_micro(p, held).await?;
         let arena = Arena::at(self.core.props.vram_size_bytes);
         self.plugs.watch(&PlatformIrqIo(p), false);
-        ih7::stop(p, &self.core.props.ips)?;
+        ih7::stop(self.core.bus(p))?;
         let scratch_phys = self
             .core
             .gmc
@@ -2859,7 +2860,7 @@ impl<R: RawLock> Core<R> {
         } else {
             blocks
         };
-        State::read(p, &self.props.ips, cause, blocks)
+        State::read(self.bus(p), cause, blocks)
     }
 
     fn log_state<P: Platform>(&self, p: &P, heading: fmt::Arguments<'_>, state: &State) {
@@ -2902,7 +2903,7 @@ impl<R: RawLock> Core<R> {
         self.darken(p).await;
         self.route = None;
         let reset = if needs_reset {
-            smu14::mode1_reset(p, &self.props.ips).await
+            smu14::mode1_reset(self.bus(p)).await
         } else {
             Ok(())
         };
@@ -3060,7 +3061,7 @@ impl<'a, P: Platform, R: RawLock> BringUp<'a, P, R, AlwaysOn> {
         mut subs: Subsystems<'b>,
     ) -> Result<AdoptOutcome<'a, 'b, P, R>, FailedBringUp<'a, R>> {
         let p = self.p;
-        let alive = match psp14::is_sos_alive(p, &self.core.props.ips) {
+        let alive = match psp14::is_sos_alive(self.core.bus(p)) {
             Ok(a) => a,
             Err(e) => return Err(self.fail(e)),
         };
@@ -3106,7 +3107,7 @@ impl<'a, P: Platform, R: RawLock> BringUp<'a, P, R, AlwaysOn> {
         staging: &mut ScratchBuf,
     ) -> Result<BringUp<'a, P, R, AlwaysOn>, FailedBringUp<'a, R>> {
         let p = self.p;
-        let alive = match psp14::is_sos_alive(p, &self.core.props.ips) {
+        let alive = match psp14::is_sos_alive(self.core.bus(p)) {
             Ok(a) => a,
             Err(e) => return Err(self.fail(e)),
         };
@@ -3118,7 +3119,7 @@ impl<'a, P: Platform, R: RawLock> BringUp<'a, P, R, AlwaysOn> {
             format_args!("psp sOS already alive (MPASP C2PMSG_81 != 0); issuing mode1 reset"),
         );
         let reset = self.advance::<Discovery>();
-        if let Err(e) = smu14::mode1_reset(p, &reset.core.props.ips).await {
+        if let Err(e) = smu14::mode1_reset(reset.core.bus(p)).await {
             return Err(reset.fail(e));
         }
         reset.core.found = Found::Running;
@@ -3196,18 +3197,18 @@ impl<R: RawLock> Core<R> {
         subs: &mut Subsystems<'_>,
     ) -> Result<bool, Error> {
         let arena = Arena::at(self.props.vram_size_bytes);
-        let ips = &self.props.ips;
         self.gmc = gmc12::probe_aperture(self.bus(p), self.props.vram_size_bytes)?;
-        let Some(mut psp) = PspContext::adopt(p, ips, &self.gmc, arena.psp_backing())? else {
+        let bus = self.bus(p);
+        let Some(mut psp) = PspContext::adopt(bus, &self.gmc, arena.psp_backing())? else {
             return Ok(false);
         };
-        let Some(mes) = MesContext::adopt(p, ips, &self.gmc, arena.mes_pipes())? else {
+        let Some(mes) = MesContext::adopt(bus, &self.gmc, arena.mes_pipes())? else {
             return Ok(false);
         };
 
         self.props.psp_sos_version = fw.psp_ucode_version;
         let reserves = psp
-            .query_fw_reserves_for_ver(p, &self.props.ips, &self.gmc, fw.psp_sos_version)
+            .query_fw_reserves_for_ver(self.bus(p), &self.gmc, fw.psp_sos_version)
             .await?;
         subs.psp.write(psp);
         self.handoff_hash = fw.hash;
@@ -3222,7 +3223,7 @@ impl<R: RawLock> Core<R> {
         gmc12::set_dummy_page(self.bus(p), self.dummy_dma.device_addr)?;
         gmc12::adopt_invalidation(self.bus(p))?;
 
-        let smu_init = smu14::adopt(p, &self.props.ips, arena.smu_table()).await?;
+        let smu_init = smu14::adopt(self.bus(p), arena.smu_table()).await?;
         subs.smu.write(smu_init.smu);
         self.props.smu_version = smu_init.version;
         self.props.clocks = smu_init.clocks;
@@ -3244,7 +3245,7 @@ impl<R: RawLock> Core<R> {
         smu_slot: &mut MaybeUninit<SmuState>,
         plugs_slot: &mut MaybeUninit<Plugs>,
     ) -> Result<AlwaysOnOut, Error> {
-        nbif6::init(p, &self.props.ips)?;
+        nbif6::init(self.bus(p))?;
         read_connectors(p, staging, &mut self.props)?;
         let plugs = dcn4::plugs(self.bus(p), self.props.connectors.as_slice())?;
         plugs_slot.write(plugs);
@@ -3281,7 +3282,7 @@ impl<R: RawLock> Core<R> {
             load_ip_firmware_table(p, staging, &self.props, &self.gmc, &mut psp, &mut hasher)
                 .await?;
         self.handoff_hash = hasher.finish();
-        psp.autoload_rlc(p, &self.props.ips, &self.gmc).await?;
+        psp.autoload_rlc(self.bus(p), &self.gmc).await?;
         load_psp_reg_list(
             p,
             staging,
@@ -3293,13 +3294,12 @@ impl<R: RawLock> Core<R> {
         .await?;
         psp_slot.write(psp);
 
-        let smu_init =
-            smu14::init_and_enable_dpm(p, &self.props.ips, &self.gmc, own.smu_table).await?;
+        let smu_init = smu14::init_and_enable_dpm(self.bus(p), &self.gmc, own.smu_table).await?;
         smu_slot.write(smu_init.smu);
         self.props.smu_version = smu_init.version;
         self.props.clocks = smu_init.clocks;
 
-        gc12::wait_rlc_autoload(p, &self.props.ips).await?;
+        gc12::wait_rlc_autoload(self.bus(p)).await?;
         Ok(AlwaysOnOut {
             fw_out,
             arena,
@@ -3318,10 +3318,10 @@ impl<R: RawLock> Core<R> {
         irq_slot: &mut MaybeUninit<IrqHandler>,
     ) -> Result<(), Error> {
         self.read_gc_config(p)?;
-        let rev_strap = nbif6::read_rev_id(p, &self.props.ips)?;
-        gc12::init_golden_and_constants(p, &self.props.ips, rev_strap)?;
-        gc12::init_csb(p, &self.props.ips, &self.gmc, own.csb)?;
-        gc12::config_rs64(p, &self.props.ips, fw_out.rs64)?;
+        let rev_strap = nbif6::read_rev_id(self.bus(p))?;
+        gc12::init_golden_and_constants(self.bus(p), rev_strap)?;
+        gc12::init_csb(self.bus(p), &self.gmc, own.csb)?;
+        gc12::config_rs64(self.bus(p), fw_out.rs64)?;
         gmc12::GFXHUB
             .init(
                 self.bus(p),
@@ -3332,14 +3332,13 @@ impl<R: RawLock> Core<R> {
                 0xffff,
             )
             .await?;
-        gc12::finish_init(p, &self.props.ips).await?;
+        gc12::finish_init(self.bus(p)).await?;
         self.start_interrupts(p, arena, plugs, irq_slot)
     }
 
     fn read_gc_config<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
-        let ips = &self.props.ips;
-        self.props.gc.gb_addr_config = gc12::read_gb_addr_config(p, ips)?;
-        self.props.gc.conformant_trunc_coord = gc12::read_conformant_trunc_coord(p, ips)?;
+        self.props.gc.gb_addr_config = gc12::read_gb_addr_config(self.bus(p))?;
+        self.props.gc.conformant_trunc_coord = gc12::read_conformant_trunc_coord(self.bus(p))?;
         Ok(())
     }
 
@@ -3350,11 +3349,11 @@ impl<R: RawLock> Core<R> {
         plugs: Plugs,
         irq_slot: &mut MaybeUninit<IrqHandler>,
     ) -> Result<(), Error> {
-        let ips = &self.props.ips;
-        nbif6::init_ih_control(p, ips, self.dummy_dma.device_addr)?;
-        irq_slot.write(ih7::init(p, ips, &self.gmc, arena.ih_pages())?);
-        gc12::watch_fences(p, ips)?;
-        gc12::reserve_graphics_waves(p, ips)?;
+        let bus = self.bus(p);
+        nbif6::init_ih_control(bus, self.dummy_dma.device_addr)?;
+        irq_slot.write(ih7::init(bus, &self.gmc, arena.ih_pages())?);
+        gc12::watch_fences(bus)?;
+        gc12::reserve_graphics_waves(bus)?;
         if let Some(scan) = self.screen.get_mut().scan {
             scan.watch_flips(&PlatformIrqIo(p));
         }
@@ -3370,8 +3369,7 @@ impl<R: RawLock> Core<R> {
         mes_slot: &mut MaybeUninit<MesContext>,
     ) -> Result<(), Error> {
         let mes = MesContext::init(
-            p,
-            &self.props.ips,
+            self.bus(p),
             &self.gmc,
             arena.mes_pipes(),
             fw_out.mes_uc_start,
@@ -3382,12 +3380,7 @@ impl<R: RawLock> Core<R> {
         mes_slot.write(mes);
 
         // amdgpu gates gfx clocks at late init, once every engine is up.
-        gc12::enable_clock_gating(
-            p,
-            &self.props.ips,
-            self.props.ips.find(SDMA1_HWID, 0).is_some(),
-        )
-        .await
+        gc12::enable_clock_gating(self.bus(p), self.props.ips.find(SDMA1_HWID, 0).is_some()).await
     }
 }
 
@@ -3413,7 +3406,7 @@ fn read_connectors<P: Platform>(
     props: &mut DeviceProps,
 ) -> Result<(), Error> {
     let buf = staging.as_mut_slice(vbios::MAX_BYTES)?;
-    let vbios = Vbios::read(p, &props.ips, buf)?;
+    let vbios = Vbios::read(Bus::new(p, &props.ips), buf)?;
     dcn4::connectors(&props.ips, &vbios, &mut props.connectors)
 }
 
@@ -3712,8 +3705,14 @@ async fn boot_psp_package<P: Platform>(
     hasher.mix_blob(sos_name.as_str(), blob);
     let pkg = PspPackage::parse(blob)?;
     props.psp_sos_version = pkg.common.ucode_version;
-    let (psp, reserves) =
-        PspContext::start(p, &props.ips, gmc, arena.psp_backing(), blob, &pkg).await?;
+    let (psp, reserves) = PspContext::start(
+        Bus::new(p, &props.ips),
+        gmc,
+        arena.psp_backing(),
+        blob,
+        &pkg,
+    )
+    .await?;
     reserve_fw_regions(vram, arena, reserves)?;
     Ok((psp, sos_name))
 }
@@ -3729,7 +3728,8 @@ async fn load_psp_reg_list<P: Platform>(
     let sos_len = load_fw_into(p, staging, sos_name).await?;
     let sos_slice = staging.as_mut_slice(sos_len)?;
     let sos_pkg = PspPackage::parse(sos_slice)?;
-    psp.load_reg_list(p, ips, gmc, sos_slice, &sos_pkg).await
+    psp.load_reg_list(Bus::new(p, ips), gmc, sos_slice, &sos_pkg)
+        .await
 }
 
 async fn load_ip_firmware_table<P: Platform>(
@@ -3749,15 +3749,14 @@ async fn load_ip_firmware_table<P: Platform>(
         let len = load_fw_into(p, staging, name.as_str()).await?;
         let blob = staging.as_mut_slice(len)?;
         hasher.mix_blob(name.as_str(), blob);
-        dispatch_fw_step(p, &props.ips, gmc, psp, step.kind, blob, &mut out).await?;
+        dispatch_fw_step(Bus::new(p, &props.ips), gmc, psp, step.kind, blob, &mut out).await?;
     }
 
     Ok(out)
 }
 
 async fn dispatch_fw_step<P: Platform>(
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     gmc: &GmcConfig,
     psp: &mut PspContext,
     kind: FwKind,
@@ -3767,20 +3766,18 @@ async fn dispatch_fw_step<P: Platform>(
     match kind {
         FwKind::Smc => {
             let img = SmcImage::parse(blob)?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_SMU, img.payload)
-                .await
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_SMU, img.payload).await
         }
         FwKind::Sdma => {
             let img = SdmaImage::parse(blob)?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_SDMA_UCODE_TH0, img.th0)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_SDMA_UCODE_TH0, img.th0)
                 .await
         }
         FwKind::Imu => {
             let img = ImuImage::parse(blob)?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_IMU_I, img.iram)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_IMU_I, img.iram)
                 .await?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_IMU_D, img.dram)
-                .await
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_IMU_D, img.dram).await
         }
         FwKind::Rlc => {
             let img = RlcImage::parse(blob)?;
@@ -3793,7 +3790,7 @@ async fn dispatch_fw_step<P: Platform>(
             ];
             for (fw_type, slice) in parts {
                 if let Some(bytes) = slice {
-                    psp.load_ip_fw(p, ips, gmc, fw_type, bytes).await?;
+                    psp.load_ip_fw(bus, gmc, fw_type, bytes).await?;
                 }
             }
             Ok(())
@@ -3802,29 +3799,29 @@ async fn dispatch_fw_step<P: Platform>(
             let img = GfxRs64Image::parse(blob)?;
             require_fw_version("pfp", img.common.ucode_version, MIN_PFP_USERQ_VERSION)?;
             out.rs64.pfp = img.ucode_start_addr;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_PFP, img.code)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_RS64_PFP, img.code)
                 .await?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_PFP_P0_STACK, img.data)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_RS64_PFP_P0_STACK, img.data)
                 .await
         }
         FwKind::Rs64Me => {
             let img = GfxRs64Image::parse(blob)?;
             require_fw_version("me", img.common.ucode_version, MIN_ME_USERQ_VERSION)?;
             out.rs64.me = img.ucode_start_addr;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_ME, img.code)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_RS64_ME, img.code)
                 .await?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_ME_P0_STACK, img.data)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_RS64_ME_P0_STACK, img.data)
                 .await
         }
         FwKind::Rs64Mec => {
             let img = GfxRs64Image::parse(blob)?;
             require_fw_version("mec", img.common.ucode_version, MIN_MEC_USERQ_VERSION)?;
             out.rs64.mec = img.ucode_start_addr;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_MEC, img.code)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_RS64_MEC, img.code)
                 .await?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_MEC_P0_STACK, img.data)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_RS64_MEC_P0_STACK, img.data)
                 .await?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_RS64_MEC_P1_STACK, img.data)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_RS64_MEC_P1_STACK, img.data)
                 .await
         }
         FwKind::UniMes => {
@@ -3834,13 +3831,13 @@ async fn dispatch_fw_step<P: Platform>(
                 img.mes_ucode_version & AMDGPU_MES_VERSION_MASK,
                 MIN_UNI_MES_USERQ_VERSION,
             )?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_CP_MES, img.code)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_CP_MES, img.code)
                 .await?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_MES_STACK, img.data)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_MES_STACK, img.data)
                 .await?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_CP_MES_KIQ, img.code)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_CP_MES_KIQ, img.code)
                 .await?;
-            psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_MES_KIQ_STACK, img.data)
+            psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_MES_KIQ_STACK, img.data)
                 .await?;
             out.mes_uc_start = img.ucode_start_addr;
             Ok(())

@@ -1,3 +1,4 @@
+use super::super::bus::Bus;
 use super::super::card::level;
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::{GmcConfig, MmhubContext};
@@ -6,9 +7,7 @@ use super::super::list::List;
 use super::super::mem::{PAGE_SIZE, VramBlock};
 use super::super::mes::v12_0::MES_VMIDS;
 use super::super::nbif::v6_3_1::{Hdp, VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
-use super::super::platform::{
-    FenceWord, LogLevel, Platform, flush_mmio_read, ring_doorbell32, rreg32, wreg32,
-};
+use super::super::platform::{FenceWord, LogLevel, Platform, ring_doorbell32, rreg32};
 use super::super::pm4::{HANG_MS, IndirectBuffer, Stood};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_VCN0_RAM;
@@ -552,11 +551,11 @@ pub(crate) struct VcnPowered {
 
 impl VcnPowered {
     pub(crate) async fn power_up<P: Platform>(
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         smu: &mut SmuState,
         block: VramBlock,
     ) -> Result<Self, (Self, Error)> {
+        let p = bus.p;
         p.vram_zero(block.at(0), (DONE_AT + PAGE_SIZE) as usize);
         p.vram_write32(
             block.at(SHARED_AT + FW_SHARED_PRESENT_FLAG_0),
@@ -565,7 +564,7 @@ impl VcnPowered {
         p.vram_write_bytes(block.at(SHARED_AT + FW_SHARED_SQ_IS_ENABLED), &[1]);
         let powered = Self { block };
         match smu
-            .send_told(p, ips, PPSMC_MSG_POWERUPVCN, Some(0), Event::VideoUp)
+            .send_told(bus, PPSMC_MSG_POWERUPVCN, Some(0), Event::VideoUp)
             .await
         {
             Ok(_) => Ok(powered),
@@ -575,24 +574,21 @@ impl VcnPowered {
 
     pub(crate) async fn load_ram<P: Platform>(
         &self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         psp: &mut PspContext,
         gb_addr_config: u32,
     ) -> Result<(), Error> {
-        let sram = self.ram(p, ips, gmc, gb_addr_config)?;
-        psp.load_ip_fw(p, ips, gmc, GFX_FW_TYPE_VCN0_RAM, &sram)
-            .await
+        let sram = self.ram(bus, gmc, gb_addr_config)?;
+        psp.load_ip_fw(bus, gmc, GFX_FW_TYPE_VCN0_RAM, &sram).await
     }
 
-    pub(crate) fn start_ring(
+    pub(crate) fn start_ring<P: Platform>(
         self,
-        p: &impl Platform,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
     ) -> Result<Vcn, (Self, Error)> {
-        match Vcn::start_ring(p, ips, gmc, self.block) {
+        match Vcn::start_ring(bus, gmc, self.block) {
             Ok(vcn) => Ok(vcn),
             Err(e) => Err((self, e)),
         }
@@ -600,38 +596,24 @@ impl VcnPowered {
 
     pub(crate) async fn power_down<P: Platform>(
         self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         smu: &mut SmuState,
     ) -> Result<VramBlock, Error> {
-        power_down_vcn(p, ips, smu).await?;
+        power_down_vcn(bus, smu).await?;
         Ok(self.block)
     }
 }
 
-fn write_queue_mode<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    block: VramBlock,
-    mode: u8,
-) -> Result<(), Error> {
+fn write_queue_mode<P: Platform>(bus: Bus<'_, P>, block: VramBlock, mode: u8) -> Result<(), Error> {
+    let p = bus.p;
     p.vram_write_bytes(block.at(SHARED_AT + FW_SHARED_SQ_QUEUE_MODE), &[mode]);
-    flush_hdp(p, ips)
+    flush_hdp(bus)
 }
 
-async fn power_down_vcn<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    smu: &mut SmuState,
-) -> Result<(), Error> {
-    let power = ips.reg_at(UVD_POWER_STATUS)?;
-    wreg32(
-        p,
-        power,
-        rreg32(p, power) & !UVD_POWER_STATUS_UVD_PG_MODE.mask(),
-    );
-    flush_mmio_read(p, ips.reg_at(UVD_STATUS)?);
-    smu.send_told(p, ips, PPSMC_MSG_POWERDOWNVCN, Some(0), Event::VideoDown)
+async fn power_down_vcn<P: Platform>(bus: Bus<'_, P>, smu: &mut SmuState) -> Result<(), Error> {
+    bus.update(&[(UVD_POWER_STATUS_UVD_PG_MODE, 0)])?;
+    bus.flush(UVD_STATUS)?;
+    smu.send_told(bus, PPSMC_MSG_POWERDOWNVCN, Some(0), Event::VideoDown)
         .await
         .map(|_| ())
 }
@@ -639,12 +621,12 @@ async fn power_down_vcn<P: Platform>(
 impl Vcn {
     pub(crate) async fn stop<P: Platform>(
         self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         smu: &mut SmuState,
     ) -> Result<VramBlock, Error> {
-        write_queue_mode(p, ips, self.block, FW_QUEUE_DPG_HOLD_OFF)?;
-        if let Err(e) = self.rest(p, ips).await {
+        let p = bus.p;
+        write_queue_mode(bus, self.block, FW_QUEUE_DPG_HOLD_OFF)?;
+        if let Err(e) = self.rest(bus).await {
             if e.kind != ErrorKind::QueueTimeout {
                 return Err(e);
             }
@@ -653,43 +635,33 @@ impl Vcn {
                 format_args!("video block powered down hung: {e}"),
             );
         }
-        power_down_vcn(p, ips, smu).await?;
+        power_down_vcn(bus, smu).await?;
         Ok(self.block)
     }
 
     pub(crate) async fn kill<P: Platform>(
         self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         smu: &mut SmuState,
     ) -> Result<VramBlock, Error> {
-        write_queue_mode(p, ips, self.block, FW_QUEUE_DPG_HOLD_OFF)?;
-        power_down_vcn(p, ips, smu).await?;
+        write_queue_mode(bus, self.block, FW_QUEUE_DPG_HOLD_OFF)?;
+        power_down_vcn(bus, smu).await?;
         Ok(self.block)
     }
 
-    async fn rest<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<(), Error> {
-        let power = ips.reg_at(UVD_POWER_STATUS)?;
+    async fn rest<P: Platform>(&self, bus: Bus<'_, P>) -> Result<(), Error> {
+        let p = bus.p;
         // A gone card reads all ones, whose low bit is also 1.
         let tiles_off = |got: u32| {
             got != u32::MAX
                 && UVD_POWER_STATUS_UVD_POWER_STATUS.get(got)
                     == UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF
         };
-        if let Err(got) = step::until(
-            p,
-            Wait::VideoPower,
-            (100, HANG_MS * 1000),
-            || rreg32(p, power),
-            tiles_off,
-        )
-        .await
-        {
-            return Err(ErrorKind::QueueTimeout
-                .at("video block power status", power, got)
-                .want(UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF));
-        }
-        let wptr = rreg32(p, ips.reg_at(UVD_RB_WPTR)?);
+        let pace = (Wait::VideoPower, (100, HANG_MS * 1000));
+        let late = (ErrorKind::QueueTimeout, "video block power status");
+        (bus.until(UVD_POWER_STATUS, pace, late, tiles_off).await)
+            .map_err(|e| e.want(UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF))?;
+        let wptr = bus.read(UVD_RB_WPTR)?;
         if wptr == u32::MAX {
             return Err(ErrorKind::Lost.at("video ring write pointer", self.wptr, wptr));
         }
@@ -712,28 +684,18 @@ impl Vcn {
 }
 
 impl VcnPowered {
-    fn ram(
+    fn ram<P: Platform>(
         &self,
-        p: &impl Platform,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         gb_addr_config: u32,
     ) -> Result<[u8; START_REGS * 8], Error> {
-        let reg = |r: Reg| ips.reg_at(r);
         let mc = |at: u64| gmc.vram_to_mc(self.block.offset() + at);
-        let power = reg(UVD_POWER_STATUS)?;
-        wreg32(
-            p,
-            power,
-            UVD_POWER_STATUS_UVD_POWER_STATUS.set(rreg32(p, power), 1),
-        );
-        wreg32(
-            p,
-            power,
-            rreg32(p, power)
-                | UVD_POWER_STATUS_UVD_PG_MODE.mask()
-                | UVD_POWER_STATUS_UVD_PG_EN.mask(),
-        );
+        bus.update(&[(UVD_POWER_STATUS_UVD_POWER_STATUS, 1)])?;
+        bus.update(&[
+            (UVD_POWER_STATUS_UVD_PG_MODE, 1),
+            (UVD_POWER_STATUS_UVD_PG_EN, 1),
+        ])?;
 
         let vcpu = UVD_VCPU_CNTL_PRB_TIMEOUT_VAL.set(0, 0xff) | UVD_VCPU_CNTL_CLK_EN.mask();
         let (context, shared) = (mc(CONTEXT_AT), mc(SHARED_AT));
@@ -778,7 +740,7 @@ impl VcnPowered {
         ];
         let mut sram = [0u8; START_REGS * 8];
         for (pair, (r, value)) in sram.as_chunks_mut::<8>().0.iter_mut().zip(regs) {
-            pair[..4].copy_from_slice(&within(ips, r)?.to_le_bytes());
+            pair[..4].copy_from_slice(&within(bus.ips, r)?.to_le_bytes());
             pair[4..].copy_from_slice(&value.to_le_bytes());
         }
         Ok(sram)
@@ -786,46 +748,38 @@ impl VcnPowered {
 }
 
 impl Vcn {
-    fn start_ring(
-        p: &impl Platform,
-        ips: &IpTable,
+    fn start_ring<P: Platform>(
+        bus: Bus<'_, P>,
         gmc: &GmcConfig,
         block: VramBlock,
     ) -> Result<Self, Error> {
-        let reg = |r: Reg| ips.reg_at(r);
-        let hdp = Hdp::find(ips)?;
+        let hdp = Hdp::find(bus.ips)?;
         let ring = gmc.vram_to_mc(block.offset() + RING_AT);
-        wreg32(p, reg(UVD_RB_BASE_LO)?, ring as u32);
-        wreg32(p, reg(UVD_RB_BASE_HI)?, (ring >> 32) as u32);
-        wreg32(p, reg(UVD_RB_SIZE)?, RING_WORDS);
-        let enable = reg(VCN_RB_ENABLE)?;
-        let rptr_reg = reg(UVD_RB_RPTR)?;
-        let wptr_reg = reg(UVD_RB_WPTR)?;
-        wreg32(p, enable, rreg32(p, enable) & !VCN_RB_ENABLE_RB1_EN.mask());
-        write_queue_mode(p, ips, block, FW_QUEUE_RING_RESET)?;
-        wreg32(p, rptr_reg, 0);
-        let rptr = rreg32(p, rptr_reg);
-        wreg32(p, wptr_reg, rptr);
-        let wptr = rreg32(p, wptr_reg);
+        bus.set(&[
+            (UVD_RB_BASE_LO.whole(), ring as u32),
+            (UVD_RB_BASE_HI.whole(), (ring >> 32) as u32),
+            (UVD_RB_SIZE.whole(), RING_WORDS),
+        ])?;
+        bus.update(&[(VCN_RB_ENABLE_RB1_EN, 0)])?;
+        write_queue_mode(bus, block, FW_QUEUE_RING_RESET)?;
+        bus.write(UVD_RB_RPTR, 0)?;
+        bus.write(UVD_RB_WPTR, bus.read(UVD_RB_RPTR)?)?;
+        let wptr = bus.read(UVD_RB_WPTR)?;
         if wptr >= RING_WORDS {
             return Err(ErrorKind::Lost
-                .at("video ring write pointer", wptr_reg, wptr)
+                .at("video ring write pointer", bus.at(UVD_RB_WPTR)?, wptr)
                 .want(RING_WORDS));
         }
-        wreg32(p, enable, rreg32(p, enable) | VCN_RB_ENABLE_RB1_EN.mask());
-        write_queue_mode(p, ips, block, 0)?;
-        route_vcn_doorbells(p, ips)?;
-        wreg32(
-            p,
-            reg(VCN_RB1_DB_CTRL)?,
-            VCN_RB1_DB_CTRL_OFFSET.set(0, DOORBELL) | VCN_RB1_DB_CTRL_EN.mask(),
-        );
-        flush_mmio_read(p, reg(UVD_STATUS)?);
+        bus.update(&[(VCN_RB_ENABLE_RB1_EN, 1)])?;
+        write_queue_mode(bus, block, 0)?;
+        route_vcn_doorbells(bus)?;
+        bus.set(&[(VCN_RB1_DB_CTRL_OFFSET, DOORBELL), (VCN_RB1_DB_CTRL_EN, 1)])?;
+        bus.flush(UVD_STATUS)?;
         Ok(Self {
             block,
             gmc: *gmc,
             hdp,
-            rptr: rptr_reg,
+            rptr: bus.at(UVD_RB_RPTR)?,
             wptr,
             handed: 0,
             stood: Stood::UNSEEN,

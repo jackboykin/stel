@@ -1,5 +1,6 @@
 use core::marker::PhantomData;
 
+use super::super::bus::Bus;
 use super::super::discovery_defs::{MMRCC_CONFIG_MEMSIZE, MP1_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
@@ -7,8 +8,8 @@ use super::super::le::Le;
 use super::super::ledger::{Event, Wait};
 use super::super::mem::Page;
 use super::super::nbif::v6_3_1::{rreg32_smn, set_bus_master};
-use super::super::platform::{LogLevel, Platform, rreg32, wreg32};
-use super::super::props::{ClockCaps, ClockRange, DeviceProps, IpTable, IpVersion};
+use super::super::platform::{LogLevel, Platform, rreg32};
+use super::super::props::{ClockCaps, ClockRange, DeviceProps, IpVersion};
 use super::super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::super::psp::v14_0_regs::{
     MP1_CRU1_MP1_FIRMWARE_FLAGS_INTERRUPTS_ENABLED, MP1_PUBLIC, MP1_SMN_C2PMSG_51,
@@ -93,23 +94,21 @@ pub(crate) struct SmuState<S = Ready> {
 
 /// Count the message at issue: the SMU may act even if it never replies.
 async fn send_mailbox<P: Platform, const POLL_IDLE: bool>(
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     msg: u32,
     arg: Option<u32>,
     told: Option<Event>,
 ) -> Result<u32, Error> {
-    let r_msg = ips.reg_at(MP1_SMN_C2PMSG_66)?;
-    let r_arg = ips.reg_at(MP1_SMN_C2PMSG_82)?;
-    let r_resp = ips.reg_at(MP1_SMN_C2PMSG_90)?;
+    let p = bus.p;
+    let r_resp = bus.at(MP1_SMN_C2PMSG_90)?;
 
     if POLL_IDLE && wait_nonzero(p, r_resp, 2000).await == 0 {
         return Err(ErrorKind::SmuTimeout.at("smu mailbox idle before message", msg, 0u8));
     }
 
-    wreg32(p, r_resp, 0);
-    wreg32(p, r_arg, arg.unwrap_or(0));
-    wreg32(p, r_msg, msg);
+    bus.write(MP1_SMN_C2PMSG_90, 0)?;
+    bus.write(MP1_SMN_C2PMSG_82, arg.unwrap_or(0))?;
+    bus.write(MP1_SMN_C2PMSG_66, msg)?;
     if let Some(event) = told {
         _ = p.ledger().befell(event);
     }
@@ -123,7 +122,7 @@ async fn send_mailbox<P: Platform, const POLL_IDLE: bool>(
             .at("smu response to message", msg, resp)
             .want(PPSMC_RESULT_OK));
     }
-    Ok(rreg32(p, r_arg))
+    bus.read(MP1_SMN_C2PMSG_82)
 }
 
 impl SmuState<Cold> {
@@ -138,12 +137,11 @@ impl SmuState<Cold> {
     /// Cold firmware load leaves `C2PMSG_90 == 0`, so the first message skips the idle poll (`amdgpu_smu.c:1924`).
     async fn first_msg<P: Platform>(
         self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         msg: u32,
         arg: Option<u32>,
     ) -> Result<(SmuState<Ready>, u32), Error> {
-        let resp = send_mailbox::<P, false>(p, ips, msg, arg, None).await?;
+        let resp = send_mailbox::<P, false>(bus, msg, arg, None).await?;
         Ok((
             SmuState {
                 driver_table: self.driver_table,
@@ -162,33 +160,30 @@ impl SmuState<Ready> {
     /// `__smu_msg_v1_send` (`smu_cmn.c:316-326`), so stale arguments never leak.
     pub(crate) async fn send_msg<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         msg: u32,
         arg: Option<u32>,
     ) -> Result<u32, Error> {
-        send_mailbox::<P, true>(p, ips, msg, arg, None).await
+        send_mailbox::<P, true>(bus, msg, arg, None).await
     }
 
     pub(crate) async fn send_told<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         msg: u32,
         arg: Option<u32>,
         told: Event,
     ) -> Result<u32, Error> {
-        send_mailbox::<P, true>(p, ips, msg, arg, Some(told)).await
+        send_mailbox::<P, true>(bus, msg, arg, Some(told)).await
     }
 
     async fn send_msg_allow_prereq<P: Platform>(
         &mut self,
-        p: &P,
-        ips: &IpTable,
+        bus: Bus<'_, P>,
         msg: u32,
         arg: Option<u32>,
     ) -> Result<u32, Error> {
-        match self.send_msg(p, ips, msg, arg).await {
+        match self.send_msg(bus, msg, arg).await {
             Ok(v) => Ok(v),
             Err(e)
                 if e.kind == ErrorKind::SmuFailed
@@ -290,8 +285,7 @@ impl SmuState {
             return Ok(last.metrics);
         }
         self.send_msg(
-            p,
-            &props.ips,
+            Bus::new(p, &props.ips),
             PPSMC_MSG_TRANSFERTABLESMU2DRAM,
             Some(TABLE_SMU_METRICS),
         )
@@ -372,20 +366,16 @@ pub(crate) const SHOWN: Block = Block::new(
 /// 5. Restore PCI config state and prove real MMIO recovery (`RCC_CONFIG_MEMSIZE`),
 ///    PSP sOS reset (`C2PMSG_81 == 0`), PSP bootloader ready (`C2PMSG_35` bit 31),
 ///    and BAR0 VRAM span.
-pub(crate) async fn mode1_reset<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
-    let r_arg = ips.reg_at(MP1_SMN_C2PMSG_53)?;
-    let r_resp = ips.reg_at(MP1_SMN_C2PMSG_54)?;
-    let r_msg = ips.reg_at(MP1_SMN_C2PMSG_75)?;
-    let c35 = ips.reg_at(MPASP_SMN_C2PMSG_35)?;
-    let c81 = ips.reg_at(MPASP_SMN_C2PMSG_81)?;
+pub(crate) async fn mode1_reset<P: Platform>(bus: Bus<'_, P>) -> Result<(), Error> {
+    let p = bus.p;
 
     set_bus_master(p, false)?;
     let saved = save_pci_state(p)?;
 
     // Exact Linux debug mailbox write order (`smu_cmn.c:94-96`): param, msg, clear resp.
-    wreg32(p, r_arg, 0);
-    wreg32(p, r_msg, DEBUGSMC_MSG_MODE1RESET);
-    wreg32(p, r_resp, 0);
+    bus.write(MP1_SMN_C2PMSG_53, 0)?;
+    bus.write(MP1_SMN_C2PMSG_75, DEBUGSMC_MSG_MODE1RESET)?;
+    bus.write(MP1_SMN_C2PMSG_54, 0)?;
     p.ledger().reset();
 
     // Do not touch MMIO for 1000 ms (`smu_v14_0_2_ppt.c:2115`).
@@ -404,22 +394,24 @@ pub(crate) async fn mode1_reset<P: Platform>(p: &P, ips: &IpTable) -> Result<(),
     verify_vram_bar_spans(p, saved.rebar_bar0, vram_bytes)?;
 
     // Prove the reset actually cleared PSP sOS (`C2PMSG_81 == 0`).
-    let read = || rreg32(p, c81);
-    if let Err(sos) = step::until(p, Wait::Recovery, (1000, 1_000_000), read, |sos| sos == 0).await
-    {
-        return Err(ErrorKind::ResetFailed
-            .at("psp sOS cleared by mode1 (MPASP C2PMSG_81)", c81, sos)
-            .want(0u8));
-    }
+    let gone = (Wait::Recovery, (1000, 1_000_000));
+    let late = (
+        ErrorKind::ResetFailed,
+        "psp sOS cleared by mode1 (MPASP C2PMSG_81)",
+    );
+    (bus.until(MPASP_SMN_C2PMSG_81, gone, late, |sos| sos == 0)
+        .await)
+        .map_err(|e| e.want(0u8))?;
 
     // Wait for PSP bootloader ready (`C2PMSG_35` bit 31).
-    let read = || rreg32(p, c35);
-    step::until(p, Wait::Recovery, (1000, 5_000_000), read, |bl| {
-        bl & MBOX_READY_FLAG != 0
-    })
-    .await
-    .map(|_| ())
-    .map_err(|bl| ErrorKind::ResetFailed.at("psp bootloader ready (MPASP C2PMSG_35)", c35, bl))
+    let ready = (Wait::Recovery, (1000, 5_000_000));
+    let late = (
+        ErrorKind::ResetFailed,
+        "psp bootloader ready (MPASP C2PMSG_35)",
+    );
+    let up = |bl| bl & MBOX_READY_FLAG != 0;
+    bus.until(MPASP_SMN_C2PMSG_35, ready, late, up).await?;
+    Ok(())
 }
 
 fn save_pci_state<P: Platform>(p: &P) -> Result<SavedPciState, Error> {
@@ -636,67 +628,44 @@ pub(crate) struct SmuInit {
 }
 
 pub(crate) async fn init_and_enable_dpm<P: Platform>(
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     gmc: &GmcConfig,
     driver_table: Page,
 ) -> Result<SmuInit, Error> {
-    wait_fw_interrupts_enabled(p, ips).await?;
+    wait_fw_interrupts_enabled(bus).await?;
 
     let (mut smu, smu_version) = SmuState::after_fw_load(driver_table)
-        .first_msg(p, ips, PPSMC_MSG_GETSMUVERSION, None)
+        .first_msg(bus, PPSMC_MSG_GETSMUVERSION, None)
         .await?;
 
     let table_mc = gmc.vram_to_mc(driver_table.offset());
     smu.send_msg(
-        p,
-        ips,
+        bus,
         PPSMC_MSG_SETDRIVERDRAMADDRHIGH,
         Some((table_mc >> 32) as u32),
     )
     .await?;
-    smu.send_msg(
-        p,
-        ips,
-        PPSMC_MSG_SETDRIVERDRAMADDRLOW,
-        Some(table_mc as u32),
-    )
-    .await?;
-
-    // Allow all DPM features (SCPM-managed cards may return CmdRejectedPrereq).
-    smu.send_msg_allow_prereq(
-        p,
-        ips,
-        PPSMC_MSG_SETALLOWEDFEATURESMASKLOW,
-        Some(0xffff_ffff),
-    )
-    .await?;
-    smu.send_msg_allow_prereq(
-        p,
-        ips,
-        PPSMC_MSG_SETALLOWEDFEATURESMASKHIGH,
-        Some(0xffff_ffff),
-    )
-    .await?;
-
-    // Run DC BTC calibration before enabling DPM features (`smu_v14_0_2_ppt.c`).
-    smu.send_msg_allow_prereq(p, ips, PPSMC_MSG_RUNDCBTC, None)
+    smu.send_msg(bus, PPSMC_MSG_SETDRIVERDRAMADDRLOW, Some(table_mc as u32))
         .await?;
 
-    smu.send_msg_allow_prereq(
-        p,
-        ips,
-        PPSMC_MSG_ENABLEALLSMUFEATURES,
-        Some(FEATURE_PWR_ALL),
-    )
-    .await?;
+    // Allow all DPM features (SCPM-managed cards may return CmdRejectedPrereq).
+    smu.send_msg_allow_prereq(bus, PPSMC_MSG_SETALLOWEDFEATURESMASKLOW, Some(0xffff_ffff))
+        .await?;
+    smu.send_msg_allow_prereq(bus, PPSMC_MSG_SETALLOWEDFEATURESMASKHIGH, Some(0xffff_ffff))
+        .await?;
 
-    query_smu_init(smu, smu_version, p, ips).await
+    // Run DC BTC calibration before enabling DPM features (`smu_v14_0_2_ppt.c`).
+    smu.send_msg_allow_prereq(bus, PPSMC_MSG_RUNDCBTC, None)
+        .await?;
+
+    smu.send_msg_allow_prereq(bus, PPSMC_MSG_ENABLEALLSMUFEATURES, Some(FEATURE_PWR_ALL))
+        .await?;
+
+    query_smu_init(smu, smu_version, &bus).await
 }
 
 pub(crate) async fn adopt<P: Platform>(
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     driver_table: Page,
 ) -> Result<SmuInit, Error> {
     let mut smu = SmuState::<Ready> {
@@ -704,21 +673,21 @@ pub(crate) async fn adopt<P: Platform>(
         last: None,
         _state: PhantomData,
     };
-    let smu_version = smu.send_msg(p, ips, PPSMC_MSG_GETSMUVERSION, None).await?;
-    query_smu_init(smu, smu_version, p, ips).await
+    let smu_version = smu.send_msg(bus, PPSMC_MSG_GETSMUVERSION, None).await?;
+    query_smu_init(smu, smu_version, &bus).await
 }
 
 async fn query_smu_init<P: Platform>(
     mut smu: SmuState<Ready>,
     smu_version: u32,
-    p: &P,
-    ips: &IpTable,
+    bus: &Bus<'_, P>,
 ) -> Result<SmuInit, Error> {
+    let p = bus.p;
     let feat_lo = smu
-        .send_msg(p, ips, PPSMC_MSG_GETRUNNINGSMUFEATURESLOW, None)
+        .send_msg(*bus, PPSMC_MSG_GETRUNNINGSMUFEATURESLOW, None)
         .await? as u64;
     let feat_hi = smu
-        .send_msg(p, ips, PPSMC_MSG_GETRUNNINGSMUFEATURESHIGH, None)
+        .send_msg(*bus, PPSMC_MSG_GETRUNNINGSMUFEATURESHIGH, None)
         .await? as u64;
     let enabled_mask = feat_lo | (feat_hi << 32);
 
@@ -735,10 +704,10 @@ async fn query_smu_init<P: Platform>(
         );
     }
 
-    let gfxclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_GFXCLK).await?;
-    let uclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_UCLK).await?;
-    let fclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_FCLK).await?;
-    let socclk = query_and_unclamp_clock(&mut smu, p, ips, PPCLK_SOCCLK).await?;
+    let gfxclk = query_and_unclamp_clock(&mut smu, *bus, PPCLK_GFXCLK).await?;
+    let uclk = query_and_unclamp_clock(&mut smu, *bus, PPCLK_UCLK).await?;
+    let fclk = query_and_unclamp_clock(&mut smu, *bus, PPCLK_FCLK).await?;
+    let socclk = query_and_unclamp_clock(&mut smu, *bus, PPCLK_SOCCLK).await?;
 
     let clocks = ClockCaps {
         gfxclk,
@@ -755,10 +724,11 @@ async fn query_smu_init<P: Platform>(
     })
 }
 
-async fn wait_fw_interrupts_enabled<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+async fn wait_fw_interrupts_enabled<P: Platform>(bus: Bus<'_, P>) -> Result<(), Error> {
+    let p = bus.p;
     // Matches `smu_v14_0_check_fw_status` (`smu_v14_0.c:213-230`).
     let smn_addr = MP1_PUBLIC | SMNMP1_FIRMWARE_FLAGS;
-    let read = || rreg32_smn(p, ips, smn_addr);
+    let read = || rreg32_smn(bus, smn_addr);
     let on = |r: Result<u32, Error>| {
         r.map_or(true, |flags| {
             MP1_CRU1_MP1_FIRMWARE_FLAGS_INTERRUPTS_ENABLED.get(flags) != 0
@@ -776,14 +746,13 @@ async fn wait_fw_interrupts_enabled<P: Platform>(p: &P, ips: &IpTable) -> Result
 
 async fn query_and_unclamp_clock<P: Platform>(
     smu: &mut SmuState,
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     clk_id: u32,
 ) -> Result<ClockRange, Error> {
     // GetDpmFreqByIndex param: bits [23:16] = clk_id, bits [7:0] = 0xff queries level count.
     let count_arg = (clk_id << 16) | 0xff;
     let levels = smu
-        .send_msg(p, ips, PPSMC_MSG_GETDPMFREQBYINDEX, Some(count_arg))
+        .send_msg(bus, PPSMC_MSG_GETDPMFREQBYINDEX, Some(count_arg))
         .await?
         & 0xffff;
     if levels == 0 {
@@ -791,14 +760,13 @@ async fn query_and_unclamp_clock<P: Platform>(
     }
 
     let min_mhz = (smu
-        .send_msg(p, ips, PPSMC_MSG_GETDPMFREQBYINDEX, Some(clk_id << 16))
+        .send_msg(bus, PPSMC_MSG_GETDPMFREQBYINDEX, Some(clk_id << 16))
         .await?
         & 0xffff) as u16;
     let max_idx = levels.saturating_sub(1);
     let max_mhz = (smu
         .send_msg(
-            p,
-            ips,
+            bus,
             PPSMC_MSG_GETDPMFREQBYINDEX,
             Some((clk_id << 16) | (max_idx & 0xff)),
         )
@@ -808,15 +776,13 @@ async fn query_and_unclamp_clock<P: Platform>(
     // Program soft limits to the full [min_mhz, max_mhz] range so firmware scales dynamically.
     if min_mhz > 0 && max_mhz >= min_mhz {
         smu.send_msg_allow_prereq(
-            p,
-            ips,
+            bus,
             PPSMC_MSG_SETSOFTMINBYFREQ,
             Some((clk_id << 16) | (min_mhz as u32)),
         )
         .await?;
         smu.send_msg_allow_prereq(
-            p,
-            ips,
+            bus,
             PPSMC_MSG_SETSOFTMAXBYFREQ,
             Some((clk_id << 16) | (max_mhz as u32)),
         )
@@ -841,19 +807,18 @@ pub(crate) enum DisplayClock {
 /// One message on the display's mailbox, answered. A response register that
 /// has never answered reads zero, so the wait for the message before is not
 /// held against this one.
-async fn dal_send<P: Platform>(p: &P, ips: &IpTable, msg: u32, arg: u32) -> Result<u32, Error> {
-    let r_msg = ips.reg_at(MP1_SMN_C2PMSG_74)?;
-    let r_arg = ips.reg_at(MP1_SMN_C2PMSG_51)?;
-    let r_resp = ips.reg_at(MP1_SMN_C2PMSG_52)?;
-    if rreg32(p, r_resp) == 0 {
+async fn dal_send<P: Platform>(bus: Bus<'_, P>, msg: u32, arg: u32) -> Result<u32, Error> {
+    let p = bus.p;
+    let r_resp = bus.at(MP1_SMN_C2PMSG_52)?;
+    if bus.read(MP1_SMN_C2PMSG_52)? == 0 {
         wait_nonzero(p, r_resp, DAL_ANSWER_MS).await;
     }
-    wreg32(p, r_resp, 0);
-    wreg32(p, r_arg, arg);
-    wreg32(p, r_msg, msg);
+    bus.write(MP1_SMN_C2PMSG_52, 0)?;
+    bus.write(MP1_SMN_C2PMSG_51, arg)?;
+    bus.write(MP1_SMN_C2PMSG_74, msg)?;
     match wait_nonzero(p, r_resp, DAL_ANSWER_MS).await {
         0 => Err(ErrorKind::SmuTimeout.at("smu answer to a display message", msg, arg)),
-        DALSMC_RESULT_OK => Ok(rreg32(p, r_arg)),
+        DALSMC_RESULT_OK => Ok(bus.read(MP1_SMN_C2PMSG_51)?),
         resp => Err(ErrorKind::SmuFailed
             .at("smu answer to a display message", msg, resp)
             .want(DALSMC_RESULT_OK)),
@@ -861,19 +826,19 @@ async fn dal_send<P: Platform>(p: &P, ips: &IpTable, msg: u32, arg: u32) -> Resu
 }
 
 pub(crate) async fn display_clock_at_least<P: Platform>(
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     clock: DisplayClock,
     mhz: u16,
 ) -> Result<u32, Error> {
+    let p = bus.p;
     let (clk, done) = match clock {
         DisplayClock::Disp => (PPCLK_DISPCLK, 1 << PPCLK_DISPCLK),
         DisplayClock::Dpp => (PPCLK_DPPCLK, 1 << PPCLK_DPPCLK),
     };
     let arg = clk << 16 | u32::from(mhz);
-    let runs = dal_send(p, ips, DALSMC_MSG_SET_HARD_MIN_BY_FREQ, arg).await?;
+    let runs = dal_send(bus, DALSMC_MSG_SET_HARD_MIN_BY_FREQ, arg).await?;
     let held = |r: Result<u32, Error>| r.map_or(true, |status| status & done != 0);
-    let read = async || dal_send(p, ips, DALSMC_MSG_RETURN_HARD_MIN_STATUS, 0).await;
+    let read = async || dal_send(bus, DALSMC_MSG_RETURN_HARD_MIN_STATUS, 0).await;
     let pace = (1000, HARD_MIN_MS * 1000);
     match step::until_async(p, Wait::ClockFloor, pace, read, held).await {
         Ok(read) => read.map(|_| runs),

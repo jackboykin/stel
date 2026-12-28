@@ -1,10 +1,10 @@
 use core::fmt;
 
+use super::bus::Bus;
 use super::error::Error;
 use super::gc::v12_0::grbm_select;
 use super::nbif::v6_3_1::rreg32_smn;
-use super::platform::{Platform, rreg32};
-use super::props::IpTable;
+use super::platform::Platform;
 use super::reg::Reg;
 
 #[derive(Clone, Copy)]
@@ -99,12 +99,7 @@ pub struct State {
 }
 
 impl State {
-    pub(crate) fn read<P: Platform>(
-        p: &P,
-        ips: &IpTable,
-        cause: Option<Error>,
-        blocks: usize,
-    ) -> Self {
+    pub(crate) fn read<P: Platform>(bus: Bus<'_, P>, cause: Option<Error>, blocks: usize) -> Self {
         let all: &'static [&'static Block; BLOCKS.len()] = &BLOCKS;
         let blocks = all.get(..blocks).unwrap_or(all);
         let mut words = [UNREAD; WORDS];
@@ -115,15 +110,15 @@ impl State {
             rest = after;
             for (n, word) in (0..shown.reads).zip(these) {
                 *word = match shown.at {
-                    At::Reg(reg) => ips.reg_at(reg).map_or(UNREAD, |r| rreg32(p, r)),
+                    At::Reg(reg) => bus.read(reg).unwrap_or(UNREAD),
                     At::Pipes { me, reg } => {
-                        let word = grbm_select(p, ips, me.into(), n.into(), 0, 0)
-                            .and_then(|()| ips.reg_at(reg))
-                            .map_or(UNREAD, |r| rreg32(p, r));
-                        _ = grbm_select(p, ips, 0, 0, 0, 0);
+                        let word = grbm_select(bus, me.into(), n.into(), 0, 0)
+                            .and_then(|()| bus.read(reg))
+                            .unwrap_or(UNREAD);
+                        _ = grbm_select(bus, 0, 0, 0, 0);
                         word
                     }
-                    At::Smn(addr) => rreg32_smn(p, ips, addr).unwrap_or(UNREAD),
+                    At::Smn(addr) => rreg32_smn(bus, addr).unwrap_or(UNREAD),
                 };
             }
         }

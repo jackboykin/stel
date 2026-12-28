@@ -1,7 +1,9 @@
 use super::error::{Error, ErrorKind};
+use super::ledger::Wait;
 use super::platform::{Platform, rreg32, wreg32};
 use super::props::IpTable;
 use super::reg::{Reg, RegAt, RegField};
+use super::step;
 
 pub struct Bus<'a, P> {
     pub p: &'a P,
@@ -74,6 +76,26 @@ impl<'a, P: Platform> Bus<'a, P> {
         self.put(fields, |at| rreg32(self.p, at))
     }
 
+    pub fn flush(&self, reg: Reg) -> Result<(), Error> {
+        self.read(reg).map(core::hint::black_box).map(drop)
+    }
+
+    pub(crate) async fn until(
+        &self,
+        reg: Reg,
+        (wait, pace): (Wait, (u32, u32)),
+        (late, what): (ErrorKind, &'static str),
+        done: impl Fn(u32) -> bool,
+    ) -> Result<u32, Error> {
+        let at = self.at(reg)?;
+        (step::until(self.p, wait, pace, || rreg32(self.p, at), done).await)
+            .map_err(|got| late.at(what, at, got))
+    }
+
+    pub fn over(&self, word: u32, fields: &[(RegField, u32)]) -> Result<(), Error> {
+        self.put(fields, |_| word)
+    }
+
     fn put(&self, fields: &[(RegField, u32)], over: impl Fn(RegAt) -> u32) -> Result<(), Error> {
         for word in words(fields) {
             let at = self.at(word.reg)?;
@@ -103,9 +125,13 @@ impl Word<'_> {
     }
 }
 
-pub fn words(fields: &[(RegField, u32)]) -> impl Iterator<Item = Word<'_>> {
-    (fields.chunk_by(|a, b| a.0.reg() == b.0.reg())).filter_map(|fields| {
+/// `chunk_by` can panic, which the module may not.
+pub fn words(mut fields: &[(RegField, u32)]) -> impl Iterator<Item = Word<'_>> {
+    core::iter::from_fn(move || {
         let reg = fields.first()?.0.reg();
-        Some(Word { reg, fields })
+        let end = fields.iter().position(|(field, _)| field.reg() != reg);
+        let (own, rest) = fields.split_at_checked(end.unwrap_or(fields.len()))?;
+        fields = rest;
+        Some(Word { reg, fields: own })
     })
 }
