@@ -23,7 +23,6 @@ use super::physical::{GRAPHICS_FAMILY, PhysicalDevice, SHARE_HANDLES, VIDEO_FAMI
 use super::pipeline_cache::PipelineCache;
 use super::shader::{ComputePipeline, GraphicsPipeline, refusing, upload_code};
 use super::sync::{self, Fence, Lies, Look, Point, Semaphore};
-use super::view::Borders;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
     VK_ERROR_MEMORY_MAP_FAILED, VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_TOO_MANY_OBJECTS,
@@ -77,7 +76,6 @@ pub(crate) struct Device {
     pub pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
     pub shader_cache: PipelineCache,
     pub internal: Mutex<InternalPipelines>,
-    pub borders: Mutex<Borders>,
 }
 
 impl Device {
@@ -92,7 +90,6 @@ impl Device {
             pixel_tails: Mutex::new(HashMap::new()),
             shader_cache: PipelineCache::empty(),
             internal: Mutex::new(InternalPipelines::default()),
-            borders: Mutex::new(Borders::default()),
         }
     }
 
@@ -159,9 +156,7 @@ fn start_queue(dev: &Device) -> Result<(), VkResult> {
     dev.rings
         .set((rings, ring_info.bytes as u32))
         .map_err(|_| VK_ERROR_INITIALIZATION_FAILED)?;
-    let borders = dev.alloc(Borders::BYTES, PAGE)?;
-    let borders_va = borders.va;
-    dev.borders.lock().unwrap_or_else(|e| e.into_inner()).table = Some(borders);
+    let borders_va = dev.shared.borders().va();
     let words = preamble::build(&preamble::Env {
         gc,
         rings_va,
@@ -1120,10 +1115,13 @@ mod tests {
             fence: Box::new(AtomicU64::new(0)),
             probe: Arc::clone(probe),
         };
-        Device::new(Arc::new(Shared::from_card(crate::Card {
-            calls: Box::new(card),
-            sleep: None,
-        })))
+        Device::new(Arc::new(
+            Shared::from_card(crate::Card {
+                calls: Box::new(card),
+                sleep: None,
+            })
+            .unwrap(),
+        ))
     }
 
     #[test]

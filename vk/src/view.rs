@@ -1,19 +1,18 @@
 //! Image views, buffer views and samplers: each is the hardware descriptor a
 //! descriptor write copies into a set, built once when the object is made.
 
-use std::sync::MutexGuard;
-
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_rsrc::{
     self as rsrc, SQ_BUF_RSRC_DWORDS, SQ_IMG_RSRC_DWORDS, SQ_IMG_SAMP_DWORDS,
 };
+use stel_core::iface::Memory;
 
 use super::device::Device;
 use super::format::format;
 use super::gfx12::view::{border_of, image_view, sampler};
 use super::handle::{dispatchable, drop_handle, handle, new_handle};
 use super::instance::find_in_chain;
-use super::memory::{Chunk, write_words};
+use super::memory::write_words;
 use super::resource::{Buffer, Image};
 use super::vk_defs::{
     VK_BORDER_COLOR_FLOAT_CUSTOM_EXT, VK_BORDER_COLOR_INT_CUSTOM_EXT, VK_ERROR_FEATURE_NOT_PRESENT,
@@ -52,12 +51,15 @@ pub(crate) struct Sampler {
     pub border: Option<u16>,
 }
 
-/// The border colours samplers gave themselves: a table in the device's
-/// memory that the queue's preamble points the card at, 16 bytes a colour,
+/// The border colours samplers gave themselves: a table in the open's
+/// memory that every queue's preamble points the card at, 16 bytes a colour,
 /// and which of its slots are held. A sampler names its slot in 12 bits.
-#[derive(Default)]
+///
+/// Every process's compute queues share the one register that names it, so
+/// it has to be at the same address in all of them. An open's first memory
+/// is.
 pub(crate) struct Borders {
-    pub table: Option<Chunk>,
+    pub table: Memory,
     /// Slots never held start here; ones given back wait in `free`.
     fresh: u16,
     free: Vec<u16>,
@@ -66,6 +68,18 @@ pub(crate) struct Borders {
 impl Borders {
     pub(crate) const SLOTS: u16 = 1 << 12;
     pub(crate) const BYTES: u64 = Self::SLOTS as u64 * 16;
+
+    pub(crate) const fn new(table: Memory) -> Self {
+        Self {
+            table,
+            fresh: 0,
+            free: Vec::new(),
+        }
+    }
+
+    pub(crate) const fn va(&self) -> u64 {
+        self.table.va
+    }
 
     /// Hold a slot: one given back before one never held, and nothing
     /// when every slot is held.
@@ -81,10 +95,9 @@ impl Borders {
 
     /// Hold a slot and put `colour` in it.
     fn take(&mut self, colour: [u32; 4]) -> Option<u16> {
-        let cpu = self.table.as_ref()?.cpu;
         let slot = self.slot()?;
         // SAFETY: the slot's 16 bytes lie in the table's `BYTES`.
-        unsafe { write_words(cpu.add(usize::from(slot) * 16), &colour) };
+        unsafe { write_words(self.table.cpu.add(usize::from(slot) * 16), &colour) };
         Some(slot)
     }
 
@@ -193,7 +206,7 @@ pub(crate) unsafe extern "system" fn create_sampler(
                 .uint32
         });
         let border = match colour {
-            Some(colour) => match borders(dev).take(colour) {
+            Some(colour) => match dev.shared.borders().take(colour) {
                 Some(slot) => Some(slot),
                 None => return VK_ERROR_TOO_MANY_OBJECTS,
             },
@@ -205,10 +218,6 @@ pub(crate) unsafe extern "system" fn create_sampler(
     VK_SUCCESS
 }
 
-fn borders(dev: &Device) -> MutexGuard<'_, Borders> {
-    dev.borders.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub(crate) unsafe extern "system" fn destroy_sampler(
     h: VkDevice,
     s: VkSampler,
@@ -217,7 +226,7 @@ pub(crate) unsafe extern "system" fn destroy_sampler(
     // SAFETY: this driver's device and sampler.
     unsafe {
         if let Some(slot) = drop_handle::<Sampler>(s).and_then(|s| s.border) {
-            borders(dispatchable::<Device>(h)).give(slot);
+            dispatchable::<Device>(h).shared.borders().give(slot);
         }
     }
 }
@@ -242,13 +251,21 @@ pub(crate) unsafe extern "system" fn destroy_ycbcr_conversion(
 
 #[cfg(test)]
 mod tests {
+    use stel_core::iface::MemoryKind;
+
     use super::*;
 
     /// Slots go out in order, one given back goes out again before a new
     /// one, and the table's 4096 are all there are.
     #[test]
     fn border_slots_are_held_once_each() {
-        let mut b = Borders::default();
+        let mut b = Borders::new(Memory {
+            va: 0,
+            bytes: Borders::BYTES,
+            cpu: core::ptr::null_mut(),
+            handle: 0,
+            kind: MemoryKind::Vram,
+        });
         assert_eq!((b.slot(), b.slot(), b.slot()), (Some(0), Some(1), Some(2)));
         b.give(1);
         assert_eq!((b.slot(), b.slot()), (Some(1), Some(3)));

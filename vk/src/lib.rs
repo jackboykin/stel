@@ -50,8 +50,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{Interface, Queue, Sleep};
+use stel_core::iface::{Blocks, Interface, MemType, Queue, Sleep};
 use stel_core::props::DeviceProps;
+use view::Borders;
 
 pub struct Card {
     pub calls: Box<dyn Interface + Send>,
@@ -69,11 +70,21 @@ pub struct Shared {
     host_bytes: u64,
     lost: AtomicBool,
     turn: sync::Turn,
+    borders: Mutex<Borders>,
 }
 
 /// The card this process has open, if any. A process holds a card once,
 /// so every instance shares the one open, and it closes with the last.
 static OPEN: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let table = self.borders().table;
+        if let Err(e) = self.card().free(table) {
+            report("freeing the border colours", &e);
+        }
+    }
+}
 
 impl Shared {
     fn open() -> Result<Arc<Self>, Error> {
@@ -82,22 +93,29 @@ impl Shared {
             return Ok(shared);
         }
         // SAFETY: the host defines this function with this signature.
-        let shared = Arc::new(Self::from_card(unsafe { stel_open_card() }?));
+        let shared = Arc::new(Self::from_card(unsafe { stel_open_card() }?)?);
         *open = Arc::downgrade(&shared);
         Ok(shared)
     }
 
-    pub(crate) fn from_card(Card { calls, sleep }: Card) -> Self {
+    pub(crate) fn from_card(Card { mut calls, sleep }: Card) -> Result<Self, Error> {
+        // The first memory taken, as `Borders` needs.
+        let borders = Borders::new(calls.alloc(Borders::BYTES, Blocks::Any, MemType::Nc)?);
         let props = *calls.props();
         let host_bytes = calls.host_memory();
-        Self {
+        Ok(Self {
             calls: Mutex::new(calls),
             sleep,
             props,
             host_bytes,
             lost: AtomicBool::new(false),
             turn: sync::Turn::default(),
-        }
+            borders: Mutex::new(borders),
+        })
+    }
+
+    pub(crate) fn borders(&self) -> MutexGuard<'_, Borders> {
+        self.borders.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn is_lost(&self) -> bool {

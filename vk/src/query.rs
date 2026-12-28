@@ -612,10 +612,13 @@ mod tests {
             props: DeviceProps::new(),
             bufs: Vec::new(),
         };
-        let dev = new_dispatchable(Device::new(Arc::new(Shared::from_card(crate::Card {
-            calls: Box::new(card),
-            sleep: None,
-        }))));
+        let dev = new_dispatchable(Device::new(Arc::new(
+            Shared::from_card(crate::Card {
+                calls: Box::new(card),
+                sleep: None,
+            })
+            .unwrap(),
+        )));
 
         let mut qci: VkQueryPoolCreateInfo = zeroed();
         qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
