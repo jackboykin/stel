@@ -1790,6 +1790,22 @@ impl Sums {
         Ok(Self { data, last: None })
     }
 
+    fn still(&mut self, lit: &Lit) -> Result<Sum, String> {
+        for _ in 0..10 {
+            lit.blank(3)?;
+            let told = self.told()?;
+            if let Some(&(_, sum)) = told.last() {
+                let one = told.iter().all(|&(_, s)| s == sum);
+                check(
+                    one,
+                    &format!("a still pipe summed to more than one thing: {told:x?}"),
+                )?;
+                return Ok(sum);
+            }
+        }
+        Err("no frame summed in thirty blanks".into())
+    }
+
     fn told(&mut self) -> Result<Vec<(u32, Sum)>, String> {
         let mut frames = Vec::new();
         loop {
@@ -1961,13 +1977,7 @@ fn flips_summed(
     first: *mut u8,
 ) -> Result<(Sum, Sum), String> {
     let mut sums = Sums::watch(node)?;
-    lit.blank(3)?;
-    let told = sums.told()?;
-    let start = told.last().ok_or("no frame summed in three blanks")?.1;
-    check(
-        told.iter().all(|&(_, sum)| sum == start),
-        &format!("the first surface summed to more than one thing: {told:x?}"),
-    )?;
+    let start = sums.still(lit)?;
 
     let mut show = |fb: u32, was: Sum| -> Result<Sum, String> {
         let flipped = lit.flip(fb, 0)?;
@@ -2157,8 +2167,7 @@ fn stage_formats() -> Result<(), String> {
         let painted = Painted::of(card, code, size, rgb).map_err(|e| format!("{name}: {e}"))?;
         // Watched from after the painting, which outlasts what drm keeps.
         let mut sums = Sums::watch(&node)?;
-        lit.blank(3)?;
-        let was = sums.told()?.last().ok_or("no frame summed")?.1;
+        let was = sums.still(&lit)?;
         set(painted.fb)?;
         if let Some(before) = shown.replace(painted) {
             before.free(card)?;
@@ -2529,9 +2538,7 @@ fn stage_cursor() -> Result<(), String> {
         ]
     };
     let mut sums = Sums::watch(&node)?;
-    lit.blank(3)?;
-    let told = sums.told()?;
-    let bare = told.last().ok_or("no frame summed in three blanks")?.1;
+    let bare = sums.still(&lit)?;
     let mut n = 0;
     let mut put = |values, was: Sum| -> Result<Sum, String> {
         n += 1;
@@ -2610,17 +2617,7 @@ fn stage_dpms(cycles: u32) -> Result<(), String> {
         };
         ioctl_call_retry(fd, &mut req).map_err(|e| format!("dpms {value}: {e}"))
     };
-    let shown = |lit: &Lit| -> Result<Sum, String> {
-        let mut sums = Sums::watch(&node)?;
-        lit.blank(3)?;
-        let told = sums.told()?;
-        let sum = told.last().ok_or("no frame summed in three blanks")?.1;
-        check(
-            told.iter().all(|&(_, s)| s == sum),
-            &format!("a still pipe summed to more than one thing: {told:x?}"),
-        )?;
-        Ok(sum)
-    };
+    let shown = |lit: &Lit| Sums::watch(&node)?.still(lit);
     let before = shown(&lit)?;
     println!(
         "dpms: {} crtc {crtc} connector {connector}: frames sum to {before:x?}",
