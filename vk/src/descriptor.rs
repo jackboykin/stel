@@ -906,7 +906,6 @@ mod tests {
             align: 4,
             video: false,
             va: 0x80_1234_5000,
-            cpu: core::ptr::null_mut(),
         });
         let info = VkDescriptorBufferInfo {
             buffer: buf,
@@ -934,7 +933,6 @@ mod tests {
             align: 4,
             video: false,
             va: 0x80_0000_0000,
-            cpu: core::ptr::null_mut(),
         });
         let info = |offset| VkDescriptorBufferInfo {
             buffer: buf,
@@ -1019,7 +1017,6 @@ mod tests {
             align: 4,
             video: false,
             va: 0x7f_ffff_ff00,
-            cpu: core::ptr::null_mut(),
         });
         let info = |offset, range| VkDescriptorBufferInfo {
             buffer: buf,

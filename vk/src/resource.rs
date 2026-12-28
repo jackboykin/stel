@@ -54,7 +54,6 @@ pub(crate) struct Buffer {
     pub align: u64,
     pub video: bool,
     pub va: u64,
-    pub cpu: *mut u8,
 }
 
 pub(crate) struct Image {
@@ -217,7 +216,6 @@ pub(crate) unsafe extern "system" fn create_buffer(
             align: buffer_align((*info).usage),
             video: (*info).usage & VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR != 0,
             va: 0,
-            cpu: core::ptr::null_mut(),
         })
     };
     VK_SUCCESS
@@ -279,13 +277,7 @@ unsafe fn bind_buffer(b: VkBuffer, mem: VkDeviceMemory, offset: u64) {
     // SAFETY: per the contract above.
     unsafe {
         let chunk = handle::<Chunk>(mem);
-        let buf = handle_mut::<Buffer>(b);
-        buf.va = chunk.va + offset;
-        buf.cpu = if chunk.cpu.is_null() {
-            core::ptr::null_mut()
-        } else {
-            chunk.cpu.add(offset as usize)
-        };
+        handle_mut::<Buffer>(b).va = chunk.va + offset;
     }
 }
 
@@ -702,7 +694,6 @@ pub(crate) unsafe extern "system" fn get_device_buffer_memory_requirements(
             align: buffer_align(i.usage),
             video: i.usage & VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR != 0,
             va: 0,
-            cpu: core::ptr::null_mut(),
         };
         (*out).memoryRequirements = buffer_requirements(dev, &b);
         dedicated((*out).pNext);
