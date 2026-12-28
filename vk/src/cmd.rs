@@ -15,7 +15,7 @@ use super::gfx12::dispatch::{DispatchShader, Grid, Groups, ScratchRing, emit_dis
 use super::gfx12::draw::{Known, Made};
 use super::gfx12::regs::Regs;
 use super::handle::{
-    dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, handle_mut,
+    dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, firsts, handle, handle_mut,
     new_dispatchable, new_handle, slice, slice_mut,
 };
 use super::instance::find_in_chain;
@@ -819,13 +819,29 @@ pub(crate) unsafe extern "system" fn cmd_copy_buffer(
     n: u32,
     regions: *const VkBufferCopy,
 ) {
-    // SAFETY: this driver's command buffer.
-    let c = unsafe { cb(h) };
-    // SAFETY: this driver's buffers.
-    let (s, d) = unsafe { (handle::<Buffer>(src), handle::<Buffer>(dst)) };
-    // SAFETY: `regions` holds `n` copies.
-    let regions = unsafe { slice(regions, n) };
-    let copies = regions.iter().flat_map(|r| {
+    // SAFETY: this driver's objects; `regions` holds `n`.
+    unsafe { copy_buffer(cb(h), handle(src), handle(dst), firsts(regions, n)) }
+}
+
+pub(crate) unsafe extern "system" fn cmd_copy_buffer2(
+    h: VkCommandBuffer,
+    info: *const VkCopyBufferInfo2,
+) {
+    // SAFETY: valid info naming this driver's objects; its regions hold their count.
+    unsafe {
+        let i = &*info;
+        let regions = firsts(i.pRegions, i.regionCount);
+        copy_buffer(cb(h), handle(i.srcBuffer), handle(i.dstBuffer), regions);
+    }
+}
+
+fn copy_buffer<'a>(
+    c: &mut CommandBuffer,
+    s: &Buffer,
+    d: &Buffer,
+    regions: impl Iterator<Item = &'a VkBufferCopy>,
+) {
+    c.emit_cp_dma(regions.flat_map(|r| {
         (0..r.size).step_by(DMA_MAX as usize).map(move |done| {
             let len = (r.size - done).min(DMA_MAX);
             DmaCopy {
@@ -835,35 +851,7 @@ pub(crate) unsafe extern "system" fn cmd_copy_buffer(
                 fill: false,
             }
         })
-    });
-    c.emit_cp_dma(copies);
-}
-
-pub(crate) unsafe extern "system" fn cmd_copy_buffer2(
-    h: VkCommandBuffer,
-    info: *const VkCopyBufferInfo2,
-) {
-    // SAFETY: valid info naming this driver's buffers and `regionCount` regions.
-    unsafe {
-        let info = &*info;
-        let regions: Vec<VkBufferCopy> = (0..info.regionCount as usize)
-            .map(|i| {
-                let r = &*info.pRegions.add(i);
-                VkBufferCopy {
-                    srcOffset: r.srcOffset,
-                    dstOffset: r.dstOffset,
-                    size: r.size,
-                }
-            })
-            .collect();
-        cmd_copy_buffer(
-            h,
-            info.srcBuffer,
-            info.dstBuffer,
-            regions.len() as u32,
-            regions.as_ptr(),
-        );
-    }
+    }));
 }
 
 pub(crate) unsafe extern "system" fn cmd_update_buffer(
@@ -909,13 +897,13 @@ pub(crate) unsafe extern "system" fn cmd_pipeline_barrier(
     i: *const VkImageMemoryBarrier,
 ) {
     // SAFETY: this driver's command buffer; barrier arrays hold their counts.
-    let (c, dst_access) = unsafe { (cb(h), barrier_dst_access(nm, m, nb, b, ni, i)) };
-    barrier(c, (src | dst).into(), dst_access);
+    let (c, access) = unsafe { (cb(h), first_access(nm, m, nb, b, ni, i)) };
+    barrier(c, (src | dst).into(), access);
 }
 
 /// # Safety
 /// `m`, `b`, `i` hold `nm`, `nb`, `ni` entries respectively when non-zero.
-unsafe fn barrier_dst_access(
+unsafe fn first_access(
     nm: u32,
     m: *const VkMemoryBarrier,
     nb: u32,
@@ -923,20 +911,13 @@ unsafe fn barrier_dst_access(
     ni: u32,
     i: *const VkImageMemoryBarrier,
 ) -> VkAccessFlags2 {
-    let mut dst = 0u64;
     // SAFETY: per the contract above.
     unsafe {
-        for x in slice(m, nm) {
-            dst |= VkAccessFlags2::from(x.dstAccessMask);
-        }
-        for x in slice(b, nb) {
-            dst |= VkAccessFlags2::from(x.dstAccessMask);
-        }
-        for x in slice(i, ni) {
-            dst |= VkAccessFlags2::from(x.dstAccessMask);
-        }
+        let m = slice(m, nm).iter().map(|x| x.dstAccessMask);
+        let b = slice(b, nb).iter().map(|x| x.dstAccessMask);
+        let i = slice(i, ni).iter().map(|x| x.dstAccessMask);
+        m.chain(b).chain(i).fold(0, |all, x| all | x).into()
     }
-    dst
 }
 
 /// Everything recorded before is done and its writes seen by what follows,
@@ -988,28 +969,30 @@ fn emit_barrier(c: &mut CommandBuffer, pure_compute: bool, inv_l0: bool) {
     }
 }
 
-fn dep_info(dep: &VkDependencyInfo) -> (VkPipelineStageFlags2, VkAccessFlags2) {
-    let mut stages = 0u64;
-    let mut dst_access = 0u64;
-    // SAFETY: `dep`'s barrier arrays hold their counts.
-    unsafe {
-        for i in 0..dep.memoryBarrierCount as usize {
-            let b = &*dep.pMemoryBarriers.add(i);
-            stages |= b.srcStageMask | b.dstStageMask;
-            dst_access |= b.dstAccessMask;
-        }
-        for i in 0..dep.bufferMemoryBarrierCount as usize {
-            let b = &*dep.pBufferMemoryBarriers.add(i);
-            stages |= b.srcStageMask | b.dstStageMask;
-            dst_access |= b.dstAccessMask;
-        }
-        for i in 0..dep.imageMemoryBarrierCount as usize {
-            let b = &*dep.pImageMemoryBarriers.add(i);
-            stages |= b.srcStageMask | b.dstStageMask;
-            dst_access |= b.dstAccessMask;
+fn dependencies(deps: &[VkDependencyInfo]) -> (VkPipelineStageFlags2, VkAccessFlags2) {
+    let (mut stages, mut access) = (0, 0);
+    for dep in deps {
+        // SAFETY: `dep`'s barrier arrays hold their counts.
+        let m = unsafe { slice(dep.pMemoryBarriers, dep.memoryBarrierCount) };
+        // SAFETY: as above.
+        let b = unsafe { slice(dep.pBufferMemoryBarriers, dep.bufferMemoryBarrierCount) };
+        // SAFETY: as above.
+        let i = unsafe { slice(dep.pImageMemoryBarriers, dep.imageMemoryBarrierCount) };
+        let m = m
+            .iter()
+            .map(|b| [b.srcStageMask, b.dstStageMask, b.dstAccessMask]);
+        let b = b
+            .iter()
+            .map(|b| [b.srcStageMask, b.dstStageMask, b.dstAccessMask]);
+        let i = i
+            .iter()
+            .map(|b| [b.srcStageMask, b.dstStageMask, b.dstAccessMask]);
+        for [src, dst, to] in m.chain(b).chain(i) {
+            stages |= src | dst;
+            access |= to;
         }
     }
-    (stages, dst_access)
+    (stages, access)
 }
 
 pub(crate) unsafe extern "system" fn cmd_pipeline_barrier2(
@@ -1017,9 +1000,8 @@ pub(crate) unsafe extern "system" fn cmd_pipeline_barrier2(
     dep: *const VkDependencyInfo,
 ) {
     // SAFETY: this driver's command buffer; valid dependency info.
-    let (stages, dst_access) = unsafe { dep_info(&*dep) };
-    // SAFETY: this driver's command buffer.
-    barrier(unsafe { cb(h) }, stages, dst_access);
+    let (c, (stages, access)) = unsafe { (cb(h), dependencies(slice(dep, 1u32))) };
+    barrier(c, stages, access);
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_pipeline(
@@ -1071,7 +1053,7 @@ pub(crate) unsafe extern "system" fn cmd_push_constants(
 
 pub(crate) unsafe extern "system" fn cmd_dispatch(h: VkCommandBuffer, x: u32, y: u32, z: u32) {
     // SAFETY: this driver's command buffer.
-    unsafe { dispatch(h, [x, y, z].into()) }
+    unsafe { dispatch(cb(h), [x, y, z].into()) }
 }
 
 pub(crate) unsafe extern "system" fn cmd_dispatch_base(
@@ -1088,7 +1070,7 @@ pub(crate) unsafe extern "system" fn cmd_dispatch_base(
         count: [x, y, z],
     };
     // SAFETY: this driver's command buffer.
-    unsafe { dispatch(h, Groups::Given(grid)) }
+    unsafe { dispatch(cb(h), Groups::Given(grid)) }
 }
 
 pub(crate) unsafe extern "system" fn cmd_dispatch_indirect(
@@ -1097,7 +1079,7 @@ pub(crate) unsafe extern "system" fn cmd_dispatch_indirect(
     offset: VkDeviceSize,
 ) {
     // SAFETY: this driver's command buffer and buffer.
-    unsafe { dispatch(h, Groups::At(handle::<Buffer>(buffer).va + offset)) }
+    unsafe { dispatch(cb(h), Groups::At(handle::<Buffer>(buffer).va + offset)) }
 }
 
 pub(crate) unsafe extern "system" fn cmd_execute_commands(
@@ -1119,11 +1101,7 @@ pub(crate) unsafe extern "system" fn cmd_execute_commands(
     }
 }
 
-/// # Safety
-/// `h` is this driver's command buffer.
-unsafe fn dispatch(h: VkCommandBuffer, groups: Groups) {
-    // SAFETY: per the contract above.
-    let c = unsafe { cb(h) };
+pub(crate) fn dispatch(c: &mut CommandBuffer, groups: Groups) {
     let Some(pipe) = c.state.compute else {
         return c.fail(VK_ERROR_UNKNOWN, "dispatch without a compute pipeline");
     };
@@ -1194,43 +1172,48 @@ pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
 /// Set or reset an event once all work recorded before it has finished: an
 /// end-of-pipe write, whatever the stage mask (later is always correct). On
 /// the video queue, the block's write after the packages before it.
-fn cmd_write_event(h: VkCommandBuffer, e: VkEvent, value: u64) {
-    // SAFETY: this driver's command buffer and event.
-    let (c, va) = unsafe { (cb(h), handle::<Event>(e).va()) };
+fn write_event(c: &mut CommandBuffer, e: &Event, value: u64) {
     if c.kind.is_video() {
-        c.push_words(&stel_core::vcn::messages::write_memory(va, value as u32));
+        c.push_words(&stel_core::vcn::messages::write_memory(
+            e.va(),
+            value as u32,
+        ));
         return;
     }
-    c.emit(|p| p.put(&release_mem_fence64(va, value, FenceSignal::Silent)));
+    c.emit(|p| p.put(&release_mem_fence64(e.va(), value, FenceSignal::Silent)));
 }
 
-/// The video block cannot wait: it runs its packages in order, so an event
-/// set before on its queue is met, and one set elsewhere is not waited for.
-fn wait_event(c: &mut CommandBuffer, va: u64) {
-    if !c.kind.is_video() {
+pub(crate) unsafe extern "system" fn cmd_set_event<S>(h: VkCommandBuffer, e: VkEvent, _stages: S) {
+    // SAFETY: this driver's command buffer and event.
+    unsafe { write_event(cb(h), handle(e), 1) };
+}
+
+pub(crate) unsafe extern "system" fn cmd_reset_event<S>(
+    h: VkCommandBuffer,
+    e: VkEvent,
+    _stages: S,
+) {
+    // SAFETY: this driver's command buffer and event.
+    unsafe { write_event(cb(h), handle(e), 0) };
+}
+
+/// The video block cannot wait. It runs its packages in order, so an event set
+/// earlier on its own queue is met; one set elsewhere is not waited for.
+fn wait_events(
+    c: &mut CommandBuffer,
+    events: &[VkEvent],
+    stages: VkPipelineStageFlags2,
+    access: VkAccessFlags2,
+) {
+    let events = if c.kind.is_video() { &[] } else { events };
+    for &e in events {
+        // SAFETY: this driver's event.
+        let va = unsafe { handle::<Event>(e) }.va();
         c.emit(|p| p.wait_mem_geq(va, 1, u32::MAX));
     }
+    barrier(c, stages, access);
 }
 
-pub(crate) unsafe extern "system" fn cmd_set_event(
-    h: VkCommandBuffer,
-    e: VkEvent,
-    _stages: VkPipelineStageFlags,
-) {
-    cmd_write_event(h, e, 1);
-}
-
-pub(crate) unsafe extern "system" fn cmd_reset_event(
-    h: VkCommandBuffer,
-    e: VkEvent,
-    _stages: VkPipelineStageFlags,
-) {
-    cmd_write_event(h, e, 0);
-}
-
-/// The command processor waits for every event to be set, then a barrier
-/// as `cmd_pipeline_barrier`'s: what the host or earlier work wrote before
-/// setting one may sit stale in a cache this work reads through.
 pub(crate) unsafe extern "system" fn cmd_wait_events(
     h: VkCommandBuffer,
     n: u32,
@@ -1244,32 +1227,12 @@ pub(crate) unsafe extern "system" fn cmd_wait_events(
     ni: u32,
     i: *const VkImageMemoryBarrier,
 ) {
-    // SAFETY: this driver's command buffer; `events` holds `n` of its events.
-    let c = unsafe { cb(h) };
-    for idx in 0..n as usize {
-        // SAFETY: as above.
-        let va = unsafe { handle::<Event>(*events.add(idx)) }.va();
-        wait_event(c, va);
+    // SAFETY: this driver's command buffer and `n` of its events; barrier
+    // arrays hold their counts.
+    unsafe {
+        let access = first_access(nm, m, nb, b, ni, i);
+        wait_events(cb(h), slice(events, n), (src | dst).into(), access);
     }
-    // SAFETY: barrier arrays hold their counts.
-    let dst_access = unsafe { barrier_dst_access(nm, m, nb, b, ni, i) };
-    barrier(c, (src | dst).into(), dst_access);
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_event2(
-    h: VkCommandBuffer,
-    e: VkEvent,
-    _dep: *const VkDependencyInfo,
-) {
-    cmd_write_event(h, e, 1);
-}
-
-pub(crate) unsafe extern "system" fn cmd_reset_event2(
-    h: VkCommandBuffer,
-    e: VkEvent,
-    _stage: VkPipelineStageFlags2,
-) {
-    cmd_write_event(h, e, 0);
 }
 
 pub(crate) unsafe extern "system" fn cmd_wait_events2(
@@ -1279,20 +1242,10 @@ pub(crate) unsafe extern "system" fn cmd_wait_events2(
     deps: *const VkDependencyInfo,
 ) {
     // SAFETY: this driver's command buffer; `events` and `deps` hold `n` entries.
-    let c = unsafe { cb(h) };
-    let mut stages = 0u64;
-    let mut dst_access = 0u64;
-    for i in 0..n as usize {
-        // SAFETY: as above.
-        unsafe {
-            let va = handle::<Event>(*events.add(i)).va();
-            wait_event(c, va);
-            let (s, a) = dep_info(&*deps.add(i));
-            stages |= s;
-            dst_access |= a;
-        }
+    unsafe {
+        let (stages, access) = dependencies(slice(deps, n));
+        wait_events(cb(h), slice(events, n), stages, access);
     }
-    barrier(c, stages, dst_access);
 }
 
 pub(crate) unsafe extern "system" fn cmd_begin_video_coding(

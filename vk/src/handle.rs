@@ -10,6 +10,11 @@
 use core::ffi::c_void;
 use std::sync::Arc;
 
+use super::vk_defs::{
+    VkBaseOutStructure, VkBufferCopy, VkBufferCopy2, VkBufferImageCopy, VkBufferImageCopy2,
+    VkImageBlit, VkImageBlit2, VkImageCopy, VkImageCopy2, VkImageResolve, VkImageResolve2,
+};
+
 /// What a dispatchable object's first word must hold when created
 /// (`vk_icd.h`, `ICD_LOADER_MAGIC`).
 const ICD_LOADER_MAGIC: usize = 0x01CD_C0DE;
@@ -62,6 +67,59 @@ pub(crate) unsafe fn slice<'a, T>(p: *const T, n: impl Count) -> &'a [T] {
     }
     // SAFETY: per the contract above.
     unsafe { core::slice::from_raw_parts(p, n) }
+}
+
+/// The structure a command hands an array of: one of the first version of
+/// the command, or the second's, which is the first's behind a type and a
+/// chain.
+///
+/// # Safety
+/// `First` begins `HEAD` bytes in, and nothing follows it.
+pub(crate) unsafe trait Versioned {
+    type First;
+    const HEAD: usize = size_of::<VkBaseOutStructure>();
+}
+
+macro_rules! versioned {
+    ($($first:ty, $second:ty;)*) => {$(
+        // SAFETY: it is itself.
+        unsafe impl Versioned for $first {
+            type First = Self;
+            const HEAD: usize = 0;
+        }
+        // SAFETY: the second version's fields are the first's in its order
+        // (vk.xml), after `sType` and `pNext`.
+        unsafe impl Versioned for $second {
+            type First = $first;
+        }
+    )*};
+}
+
+versioned! {
+    VkBufferCopy, VkBufferCopy2;
+    VkBufferImageCopy, VkBufferImageCopy2;
+    VkImageBlit, VkImageBlit2;
+    VkImageCopy, VkImageCopy2;
+    VkImageResolve, VkImageResolve2;
+}
+
+/// An array of either version, as the first.
+///
+/// # Safety
+/// As `slice`.
+pub(crate) unsafe fn firsts<'a, T: Versioned + 'a>(
+    p: *const T,
+    n: u32,
+) -> impl Iterator<Item = &'a T::First> {
+    const {
+        assert!(
+            (T::HEAD + size_of::<T::First>()).next_multiple_of(align_of::<T>()) == size_of::<T>()
+        )
+    };
+    // SAFETY: per the contract above, and `Versioned`'s.
+    unsafe { slice(p, n) }
+        .iter()
+        .map(|r| unsafe { &*(&raw const *r).byte_add(T::HEAD).cast() })
 }
 
 /// # Safety
