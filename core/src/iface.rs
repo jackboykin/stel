@@ -1,6 +1,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::error::{Error, ErrorKind};
+use super::platform::FenceWord;
 pub use super::pm4::IndirectBuffer;
 use super::props::DeviceProps;
 pub use super::vm::MemType;
@@ -78,6 +79,11 @@ impl Queue {
             id,
             fence: fence.cast(),
         }
+    }
+
+    pub const fn new(id: u32, fence: &FenceWord) -> Self {
+        // SAFETY: the word's own contract, as above.
+        unsafe { Self::from_raw(id, fence.page().cpu_ptr.cast()) }
     }
 
     /// The highest sequence number written to this queue's fence word.

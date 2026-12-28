@@ -306,8 +306,7 @@ impl<P: Host> Interface for Local<P> {
         let word = Word { fence, hung: None };
         let slot = self.words.get_mut(id as usize).ok_or(no_queue(id))?;
         (self.stuck).extend(slot.replace(word).map(|old| old.fence.page()));
-        // SAFETY: the word's page is live until `destroy_queue`.
-        Ok(unsafe { Queue::from_raw(id, fence.page().cpu_ptr.cast()) })
+        Ok(Queue::new(id, &fence))
     }
 
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {

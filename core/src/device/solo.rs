@@ -18,12 +18,10 @@ pub(crate) struct Device<P: Host> {
 
 impl<P: Host> Device<P> {
     pub(crate) fn bring_up(platform: P) -> Result<Self, Error> {
-        let mut whole = Box::new_uninit();
-        block(&platform, Whole::bring_up_in_place(&mut whole, &platform))?;
+        let whole = block(&platform, Whole::boxed(&platform))?;
         Ok(Self {
             platform,
-            // SAFETY: brought up above.
-            whole: unsafe { whole.assume_init() },
+            whole,
             video: Lock::new(VideoRing::new()),
             stuck: Vec::new(),
         })
@@ -157,7 +155,10 @@ impl<P: Host> Device<P> {
         queue: &mut VideoQueue,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
-        self.run(async |p, whole, v, free| whole.submit_video(p, free, v, queue, ibs))
+        self.run(async |p, whole, v, free| {
+            whole.live()?;
+            v.ring(free, |ring| queue.submit(p, ring, ibs))
+        })
     }
 
     pub(crate) fn pump_video(&mut self) -> Result<bool, Error> {
@@ -289,12 +290,7 @@ impl<P: Host> Device<P> {
     }
 
     pub(crate) fn create_address_space(&mut self) -> Result<AddressSpace, Error> {
-        let mut slot = MaybeUninit::uninit();
-        self.run(async |p, whole, _, free| {
-            whole.create_address_space_in_place(p, free, &mut slot)
-        })?;
-        // SAFETY: made above.
-        Ok(unsafe { slot.assume_init() })
+        self.run(async |p, whole, _, free| whole.create_address_space(p, free))
     }
 
     pub(crate) fn destroy_address_space(&mut self, space: &mut AddressSpace) -> Result<(), Error> {
@@ -373,5 +369,31 @@ impl<P: Host> Device<P> {
         });
         stuck.into_iter().for_each(|page| platform.dma_free(page));
         ended.map(|()| platform)
+    }
+}
+
+impl<R: RawLock> Whole<R> {
+    pub(crate) async fn ensure_video<P: Platform>(
+        &self,
+        p: &P,
+        held: &mut Token<impl Before<level::Video>>,
+        v: &impl VideoDoor,
+    ) -> Result<(), Error> {
+        let mut video = self.video.take(p, held).await;
+        let (video, held) = video.parts();
+        self.wake_video(p, held, video, v).await
+    }
+
+    pub(crate) async fn pump_video<P: Platform>(
+        &self,
+        p: &P,
+        held: &mut Token<impl level::Outside>,
+        v: &impl VideoDoor,
+    ) -> Result<bool, Error> {
+        self.live()?;
+        match vcn5::pump(p, held, v).await {
+            Ok(runs) => Ok(runs),
+            Err(hung) => self.video_hung(p, held, v, hung).await,
+        }
     }
 }

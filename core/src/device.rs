@@ -1025,17 +1025,6 @@ impl<R: RawLock> Whole<R> {
             .await
     }
 
-    pub async fn ensure_video<P: Platform>(
-        &self,
-        p: &P,
-        held: &mut Token<impl Before<level::Video>>,
-        v: &impl VideoDoor,
-    ) -> Result<(), Error> {
-        let mut video = self.video.take(p, held).await;
-        let (video, held) = video.parts();
-        self.wake_video(p, held, video, v).await
-    }
-
     /// Power the video block up, if it is not, under the video's turn.
     async fn wake_video<P: Platform>(
         &self,
@@ -1369,31 +1358,6 @@ impl<R: RawLock> Whole<R> {
             return Err(e);
         }
         Ok(context)
-    }
-
-    pub fn submit_video<P: Platform>(
-        &self,
-        p: &P,
-        held: &mut Token<impl Before<level::Part>>,
-        v: &impl VideoDoor,
-        queue: &mut VideoQueue,
-        ibs: &[IndirectBuffer],
-    ) -> Result<u64, Error> {
-        self.live()?;
-        v.ring(held, |ring| queue.submit(p, ring, ibs))
-    }
-
-    pub async fn pump_video<P: Platform>(
-        &self,
-        p: &P,
-        held: &mut Token<impl level::Outside>,
-        v: &impl VideoDoor,
-    ) -> Result<bool, Error> {
-        self.live()?;
-        match vcn5::pump(p, held, v).await {
-            Ok(runs) => Ok(runs),
-            Err(hung) => self.video_hung(p, held, v, hung).await,
-        }
     }
 
     pub async fn video_hung<P: Platform>(
@@ -3352,5 +3316,26 @@ impl<P: Platform, R: RawLock> DisplayBlock for DisplayPipe<'_, P, R> {
                 .map(|_| ())
         })
         .await
+    }
+}
+
+#[cfg(test)]
+impl Whole {
+    async fn boxed<P: Platform>(p: &P) -> Result<std::boxed::Box<Self>, Error> {
+        let mut at = std::boxed::Box::new_uninit();
+        Self::bring_up_in_place(&mut at, p).await?;
+        // SAFETY: brought up above.
+        Ok(unsafe { at.assume_init() })
+    }
+
+    fn create_address_space<P: Platform>(
+        &self,
+        p: &P,
+        held: &mut Token<impl Before<level::Part>>,
+    ) -> Result<AddressSpace, Error> {
+        let mut at = MaybeUninit::uninit();
+        self.create_address_space_in_place(p, held, &mut at)?;
+        // SAFETY: made above.
+        Ok(unsafe { at.assume_init() })
     }
 }
