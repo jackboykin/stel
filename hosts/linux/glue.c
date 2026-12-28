@@ -1261,6 +1261,28 @@ static void stel_drm_postclose(struct drm_device *dev, struct drm_file *drm_file
 	stel_file_put(sd, file);
 }
 
+static void stel_show_fdinfo(struct drm_printer *p, struct drm_file *file)
+{
+	struct drm_memory_stats vram = {}, system = {};
+	struct drm_gem_object *obj;
+	int id;
+
+	spin_lock(&file->table_lock);
+	idr_for_each_entry(&file->object_idr, obj, id)
+	{
+		struct drm_memory_stats *in = to_bo(obj)->kind == STEL_BO_VRAM ? &vram : &system;
+
+		if (drm_gem_object_is_shared_for_memory_stats(obj))
+			in->shared += obj->size;
+		else
+			in->private += obj->size;
+		in->resident += obj->size;
+	}
+	spin_unlock(&file->table_lock);
+	drm_print_memory_stats(p, &vram, DRM_GEM_OBJECT_RESIDENT, "vram");
+	drm_print_memory_stats(p, &system, DRM_GEM_OBJECT_RESIDENT, "memory");
+}
+
 /* Queues go first, so the unmapping after them suspends nothing. */
 static int stel_release(struct inode *inode, struct file *filp)
 {
@@ -1289,6 +1311,7 @@ static const struct file_operations stel_fops = {
 	.llseek = noop_llseek,
 	.mmap = drm_gem_mmap,
 	.get_unmapped_area = stel_get_unmapped_area,
+	.show_fdinfo = drm_show_fdinfo,
 	.fop_flags = FOP_UNSIGNED_OFFSET,
 };
 
@@ -1326,6 +1349,7 @@ static struct drm_driver stel_driver = {
 	.dumb_create = stel_dumb_create,
 	.fbdev_probe = stel_fbdev_probe,
 	.gem_prime_import_sg_table = stel_prime_import_sg_table,
+	.show_fdinfo = stel_show_fdinfo,
 	.fops = &stel_fops,
 	.name = "stel",
 	.desc = "stel: an amd gpu driver",
