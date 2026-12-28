@@ -1,32 +1,3 @@
-//! `stel-codec-judge`: the codec crate against a suite of streams that
-//! carry the checksums of the pictures a decoder must give.
-//!
-//!   stel-codec-judge <suite> <directory> <list> [--strike|--part]
-//!
-//! The suites:
-//!
-//! - `av1`: libaom's test vectors. `<directory>` holds each stream as
-//!   `name.ivf` beside `name.ivf.md5`, which has a line for each output
-//!   picture: its MD5 and `name.ivf-<width>x<height>-<number>.i420`.
-//! - `argon`: the Argon streams. `<directory>` holds groups, each with
-//!   `streams/name.obu` and `md5_ref/name.md5`, the MD5 of every output
-//!   picture one after another. A group named `not_annexb` is in the low
-//!   overhead format, any other in the length delimited one.
-//!
-//! - `h264`: the conformance streams of H.264.1. `<directory>` holds each
-//!   stream as `name.h264`, a byte stream, and beside most of them
-//!   `name.yuv`: every output picture one after another, plane after plane.
-//!   A stream with no such file is judged by its syntax alone.
-//!
-//! A stream passes when its pictures have the suite's checksums. It is
-//! refused when the decoder says a part of the specification is not written
-//! yet, having given no wrong picture before that. Anything else is wrong.
-//!
-//! Nothing may be wrong. A stream that is refused must be in `<list>`, and a
-//! stream in `<list>` must be refused: the list only shrinks, and `--strike`
-//! takes out of it what is no longer refused. With `--part` the directory
-//! holds a part of the suite, and the list may name streams it does not.
-
 mod md5;
 
 use std::collections::BTreeMap;
@@ -561,6 +532,13 @@ fn vectors_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
             }
             let mut md5 = Md5::new();
             md5.update(&bytes(&picture));
+            if picture.planes.len() == 1 {
+                let chroma = 2 * luma.width.div_ceil(2) * luma.height.div_ceil(2);
+                md5.update(&samples(
+                    picture.depth,
+                    vec![1 << (picture.depth - 1); chroma],
+                ));
+            }
             if md5.finish() != frame.sum {
                 return Ok(Outcome::Wrong(format!(
                     "picture {given} differs from the suite's"
@@ -657,10 +635,18 @@ fn temporal_unit_bytes(stream: &[u8]) -> Option<usize> {
 /// A picture as the suite hashed it: plane after plane, a sample one byte,
 /// or two with the low byte first when it has more than 8 bits.
 fn bytes(picture: &Picture) -> Vec<u8> {
-    let samples = picture.planes.iter().flat_map(|plane| &plane.samples);
-    if picture.depth == 8 {
-        samples.map(|&sample| sample as u8).collect()
+    let planes = picture.planes.iter();
+    samples(
+        picture.depth,
+        planes.flat_map(|plane| plane.samples.iter().copied()),
+    )
+}
+
+fn samples(depth: u8, samples: impl IntoIterator<Item = u16>) -> Vec<u8> {
+    let samples = samples.into_iter();
+    if depth == 8 {
+        samples.map(|sample| sample as u8).collect()
     } else {
-        samples.flat_map(|sample| sample.to_le_bytes()).collect()
+        samples.flat_map(u16::to_le_bytes).collect()
     }
 }

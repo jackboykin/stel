@@ -358,20 +358,6 @@ impl FrameDecodeState {
                 samples,
             });
         }
-        if sequence.mono_chrome {
-            let sub_x = usize::from(sequence.subsampling_x);
-            let sub_y = usize::from(sequence.subsampling_y);
-            let w = (header.upscaled_width as usize + sub_x) >> sub_x;
-            let h = (header.frame_height as usize + sub_y) >> sub_y;
-            let neutral = 1u16 << (sequence.bit_depth - 1);
-            for _ in 0..2 {
-                planes.push(Plane {
-                    width: w,
-                    height: h,
-                    samples: vec![neutral; w * h],
-                });
-            }
-        }
         planes
     }
 }
