@@ -3,8 +3,8 @@ use super::macroblock::{MbType, SubMbType};
 use super::rbsp::Rbsp;
 use super::slice::SliceType;
 use super::tables_defs::{
-    CABAC_INIT, CTX_IDX_BLOCK_CAT_OFFSET, CTX_IDX_INC_8X8, RANGE_TAB_LPS, TRANS_IDX_LPS,
-    TRANS_IDX_MPS,
+    CABAC_INIT, CABAC_INIT_AGAIN, CTX_IDX_BLOCK_CAT_OFFSET, CTX_IDX_INC_8X8, RANGE_TAB_LPS,
+    TRANS_IDX_LPS, TRANS_IDX_MPS,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -99,6 +99,11 @@ pub(super) fn init_contexts(
             (pre - 64, 1)
         };
         *ctx = ((p_state_idx as u8) << 1) | val_mps;
+    }
+    let mut at = CABAC_INIT.len();
+    for [start, count] in CABAC_INIT_AGAIN {
+        contexts.copy_within(start..start + count, at);
+        at += count;
     }
 }
 

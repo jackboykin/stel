@@ -1,12 +1,105 @@
 use super::super::Error;
 use super::rbsp::Rbsp;
-use super::tables_defs::{
-    COEFF_TOKEN, RUN_BEFORE, TOTAL_ZEROS, TOTAL_ZEROS_CHROMA_DC_2X2, TOTAL_ZEROS_CHROMA_DC_2X4,
-};
+use super::tables_defs;
 
+static COEFF_TOKEN: [Code; 6] = codes(&tables_defs::COEFF_TOKEN);
+static TOTAL_ZEROS: [Code; 15] = codes(&tables_defs::TOTAL_ZEROS);
+static TOTAL_ZEROS_CHROMA_DC_2X2: [Code; 3] = codes(&tables_defs::TOTAL_ZEROS_CHROMA_DC_2X2);
+static TOTAL_ZEROS_CHROMA_DC_2X4: [Code; 7] = codes(&tables_defs::TOTAL_ZEROS_CHROMA_DC_2X4);
+static RUN_BEFORE: [Code; 7] = codes(&tables_defs::RUN_BEFORE);
+
+#[derive(Clone, Copy)]
 pub(super) struct Code {
-    pub zeros: [(u8, u16); 17],
-    pub words: &'static [(u8, u8)],
+    pub zeros: [(u8, u8); 17],
+    pub words: [(u8, u8); 96],
+}
+
+const fn codes<const VALUES: usize, const N: usize>(words: &[[u32; VALUES]; N]) -> [Code; N] {
+    let mut all = [Code {
+        zeros: [(0, 0); 17],
+        words: [(0, 0); 96],
+    }; N];
+    let mut at = 0;
+    while at < N {
+        all[at] = code(&words[at]);
+        at += 1;
+    }
+    all
+}
+
+struct Word {
+    length: usize,
+    zeros: usize,
+    past: usize,
+    bits: usize,
+}
+
+impl Word {
+    const fn new(word: u32) -> Self {
+        let length = word.ilog2() as usize;
+        let bits = word as usize ^ (1 << length);
+        let Some(past) = bits.checked_ilog2() else {
+            return Self {
+                length,
+                zeros: length,
+                past: 0,
+                bits: 0,
+            };
+        };
+        let past = past as usize;
+        Self {
+            length,
+            zeros: length - past - 1,
+            past,
+            bits: bits ^ (1 << past),
+        }
+    }
+}
+
+const fn code(words: &[u32]) -> Code {
+    let mut zeros = [(0u8, 0u8); 17];
+    let mut value = 0;
+    while value < words.len() {
+        if words[value] != 0 {
+            let word = Word::new(words[value]);
+            if word.past > zeros[word.zeros].0 as usize {
+                zeros[word.zeros].0 = word.past as u8;
+            }
+        }
+        value += 1;
+    }
+    let mut count = 1;
+    while count < zeros.len() {
+        zeros[count].1 = zeros[count - 1].1 + (1 << zeros[count - 1].0);
+        count += 1;
+    }
+
+    let mut read = [(0, 0); 96];
+    let mut value = 0;
+    while value < words.len() {
+        if words[value] != 0 {
+            let word = Word::new(words[value]);
+            let last = if word.length == word.zeros {
+                16
+            } else {
+                word.zeros
+            };
+            let mut count = word.zeros;
+            while count <= last {
+                let (choosing, first) = zeros[count];
+                let free = choosing as usize - word.past;
+                let mut fill = 0;
+                while fill < 1 << free {
+                    let at = first as usize + (word.bits << free) + fill;
+                    read[at] = (word.length as u8, value as u8);
+                    fill += 1;
+                }
+                count += 1;
+            }
+        }
+        value += 1;
+    }
+    Code { zeros, words: read }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +217,10 @@ pub(super) fn residual_block_cavlc(
 #[cfg(test)]
 mod tests {
     use super::super::rbsp::{Rbsp, payload};
-    use super::{CoeffTokenCode, residual_block_cavlc};
+    use super::{
+        COEFF_TOKEN, Code, CoeffTokenCode, RUN_BEFORE, TOTAL_ZEROS, TOTAL_ZEROS_CHROMA_DC_2X2,
+        TOTAL_ZEROS_CHROMA_DC_2X4, residual_block_cavlc, tables_defs,
+    };
     use crate::Error;
 
     fn block(bits: &str, n_c: CoeffTokenCode, max_num_coeff: usize) -> Result<[i32; 16], Error> {
@@ -134,6 +230,32 @@ mod tests {
         residual_block_cavlc(&mut rbsp, &mut coeff_level[..max_num_coeff], n_c, 15)?;
         rbsp.rbsp_trailing_bits()?;
         Ok(coeff_level)
+    }
+
+    #[test]
+    fn every_word_is_read_back() {
+        fn hold<const VALUES: usize>(words: &[[u32; VALUES]], codes: &[Code]) {
+            for (words, code) in words.iter().zip(codes) {
+                for (value, word) in words.iter().enumerate().filter(|(_, word)| **word != 0) {
+                    for after in ["0", "1"] {
+                        let bits = alloc::format!("{word:b}{}", after.repeat(16));
+                        let payload = payload(&bits[1..]);
+                        assert_eq!(Rbsp::new(&payload).unwrap().ce(code), Ok(value as u8));
+                    }
+                }
+            }
+        }
+        hold(&tables_defs::COEFF_TOKEN, &COEFF_TOKEN);
+        hold(&tables_defs::TOTAL_ZEROS, &TOTAL_ZEROS);
+        hold(
+            &tables_defs::TOTAL_ZEROS_CHROMA_DC_2X2,
+            &TOTAL_ZEROS_CHROMA_DC_2X2,
+        );
+        hold(
+            &tables_defs::TOTAL_ZEROS_CHROMA_DC_2X4,
+            &TOTAL_ZEROS_CHROMA_DC_2X4,
+        );
+        hold(&tables_defs::RUN_BEFORE, &RUN_BEFORE);
     }
 
     #[test]

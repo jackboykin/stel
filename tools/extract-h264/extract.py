@@ -260,69 +260,21 @@ def code_grid(number, rows, keys, columns):
     return codes
 
 
-def code(number, name, words):
-    """A code, {value: code word}, as the two tables `Code` is: proven to be a
-    code no word of which begins another, and to decode each word to its value."""
-    prove(number, len(set(words.values())) == len(words), f"{name}: a code word twice")
-    ordered = sorted(words.values())
-    prefix_free = all(not b.startswith(a) for a, b in zip(ordered, ordered[1:]))
-    prove(number, prefix_free, f"{name}: a code word begins another")
-    prove(number, max(map(len, ordered)) <= 16, f"{name}: a code word past 16 bits")
-    entries = [(0, 0)]
-    zeros = []
-    for count in range(17):
-        head = "0" * count + "1"
-        group = {word: value for value, word in words.items() if word.startswith(head)}
-        whole = [
-            (word, value)
-            for value, word in words.items()
-            if word == "0" * len(word) and len(word) <= count
-        ]
-        if whole:
-            zeros.append((0, len(entries)))
-            entries.append((len(whole[0][0]), whole[0][1]))
-        elif group:
-            extra = max(len(word) for word in group) - len(head)
-            zeros.append((extra, len(entries)))
-            for rest in range(1 << extra):
-                bits = format(rest, f"0{extra}b") if extra else ""
-                match = [
-                    (len(word), value)
-                    for word, value in group.items()
-                    if (head + bits).startswith(word)
-                ]
-                entries.append(match[0] if match else (0, 0))
-        else:
-            zeros.append((0, 0))
-    for value, word in words.items():
-        for fill in "01":
-            peek = int((word + fill * 16)[:16], 2)
-            count = 16 - peek.bit_length()
-            extra, base = zeros[count]
-            rest = (peek << (count + 1) & 0xFFFF) >> (16 - extra) if extra else 0
-            prove(
-                number,
-                entries[base + rest] == (len(word), value),
-                f"{name}: {word} is not read back",
-            )
-    return (
-        "Code { zeros: ["
-        + ", ".join(f"({extra}, {base})" for extra, base in zeros)
-        + "], words: &["
-        + ", ".join(f"({length}, {value})" for length, value in entries)
-        + "] }"
-    )
-
-
-def codes(number, name, columns, value=lambda key: key[0]):
-    return (
-        "["
-        + ", ".join(
-            code(number, f"{name} {i}", {value(k): w for k, w in c.items()})
-            for i, c in enumerate(columns)
-        )
-        + "]"
-    )
+def codes(number, name, doc, columns, value=lambda key: key[0]):
+    """A code per column, each proven to be one no word of which begins another,
+    as a Rust table: at a value its word behind a 1, or 0 where it has none."""
+    width = 1 + max(value(key) for column in columns for key in column)
+    rows = []
+    for words in columns:
+        ordered = sorted(words.values())
+        apart = all(not b.startswith(a) for a, b in zip(ordered, ordered[1:]))
+        prove(number, apart, f"{name}: a code word begins another")
+        prove(number, max(map(len, ordered)) <= 16, f"{name}: a code word past 16 bits")
+        rows.append([0] * width)
+        for key, word in words.items():
+            rows[-1][value(key)] = int("1" + word, 2)
+    shape = f"[[u32; {width}]; {len(rows)}]"
+    return ["", *doc, f"pub(super) const {name}: {shape} = {array(rows)};"]
 
 
 def cavlc(lines):
@@ -350,32 +302,43 @@ def cavlc(lines):
         runs = range(at + 1) if at < 7 else range(15)
         prove("9-10", set(column) == {(n,) for n in runs}, f"zerosLeft {at}")
     return [
-        "/// Table 9-5: `coeff_token` for `nC` of 0 and 1, of 2 and 3, of 4 to 7, of 8",
-        "/// and over, of -1 and of -2. A value is `TrailingOnes( coeff_token )` and four",
-        "/// times `TotalCoeff( coeff_token )`.",
-        "pub(super) static COEFF_TOKEN: [Code; 6] = "
-        + codes("9-5", "coeff_token", coeff_token, lambda key: key[0] + 4 * key[1])
-        + ";",
-        "",
-        "/// Tables 9-7 and 9-8: `total_zeros` for `tzVlcIndex` 1 to 15.",
-        "pub(super) static TOTAL_ZEROS: [Code; 15] = "
-        + codes("9-7", "total_zeros", total_zeros)
-        + ";",
-        "",
-        "/// Table 9-9 (a): `total_zeros` of a 2x2 chroma DC block, for `tzVlcIndex` 1 to 3.",
-        "pub(super) static TOTAL_ZEROS_CHROMA_DC_2X2: [Code; 3] = "
-        + codes("9-9", "total_zeros 2x2", chroma_dc[0])
-        + ";",
-        "",
-        "/// Table 9-9 (b): `total_zeros` of a 2x4 chroma DC block, for `tzVlcIndex` 1 to 7.",
-        "pub(super) static TOTAL_ZEROS_CHROMA_DC_2X4: [Code; 7] = "
-        + codes("9-9", "total_zeros 2x4", chroma_dc[1])
-        + ";",
-        "",
-        "/// Table 9-10: `run_before` for `zerosLeft` 1 to 6, and over 6.",
-        "pub(super) static RUN_BEFORE: [Code; 7] = "
-        + codes("9-10", "run_before", run_before)
-        + ";",
+        "// A code word stands at its value behind a 1, which says how long it is. A",
+        "// value that has none is 0.",
+        *codes(
+            "9-5",
+            "COEFF_TOKEN",
+            [
+                "/// Table 9-5: `coeff_token` for `nC` of 0 and 1, of 2 and 3, of 4 to 7, of 8",
+                "/// and over, of -1 and of -2. A value is `TrailingOnes( coeff_token )` and four",
+                "/// times `TotalCoeff( coeff_token )`.",
+            ],
+            coeff_token,
+            lambda key: key[0] + 4 * key[1],
+        ),
+        *codes(
+            "9-7",
+            "TOTAL_ZEROS",
+            ["/// Tables 9-7 and 9-8: `total_zeros` for `tzVlcIndex` 1 to 15."],
+            total_zeros,
+        ),
+        *codes(
+            "9-9",
+            "TOTAL_ZEROS_CHROMA_DC_2X2",
+            ["/// Table 9-9 (a): `total_zeros` of a 2x2 chroma DC block, for `tzVlcIndex` 1 to 3."],
+            chroma_dc[0],
+        ),
+        *codes(
+            "9-9",
+            "TOTAL_ZEROS_CHROMA_DC_2X4",
+            ["/// Table 9-9 (b): `total_zeros` of a 2x4 chroma DC block, for `tzVlcIndex` 1 to 7."],
+            chroma_dc[1],
+        ),
+        *codes(
+            "9-10",
+            "RUN_BEFORE",
+            ["/// Table 9-10: `run_before` for `zerosLeft` 1 to 6, and over 6."],
+            run_before,
+        ),
     ]
 
 
@@ -518,12 +481,29 @@ def cabac_init(lines):
                 prove("9-12..33", -128 <= m <= 127 and -128 <= n <= 127, f"i8 overflow at {idx}")
                 entry.append([m, n])
         rows.append(entry)
-    rendered = "[" + ", ".join(array(entry) for entry in rows) + "]"
+    own, again = rows[:460], []
+    at = len(own)
+    while at < len(rows):
+
+        def run(start, at=at):
+            most = min(len(rows), 2 * at - start) - at
+            same = (rows[at + n] == rows[start + n] for n in range(most))
+            return next((n for n, is_same in enumerate(same) if not is_same), most)
+
+        start = max(range(at), key=run)
+        prove("9-12..33", run(start) > 0, f"ctxIdx {at} begins no run given before")
+        again.append([start, run(start)])
+        at += run(start)
+    rendered = "[" + ", ".join(array(entry) for entry in own) + "]"
     return [
-        "/// Tables 9-12 to 9-33: `[m, n]` for each `ctxIdx` 0 to 1023, indexed by",
+        "/// Tables 9-12 to 9-33: `[m, n]` for each `ctxIdx` below 460, indexed by",
         "/// `[I/SI, cabac_init_idc 0, 1, 2]`. Unused entries (`ctxIdx` 276, and",
         "/// `11..=59` in I/SI slices) are `[0, 0]`.",
-        f"pub(super) const CABAC_INIT: [[[i8; 2]; 4]; 1024] = {rendered};",
+        f"pub(super) const CABAC_INIT: [[[i8; 2]; 4]; {len(own)}] = {rendered};",
+        "",
+        "/// What is left of them, for Cb and Cr, is luma's again: from 460 on, runs of",
+        "/// `ctxIdx` as the first at which the same run begins and its length.",
+        f"pub(super) const CABAC_INIT_AGAIN: [[usize; 2]; {len(again)}] = {array(again)};",
     ]
 
 
@@ -873,8 +853,6 @@ def generate(lines, pin):
         "//!",
         "//! Generated mechanically from Recommendation ITU-T H.264, edition",
         f"//! {pin['version']} (`{pin['name']}`), by `tools/extract-h264/extract.py`.",
-        "",
-        "use super::cavlc::Code;",
     ]
     for read in TABLES:
         source += ["", *read(lines)]
