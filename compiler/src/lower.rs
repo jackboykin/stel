@@ -20,7 +20,7 @@ mod flow;
 mod glsl;
 mod image;
 mod int64;
-mod laneless;
+pub(crate) mod laneless;
 mod matrix;
 mod memory;
 mod pixel;

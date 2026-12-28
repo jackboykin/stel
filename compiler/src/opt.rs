@@ -12,21 +12,19 @@ pub fn optimize(func: &mut Function) {
     merge_straight_blocks(func);
     eliminate_trivial_phis(func);
     let left = close_loops(func);
-    fold_constants(func);
-    bytes_reassembled(func, &left);
+    fold_constants(func, &left);
     share_values(func);
-    fold_constants(func);
+    fold_constants(func, &left);
     split_addresses(func);
     share_addresses(func);
-    fold_constants(func);
+    fold_constants(func, &left);
     widen_loads(func);
-    bytes_reassembled(func, &left);
-    fold_constants(func);
+    fold_constants(func, &left);
     hoist_invariant(func);
     share_values(func);
     dce(func);
-    fuse_valu_ops(func);
-    fuse_fma_mix(func);
+    fuse(func, &left);
+    crate::lower::laneless::define(func);
     sink_loads(func);
     sink_stores(func);
     widen_stores(func);
@@ -341,11 +339,13 @@ struct Fold {
     known: Vec<Known>,
     copy_of: Vec<Option<Val>>,
     most: Vec<u32>,
+    bytes: Vec<Bytes>,
 }
 
-fn fold_constants(func: &mut Function) {
+fn fold_constants(func: &mut Function, left: &BTreeSet<Val>) {
     let mut fold = Fold::new(func.values.len());
     for bi in 0..func.blocks.len() {
+        fold.join(&func.blocks[bi], left);
         let old = core::mem::take(&mut func.blocks[bi].insts);
         let mut out = Vec::with_capacity(old.len());
         for mut inst in old {
@@ -378,17 +378,50 @@ impl Fold {
             known: vec![Known::Nothing; values],
             copy_of: vec![None; values],
             most: vec![u32::MAX; values],
+            bytes: (0..values as u32).map(|v| own(Val(v))).collect(),
         }
     }
 
-    fn learned(func: &Function) -> Self {
+    fn learned(func: &Function, left: &BTreeSet<Val>) -> Self {
         let mut fold = Self::new(func.values.len());
-        for inst in func.blocks.iter().flat_map(|b| &b.insts) {
-            if let Some(dst) = inst.dst {
-                fold.learn(&func.values, dst, &inst.op);
+        for blk in &func.blocks {
+            fold.join(blk, left);
+            for inst in &blk.insts {
+                if let Some(dst) = inst.dst {
+                    fold.learn(&func.values, dst, &inst.op);
+                }
             }
         }
         fold
+    }
+
+    fn join(&mut self, blk: &Block, left: &BTreeSet<Val>) {
+        for phi in blk.phis.iter().filter(|p| !left.contains(&p.dst)) {
+            let mut ways = phi.incoming.iter().map(|&(_, v)| self.bytes[v.0 as usize]);
+            let first = ways.next().unwrap_or_else(|| own(phi.dst));
+            let common = ways.fold(first, |c, w| kept(c, |i| c[i] == w[i], Byte::Unknown));
+            self.bytes[phi.dst.0 as usize] = named(common, phi.dst);
+        }
+    }
+
+    fn made(&self, values: &[ValInfo], dst: Val, op: &Op) -> Bytes {
+        if values[dst.0 as usize].width != 1 {
+            return own(dst);
+        }
+        let made = bytes_of(op, |v| self.bytes[v.0 as usize], |v| self.constant(v));
+        made.map_or(own(dst), |made| named(made, dst))
+    }
+
+    fn reassembled(&self, values: &[ValInfo], dst: Val, op: &Op) -> Option<Val> {
+        let made = self.made(values, dst, op);
+        let word = made.iter().find_map(|b| match *b {
+            Byte::Of(w, _) => Some(w),
+            _ => None,
+        });
+        let word = word.filter(|&w| w != dst && made == self.bytes[w.0 as usize])?;
+        let (from, to) = (values[word.0 as usize], values[dst.0 as usize]);
+        let fits = from.width == 1 && (to.bank == Bank::Vgpr || from.bank == to.bank);
+        (fits && *op != Op::Copy(word)).then_some(word)
     }
 
     fn emit(&mut self, func: &mut Function, out: &mut Vec<Inst>, info: ValInfo, op: Op) -> Val {
@@ -396,6 +429,7 @@ impl Fold {
         self.known.push(Known::Nothing);
         self.copy_of.push(None);
         self.most.push(u32::MAX);
+        self.bytes.push(own(v));
         self.learn(&func.values, v, &op);
         out.push(Inst { dst: Some(v), op });
         v
@@ -490,6 +524,9 @@ impl Fold {
         op: &Op,
     ) -> Option<Op> {
         let bank = func.values[dst.0 as usize].bank;
+        if let Some(word) = self.reassembled(&func.values, dst, op) {
+            return Some(Op::Copy(word));
+        }
         match *op {
             Op::Copy(s) => Some(Op::Const(self.constant(s)?)),
             Op::Un(UnOp::CvtF32F16, h) => Some(Op::Const(single_of_half(self.constant(h)?))),
@@ -631,6 +668,7 @@ impl Fold {
         self.known[dst.0 as usize] = known;
         let top = most(op, |v| self.most[v.0 as usize], |v| self.constant(v));
         self.most[dst.0 as usize] = top;
+        self.bytes[dst.0 as usize] = self.made(values, dst, op);
     }
 }
 
@@ -709,6 +747,13 @@ fn own(v: Val) -> Bytes {
     [0, 1, 2, 3].map(|k| Byte::Of(v, k))
 }
 
+fn named(bytes: Bytes, dst: Val) -> Bytes {
+    core::array::from_fn(|i| match bytes[i] {
+        Byte::Unknown => Byte::Of(dst, i as u8),
+        known => known,
+    })
+}
+
 fn shifted(x: Bytes, by: i32, fill: Byte) -> Bytes {
     core::array::from_fn(|i| {
         let from = i as i32 - by;
@@ -730,6 +775,11 @@ fn bytes_of(op: &Op, of: impl Fn(Val) -> Bytes, k: impl Fn(Val) -> Option<u32>) 
     match *op {
         Op::Const(c) => Some(kept([Byte::Zero; 4], |i| byte(c, i) == 0, Byte::Unknown)),
         Op::Copy(x) => Some(of(x)),
+        // The card zeroes the bits a narrow load does not fill.
+        Op::Load(from) if from.part != Part::Dwords => {
+            let filled = part_bytes(from.part, 1) as usize;
+            Some(kept([Byte::Zero; 4], |i| i >= filled, Byte::Unknown))
+        }
         Op::Bin(BinOp::And, x, y) => {
             let (x, m) = match (k(x), k(y)) {
                 (_, Some(m)) => (x, m),
@@ -775,68 +825,6 @@ fn bytes_of(op: &Op, of: impl Fn(Val) -> Bytes, k: impl Fn(Val) -> Option<u32>) 
                 .then(|| core::array::from_fn(|i| if x[i] == Byte::Zero { y[i] } else { x[i] }))
         }
         _ => None,
-    }
-}
-
-/// The low bytes a narrow load fills. The card zeroes the rest.
-fn loaded_bytes(op: &Op) -> Option<usize> {
-    let Op::Load(from) = op else {
-        return None;
-    };
-    match from.part {
-        Part::Dwords => None,
-        Part::Half => Some(2),
-        Part::Byte => Some(1),
-    }
-}
-
-fn bytes_reassembled(func: &mut Function, left: &BTreeSet<Val>) {
-    let n = func.values.len();
-    let mut konst: Vec<Option<u32>> = vec![None; n];
-    let mut bytes: Vec<Option<Bytes>> = vec![None; n];
-    let own_unknown = |b: Bytes, dst: Val| {
-        core::array::from_fn(|i| match b[i] {
-            Byte::Unknown => Byte::Of(dst, i as u8),
-            x => x,
-        })
-    };
-    for blk in &mut func.blocks {
-        for phi in blk.phis.iter().filter(|p| !left.contains(&p.dst)) {
-            let of = |v: Val| bytes[v.0 as usize].unwrap_or_else(|| own(v));
-            let mut ways = phi.incoming.iter().map(|&(_, v)| of(v));
-            let first = ways.next().unwrap_or_else(|| own(phi.dst));
-            let common = ways.fold(first, |c, w| kept(c, |i| c[i] == w[i], Byte::Unknown));
-            bytes[phi.dst.0 as usize] = Some(own_unknown(common, phi.dst));
-        }
-        for inst in &mut blk.insts {
-            let Some(d) = inst.dst.filter(|d| func.values[d.0 as usize].width == 1) else {
-                continue;
-            };
-            if let Op::Const(c) = inst.op {
-                konst[d.0 as usize] = Some(c);
-            }
-            let of = |v: Val| bytes[v.0 as usize].unwrap_or_else(|| own(v));
-            let found = match loaded_bytes(&inst.op) {
-                Some(n) => Some(kept(own(d), |i| i < n, Byte::Zero)),
-                None => bytes_of(&inst.op, of, |v| konst[v.0 as usize]),
-            };
-            let Some(found) = found else { continue };
-            let found = own_unknown(found, d);
-            let whole = found
-                .iter()
-                .find_map(|b| match *b {
-                    Byte::Of(w, _) => Some(w),
-                    _ => None,
-                })
-                .filter(|&w| w != d && found == of(w));
-            bytes[d.0 as usize] = Some(found);
-            let Some(w) = whole else { continue };
-            let (wi, di) = (&func.values[w.0 as usize], &func.values[d.0 as usize]);
-            let fits = wi.width == 1 && (di.bank == Bank::Vgpr || wi.bank == di.bank);
-            if fits {
-                inst.op = Op::Copy(w);
-            }
-        }
     }
 }
 
@@ -1335,7 +1323,7 @@ impl Sharing<'_> {
 
 fn share_addresses(func: &mut Function) {
     let mut sharing = Sharing {
-        fold: Fold::learned(func),
+        fold: Fold::learned(func, &BTreeSet::new()),
         func,
         out: Vec::new(),
         near: Near::default(),
@@ -1544,23 +1532,10 @@ pub(crate) fn single_of_half(h: u32) -> u32 {
 }
 
 fn looped(succs: &[Vec<BlockId>], preds: &[Vec<usize>], idom: &[usize]) -> Vec<bool> {
-    let n = succs.len();
-    let mut looped = vec![false; n];
-    for latch in (0..n).filter(|&b| idom[b] != UNREACHED) {
-        for head in &succs[latch] {
-            if !dominates(idom, head.0, latch) {
-                continue;
-            }
-            looped[head.0] = true;
-            let mut work = vec![latch];
-            while let Some(b) = work.pop() {
-                if b != head.0 && !core::mem::replace(&mut looped[b], true) {
-                    work.extend(&preds[b]);
-                }
-            }
-        }
-    }
-    looped
+    let bodies = loop_bodies(succs, preds, idom).into_values();
+    bodies.fold(vec![false; succs.len()], |all, body| {
+        all.iter().zip(body).map(|(a, b)| a | b).collect()
+    })
 }
 
 /// A load left where the program starts holds its registers across
@@ -1787,7 +1762,7 @@ fn share_values(func: &mut Function) {
 /// True when the three operands fit in one GFX12 VOP3 instruction without
 /// needing a scratch move (at most 1 non-inline literal and at most 2
 /// distinct constant-bus entries).
-fn fits_vop3(ops: [Val; 3], values: &[ValInfo], konst: &[Option<u32>]) -> bool {
+fn fits_vop3(ops: [Val; 3], values: &[ValInfo], facts: &Fold) -> bool {
     let mut lits = [None; 2];
     let mut lit_count = 0usize;
     let mut sgprs = [None; 3];
@@ -1797,7 +1772,7 @@ fn fits_vop3(ops: [Val; 3], values: &[ValInfo], konst: &[Option<u32>]) -> bool {
         if info.width != 1 || !matches!(info.bank, Bank::Sgpr | Bank::Vgpr) {
             return false;
         }
-        if let Some(c) = konst[v.0 as usize] {
+        if let Some(c) = facts.constant(v) {
             if !(-16..=64).contains(&(c as i32)) && !lits[..lit_count].contains(&Some(c)) {
                 if lit_count >= 1 {
                     return false;
@@ -1820,66 +1795,56 @@ struct BinDef {
     rhs: Val,
 }
 
-struct ValuInfo {
+struct Fusing {
+    facts: Fold,
     uses: Vec<u32>,
-    konst: Vec<Option<u32>>,
-    most: Vec<u32>,
     bin: Vec<Option<BinDef>>,
-    byte: Vec<Option<(Val, u8)>>,
+    half: Vec<Option<(Val, bool)>>,
 }
 
-impl ValuInfo {
-    fn analyze(func: &Function) -> Self {
+impl Fusing {
+    fn learned(func: &Function, left: &BTreeSet<Val>) -> Self {
         let n = func.values.len();
         let mut info = Self {
+            facts: Fold::learned(func, left),
             uses: vec![0; n],
-            konst: vec![None; n],
-            most: vec![u32::MAX; n],
             bin: vec![None; n],
-            byte: vec![None; n],
+            half: vec![None; n],
         };
         for blk in &func.blocks {
-            for phi in &blk.phis {
-                for &(_, v) in &phi.incoming {
-                    info.uses[v.0 as usize] += 1;
-                }
+            for &(_, v) in blk.phis.iter().flat_map(|p| &p.incoming) {
+                info.uses[v.0 as usize] += 1;
             }
             for inst in &blk.insts {
                 inst.op.visit_uses(|u| info.uses[u.0 as usize] += 1);
                 let Some(d) = inst.dst else { continue };
-                if let Op::Const(c) = inst.op {
-                    info.konst[d.0 as usize] = Some(c);
+                match inst.op {
+                    Op::Bin(op, lhs, rhs) => {
+                        info.bin[d.0 as usize] = Some(BinDef { op, lhs, rhs });
+                    }
+                    Op::Un(UnOp::CvtF32F16, h) => {
+                        info.half[d.0 as usize] = info.half_of(&func.values, h);
+                    }
+                    _ => {}
                 }
-                let top = most(
-                    &inst.op,
-                    |v| info.most[v.0 as usize],
-                    |v| info.konst[v.0 as usize],
-                );
-                info.most[d.0 as usize] = top;
-                if let Op::Bin(op, lhs, rhs) = inst.op {
-                    info.bin[d.0 as usize] = Some(BinDef { op, lhs, rhs });
-                }
-                let k = |v: Val| info.konst[v.0 as usize];
-                info.byte[d.0 as usize] = match inst.op {
-                    Op::BfeU32 {
-                        src,
-                        offset,
-                        width: 8,
-                    } if offset % 8 == 0 => Some((src, offset / 8)),
-                    Op::Bin(BinOp::And, s, m) if k(m) == Some(0xff) => Some((s, 0)),
-                    Op::Bin(BinOp::And, m, s) if k(m) == Some(0xff) => Some((s, 0)),
-                    Op::Bin(BinOp::Lshr, s, by) if k(by) == Some(24) => Some((s, 3)),
-                    _ => None,
-                }
-                .filter(|&(s, _)| func.values[s.0 as usize].width == 1);
             }
             blk.term.visit_uses(|u| info.uses[u.0 as usize] += 1);
         }
         info
     }
 
+    fn half_of(&self, values: &[ValInfo], h: Val) -> Option<(Val, bool)> {
+        let (word, high) = match self.facts.bytes[h.0 as usize] {
+            [Byte::Of(w, 0), Byte::Of(v, 1), ..] if w == v => (w, false),
+            [Byte::Of(w, 2), Byte::Of(v, 3), ..] if w == v => (w, true),
+            _ => (h, false),
+        };
+        let register = dword(values, word) && self.facts.constant(word).is_none();
+        register.then_some((word, high))
+    }
+
     fn u24(&self, v: Val) -> bool {
-        self.most[v.0 as usize] <= 0xff_ffff
+        self.facts.most[v.0 as usize] <= 0xff_ffff
     }
 
     fn single_bin(&self, v: Val) -> Option<BinDef> {
@@ -1895,10 +1860,10 @@ impl ValuInfo {
             };
             match op {
                 BinOp::Shl => {
-                    let Some(shift) = self.konst[b.0 as usize].filter(|&k| k < 32) else {
+                    let Some(shift) = self.facts.constant(b).filter(|&k| k < 32) else {
                         continue;
                     };
-                    if fits_vop3([a, b, other], values, &self.konst) {
+                    if fits_vop3([a, b, other], values, &self.facts) {
                         return Some(Op::VLshlAddU32 {
                             a,
                             shift: shift as u8,
@@ -1909,11 +1874,11 @@ impl ValuInfo {
                 BinOp::Mul | BinOp::MulU24
                     if self.u24(a)
                         && self.u24(b)
-                        && fits_vop3([a, b, other], values, &self.konst) =>
+                        && fits_vop3([a, b, other], values, &self.facts) =>
                 {
                     return Some(Op::VTern(TernOp::MadU24, a, b, other));
                 }
-                BinOp::Add if fits_vop3([a, b, other], values, &self.konst) => {
+                BinOp::Add if fits_vop3([a, b, other], values, &self.facts) => {
                     return Some(Op::VTern(TernOp::Add3, a, b, other));
                 }
                 _ => {}
@@ -1933,178 +1898,91 @@ impl ValuInfo {
                 BinOp::Or => TernOp::Or3,
                 _ => continue,
             };
-            if fits_vop3([a, b, other], values, &self.konst) {
+            if fits_vop3([a, b, other], values, &self.facts) {
                 return Some(Op::VTern(tern, a, b, other));
             }
         }
         None
     }
-}
 
-fn fuse_valu_ops(func: &mut Function) {
-    let mut info = ValuInfo::analyze(func);
-    for blk in &mut func.blocks {
-        for inst in &mut blk.insts {
-            let Some(d) = inst.dst else { continue };
-            if func.values[d.0 as usize] != ValInfo::V1 {
-                continue;
+    fn fused(&mut self, func: &mut Function, out: &mut Vec<Inst>, op: &Op) -> Option<Op> {
+        match *op {
+            Op::Un(UnOp::CvtF32U32, x) if self.uses[x.0 as usize] == 1 => {
+                let [Byte::Of(src, k), Byte::Zero, Byte::Zero, Byte::Zero] =
+                    self.facts.bytes[x.0 as usize]
+                else {
+                    return None;
+                };
+                self.uses[x.0 as usize] -= 1;
+                self.uses[src.0 as usize] += 1;
+                Some(Op::Un(UnOp::CvtF32Ubyte(k), src))
             }
-            if let Op::Un(UnOp::CvtF32U32, x) = inst.op
-                && info.uses[x.0 as usize] == 1
-                && let Some((src, k)) = info.byte[x.0 as usize]
-            {
-                inst.op = Op::Un(UnOp::CvtF32Ubyte(k), src);
-                info.uses[x.0 as usize] -= 1;
-                info.uses[src.0 as usize] += 1;
-                continue;
-            }
-            let Op::Bin(op, x, y) = inst.op else {
-                continue;
-            };
-            let fused = match op {
-                BinOp::Add => info.fuse_add(&func.values, x, y),
-                BinOp::Or => info.fuse_or(&func.values, x, y),
-                BinOp::Shl => info.single_bin(x).and_then(
-                    |BinDef {
-                         op: inner,
-                         lhs: a,
-                         rhs: b,
-                     }| {
-                        (inner == BinOp::Add && fits_vop3([a, b, y], &func.values, &info.konst))
-                            .then_some(Op::VTern(TernOp::AddLshl, a, b, y))
-                    },
-                ),
-                BinOp::Mul if info.u24(x) && info.u24(y) => Some(Op::Bin(BinOp::MulU24, x, y)),
+            Op::Un(UnOp::CvtF32F16, h) => match self.half_of(&func.values, h)? {
+                (word, false) if word != h => Some(Op::Un(UnOp::CvtF32F16, word)),
                 _ => None,
-            };
-            if let Some(new_op) = fused {
-                inst.op = new_op;
-                if !matches!(inst.op, Op::Bin(..)) {
-                    info.bin[d.0 as usize] = None;
+            },
+            Op::VFma(a, b, c) => mix(&self.half, [a, b, c]),
+            Op::Bin(BinOp::AddF, a, b) => {
+                let halves = [a, b].map(|v| self.half[v.0 as usize].is_some());
+                if halves == [false; 2] {
+                    return None;
                 }
+                let one = func.new_val(ValInfo::S1);
+                out.push(Inst {
+                    dst: Some(one),
+                    op: Op::Const(1.0f32.to_bits()),
+                });
+                mix(&self.half, [a, one, b])
             }
+            Op::Bin(BinOp::Add, x, y) => self.fuse_add(&func.values, x, y),
+            Op::Bin(BinOp::Or, x, y) => self.fuse_or(&func.values, x, y),
+            Op::Bin(BinOp::Shl, x, y) => match self.single_bin(x)? {
+                BinDef {
+                    op: BinOp::Add,
+                    lhs: a,
+                    rhs: b,
+                } if fits_vop3([a, b, y], &func.values, &self.facts) => {
+                    Some(Op::VTern(TernOp::AddLshl, a, b, y))
+                }
+                _ => None,
+            },
+            Op::Bin(BinOp::Mul, x, y) if self.u24(x) && self.u24(y) => {
+                Some(Op::Bin(BinOp::MulU24, x, y))
+            }
+            _ => None,
         }
     }
 }
 
-fn fuse_fma_mix(func: &mut Function) {
-    let n = func.values.len();
-    let mut konst: Vec<Option<u32>> = vec![None; n];
-    let mut lo16: Vec<Option<Val>> = vec![None; n];
-    let mut hi16: Vec<Option<Val>> = vec![None; n];
-    let mut cvt_f16: Vec<Option<(Val, bool)>> = vec![None; n];
-    let reg = |v: Val, values: &[ValInfo]| {
-        values[v.0 as usize].width == 1
-            && matches!(values[v.0 as usize].bank, Bank::Sgpr | Bank::Vgpr)
-    };
-    for blk in &func.blocks {
-        for inst in &blk.insts {
-            let Some(d) = inst.dst else { continue };
-            match inst.op {
-                Op::Const(c) => konst[d.0 as usize] = Some(c),
-                Op::Bin(BinOp::Lshr, w, k)
-                    if konst[k.0 as usize] == Some(16)
-                        && reg(w, &func.values)
-                        && konst[w.0 as usize].is_none() =>
-                {
-                    hi16[d.0 as usize] = Some(w);
-                }
-                Op::BfeU32 {
-                    src: w,
-                    offset: 16,
-                    width: 16,
-                } if reg(w, &func.values) && konst[w.0 as usize].is_none() => {
-                    hi16[d.0 as usize] = Some(w);
-                }
-                Op::BfeU32 {
-                    src: w,
-                    offset: 0,
-                    width: 16,
-                } if reg(w, &func.values) && konst[w.0 as usize].is_none() => {
-                    lo16[d.0 as usize] = Some(w);
-                }
-                Op::Bin(BinOp::And, x, y) => {
-                    let w = if konst[y.0 as usize] == Some(0xffff) {
-                        Some(x)
-                    } else if konst[x.0 as usize] == Some(0xffff) {
-                        Some(y)
-                    } else {
-                        None
-                    };
-                    if let Some(w) = w
-                        && reg(w, &func.values)
-                        && konst[w.0 as usize].is_none()
-                    {
-                        lo16[d.0 as usize] = Some(w);
-                    }
-                }
-                Op::Un(UnOp::CvtF32F16, h) if konst[h.0 as usize].is_none() => {
-                    if let Some(w) = hi16[h.0 as usize] {
-                        cvt_f16[d.0 as usize] = Some((w, true));
-                    } else if let Some(w) = lo16[h.0 as usize] {
-                        cvt_f16[d.0 as usize] = Some((w, false));
-                    } else if reg(h, &func.values) {
-                        cvt_f16[d.0 as usize] = Some((h, false));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mix = |ops: [Val; 3]| -> Option<Op> {
-        let mut src = ops;
-        let mut f16 = 0u8;
-        let mut hi = 0u8;
-        for (k, v) in src.iter_mut().enumerate() {
-            if let Some((w, is_hi)) = cvt_f16.get(v.0 as usize).copied().flatten() {
-                *v = w;
-                f16 |= 1 << k;
-                if is_hi {
-                    hi |= 1 << k;
-                }
-            }
-        }
-        (f16 != 0).then_some(Op::VFmaMix { src, f16, hi })
-    };
-    for bi in 0..func.blocks.len() {
-        let old = core::mem::take(&mut func.blocks[bi].insts);
+fn mix(half: &[Option<(Val, bool)>], ops: [Val; 3]) -> Option<Op> {
+    let of = ops.map(|v| half.get(v.0 as usize).copied().flatten());
+    let bits = |is: [bool; 3]| (0..3).fold(0, |bits, k| bits | u8::from(is[k]) << k);
+    of.iter().any(Option::is_some).then(|| Op::VFmaMix {
+        src: core::array::from_fn(|k| of[k].map_or(ops[k], |(w, _)| w)),
+        f16: bits(of.map(|h| h.is_some())),
+        hi: bits(of.map(|h| h.is_some_and(|(_, high)| high))),
+    })
+}
+
+fn fuse(func: &mut Function, left: &BTreeSet<Val>) {
+    let mut info = Fusing::learned(func, left);
+    for b in 0..func.blocks.len() {
+        let old = core::mem::take(&mut func.blocks[b].insts);
         let mut out = Vec::with_capacity(old.len());
         for mut inst in old {
-            let v1 = inst
+            if let Some(d) = inst
                 .dst
-                .is_some_and(|d| func.values[d.0 as usize] == ValInfo::V1);
-            if !v1 {
-                out.push(inst);
-                continue;
-            }
-            match inst.op {
-                Op::Un(UnOp::CvtF32F16, h) if lo16[h.0 as usize].is_some() => {
-                    if let Some(w) = lo16[h.0 as usize] {
-                        inst.op = Op::Un(UnOp::CvtF32F16, w);
-                    }
+                .filter(|d| func.values[d.0 as usize] == ValInfo::V1)
+                && let Some(op) = info.fused(func, &mut out, &inst.op)
+            {
+                if !matches!(op, Op::Bin(..)) {
+                    info.bin[d.0 as usize] = None;
                 }
-                Op::VFma(a, b, c) => {
-                    if let Some(op) = mix([a, b, c]) {
-                        inst.op = op;
-                    }
-                }
-                Op::Bin(BinOp::AddF, a, b)
-                    if cvt_f16[a.0 as usize].is_some() || cvt_f16[b.0 as usize].is_some() =>
-                {
-                    let one = func.new_val(ValInfo::S1);
-                    out.push(Inst {
-                        dst: Some(one),
-                        op: Op::Const(1.0f32.to_bits()),
-                    });
-                    if let Some(op) = mix([a, one, b]) {
-                        inst.op = op;
-                    }
-                }
-                _ => {}
+                inst.op = op;
             }
             out.push(inst);
         }
-        func.blocks[bi].insts = out;
+        func.blocks[b].insts = out;
     }
 }
 
@@ -2890,7 +2768,7 @@ mod tests {
                 },
             )
         });
-        bytes_reassembled(&mut f, &BTreeSet::new());
+        fold_constants(&mut f, &BTreeSet::new());
         let op = |v: Val| {
             f.blocks[0]
                 .insts
@@ -2919,7 +2797,7 @@ mod tests {
             if_false: y,
         };
         let picked = f.emit(b, ValInfo::V1, pick);
-        fold_constants(&mut f);
+        fold_constants(&mut f, &BTreeSet::new());
         let made = f.blocks[0].insts.iter().find(|i| i.dst == Some(picked));
         assert_eq!(made.map(|i| &i.op), Some(&Op::Copy(x)));
     }
@@ -3244,7 +3122,7 @@ mod tests {
         );
         f.blocks[b.0].term = Term::EndPgm;
 
-        bytes_reassembled(&mut f, &BTreeSet::new());
+        fold_constants(&mut f, &BTreeSet::new());
         let last = f.blocks[b.0]
             .insts
             .iter()

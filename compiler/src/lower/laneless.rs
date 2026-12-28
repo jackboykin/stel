@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use crate::dom::{self, UNREACHED};
 use crate::ir::{Bank, BlockId, Function, Op, Phi, Val};
 
-pub(super) fn define(func: &mut Function) {
+pub(crate) fn define(func: &mut Function) {
     let flow = Flow::new(func);
     feed(func, &flow.preds);
     let homes = homes(func);
