@@ -12,7 +12,8 @@ use std::vec::Vec;
 
 use super::device::Device;
 use super::error::ErrorKind;
-use super::iface::{Blocks, Engine, Interface, Local, MemType};
+use super::iface::{Blocks, Engine, Interface, MemType};
+use super::local::Local;
 use super::mem::BLOCK_SIZE;
 use super::mock::{MockPlatform, What, Which};
 use super::pm4::HANG_MS;
@@ -112,14 +113,14 @@ fn the_video_block_ends_at_each_failure() {
         let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
         for jobs in [2, 1] {
             let queue = card.create_queue(Engine::Video)?;
-            card.device().platform().run_gpu();
+            card.platform().run_gpu();
             for n in 0..jobs {
                 let value = jobs * 10 + n;
                 let ib = video_write(&mem, value);
                 let job = card.submit(&queue, &[ib])?;
                 // A hang is told, not waited for.
                 if !card.wait(&queue, job, 1_000_000)? {
-                    card.device().watch_video(HANG_MS)?;
+                    card.watch_video(HANG_MS)?;
                     return Err(ErrorKind::QueueTimeout.at("video job", job, queue.completed()));
                 }
                 let written = video_written(&mem);
@@ -131,7 +132,7 @@ fn the_video_block_ends_at_each_failure() {
             }
             card.destroy_queue(queue)?;
             for ms in [0, VIDEO_IDLE_MS] {
-                card.device().watch_video(ms)?;
+                card.watch_video(ms)?;
             }
         }
         card.free(mem)

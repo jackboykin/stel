@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, Local, MemType, Memory, Queue};
+use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};
+use stel_core::local::Local;
 use stel_core::mock::{GpuMemory, MockPlatform, Shaders};
 use stel_core::pm4::GFX_RING_BYTES;
 use stel_core::props::DeviceProps;
@@ -67,7 +68,7 @@ impl Shaders for Simulated {
 // thread at a time.
 unsafe impl Send for Mocked {}
 
-fn dump_ring(local: &Local<MockPlatform>, queue: &Queue) {
+fn dump_ring(local: &mut Local<MockPlatform>, queue: &Queue) {
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let Some(dir) = std::env::var_os("STEL_DUMP_IB") else {
         return;
@@ -86,7 +87,7 @@ fn dump_ring(local: &Local<MockPlatform>, queue: &Queue) {
 
 impl Mocked {
     fn computed(&mut self, seq: u64) -> Result<(), Error> {
-        let Some(why) = self.card.device().platform().take_refused() else {
+        let Some(why) = self.card.platform().take_refused() else {
             return Ok(());
         };
         eprintln!("[stel-mock] not computed: {why}");
@@ -114,7 +115,7 @@ impl Interface for Mocked {
         self.card.create_queue(engine)
     }
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
-        dump_ring(&self.card, &queue);
+        dump_ring(&mut self.card, &queue);
         self.card.destroy_queue(queue)
     }
     /// Queues that run as they are rung have done a submission's work, or
@@ -141,13 +142,13 @@ pub fn stel_open_card() -> Result<stel_vk::Card, Error> {
     if std::env::var_os("STEL_LAZY_QUEUES").is_none() {
         platform.eager_queues();
     }
-    let mut card = Local::open(platform)?;
+    let card = Local::open(platform)?;
     let fresh = Cp::new(&card.props().ips)?;
     let shaders = Simulated {
         fresh,
         queues: BTreeMap::new(),
     };
-    card.device().platform().run_shaders(Box::new(shaders));
+    card.platform().run_shaders(Box::new(shaders));
     Ok(stel_vk::Card {
         calls: Box::new(Mocked { card }),
         sleep: None,

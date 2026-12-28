@@ -14,6 +14,8 @@ pub mod iface;
 pub(crate) mod le;
 pub mod ledger;
 pub mod list;
+#[cfg(any(test, feature = "mock"))]
+pub mod local;
 pub mod mem;
 pub mod platform;
 pub mod pm4;

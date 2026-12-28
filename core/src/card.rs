@@ -1323,7 +1323,6 @@ impl<R: RawLock> Drop for Card<R> {
 
 #[cfg(any(test, feature = "mock"))]
 impl Card<super::sync::Solo> {
-    #[cfg(test)]
     pub(super) fn graphics<T>(
         &self,
         free: &mut Token<Free>,

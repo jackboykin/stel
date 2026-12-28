@@ -16,9 +16,11 @@ use super::error::{Error, ErrorKind};
 use super::fw::MicroImage;
 use super::fw_defs::{DMCUB_HDR_V1_0_BSS_DATA_BYTES, KICKER_DEVICES, PSP_FOOTER_BYTES_256};
 use super::gmc::v12_0::GmcConfig;
-use super::iface::{Blocks, Engine, IndirectBuffer, Interface, Local, Memory};
+use super::iface::{Blocks, Engine, IndirectBuffer, Interface, Memory};
 use super::ih::v7_0::{IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
+use super::ledger::Op;
+use super::local::Local;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver, VramBlock};
 use super::mes::v12_api_defs::{
     MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
@@ -979,13 +981,13 @@ fn seventy_thousand_opens_never_share_or_zero_a_pasid() {
 
 #[test]
 fn warm_bring_up_triggers_mode1_reset_and_proves_c81_cleared() {
-    let dev = Device::bring_up(MockPlatform::new(true, false)).expect("warm bring-up");
-    dev.platform().assert_all_hardware_invariants();
-    assert_eq!(dev.found(), Found::Running);
-    assert_eq!(dev.platform().smu_mode1_resets(), 1);
-    assert_eq!(dev.platform().psp_bl_cmds().len(), 9);
+    let mut card = Local::open(MockPlatform::new(true, false)).expect("warm bring-up");
+    card.platform().assert_all_hardware_invariants();
+    let found = card.ask(Op::Show, async |_, whole, _, _, _| Ok(whole.found()));
+    assert_eq!(found, Ok(Found::Running));
+    assert_eq!(card.platform().smu_mode1_resets(), 1);
+    assert_eq!(card.platform().psp_bl_cmds().len(), 9);
 
-    let mut card = Local::from_device(dev).unwrap();
     let mem = card.alloc(1, Blocks::Any, MemType::Nc).unwrap();
     // PSP reported top-of-VRAM reservations (34+4 MiB) as VRAM offsets; if the
     // driver wrongly subtracted mc_base it would saturate to 0 and eat bottom VRAM.
@@ -1027,8 +1029,7 @@ fn warm_bring_up_triggers_mode1_reset_and_proves_c81_cleared() {
 #[test]
 fn bring_up_and_shutdown_write_the_recorded_sequence() {
     let run = |warm: bool| {
-        let dev = Device::bring_up(MockPlatform::new(warm, !warm)).expect("bring-up");
-        let mut card = Local::from_device(dev).unwrap();
+        let mut card = Local::open(MockPlatform::new(warm, !warm)).expect("bring-up");
         let mem = card
             .alloc(3 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
             .unwrap();
@@ -2506,13 +2507,12 @@ fn video_power_cycles_cleanly_back_to_back() {
         assert!(card.wait(&queue, seq, 1_000_000_000).unwrap());
         assert_eq!(video_written(&mem), value);
         card.destroy_queue(queue).unwrap();
-        let dev = card.device();
         assert!(
-            dev.watch_video(10 * VIDEO_IDLE_MS).unwrap(),
+            card.watch_video(10 * VIDEO_IDLE_MS).unwrap(),
             "held powered: the time before the first watch was not idle"
         );
-        assert!(dev.watch_video(VIDEO_IDLE_MS - 1).unwrap(), "held powered");
-        assert!(!dev.watch_video(1).unwrap(), "powered down once idle");
+        assert!(card.watch_video(VIDEO_IDLE_MS - 1).unwrap(), "held powered");
+        assert!(!card.watch_video(1).unwrap(), "powered down once idle");
     }
     let loads = |fw| {
         mock.psp_loaded_fw_types()
@@ -2567,14 +2567,14 @@ fn state_shows_vcn_only_while_powered() {
 /// is destroyed as any is.
 #[test]
 fn a_wait_on_a_hung_queue_ends_with_the_queue() {
-    let dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
-    dev.platform().hold_queues();
-    let mut card = Local::from_device(dev).unwrap();
+    let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
+    card.platform().hold_queues();
     let queue = card.create_queue(Engine::Graphics).unwrap();
     let seq = card.submit(&queue, &[]).unwrap();
     let waited = card.wait(&queue, seq, 3_000_000_000);
     assert_eq!(waited.map_err(|e| e.kind), Err(ErrorKind::QueueTimeout));
-    assert!(!card.device().ended());
+    let live = card.ask(Op::Show, async |_, whole, _, _, _| Ok(!whole.ended()));
+    assert_eq!(live, Ok(true));
     card.close().unwrap();
 }
 
@@ -2779,7 +2779,7 @@ fn allocations_take_scattered_blocks_behind_one_cpu_view() {
         // SAFETY: as above.
         assert_eq!(unsafe { words.add(i).read_volatile() }, 0xa0 + i as u32);
     }
-    let p = card.device().platform();
+    let p = card.platform();
     assert_eq!(
         p.vram_read32(second.at(0)),
         0xa2,
@@ -3228,14 +3228,14 @@ fn a_release_that_sends_no_data_writes_nothing() {
         // SAFETY: `mem` is live and its cpu view spans its blocks.
         unsafe { core::ptr::write_volatile(mem.cpu.cast::<u32>().add(i), dw) };
     }
-    let before = card.device().platform().interrupts_raised();
+    let before = card.platform().interrupts_raised();
     let ibs = [IndirectBuffer {
         va: mem.va,
         dwords: ib.dwords().len() as u32,
     }];
     let seq = card.submit(&queue, &ibs).unwrap();
     assert!(card.wait(&queue, seq, 1_000_000).unwrap());
-    let raised = card.device().platform().interrupts_raised() - before;
+    let raised = card.platform().interrupts_raised() - before;
     assert_eq!(raised, 1, "the fence's end of pipe, and no fault");
     card.destroy_queue(queue).unwrap();
     card.free(mem).unwrap();
@@ -3690,23 +3690,28 @@ fn a_new_scheduler_runs_after_reset_at_each_unmap_fence() {
 
 #[test]
 fn unmapping_a_shared_block_leaves_it_allocated() {
-    let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
-    let mem = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
-    let block = card.block_at(mem.va).unwrap().unwrap();
-    let dev = card.device();
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut space = dev.create_address_space().unwrap();
     let mut other = dev.create_address_space().unwrap();
+    let alloc = |dev: &mut Device<_>, space: &mut _| {
+        dev.alloc_and_map(space, 1, false, MemType::Nc).unwrap()
+    };
+    let held = alloc(&mut dev, &mut space);
+    let block = space.mapped_block(dev.platform(), held).unwrap().unwrap();
     let va = dev.map(&mut other, &[block], MemType::Uc).unwrap();
     assert_eq!(other.mapped_block(dev.platform(), va).unwrap(), Some(block));
     dev.unmap(&mut other, va, 1).unwrap();
     assert_eq!(other.mapped_block(dev.platform(), va).unwrap(), None);
     dev.destroy_address_space(other).unwrap();
 
-    let fresh = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc).unwrap();
-    assert_ne!(card.block_at(fresh.va).unwrap(), Some(block), "still held");
-    assert_eq!(card.block_at(mem.va).unwrap(), Some(block));
-    card.free(fresh).unwrap();
-    card.free(mem).unwrap();
-    card.close().unwrap();
+    let fresh = alloc(&mut dev, &mut space);
+    let at = |va| space.mapped_block(dev.platform(), va).unwrap();
+    assert_ne!(at(fresh), Some(block), "still held");
+    assert_eq!(at(held), Some(block));
+    dev.unmap_and_free(&mut space, fresh, 1).unwrap();
+    dev.unmap_and_free(&mut space, held, 1).unwrap();
+    dev.destroy_address_space(space).unwrap();
+    dev.shutdown().unwrap();
 }
 
 /// A bar reads back what is written inside it, and past its end reads all
