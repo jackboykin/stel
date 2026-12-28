@@ -3378,9 +3378,12 @@ mod pass {
 
         let mut smi: VkShaderModuleCreateInfo = zeroed();
         smi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        let code: Vec<u32> = (PASS_SPV.as_chunks().0.iter())
+            .map(|&word| u32::from_le_bytes(word))
+            .collect();
         smi.codeSize = PASS_SPV.len();
-        smi.pCode = PASS_SPV.as_ptr().cast();
-        // SAFETY: valid SPIR-V slice and create info.
+        smi.pCode = code.as_ptr();
+        // SAFETY: valid create info, over code that outlives the call.
         ok("vkCreateShaderModule", unsafe {
             create_shader(dev, &smi, null(), &mut pass.shader)
         })?;
