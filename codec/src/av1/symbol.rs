@@ -115,7 +115,7 @@ pub(super) struct CdfState {
 
 impl CdfState {
     /// 6.8.2 (`init_non_coeff_cdfs`, `init_coeff_cdfs`)
-    pub(super) fn init_default(base_q_idx: u8) -> Box<Self> {
+    pub(super) fn init_default(base_q_idx: i32) -> Box<Self> {
         let q = coeff_cdf_ctx(base_q_idx);
         Box::new(Self {
             intra_frame_y_mode: cdf_defs::DEFAULT_INTRA_FRAME_Y_MODE_CDF,
@@ -327,7 +327,7 @@ impl CdfState {
     }
 }
 
-fn coeff_cdf_ctx(base_q_idx: u8) -> usize {
+fn coeff_cdf_ctx(base_q_idx: i32) -> usize {
     if base_q_idx <= 20 {
         0
     } else if base_q_idx <= 60 {

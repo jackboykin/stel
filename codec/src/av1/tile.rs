@@ -5,12 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::{Error, Plane};
-use super::frame::{
-    ALTREF_FRAME, ALTREF2_FRAME, BILINEAR, BWDREF_FRAME, CodedFrameHeader, EIGHTTAP, GOLDEN_FRAME,
-    LAST_FRAME, LAST2_FRAME, LAST3_FRAME, RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER,
-    ReferenceStore, SEG_LVL_ALT_Q, SEG_LVL_GLOBALMV, SEG_LVL_REF_FRAME, SEG_LVL_SKIP, SWITCHABLE,
-    TOTAL_REFS_PER_FRAME, TRANSLATION, TX_MODE_SELECT, get_relative_dist,
-};
+use super::frame::ReferenceStore;
 use super::inter::{
     COMPOUND_AVERAGE, COMPOUND_DIFFWTD, COMPOUND_DISTANCE, COMPOUND_INTRA, COMPOUND_WEDGE,
     II_DC_PRED, II_H_PRED, II_V_PRED, InterBlockParams, InterPredState, InterRegion, predict_inter,
@@ -23,10 +18,27 @@ use super::motion::{
     BlockContext, INTRA_FRAME, MvStack, NONE, WarpSamples, find_mv_stack, find_warp_samples,
     has_overlappable_candidates, is_mv_valid, motion_field_estimation,
 };
-use super::sequence::SequenceHeader;
 use super::symbol::{CdfState, SymbolDecoder};
+use super::syntax_defs::{
+    self, CodedFrameHeader, PRIMARY_REF_NONE, RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER,
+    SWITCHABLE, SequenceHeader, TRANSLATION, TX_MODE_SELECT,
+};
 use super::tables_defs;
 use super::transform::{ReconstructParams, ac_q, dc_q, reconstruct};
+
+pub(super) const LAST_FRAME: usize = syntax_defs::LAST_FRAME as usize;
+pub(super) const LAST2_FRAME: usize = syntax_defs::LAST2_FRAME as usize;
+pub(super) const LAST3_FRAME: usize = syntax_defs::LAST3_FRAME as usize;
+pub(super) const GOLDEN_FRAME: usize = syntax_defs::GOLDEN_FRAME as usize;
+pub(super) const BWDREF_FRAME: usize = syntax_defs::BWDREF_FRAME as usize;
+pub(super) const ALTREF2_FRAME: usize = syntax_defs::ALTREF2_FRAME as usize;
+pub(super) const ALTREF_FRAME: usize = syntax_defs::ALTREF_FRAME as usize;
+pub(super) const TOTAL_REFS_PER_FRAME: usize = syntax_defs::TOTAL_REFS_PER_FRAME as usize;
+const SEG_LVL_REF_FRAME: usize = syntax_defs::SEG_LVL_REF_FRAME as usize;
+const SEG_LVL_SKIP: usize = syntax_defs::SEG_LVL_SKIP as usize;
+const SEG_LVL_GLOBALMV: usize = syntax_defs::SEG_LVL_GLOBALMV as usize;
+pub(super) const EIGHTTAP: u8 = syntax_defs::EIGHTTAP as u8;
+const BILINEAR: u8 = syntax_defs::BILINEAR as u8;
 
 #[derive(Clone, Copy)]
 struct TxBlockRect {
@@ -169,7 +181,7 @@ pub(super) struct FrameDecodeState {
     pub(super) delta_lfs: Vec<[i8; FRAME_LF_COUNT]>,
     tx_types: Vec<u8>,
     pub(super) cdef_idx: Vec<i8>,
-    pub(super) lr_type: [Vec<u8>; 3],
+    pub(super) lr_type: [Vec<i32>; 3],
     pub(super) lr_wiener: [Vec<[[i8; 3]; 2]>; 3],
     pub(super) lr_sgr_set: [Vec<u8>; 3],
     pub(super) lr_sgr_xqd: [Vec<[i8; 2]>; 3],
@@ -182,14 +194,14 @@ impl FrameDecodeState {
         header: &CodedFrameHeader,
         refs: &ReferenceStore,
     ) -> Self {
-        let frame_cdfs = if header.primary_ref_frame == super::frame::PRIMARY_REF_NONE {
-            CdfState::init_default(header.quantization.base_q_idx)
+        let frame_cdfs = if header.primary_ref_frame == PRIMARY_REF_NONE {
+            CdfState::init_default(header.base_q_idx)
         } else {
-            let prev_idx = header.ref_frame_idx[usize::from(header.primary_ref_frame)];
-            let mut cdfs = refs.slots[prev_idx]
+            let prev_idx = header.ref_frame_idx[header.primary_ref_frame as usize];
+            let mut cdfs = refs.slots[prev_idx as usize]
                 .saved_cdfs
                 .clone()
-                .unwrap_or_else(|| CdfState::init_default(header.quantization.base_q_idx));
+                .unwrap_or_else(|| CdfState::init_default(header.base_q_idx));
             cdfs.reset_counts();
             cdfs
         };
@@ -198,18 +210,14 @@ impl FrameDecodeState {
         let rows_aligned = mi_rows.next_multiple_of(32);
         let cols_aligned = mi_cols.next_multiple_of(32);
         let cells = rows_aligned * cols_aligned;
-        let num_planes = if sequence.color_config.mono_chrome {
-            1
-        } else {
-            3
-        };
+        let num_planes = sequence.num_planes as usize;
         let mut curr_frame = [Vec::new(), Vec::new(), Vec::new()];
         let mut plane_stride = [0usize; 3];
         let mut loopfilter_tx_sizes = [Vec::new(), Vec::new(), Vec::new()];
         let mut lf_tx_stride = [0usize; 3];
         for plane in 0..num_planes {
-            let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-            let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+            let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+            let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
             let w = (cols_aligned * MI_SIZE) >> sub_x;
             let h = (rows_aligned * MI_SIZE) >> sub_y;
             plane_stride[plane] = w;
@@ -225,10 +233,10 @@ impl FrameDecodeState {
         let mut lr_sgr_xqd = [Vec::new(), Vec::new(), Vec::new()];
         let mut lr_cols = [0usize; 3];
         for plane in 0..num_planes {
-            if header.loop_restoration.frame_restoration_type[plane] != RESTORE_NONE {
-                let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-                let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
-                let unit_size = header.loop_restoration.loop_restoration_size[plane] as usize;
+            if header.frame_restoration_type[plane] != RESTORE_NONE {
+                let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+                let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
+                let unit_size = header.loop_restoration_size[plane] as usize;
                 let unit_rows = count_units_in_frame(
                     unit_size,
                     round2_usize(header.frame_height as usize, sub_y),
@@ -246,16 +254,14 @@ impl FrameDecodeState {
             }
         }
         let mut prev_segment_ids = vec![0u8; mi_rows * mi_cols];
-        if header.segmentation.is_some()
-            && header.primary_ref_frame != super::frame::PRIMARY_REF_NONE
-        {
-            let prev_idx = header.ref_frame_idx[usize::from(header.primary_ref_frame)];
-            let slot = &refs.slots[prev_idx];
-            if slot.mi_cols == header.mi_cols
-                && slot.mi_rows == header.mi_rows
-                && slot.saved_segment_ids.len() == mi_rows * mi_cols
+        if header.segmentation_enabled && header.primary_ref_frame != PRIMARY_REF_NONE {
+            let prev_idx = header.ref_frame_idx[header.primary_ref_frame as usize];
+            let slot = &refs.slots[prev_idx as usize];
+            if slot.frame.mi_cols == header.mi_cols
+                && slot.frame.mi_rows == header.mi_rows
+                && slot.motion.segment_ids.len() == mi_rows * mi_cols
             {
-                prev_segment_ids.copy_from_slice(&slot.saved_segment_ids);
+                prev_segment_ids.copy_from_slice(&slot.motion.segment_ids);
             }
         }
         let mf_mvs = motion_field_estimation(sequence, header, refs);
@@ -314,7 +320,7 @@ impl FrameDecodeState {
 
     /// 7.4 step 7 + 7.20: segment map saved to reference slots.
     pub(super) fn extract_segment_ids(&self, header: &CodedFrameHeader) -> Vec<u8> {
-        if header.segmentation.as_ref().is_some_and(|s| !s.update_map) {
+        if header.segmentation_enabled && !header.segmentation_update_map {
             return self.prev_segment_ids.clone();
         }
         let mut out = Vec::with_capacity(self.mi_rows * self.mi_cols);
@@ -333,15 +339,11 @@ impl FrameDecodeState {
         frame: &[Vec<u16>; 3],
         strides: &[usize; 3],
     ) -> Vec<Plane> {
-        let num_planes = if sequence.color_config.mono_chrome {
-            1
-        } else {
-            3
-        };
+        let num_planes = sequence.num_planes as usize;
         let mut planes = Vec::with_capacity(num_planes);
         for plane in 0..num_planes {
-            let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-            let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+            let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+            let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
             let w = (header.upscaled_width as usize + sub_x) >> sub_x;
             let h = (header.frame_height as usize + sub_y) >> sub_y;
             let stride = strides[plane];
@@ -356,12 +358,12 @@ impl FrameDecodeState {
                 samples,
             });
         }
-        if sequence.color_config.mono_chrome {
-            let sub_x = usize::from(sequence.color_config.subsampling_x);
-            let sub_y = usize::from(sequence.color_config.subsampling_y);
+        if sequence.mono_chrome {
+            let sub_x = usize::from(sequence.subsampling_x);
+            let sub_y = usize::from(sequence.subsampling_y);
             let w = (header.upscaled_width as usize + sub_x) >> sub_x;
             let h = (header.frame_height as usize + sub_y) >> sub_y;
-            let neutral = 1u16 << (sequence.color_config.bit_depth - 1);
+            let neutral = 1u16 << (sequence.bit_depth - 1);
             for _ in 0..2 {
                 planes.push(Plane {
                     width: w,
@@ -383,21 +385,16 @@ pub(super) fn decode_tile(
     tile_num: usize,
     tile_data: &[u8],
 ) -> Result<(), Error> {
-    let tile_info = &header.tile_info;
-    let tile_row = tile_num / tile_info.tile_cols;
-    let tile_col = tile_num % tile_info.tile_cols;
-    let mi_row_start = tile_info.mi_row_starts[tile_row] as usize;
-    let mi_row_end = tile_info.mi_row_starts[tile_row + 1] as usize;
-    let mi_col_start = tile_info.mi_col_starts[tile_col] as usize;
-    let mi_col_end = tile_info.mi_col_starts[tile_col + 1] as usize;
+    let tile_row = tile_num / header.tile_cols as usize;
+    let tile_col = tile_num % header.tile_cols as usize;
+    let mi_row_start = header.mi_row_starts[tile_row] as usize;
+    let mi_row_end = header.mi_row_starts[tile_row + 1] as usize;
+    let mi_col_start = header.mi_col_starts[tile_col] as usize;
+    let mi_col_end = header.mi_col_starts[tile_col + 1] as usize;
 
     let dec = SymbolDecoder::init_symbol(tile_data, header.disable_cdf_update)?;
     let cdfs = frame.frame_cdfs.tile_copy();
-    let num_planes = if sequence.color_config.mono_chrome {
-        1
-    } else {
-        3
-    };
+    let num_planes = sequence.num_planes as usize;
     let cols_aligned = frame.stride;
     let rows_aligned = frame.mi_rows.next_multiple_of(32);
 
@@ -413,7 +410,7 @@ pub(super) fn decode_tile(
         mi_row_end,
         mi_col_start,
         mi_col_end,
-        current_q_index: header.quantization.base_q_idx,
+        current_q_index: header.base_q_idx as u8,
         delta_lf: [0; FRAME_LF_COUNT],
         read_deltas: false,
         ref_lr_wiener: [[tables_defs::WIENER_TAPS_MID; 2]; 3],
@@ -494,7 +491,7 @@ pub(super) fn decode_tile(
         tile.clear_left_context();
         let mut c = mi_col_start;
         while c < mi_col_end {
-            tile.read_deltas = header.delta_q.is_some();
+            tile.read_deltas = header.delta_q_present;
             tile.clear_cdef(r, c);
             tile.clear_block_decoded_flags(r, c, sb_size4);
             tile.read_lr(r, c, sb_size)?;
@@ -505,8 +502,7 @@ pub(super) fn decode_tile(
     }
 
     tile.dec.exit_symbol()?;
-    if !header.disable_frame_end_update_cdf && tile_num == tile_info.context_update_tile_id as usize
-    {
+    if !header.disable_frame_end_update_cdf && tile_num == header.context_update_tile_id as usize {
         tile.frame.saved_cdfs = Some(tile.cdfs);
     }
     Ok(())
@@ -631,8 +627,8 @@ impl TileDecoder<'_, '_> {
     /// 5.11.3
     fn clear_block_decoded_flags(&mut self, r: usize, c: usize, sb_size4: usize) {
         for plane in 0..self.num_planes {
-            let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
-            let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+            let sub_x = usize::from(plane > 0 && self.sequence.subsampling_x);
+            let sub_y = usize::from(plane > 0 && self.sequence.subsampling_y);
             let sb_w4 = (self.mi_col_end - c) >> sub_x;
             let sb_h4 = (self.mi_row_end - r) >> sub_y;
             let lim_y = sb_size4 >> sub_y;
@@ -813,8 +809,8 @@ impl TileDecoder<'_, '_> {
         self.mi_size = sub_size;
         let bw4 = tables_defs::NUM_4X4_BLOCKS_WIDE[sub_size];
         let bh4 = tables_defs::NUM_4X4_BLOCKS_HIGH[sub_size];
-        let sub_x = self.sequence.color_config.subsampling_x;
-        let sub_y = self.sequence.color_config.subsampling_y;
+        let sub_x = self.sequence.subsampling_x;
+        let sub_y = self.sequence.subsampling_y;
         self.has_chroma =
             if (bh4 == 1 && sub_y && (r & 1) == 0) || (bw4 == 1 && sub_x && (c & 1) == 0) {
                 false
@@ -895,8 +891,8 @@ impl TileDecoder<'_, '_> {
     fn reset_block_context(&mut self, bw4: usize, bh4: usize) {
         let planes = 1 + 2 * usize::from(self.has_chroma);
         for plane in 0..planes {
-            let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
-            let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+            let sub_x = usize::from(plane > 0 && self.sequence.subsampling_x);
+            let sub_y = usize::from(plane > 0 && self.sequence.subsampling_y);
             for i in (self.mi_col >> sub_x)..((self.mi_col + bw4) >> sub_x) {
                 self.above_level_ctx[plane][i] = 0;
                 self.above_dc_ctx[plane][i] = 0;
@@ -933,19 +929,12 @@ impl TileDecoder<'_, '_> {
     }
 
     fn seg_feature_active(&self, feature: usize) -> bool {
-        self.header
-            .segmentation
-            .as_ref()
-            .is_some_and(|s| s.feature_enabled[usize::from(self.segment_id)][feature])
+        self.header.feature(self.segment_id.into(), feature)
     }
 
     /// 5.11.7
     fn intra_frame_mode_info(&mut self) -> Result<(), Error> {
-        let seg_id_pre_skip = self
-            .header
-            .segmentation
-            .as_ref()
-            .is_some_and(|s| s.seg_id_pre_skip);
+        let seg_id_pre_skip = self.header.segmentation_enabled && self.header.seg_id_pre_skip;
         self.skip = false;
         if seg_id_pre_skip {
             self.intra_segment_id()?;
@@ -1040,7 +1029,7 @@ impl TileDecoder<'_, '_> {
         if self.seg_feature_active(SEG_LVL_SKIP)
             || self.seg_feature_active(SEG_LVL_REF_FRAME)
             || self.seg_feature_active(SEG_LVL_GLOBALMV)
-            || self.header.skip_mode_frames.is_none()
+            || !self.header.skip_mode_present
             || bw < 8
             || bh < 8
         {
@@ -1084,11 +1073,7 @@ impl TileDecoder<'_, '_> {
         } else {
             self.read_skip()?;
         }
-        let seg_id_pre_skip = self
-            .header
-            .segmentation
-            .as_ref()
-            .is_some_and(|s| s.seg_id_pre_skip);
+        let seg_id_pre_skip = self.header.segmentation_enabled && self.header.seg_id_pre_skip;
         if !seg_id_pre_skip {
             self.inter_segment_id(false)?;
         }
@@ -1107,12 +1092,13 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.19
     fn inter_segment_id(&mut self, pre_skip: bool) -> Result<(), Error> {
-        let Some(seg) = &self.header.segmentation else {
+        let seg = self.header;
+        if !seg.segmentation_enabled {
             self.segment_id = 0;
             return Ok(());
-        };
+        }
         let predicted = self.get_segment_id();
-        if !seg.update_map {
+        if !seg.segmentation_update_map {
             self.segment_id = predicted;
             return Ok(());
         }
@@ -1127,7 +1113,7 @@ impl TileDecoder<'_, '_> {
             self.left_seg_pred_ctx[self.mi_row..self.mi_row + bh4].fill(0);
             return self.read_segment_id();
         }
-        if seg.temporal_update {
+        if seg.segmentation_temporal_update {
             let ctx = usize::from(self.left_seg_pred_ctx[self.mi_row])
                 + usize::from(self.above_seg_pred_ctx[self.mi_col]);
             let seg_id_predicted =
@@ -1152,16 +1138,15 @@ impl TileDecoder<'_, '_> {
             self.is_inter = true;
             return Ok(());
         }
-        if let Some(seg) = &self.header.segmentation {
+        if self.seg_feature_active(SEG_LVL_REF_FRAME) {
             let sid = usize::from(self.segment_id);
-            if seg.feature_enabled[sid][SEG_LVL_REF_FRAME] {
-                self.is_inter = seg.feature_data[sid][SEG_LVL_REF_FRAME] != i32::from(INTRA_FRAME);
-                return Ok(());
-            }
-            if seg.feature_enabled[sid][SEG_LVL_GLOBALMV] {
-                self.is_inter = true;
-                return Ok(());
-            }
+            let named = self.header.feature_data[sid][SEG_LVL_REF_FRAME];
+            self.is_inter = named != i32::from(INTRA_FRAME);
+            return Ok(());
+        }
+        if self.seg_feature_active(SEG_LVL_GLOBALMV) {
+            self.is_inter = true;
+            return Ok(());
         }
         let ctx = if self.avail_u && self.avail_l {
             if self.left_intra && self.above_intra {
@@ -1315,10 +1300,10 @@ impl TileDecoder<'_, '_> {
         if self.skip_mode || self.motion_mode == LOCALWARP {
             false
         } else if large && self.y_mode == GLOBALMV {
-            self.header.gm_type[self.ref_frame[0] as usize - LAST_FRAME] == TRANSLATION
+            self.header.gm_type[self.ref_frame[0] as usize] == TRANSLATION
         } else if large && self.y_mode == GLOBAL_GLOBALMV {
-            self.header.gm_type[self.ref_frame[0] as usize - LAST_FRAME] == TRANSLATION
-                || self.header.gm_type[self.ref_frame[1] as usize - LAST_FRAME] == TRANSLATION
+            self.header.gm_type[self.ref_frame[0] as usize] == TRANSLATION
+                || self.header.gm_type[self.ref_frame[1] as usize] == TRANSLATION
         } else {
             true
         }
@@ -1326,7 +1311,7 @@ impl TileDecoder<'_, '_> {
 
     fn read_interp_filters(&mut self) -> Result<(), Error> {
         if self.header.interpolation_filter != SWITCHABLE {
-            self.interp_filter = [self.header.interpolation_filter; 2];
+            self.interp_filter = [self.header.interpolation_filter as u8; 2];
             return Ok(());
         }
         let dirs = if self.sequence.enable_dual_filter {
@@ -1380,23 +1365,19 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.25
     fn read_ref_frames(&mut self) -> Result<(), Error> {
-        if let Some(frames) = self.header.skip_mode_frames
-            && self.skip_mode
-        {
-            self.ref_frame = [frames[0] as i8, frames[1] as i8];
+        if self.skip_mode {
+            self.ref_frame = self.header.skip_mode_frame.map(|name| name as i8);
             return Ok(());
         }
-        if let Some(seg) = &self.header.segmentation {
+        if self.seg_feature_active(SEG_LVL_REF_FRAME) {
             let sid = usize::from(self.segment_id);
-            if seg.feature_enabled[sid][SEG_LVL_REF_FRAME] {
-                self.ref_frame = [seg.feature_data[sid][SEG_LVL_REF_FRAME] as i8, NONE];
-                return Ok(());
-            }
-            if seg.feature_enabled[sid][SEG_LVL_SKIP] || seg.feature_enabled[sid][SEG_LVL_GLOBALMV]
-            {
-                self.ref_frame = [LAST_FRAME as i8, NONE];
-                return Ok(());
-            }
+            let named = self.header.feature_data[sid][SEG_LVL_REF_FRAME];
+            self.ref_frame = [named as i8, NONE];
+            return Ok(());
+        }
+        if self.seg_feature_active(SEG_LVL_SKIP) || self.seg_feature_active(SEG_LVL_GLOBALMV) {
+            self.ref_frame = [LAST_FRAME as i8, NONE];
+            return Ok(());
         }
         let bw4 = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size];
         let bh4 = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size];
@@ -1710,7 +1691,7 @@ impl TileDecoder<'_, '_> {
         }
         if !self.header.force_integer_mv
             && (self.y_mode == GLOBALMV || self.y_mode == GLOBAL_GLOBALMV)
-            && self.header.gm_type[self.ref_frame[0] as usize - LAST_FRAME] > TRANSLATION
+            && self.header.gm_type[self.ref_frame[0] as usize] > TRANSLATION
         {
             self.motion_mode = SIMPLE;
             return Ok(());
@@ -1744,12 +1725,12 @@ impl TileDecoder<'_, '_> {
 
     fn is_scaled(&self, ref_frame: usize) -> bool {
         let ref_idx = self.header.ref_frame_idx[ref_frame - LAST_FRAME];
-        let slot = &self.refs.slots[ref_idx];
+        let slot = &self.refs.slots[ref_idx as usize];
         let fw = self.header.frame_width;
         let fh = self.header.frame_height;
-        let x_scale = ((slot.upscaled_width << REF_SCALE_SHIFT) + fw / 2) / fw;
-        let y_scale = ((slot.frame_height << REF_SCALE_SHIFT) + fh / 2) / fh;
-        let no_scale = 1u32 << REF_SCALE_SHIFT;
+        let x_scale = ((slot.frame.upscaled_width << REF_SCALE_SHIFT) + fw / 2) / fw;
+        let y_scale = ((slot.frame.frame_height << REF_SCALE_SHIFT) + fh / 2) / fh;
+        let no_scale = 1 << REF_SCALE_SHIFT;
         x_scale != no_scale || y_scale != no_scale
     }
 
@@ -1870,20 +1851,20 @@ impl TileDecoder<'_, '_> {
 
     /// 8.3.2 (`compound_idx`)
     fn compound_idx_ctx(&self) -> usize {
-        let fwd = get_relative_dist(
-            self.header.order_hints[self.ref_frame[0] as usize],
-            self.header.order_hint,
-            self.sequence.enable_order_hint,
-            self.sequence.order_hint_bits,
-        )
-        .abs();
-        let bck = get_relative_dist(
-            self.header.order_hints[self.ref_frame[1] as usize],
-            self.header.order_hint,
-            self.sequence.enable_order_hint,
-            self.sequence.order_hint_bits,
-        )
-        .abs();
+        let fwd = self
+            .sequence
+            .relative_dist(
+                self.header.order_hints[self.ref_frame[0] as usize],
+                self.header.order_hint,
+            )
+            .abs();
+        let bck = self
+            .sequence
+            .relative_dist(
+                self.header.order_hints[self.ref_frame[1] as usize],
+                self.header.order_hint,
+            )
+            .abs();
         let mut ctx = if fwd == bck { 3 } else { 0 };
         if self.avail_u {
             if !self.above_single {
@@ -2001,7 +1982,7 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.8
     fn intra_segment_id(&mut self) -> Result<(), Error> {
-        if self.header.segmentation.is_some() {
+        if self.header.segmentation_enabled {
             self.read_segment_id()?;
         } else {
             self.segment_id = 0;
@@ -2048,11 +2029,7 @@ impl TileDecoder<'_, '_> {
             0
         };
         let diff = self.dec.read_symbol(&mut self.cdfs.segment_id[ctx])? as i32;
-        let last_active = self
-            .header
-            .segmentation
-            .as_ref()
-            .map_or(0, |s| i32::from(s.last_active_seg_id));
+        let last_active = self.header.last_active_seg_id;
         let seg = neg_deinterleave(diff, pred, last_active + 1);
         if seg < 0 || seg > last_active {
             return Err(Error::Invalid(
@@ -2065,10 +2042,7 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.11
     fn read_skip(&mut self) -> Result<(), Error> {
-        let seg_skip = self.header.segmentation.as_ref().is_some_and(|s| {
-            s.seg_id_pre_skip && s.feature_enabled[usize::from(self.segment_id)][SEG_LVL_SKIP]
-        });
-        if seg_skip {
+        if self.header.seg_id_pre_skip && self.seg_feature_active(SEG_LVL_SKIP) {
             self.skip = true;
             return Ok(());
         }
@@ -2093,9 +2067,6 @@ impl TileDecoder<'_, '_> {
         if (self.mi_size == sb_size && self.skip) || !self.read_deltas {
             return Ok(());
         }
-        let Some(delta_q) = self.header.delta_q else {
-            return Ok(());
-        };
         let mut abs = self.dec.read_symbol(&mut self.cdfs.delta_q)?;
         if abs == DELTA_Q_SMALL {
             let rem_bits = self.dec.read_literal(3)? + 1;
@@ -2105,7 +2076,7 @@ impl TileDecoder<'_, '_> {
         if abs != 0 {
             let sign = self.dec.read_literal(1)? != 0;
             let reduced = if sign { -(abs as i32) } else { abs as i32 };
-            let next = i32::from(self.current_q_index) + (reduced << delta_q.delta_q_res);
+            let next = i32::from(self.current_q_index) + (reduced << self.header.delta_q_res);
             self.current_q_index = next.clamp(1, 255) as u8;
         }
         Ok(())
@@ -2121,10 +2092,10 @@ impl TileDecoder<'_, '_> {
         if (self.mi_size == sb_size && self.skip) || !self.read_deltas {
             return Ok(());
         }
-        let Some(delta_lf) = self.header.delta_lf else {
+        if !self.header.delta_lf_present {
             return Ok(());
-        };
-        let count = if delta_lf.delta_lf_multi {
+        }
+        let count = if self.header.delta_lf_multi {
             if self.num_planes > 1 {
                 FRAME_LF_COUNT
             } else {
@@ -2134,7 +2105,7 @@ impl TileDecoder<'_, '_> {
             1
         };
         for i in 0..count {
-            let cdf = if delta_lf.delta_lf_multi {
+            let cdf = if self.header.delta_lf_multi {
                 &mut self.cdfs.delta_lf_multi[i]
             } else {
                 &mut self.cdfs.delta_lf
@@ -2148,7 +2119,7 @@ impl TileDecoder<'_, '_> {
             if abs != 0 {
                 let sign = self.dec.read_literal(1)? != 0;
                 let reduced = if sign { -(abs as i32) } else { abs as i32 };
-                let next = i32::from(self.delta_lf[i]) + (reduced << delta_lf.delta_lf_res);
+                let next = i32::from(self.delta_lf[i]) + (reduced << self.header.delta_lf_res);
                 self.delta_lf[i] = next.clamp(-MAX_LOOP_FILTER, MAX_LOOP_FILTER) as i8;
             }
         }
@@ -2380,8 +2351,8 @@ impl TileDecoder<'_, '_> {
             let plane_sz = self.get_plane_residual_size(self.mi_size, plane);
             let num4x4_w = tables_defs::NUM_4X4_BLOCKS_WIDE[plane_sz];
             let num4x4_h = tables_defs::NUM_4X4_BLOCKS_HIGH[plane_sz];
-            let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
-            let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+            let sub_x = usize::from(plane > 0 && self.sequence.subsampling_x);
+            let sub_y = usize::from(plane > 0 && self.sequence.subsampling_y);
             let base_x = (self.mi_col >> sub_x) * MI_SIZE;
             let base_y = (self.mi_row >> sub_y) * MI_SIZE;
 
@@ -2417,7 +2388,7 @@ impl TileDecoder<'_, '_> {
                     log2_h: MI_SIZE_LOG2 + tables_defs::MI_HEIGHT_LOG2[plane_sz],
                     max_x,
                     max_y,
-                    bit_depth: self.sequence.color_config.bit_depth,
+                    bit_depth: self.sequence.bit_depth,
                     angle_delta: 0,
                     enable_intra_edge_filter: self.sequence.enable_intra_edge_filter,
                     filter_type: self.get_filter_type(plane),
@@ -2523,8 +2494,8 @@ impl TileDecoder<'_, '_> {
         let plane_sz = self.get_plane_residual_size(mi_size_chunk, plane);
         let num4x4_w = tables_defs::NUM_4X4_BLOCKS_WIDE[plane_sz];
         let num4x4_h = tables_defs::NUM_4X4_BLOCKS_HIGH[plane_sz];
-        let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
-        let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+        let sub_x = usize::from(plane > 0 && self.sequence.subsampling_x);
+        let sub_y = usize::from(plane > 0 && self.sequence.subsampling_y);
         if self.is_inter && !self.lossless && plane == 0 {
             let base_x = ((self.mi_col + (chunk_x << 4)) >> sub_x) * MI_SIZE;
             let base_y = ((self.mi_row + (chunk_y << 4)) >> sub_y) * MI_SIZE;
@@ -2564,8 +2535,8 @@ impl TileDecoder<'_, '_> {
     ) -> Result<(), Error> {
         let start_x = base_x + 4 * x;
         let start_y = base_y + 4 * y;
-        let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
-        let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+        let sub_x = usize::from(plane > 0 && self.sequence.subsampling_x);
+        let sub_y = usize::from(plane > 0 && self.sequence.subsampling_y);
         let max_x = (self.frame.mi_cols * MI_SIZE) >> sub_x;
         let max_y = (self.frame.mi_rows * MI_SIZE) >> sub_y;
         if start_x >= max_x || start_y >= max_y {
@@ -2624,8 +2595,8 @@ impl TileDecoder<'_, '_> {
         (sub_row, sub_col): (usize, usize),
         (max_x, max_y): (usize, usize),
     ) {
-        let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
-        let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+        let sub_x = usize::from(plane > 0 && self.sequence.subsampling_x);
+        let sub_y = usize::from(plane > 0 && self.sequence.subsampling_y);
         let step_x = tables_defs::TX_WIDTH[tx_sz] >> MI_SIZE_LOG2;
         let step_y = tables_defs::TX_HEIGHT[tx_sz] >> MI_SIZE_LOG2;
         let stride = self.frame.plane_stride[plane];
@@ -2682,7 +2653,7 @@ impl TileDecoder<'_, '_> {
             log2_h: tables_defs::TX_HEIGHT_LOG2[tx_sz],
             max_x: max_x - 1,
             max_y: max_y - 1,
-            bit_depth: self.sequence.color_config.bit_depth,
+            bit_depth: self.sequence.bit_depth,
             angle_delta: if plane == 0 {
                 self.angle_delta_y
             } else {
@@ -2715,7 +2686,7 @@ impl TileDecoder<'_, '_> {
                     max_luma_w: self.max_luma_w,
                     max_luma_h: self.max_luma_h,
                     alpha,
-                    bit_depth: self.sequence.color_config.bit_depth,
+                    bit_depth: self.sequence.bit_depth,
                 },
             );
         }
@@ -2723,8 +2694,8 @@ impl TileDecoder<'_, '_> {
 
     /// 7.11.2.8 (`get_filter_type`)
     fn get_filter_type(&self, plane: usize) -> bool {
-        let sub_x = self.sequence.color_config.subsampling_x;
-        let sub_y = self.sequence.color_config.subsampling_y;
+        let sub_x = self.sequence.subsampling_x;
+        let sub_y = self.sequence.subsampling_y;
         let avail_u = if plane == 0 {
             self.avail_u
         } else {
@@ -2790,22 +2761,21 @@ impl TileDecoder<'_, '_> {
         tx_sz: usize,
     ) -> Result<(), Error> {
         let plane_tx_type = self.compute_tx_type(plane, tx_sz, start_x >> 2, start_y >> 2);
-        let bit_depth = self.sequence.color_config.bit_depth;
+        let bit_depth = self.sequence.bit_depth;
         let qindex = self.get_qindex(false);
-        let q = &self.header.quantization;
+        let q = self.header;
         let dc_quant = match plane {
-            0 => dc_q(qindex + q.delta_q_y_dc, bit_depth),
-            1 => dc_q(qindex + q.delta_q_u_dc, bit_depth),
-            _ => dc_q(qindex + q.delta_q_v_dc, bit_depth),
+            0 => dc_q(qindex + q.delta_qy_dc, bit_depth),
+            1 => dc_q(qindex + q.delta_qu_dc, bit_depth),
+            _ => dc_q(qindex + q.delta_qv_dc, bit_depth),
         };
         let ac_quant = match plane {
             0 => ac_q(qindex, bit_depth),
-            1 => ac_q(qindex + q.delta_q_u_ac, bit_depth),
-            _ => ac_q(qindex + q.delta_q_v_ac, bit_depth),
+            1 => ac_q(qindex + q.delta_qu_ac, bit_depth),
+            _ => ac_q(qindex + q.delta_qv_ac, bit_depth),
         };
-        let qm_level = q
-            .qmatrix
-            .map(|_| self.header.seg_qm_level[plane][usize::from(self.segment_id)]);
+        let level = q.seg_qm_level[plane][usize::from(self.segment_id)];
+        let qm_level = q.using_qmatrix.then_some(level as u8);
         let params = ReconstructParams {
             plane,
             x: start_x,
@@ -2829,18 +2799,12 @@ impl TileDecoder<'_, '_> {
 
     /// 7.12.1 (`get_qindex`)
     fn get_qindex(&self, ignore_delta_q: bool) -> i32 {
-        let seg = usize::from(self.segment_id);
-        let base = if !ignore_delta_q && self.header.delta_q.is_some() {
-            i32::from(self.current_q_index)
+        let base = if !ignore_delta_q && self.header.delta_q_present {
+            self.current_q_index.into()
         } else {
-            i32::from(self.header.quantization.base_q_idx)
+            self.header.base_q_idx
         };
-        match &self.header.segmentation {
-            Some(s) if s.feature_enabled[seg][SEG_LVL_ALT_Q] => {
-                (base + s.feature_data[seg][SEG_LVL_ALT_Q]).clamp(0, 255)
-            }
-            _ => base,
-        }
+        self.header.qindex(base, self.segment_id.into())
     }
 
     /// 5.11.36
@@ -2900,8 +2864,8 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.38
     fn get_plane_residual_size(&self, subsize: usize, plane: usize) -> usize {
-        let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
-        let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+        let sub_x = usize::from(plane > 0 && self.sequence.subsampling_x);
+        let sub_y = usize::from(plane > 0 && self.sequence.subsampling_y);
         tables_defs::SUBSAMPLED_SIZE[subsize][sub_x][sub_y]
     }
 
@@ -2979,8 +2943,8 @@ impl TileDecoder<'_, '_> {
         w4: usize,
         h4: usize,
     ) -> usize {
-        let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
-        let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+        let sub_x = usize::from(plane > 0 && self.sequence.subsampling_x);
+        let sub_y = usize::from(plane > 0 && self.sequence.subsampling_y);
         let max_x4 = self.frame.mi_cols >> sub_x;
         let max_y4 = self.frame.mi_rows >> sub_y;
         let w = tables_defs::TX_WIDTH[tx_sz];
@@ -3254,8 +3218,8 @@ impl TileDecoder<'_, '_> {
 
     /// 8.3.2 (`dc_sign`)
     fn dc_sign_ctx(&self, plane: usize, x4: usize, y4: usize, w4: usize, h4: usize) -> usize {
-        let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
-        let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
+        let sub_x = usize::from(plane > 0 && self.sequence.subsampling_x);
+        let sub_y = usize::from(plane > 0 && self.sequence.subsampling_y);
         let max_x4 = self.frame.mi_cols >> sub_x;
         let max_y4 = self.frame.mi_rows >> sub_y;
         let mut dc_sign = 0i32;
@@ -3296,8 +3260,8 @@ impl TileDecoder<'_, '_> {
             return self.frame.tx_types[self.frame.idx(block_y, block_x)];
         }
         let tx_type = if self.is_inter {
-            let sub_x = usize::from(self.sequence.color_config.subsampling_x);
-            let sub_y = usize::from(self.sequence.color_config.subsampling_y);
+            let sub_x = usize::from(self.sequence.subsampling_x);
+            let sub_y = usize::from(self.sequence.subsampling_y);
             let x4 = self.mi_col.max(block_x << sub_x);
             let y4 = self.mi_row.max(block_y << sub_y);
             self.frame.tx_types[self.frame.idx(y4, x4)]
@@ -3401,7 +3365,7 @@ impl TileDecoder<'_, '_> {
     }
 
     fn read_palette_colors_y(&mut self) -> Result<(), Error> {
-        let bit_depth = u32::from(self.sequence.color_config.bit_depth);
+        let bit_depth = self.sequence.bit_depth as u32;
         let max_sample = (1u32 << bit_depth) - 1;
         let cache = self.get_palette_cache(0);
         let mut idx = 0usize;
@@ -3434,7 +3398,7 @@ impl TileDecoder<'_, '_> {
     }
 
     fn read_palette_colors_uv(&mut self) -> Result<(), Error> {
-        let bit_depth = u32::from(self.sequence.color_config.bit_depth);
+        let bit_depth = self.sequence.bit_depth as u32;
         let max_val = 1i32 << bit_depth;
         let max_sample = (max_val - 1) as u32;
         let cache = self.get_palette_cache(1);
@@ -3511,7 +3475,7 @@ impl TileDecoder<'_, '_> {
     /// 5.11.47
     fn transform_type(&mut self, x4: usize, y4: usize, tx_sz: usize) -> Result<(), Error> {
         let set = self.get_tx_set(tx_sz);
-        let qindex = self.get_qindex_ignore_delta();
+        let qindex = self.get_qindex(true);
         let tx_type = if set > 0 && qindex > 0 {
             let sqr = tables_defs::TX_SIZE_SQR[tx_sz];
             if self.is_inter {
@@ -3565,17 +3529,6 @@ impl TileDecoder<'_, '_> {
         Ok(())
     }
 
-    fn get_qindex_ignore_delta(&self) -> u8 {
-        match &self.header.segmentation {
-            Some(seg) if seg.feature_enabled[usize::from(self.segment_id)][SEG_LVL_ALT_Q] => {
-                (i32::from(self.header.quantization.base_q_idx)
-                    + seg.feature_data[usize::from(self.segment_id)][SEG_LVL_ALT_Q])
-                    .clamp(0, 255) as u8
-            }
-            _ => self.header.quantization.base_q_idx,
-        }
-    }
-
     /// 5.11.48
     fn get_tx_set(&self, tx_sz: usize) -> usize {
         let sqr = tables_defs::TX_SIZE_SQR[tx_sz];
@@ -3618,8 +3571,8 @@ impl TileDecoder<'_, '_> {
             )?;
         }
         if self.palette_size_uv > 0 {
-            let sub_x = usize::from(self.sequence.color_config.subsampling_x);
-            let sub_y = usize::from(self.sequence.color_config.subsampling_y);
+            let sub_x = usize::from(self.sequence.subsampling_x);
+            let sub_y = usize::from(self.sequence.subsampling_y);
             block_h >>= sub_y;
             block_w >>= sub_x;
             onscreen_h >>= sub_y;
@@ -3730,9 +3683,7 @@ impl TileDecoder<'_, '_> {
         let c = self.mi_col & mask;
         let base_idx = self.frame.idx(r, c);
         if self.frame.cdef_idx[base_idx] == -1 {
-            let val = self
-                .dec
-                .read_literal(u32::from(self.header.cdef.cdef_bits))? as i8;
+            let val = self.dec.read_literal(self.header.cdef_bits as u32)? as i8;
             let w4 = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size];
             let h4 = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size];
             let mut i = r;
@@ -3757,12 +3708,12 @@ impl TileDecoder<'_, '_> {
         let w = tables_defs::NUM_4X4_BLOCKS_WIDE[b_size];
         let h = tables_defs::NUM_4X4_BLOCKS_HIGH[b_size];
         for plane in 0..self.num_planes {
-            if self.header.loop_restoration.frame_restoration_type[plane] == RESTORE_NONE {
+            if self.header.frame_restoration_type[plane] == RESTORE_NONE {
                 continue;
             }
-            let sub_x = usize::from(plane > 0 && self.sequence.color_config.subsampling_x);
-            let sub_y = usize::from(plane > 0 && self.sequence.color_config.subsampling_y);
-            let unit_size = self.header.loop_restoration.loop_restoration_size[plane] as usize;
+            let sub_x = usize::from(plane > 0 && self.sequence.subsampling_x);
+            let sub_y = usize::from(plane > 0 && self.sequence.subsampling_y);
+            let unit_size = self.header.loop_restoration_size[plane] as usize;
             let unit_rows = count_units_in_frame(
                 unit_size,
                 round2_usize(self.header.frame_height as usize, sub_y),
@@ -3770,7 +3721,7 @@ impl TileDecoder<'_, '_> {
             let unit_cols = self.frame.lr_cols[plane];
             let unit_row_start = (r * (MI_SIZE >> sub_y)).div_ceil(unit_size);
             let unit_row_end = unit_rows.min(((r + h) * (MI_SIZE >> sub_y)).div_ceil(unit_size));
-            let (num, den) = if self.header.superres_denom != SUPERRES_NUM as u32 {
+            let (num, den) = if self.header.superres_denom != SUPERRES_NUM as i32 {
                 (
                     (MI_SIZE >> sub_x) * self.header.superres_denom as usize,
                     unit_size * SUPERRES_NUM,
@@ -3796,7 +3747,7 @@ impl TileDecoder<'_, '_> {
         unit_row: usize,
         unit_col: usize,
     ) -> Result<(), Error> {
-        let frame_lr = self.header.loop_restoration.frame_restoration_type[plane];
+        let frame_lr = self.header.frame_restoration_type[plane];
         let restoration_type = if frame_lr == RESTORE_WIENER {
             if self.dec.read_symbol(&mut self.cdfs.use_wiener)? != 0 {
                 RESTORE_WIENER
@@ -3810,7 +3761,7 @@ impl TileDecoder<'_, '_> {
                 RESTORE_NONE
             }
         } else {
-            self.dec.read_symbol(&mut self.cdfs.restoration_type)? as u8
+            self.dec.read_symbol(&mut self.cdfs.restoration_type)? as i32
         };
         let idx = unit_row * self.frame.lr_cols[plane] + unit_col;
         self.frame.lr_type[plane][idx] = restoration_type;

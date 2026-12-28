@@ -4,14 +4,15 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::frame::{
-    ALTREF_FRAME, ALTREF2_FRAME, BWDREF_FRAME, CodedFrameHeader, GOLDEN_FRAME, INTRA_ONLY_FRAME,
-    KEY_FRAME, LAST_FRAME, LAST2_FRAME, ReferenceStore, TOTAL_REFS_PER_FRAME, TRANSLATION,
-    get_relative_dist,
+use super::frame::ReferenceStore;
+use super::syntax_defs::{
+    CodedFrameHeader, INTRA_ONLY_FRAME, KEY_FRAME, SequenceHeader, TRANSLATION,
 };
-use super::sequence::SequenceHeader;
 use super::tables_defs;
-use super::tile::FrameDecodeState;
+use super::tile::{
+    ALTREF_FRAME, ALTREF2_FRAME, BWDREF_FRAME, FrameDecodeState, GOLDEN_FRAME, LAST_FRAME,
+    LAST2_FRAME, TOTAL_REFS_PER_FRAME,
+};
 
 const MI_SIZE: i32 = 4;
 const MI_SIZE_LOG2: i32 = 2;
@@ -38,10 +39,6 @@ const NEAR_NEWMV: u8 = 22;
 const NEW_NEARMV: u8 = 23;
 const GLOBAL_GLOBALMV: u8 = 24;
 const NEW_NEWMV: u8 = 25;
-
-fn relative_dist(sequence: &SequenceHeader, a: u32, b: u32) -> i32 {
-    get_relative_dist(a, b, sequence.enable_order_hint, sequence.order_hint_bits)
-}
 
 fn round2_signed_i64(x: i64, n: u32) -> i64 {
     if x >= 0 {
@@ -73,7 +70,7 @@ pub(super) fn motion_field_mv_storage(
                     continue;
                 }
                 let dist =
-                    relative_dist(sequence, header.order_hints[r as usize], header.order_hint);
+                    sequence.relative_dist(header.order_hints[r as usize], header.order_hint);
                 if dist >= 0 {
                     continue;
                 }
@@ -110,33 +107,21 @@ pub(super) fn motion_field_estimation(
 
     let last_idx = header.ref_frame_idx[0];
     let cur_gold = header.order_hints[GOLDEN_FRAME];
-    let last_alt = refs.slots[last_idx].saved_order_hints[ALTREF_FRAME];
+    let last_alt = refs.slots[last_idx as usize].frame.order_hints[ALTREF_FRAME];
     if last_alt != cur_gold {
         project_ref(sequence, header, refs, &mut mf_mvs, LAST_FRAME, -1);
     }
 
     let mut ref_stamp = MFMV_STACK_SIZE - 2;
-    let use_bwd = relative_dist(
-        sequence,
-        header.order_hints[BWDREF_FRAME],
-        header.order_hint,
-    ) > 0;
+    let use_bwd = sequence.relative_dist(header.order_hints[BWDREF_FRAME], header.order_hint) > 0;
     if use_bwd && project_ref(sequence, header, refs, &mut mf_mvs, BWDREF_FRAME, 1) {
         ref_stamp -= 1;
     }
-    let use_alt2 = relative_dist(
-        sequence,
-        header.order_hints[ALTREF2_FRAME],
-        header.order_hint,
-    ) > 0;
+    let use_alt2 = sequence.relative_dist(header.order_hints[ALTREF2_FRAME], header.order_hint) > 0;
     if use_alt2 && project_ref(sequence, header, refs, &mut mf_mvs, ALTREF2_FRAME, 1) {
         ref_stamp -= 1;
     }
-    let use_alt = relative_dist(
-        sequence,
-        header.order_hints[ALTREF_FRAME],
-        header.order_hint,
-    ) > 0;
+    let use_alt = sequence.relative_dist(header.order_hints[ALTREF_FRAME], header.order_hint) > 0;
     if use_alt
         && ref_stamp >= 0
         && project_ref(sequence, header, refs, &mut mf_mvs, ALTREF_FRAME, 1)
@@ -159,17 +144,17 @@ fn project_ref(
     dst_sign: i32,
 ) -> bool {
     let src_idx = header.ref_frame_idx[src - LAST_FRAME];
-    let slot = &refs.slots[src_idx];
-    if slot.mi_rows != header.mi_rows
-        || slot.mi_cols != header.mi_cols
-        || slot.frame_type == INTRA_ONLY_FRAME
-        || slot.frame_type == KEY_FRAME
+    let slot = &refs.slots[src_idx as usize];
+    if slot.frame.mi_rows != header.mi_rows
+        || slot.frame.mi_cols != header.mi_cols
+        || slot.frame.frame_type == INTRA_ONLY_FRAME
+        || slot.frame.frame_type == KEY_FRAME
     {
         return false;
     }
     let w8 = (header.mi_cols as usize) >> 1;
     let h8 = (header.mi_rows as usize) >> 1;
-    let ref_to_cur = relative_dist(sequence, header.order_hints[src], header.order_hint);
+    let ref_to_cur = sequence.relative_dist(header.order_hints[src], header.order_hint);
     if ref_to_cur.abs() > MAX_FRAME_DISTANCE {
         return true;
     }
@@ -177,19 +162,18 @@ fn project_ref(
     for y8 in 0..h8 {
         for x8 in 0..w8 {
             let src_off = y8 * w8 + x8;
-            let src_ref = slot.saved_mf_ref_frames[src_off];
+            let src_ref = slot.motion.mf_ref_frames[src_off];
             if src_ref <= INTRA_FRAME {
                 continue;
             }
-            let ref_offset = relative_dist(
-                sequence,
+            let ref_offset = sequence.relative_dist(
                 header.order_hints[src],
-                slot.saved_order_hints[src_ref as usize],
+                slot.frame.order_hints[src_ref as usize],
             );
             if ref_offset <= 0 || ref_offset > MAX_FRAME_DISTANCE {
                 continue;
             }
-            let mv = slot.saved_mf_mvs[src_off];
+            let mv = slot.motion.mf_mvs[src_off];
             let proj = get_mv_projection(mv, ref_to_cur * dst_sign, ref_offset);
             let Some((pos_x8, pos_y8)) =
                 get_block_position(x8 as i32, y8 as i32, dst_sign, proj, w8 as i32, h8 as i32)
@@ -203,8 +187,7 @@ fn project_ref(
                 .take(ALTREF_FRAME + 1)
                 .skip(LAST_FRAME)
             {
-                let ref_to_dst =
-                    relative_dist(sequence, header.order_hint, header.order_hints[dst]);
+                let ref_to_dst = sequence.relative_dist(header.order_hint, header.order_hints[dst]);
                 plane_mvs[dst_off] = get_mv_projection(mv, ref_to_dst, ref_offset);
             }
         }
@@ -433,7 +416,7 @@ impl MvStackBuilder<'_> {
         if r == INTRA_FRAME {
             return [0, 0];
         }
-        let r_idx = r as usize - LAST_FRAME;
+        let r_idx = r as usize;
         let typ = self.ctx.header.gm_type[r_idx];
         let params = &self.ctx.header.gm_params[r_idx];
         let mut mv = if typ == 0 {
@@ -692,7 +675,7 @@ impl MvStackBuilder<'_> {
         let r0 = self.ctx.ref_frame[0];
         let mut cand_mv = if (cand_mode == GLOBALMV || cand_mode == GLOBAL_GLOBALMV)
             && r0 > INTRA_FRAME
-            && self.ctx.header.gm_type[r0 as usize - LAST_FRAME] > TRANSLATION
+            && self.ctx.header.gm_type[r0 as usize] > TRANSLATION
             && large
         {
             self.global_mvs[0]
@@ -718,7 +701,7 @@ impl MvStackBuilder<'_> {
         let cand_mode = self.ctx.frame.y_modes[idx];
         if cand_mode == GLOBAL_GLOBALMV {
             for (ref_list, slot) in cand_mvs.iter_mut().enumerate() {
-                let r = self.ctx.ref_frame[ref_list] as usize - LAST_FRAME;
+                let r = self.ctx.ref_frame[ref_list] as usize;
                 if self.ctx.header.gm_type[r] > TRANSLATION {
                     *slot = self.global_mvs[ref_list];
                 }
@@ -1201,10 +1184,10 @@ pub(super) fn is_mv_valid(
     let src_bottom = src_top + bh;
     let src_right = src_left + bw;
     if has_chroma {
-        if bw < 8 && sequence.color_config.subsampling_x {
+        if bw < 8 && sequence.subsampling_x {
             src_left -= 4;
         }
-        if bh < 8 && sequence.color_config.subsampling_y {
+        if bh < 8 && sequence.subsampling_y {
             src_top -= 4;
         }
     }

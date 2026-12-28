@@ -17,6 +17,9 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections import defaultdict
+
+import syntax
 
 INT_BOUNDS = {
     "u8": (0, 255),
@@ -94,7 +97,7 @@ def parse_constants(text):
     pending = []
     for line in sec3.splitlines():
         m = re.match(
-            r"^\s+([A-Z][A-Z0-9_]+)\s{2,}(\d+|(?:\(\s*1\s*<<\s*\d+\s*\)\s*-\s*1)|(?:1\s*<<\s*\d+)|(?:\d+\s*\*\s*\d+)|(?:1\s*<<))\s",
+            r"^\s+([A-Z][A-Z0-9_]+)\s{2,}(\(\s*1\s*<<\s*\d+\s*\)\s*-\s*1|\d+\s*(?:<<|\*)\s*\d+|1\s*<<|\d+)\s",
             line,
         )
         if not m:
@@ -282,14 +285,18 @@ def rustfmt(source):
     return proc.stdout
 
 
-def generate_file(text, pin, constants, entry):
-    lines = [
-        f"//! {entry['doc']}",
+def header(pin, doc):
+    return [
+        f"//! {doc}",
         "//!",
         f"//! Generated mechanically from the AV1 Bitstream & Decoding Process Specification,",
         f"//! version {pin['version']} (`{pin['url']}`), by `tools/extract-av1/extract.py`.",
         "",
     ]
+
+
+def generate_file(text, pin, constants, entry):
+    lines = header(pin, entry["doc"])
     for tbl in entry["tables"]:
         name = tbl["name"]
         ty = tbl["type"]
@@ -307,6 +314,30 @@ def generate_file(text, pin, constants, entry):
     return rustfmt("\n".join(lines) + "\n")
 
 
+def named_constants(text, constants, names):
+    """The value of each name, from the tables of section 3 or, as `value NAME`, of section 6."""
+    body = text[text.index("\n6.2. OBU semantics\n") : text.index("\n7. Decoding process\n")]
+    found = dict(constants)
+    for name in names - set(found):
+        values = set(re.findall(rf"(?m)^(?:\s+\d+)?\s+(\d+)\s{{2,}}{name}(?:\s{{2,}}.*)?$", body))
+        if len(values) != 1:
+            raise SystemExit(f"{name} has the values {sorted(values)}")
+        found[name] = int(values.pop())
+    return found
+
+
+def generate_syntax(text, pin, constants, manifest, crate):
+    compiler = syntax.Compiler(text, manifest, crate)
+    compiler.compile(defaultdict(int))
+    source = compiler.compile(
+        named_constants(text, constants, compiler.constants | set(manifest["constants"]))
+    )
+    head = header(pin, "5.5 and 5.9: the sequence and frame headers.")
+    uses = "use super::super::Error;\nuse super::frame::{PAST, Syntax};\n"
+    uses += f"use super::tables_defs::{{{', '.join(sorted(compiler.tables))}}};\n\n"
+    return rustfmt("\n".join(head) + uses + source)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--spec", type=pathlib.Path, required=True, help="the pinned AV1 spec PDF")
@@ -321,23 +352,26 @@ def main():
     text = clean_text(pdf_text(args.spec))
     constants = parse_constants(text)
 
+    program = json.loads((tool / "syntax.json").read_text())
+    crate = (root / "codec/src/av1/frame.rs").read_text()
+    files = {e["output"]: generate_file(text, pin, constants, e) for e in manifest["files"]}
+    files[program["output"]] = generate_syntax(text, pin, constants, program, crate)
     stale = []
-    for entry in manifest["files"]:
-        out = root / entry["output"]
-        content = generate_file(text, pin, constants, entry)
+    for name, content in files.items():
+        out = root / name
         if args.check:
             if not out.exists() or out.read_text() != content:
-                stale.append(entry["output"])
+                stale.append(name)
         else:
             out.write_text(content)
-            print(f"wrote {entry['output']}")
+            print(f"wrote {name}")
 
     if args.check:
         for s in stale:
             print(f"out of date: {s}", file=sys.stderr)
         if stale:
             return 1
-        print(f"verified {len(manifest['files'])} files")
+        print(f"verified {len(files)} files")
     return 0
 
 

@@ -4,16 +4,16 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::Error;
-use super::frame::{CodedFrameHeader, RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER};
 use super::intra::clip1;
-use super::sequence::SequenceHeader;
+use super::syntax_defs::{
+    CodedFrameHeader, RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER, SUPERRES_NUM, SequenceHeader,
+};
 use super::tables_defs;
 use super::tile::FrameDecodeState;
 
 const MI_SIZE: usize = 4;
 const FILTER_BITS: u32 = 7;
 
-const SUPERRES_NUM: u32 = 8;
 const SUPERRES_FILTER_TAPS: usize = 8;
 const SUPERRES_FILTER_OFFSET: isize = 3;
 const SUPERRES_SCALE_BITS: u32 = 14;
@@ -58,18 +58,14 @@ pub(super) fn upscale(
     if header.superres_denom == SUPERRES_NUM {
         return Ok(input);
     }
-    let num_planes = if sequence.color_config.mono_chrome {
-        1
-    } else {
-        3
-    };
-    let bit_depth = sequence.color_config.bit_depth;
+    let num_planes = sequence.num_planes as usize;
+    let bit_depth = sequence.bit_depth;
     let mut planes = [Vec::new(), Vec::new(), Vec::new()];
     let mut strides = [0usize; 3];
 
     for plane in 0..num_planes {
-        let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-        let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+        let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+        let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
         let down_w = round2_usize(header.frame_width as usize, sub_x) as i64;
         let up_w = round2_usize(header.upscaled_width as usize, sub_x) as i64;
         let plane_h = round2_usize(header.frame_height as usize, sub_y);
@@ -113,7 +109,7 @@ fn upscale_plane(
     (out_w, plane_h): (usize, usize),
     (initial_subpel_x, step_x): (i64, i64),
     max_x: isize,
-    bit_depth: u8,
+    bit_depth: i32,
 ) {
     for y in 0..plane_h {
         let src_row = y * in_stride;
@@ -143,7 +139,7 @@ struct LrPlaneCtx<'a> {
     plane_end_y: isize,
     stripe_start_y: isize,
     stripe_end_y: isize,
-    bit_depth: u8,
+    bit_depth: i32,
 }
 
 impl LrPlaneCtx<'_> {
@@ -171,20 +167,16 @@ pub(super) fn loop_restoration(
     upscaled_curr: &FrameBuf,
     upscaled_cdef: FrameBuf,
 ) -> FrameBuf {
-    if !header.loop_restoration.uses_lr {
+    if !header.uses_lr {
         return upscaled_cdef;
     }
-    let num_planes = if sequence.color_config.mono_chrome {
-        1
-    } else {
-        3
-    };
+    let num_planes = sequence.num_planes as usize;
     let mut out = FrameBuf {
         planes: upscaled_cdef.planes.clone(),
         strides: upscaled_cdef.strides,
     };
     for plane in 0..num_planes {
-        if header.loop_restoration.frame_restoration_type[plane] == RESTORE_NONE {
+        if header.frame_restoration_type[plane] == RESTORE_NONE {
             continue;
         }
         restore_plane(
@@ -210,11 +202,11 @@ fn restore_plane(
     upscaled_cdef: &FrameBuf,
     dst: &mut [u16],
 ) {
-    let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-    let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+    let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+    let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
     let plane_w = round2_usize(header.upscaled_width as usize, sub_x);
     let plane_h = round2_usize(header.frame_height as usize, sub_y);
-    let unit_size = header.loop_restoration.loop_restoration_size[plane] as usize;
+    let unit_size = header.loop_restoration_size[plane] as usize;
     let unit_rows = count_units_in_frame(unit_size, plane_h);
     let unit_cols = count_units_in_frame(unit_size, plane_w);
     let stripe_h = 64usize >> sub_y;
@@ -230,7 +222,7 @@ fn restore_plane(
         plane_end_y: plane_h as isize - 1,
         stripe_start_y: 0,
         stripe_end_y: 0,
-        bit_depth: sequence.color_config.bit_depth,
+        bit_depth: sequence.bit_depth,
     };
 
     let mut stripe_num = 0isize;
@@ -326,7 +318,7 @@ fn box_filter(
     let n2e = n * n * eps;
     let s = ((1i64 << SGRPROJ_MTABLE_BITS) + n2e / 2) / n2e;
     let one_over_n = ((1i64 << SGRPROJ_RECIP_BITS) + n / 2) / n;
-    let bd_shift = u32::from(ctx.bit_depth - 8);
+    let bd_shift = (ctx.bit_depth - 8) as u32;
 
     let aw = w + 2;
     let ah = h + 2;
@@ -432,8 +424,8 @@ fn wiener_filter(
     let vfilter = wiener_coefficients(&state.lr_wiener[ctx.plane][unit_idx][0]);
     let hfilter = wiener_coefficients(&state.lr_wiener[ctx.plane][unit_idx][1]);
 
-    let offset = 1i32 << (u32::from(ctx.bit_depth) + FILTER_BITS - inter_round0 - 1);
-    let limit = (1i32 << (u32::from(ctx.bit_depth) + 1 + FILTER_BITS - inter_round0)) - 1;
+    let offset = 1i32 << (ctx.bit_depth as u32 + FILTER_BITS - inter_round0 - 1);
+    let limit = (1i32 << (ctx.bit_depth as u32 + 1 + FILTER_BITS - inter_round0)) - 1;
     let mut intermediate = vec![0i32; (h + 6) * w];
 
     for r in 0..(h + 6) {

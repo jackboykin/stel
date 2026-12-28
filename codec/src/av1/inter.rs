@@ -4,14 +4,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::Error;
-use super::frame::{
-    CodedFrameHeader, EIGHTTAP, LAST_FRAME, ReferenceStore, TRANSLATION, get_relative_dist,
-};
+use super::frame::ReferenceStore;
 use super::intra::{clip1, round2};
 use super::motion::{INTRA_FRAME, WarpSamples};
-use super::sequence::SequenceHeader;
+use super::syntax_defs::{CodedFrameHeader, SequenceHeader, TRANSLATION};
 use super::tables_defs;
-use super::tile::FrameDecodeState;
+use super::tile::{EIGHTTAP, FrameDecodeState, LAST_FRAME};
 
 const MI_SIZE: usize = 4;
 const FILTER_BITS: u32 = 7;
@@ -104,8 +102,8 @@ struct ScalingResult {
 }
 
 struct RefDims {
-    upscaled_w: u32,
-    height: u32,
+    upscaled_w: i32,
+    height: i32,
 }
 
 struct ShearParams {
@@ -135,7 +133,7 @@ fn round2_i32_any(x: i32, n: u32) -> i32 {
 }
 
 /// 7.11.3.2
-fn rounding_variables(bit_depth: u8, is_compound: bool) -> RoundVars {
+fn rounding_variables(bit_depth: i32, is_compound: bool) -> RoundVars {
     let mut round0 = 3u32;
     let mut round1 = if is_compound { 7u32 } else { 11u32 };
     if bit_depth == 12 {
@@ -248,7 +246,7 @@ pub(super) fn predict_inter(
     let cand_idx = cand_row * state.stride + cand_col;
     let cand_refs = state.ref_frames[cand_idx];
     let is_compound = cand_refs[1] > INTRA_FRAME;
-    let rv = rounding_variables(sequence.color_config.bit_depth, is_compound);
+    let rv = rounding_variables(sequence.bit_depth, is_compound);
 
     if plane == 0 && block.motion_mode == LOCALWARP {
         let (valid, params) = warp_estimation(block);
@@ -289,14 +287,14 @@ pub(super) fn predict_inter(
         difference_weight_mask(
             &preds,
             (w, h),
-            sequence.color_config.bit_depth,
+            sequence.bit_depth,
             rv.post_round,
             block.mask_type,
             pred_state,
         );
     }
 
-    let bit_depth = sequence.color_config.bit_depth;
+    let bit_depth = sequence.bit_depth;
     let stride = state.plane_stride[plane];
     if !is_compound && !block.interintra {
         let dst = &mut state.curr_frame[plane];
@@ -385,9 +383,9 @@ fn predict_single_ref(
 
     let global_gm_valid = (block.y_mode == GLOBALMV || block.y_mode == GLOBAL_GLOBALMV)
         && ref_frame > INTRA_FRAME
-        && header.gm_type[ref_frame as usize - LAST_FRAME] > TRANSLATION;
+        && header.gm_type[ref_frame as usize] > TRANSLATION;
     let global_valid = if global_gm_valid {
-        setup_shear(&header.gm_params[ref_frame as usize - LAST_FRAME]).valid
+        setup_shear(&header.gm_params[ref_frame as usize]).valid
     } else {
         false
     };
@@ -416,16 +414,16 @@ fn predict_single_ref(
     } else {
         let slot = &refs.slots[ref_idx as usize];
         RefDims {
-            upscaled_w: slot.upscaled_width,
-            height: slot.frame_height,
+            upscaled_w: slot.frame.upscaled_width,
+            height: slot.frame.frame_height,
         }
     };
     let scaling = motion_vector_scaling(sequence, header, plane, &scale_dims, (x, y), mv)?;
 
     let pred_dims = if block.use_intrabc {
         RefDims {
-            upscaled_w: (state.mi_cols * MI_SIZE) as u32,
-            height: (state.mi_rows * MI_SIZE) as u32,
+            upscaled_w: (state.mi_cols * MI_SIZE) as i32,
+            height: (state.mi_rows * MI_SIZE) as i32,
         }
     } else {
         scale_dims
@@ -435,7 +433,7 @@ fn predict_single_ref(
         let warp_params = if use_warp == 1 {
             &pred_state.local_warp_params
         } else {
-            &header.gm_params[ref_frame as usize - LAST_FRAME]
+            &header.gm_params[ref_frame as usize]
         };
         let mut pred = vec![0i32; w * h];
         let mut i8 = 0;
@@ -485,9 +483,9 @@ fn is_scaled_slot(header: &CodedFrameHeader, refs: &ReferenceStore, ref_idx: usi
     let slot = &refs.slots[ref_idx];
     let fw = header.frame_width;
     let fh = header.frame_height;
-    let x_scale = ((slot.upscaled_width << REF_SCALE_SHIFT) + fw / 2) / fw;
-    let y_scale = ((slot.frame_height << REF_SCALE_SHIFT) + fh / 2) / fh;
-    let no_scale = 1u32 << REF_SCALE_SHIFT;
+    let x_scale = ((slot.frame.upscaled_width << REF_SCALE_SHIFT) + fw / 2) / fw;
+    let y_scale = ((slot.frame.frame_height << REF_SCALE_SHIFT) + fh / 2) / fh;
+    let no_scale = 1 << REF_SCALE_SHIFT;
     x_scale != no_scale || y_scale != no_scale
 }
 
@@ -511,8 +509,8 @@ fn motion_vector_scaling(
     }
     let x_scale = ((dims.upscaled_w << REF_SCALE_SHIFT) + fw / 2) / fw;
     let y_scale = ((dims.height << REF_SCALE_SHIFT) + fh / 2) / fh;
-    let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-    let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+    let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+    let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
     let half_sample = 1i32 << (SUBPEL_BITS - 1);
     let orig_x = ((x as i32) << SUBPEL_BITS) + ((2 * mv[1]) >> sub_x) + half_sample;
     let orig_y = ((y as i32) << SUBPEL_BITS) + ((2 * mv[0]) >> sub_y) + half_sample;
@@ -550,8 +548,8 @@ fn block_inter_prediction(
         w,
         h,
     } = target;
-    let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-    let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+    let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+    let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
     let last_x = (((dims.upscaled_w as usize + sub_x) >> sub_x) as i32) - 1;
     let last_y = (((dims.height as usize + sub_y) >> sub_y) as i32) - 1;
 
@@ -635,8 +633,8 @@ fn block_warp(
         w,
         h,
     } = args;
-    let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-    let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+    let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+    let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
     let ref_plane = &slot.planes[plane];
     let ref_stride = ref_plane.width;
     let last_x = ref_plane.width as i32 - 1;
@@ -834,9 +832,9 @@ fn overlapped_motion_compensation(
     target: ObmcTarget,
 ) -> Result<(), Error> {
     let ObmcTarget { plane, w, h } = target;
-    let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-    let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
-    let rv = rounding_variables(sequence.color_config.bit_depth, false);
+    let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+    let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
+    let rv = rounding_variables(sequence.bit_depth, false);
 
     if block.avail_u && tables_defs::SUBSAMPLED_SIZE[block.mi_size][sub_x][sub_y] >= BLOCK_8X8 {
         let w4 = tables_defs::NUM_4X4_BLOCKS_WIDE[block.mi_size];
@@ -929,18 +927,18 @@ fn predict_overlap(
         pred_h,
         cand_idx,
     } = args;
-    let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-    let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+    let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+    let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
     let mv_raw = state.mvs[cand_idx][0];
     let mv = [i32::from(mv_raw[0]), i32::from(mv_raw[1])];
     let ref_frame = state.ref_frames[cand_idx][0] as usize;
     let ref_idx = header.ref_frame_idx[ref_frame - LAST_FRAME];
     let pred_x = (x4 * 4) >> sub_x;
     let pred_y = (y4 * 4) >> sub_y;
-    let slot = &refs.slots[ref_idx];
+    let slot = &refs.slots[ref_idx as usize];
     let dims = RefDims {
-        upscaled_w: slot.upscaled_width,
-        height: slot.frame_height,
+        upscaled_w: slot.frame.upscaled_width,
+        height: slot.frame.frame_height,
     };
     let scaling = motion_vector_scaling(sequence, header, plane, &dims, (pred_x, pred_y), mv)?;
     let obmc_pred = block_inter_prediction(
@@ -957,7 +955,7 @@ fn predict_overlap(
         },
         state.interp_filters[cand_idx],
     );
-    let bit_depth = sequence.color_config.bit_depth;
+    let bit_depth = sequence.bit_depth;
     let mask = get_obmc_mask(if pass == 0 { pred_h } else { pred_w });
     let stride = state.plane_stride[plane];
     let dst = &mut state.curr_frame[plane];
@@ -1048,14 +1046,14 @@ fn wedge_master(dir: usize, i: usize, j: usize) -> u8 {
 fn difference_weight_mask(
     preds: &[Vec<i32>; 2],
     (w, h): (usize, usize),
-    bit_depth: u8,
+    bit_depth: i32,
     post_round: u32,
     mask_type: u8,
     pred_state: &mut InterPredState,
 ) {
     pred_state.mask.resize(w * h, 0);
     pred_state.mask_w = w;
-    let shift = u32::from(bit_depth - 8) + post_round;
+    let shift = (bit_depth - 8) as u32 + post_round;
     for i in 0..h {
         let row = i * w;
         for j in 0..w {
@@ -1107,10 +1105,10 @@ fn mask_blend(
         w,
         h,
     } = rect;
-    let sub_x = plane > 0 && sequence.color_config.subsampling_x;
-    let sub_y = plane > 0 && sequence.color_config.subsampling_y;
+    let sub_x = plane > 0 && sequence.subsampling_x;
+    let sub_y = plane > 0 && sequence.subsampling_y;
     let direct = (!sub_x && !sub_y) || (block.interintra && !block.wedge_interintra);
-    let bit_depth = sequence.color_config.bit_depth;
+    let bit_depth = sequence.bit_depth;
     let mw = pred_state.mask_w;
     let mask = &pred_state.mask;
 
@@ -1165,13 +1163,7 @@ fn distance_weights(
     let mut dist = [0i32; 2];
     for (list, slot) in dist.iter_mut().enumerate() {
         let h = header.order_hints[cand_refs[list] as usize];
-        let d = get_relative_dist(
-            h,
-            header.order_hint,
-            sequence.enable_order_hint,
-            sequence.order_hint_bits,
-        )
-        .abs();
+        let d = sequence.relative_dist(h, header.order_hint).abs();
         *slot = d.clamp(0, MAX_FRAME_DISTANCE);
     }
     let d0 = dist[1];

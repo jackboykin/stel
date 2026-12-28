@@ -19,16 +19,15 @@ pub(super) fn stream(
         return Ok(None);
     };
     let size = (
-        sequence.max_frame_width_minus_1 + 1,
-        sequence.max_frame_height_minus_1 + 1,
+        sequence.max_frame_width_minus_1 as u32 + 1,
+        sequence.max_frame_height_minus_1 as u32 + 1,
     );
     let judge = |block: &mut Block<'_>| av1::judge(block, &stream);
     judged(card, queue, handle, Codec::Av1, size, stream.len(), judge).map(Some)
 }
 
 fn taken(s: &SequenceHeader) -> bool {
-    let c = &s.color_config;
-    c.bit_depth == 8 && c.subsampling_x && c.subsampling_y
+    s.bit_depth == 8 && s.subsampling_x && s.subsampling_y
 }
 
 impl Other for Block<'_> {
@@ -65,7 +64,7 @@ impl Other for Block<'_> {
                 film_grain: Some(&frame.film_grain),
                 tiles: (&offsets, &sizes),
             },
-            extent: (h.upscaled_width, h.frame_height),
+            extent: (h.upscaled_width as u32, h.frame_height as u32),
             slot: (slot as u8, kept),
             names: f.names.map(|n| n.map(|s| s as u8)),
             refs: &refs,

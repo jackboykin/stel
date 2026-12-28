@@ -3,6 +3,10 @@
 //! Generated mechanically from the AV1 Bitstream & Decoding Process Specification,
 //! version 1.0.0-errata1 (`https://aomediacodec.github.io/av1-spec/av1-spec.pdf`), by `tools/extract-av1/extract.py`.
 
+pub(super) const SEGMENTATION_FEATURE_BITS: [i32; 8] = [8, 6, 6, 6, 6, 3, 0, 0];
+pub(super) const SEGMENTATION_FEATURE_SIGNED: [i32; 8] = [1, 1, 1, 1, 1, 0, 0, 0];
+pub(super) const SEGMENTATION_FEATURE_MAX: [i32; 8] = [255, 63, 63, 63, 63, 7, 0, 0];
+pub(super) const REMAP_LR_TYPE: [i32; 4] = [0, 3, 1, 2];
 pub(super) const WIENER_TAPS_MID: [i8; 3] = [3, -7, 15];
 pub(super) const SGRPROJ_XQD_MID: [i8; 2] = [-32, 31];
 pub(super) const WIENER_TAPS_MIN: [i8; 3] = [-5, -23, -17];

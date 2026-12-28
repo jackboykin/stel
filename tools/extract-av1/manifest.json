@@ -107,6 +107,10 @@
       "output": "codec/src/av1/tables_defs.rs",
       "doc": "5.11, 7, 8.3, 9.2 and 9.3: specification lookup tables.",
       "tables": [
+        {"name": "Segmentation_Feature_Bits", "type": "i32"},
+        {"name": "Segmentation_Feature_Signed", "type": "i32"},
+        {"name": "Segmentation_Feature_Max", "type": "i32"},
+        {"name": "Remap_Lr_Type", "type": "i32"},
         {"name": "Wiener_Taps_Mid", "type": "i8"},
         {"name": "Sgrproj_Xqd_Mid", "type": "i8"},
         {"name": "Wiener_Taps_Min", "type": "i8"},

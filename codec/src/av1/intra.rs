@@ -30,7 +30,7 @@ pub(super) struct IntraPredParams {
     pub(super) log2_h: usize,
     pub(super) max_x: usize,
     pub(super) max_y: usize,
-    pub(super) bit_depth: u8,
+    pub(super) bit_depth: i32,
     pub(super) angle_delta: i32,
     pub(super) enable_intra_edge_filter: bool,
     pub(super) filter_type: bool,
@@ -49,7 +49,7 @@ pub(super) fn round2_signed(x: i32, n: u32) -> i32 {
 }
 
 /// 4.7
-pub(super) fn clip1(x: i32, bit_depth: u8) -> u16 {
+pub(super) fn clip1(x: i32, bit_depth: i32) -> u16 {
     x.clamp(0, (1i32 << bit_depth) - 1) as u16
 }
 
@@ -199,7 +199,7 @@ fn apply_filter_intra_2x4(
     y: usize,
     taps: &[[i32; 7]; 8],
     nbr: &[i32; 7],
-    bit_depth: u8,
+    bit_depth: i32,
 ) {
     for i1 in 0..2 {
         let row = (y + i1) * stride + x;
@@ -474,7 +474,7 @@ fn edge_upsample_selection(w: usize, h: usize, filter_type: bool, delta: i32) ->
 }
 
 /// 7.11.2.11
-fn intra_edge_upsample(buf: &mut [i32; 132], num_px: usize, bit_depth: u8) {
+fn intra_edge_upsample(buf: &mut [i32; 132], num_px: usize, bit_depth: i32) {
     let mut dup = [0i32; 20];
     dup[0] = buf[1];
     dup[1..(num_px + 2)].copy_from_slice(&buf[1..(num_px + 2)]);
@@ -536,7 +536,7 @@ pub(super) struct CflParams {
     pub(super) max_luma_w: usize,
     pub(super) max_luma_h: usize,
     pub(super) alpha: i32,
-    pub(super) bit_depth: u8,
+    pub(super) bit_depth: i32,
 }
 
 /// 7.11.5

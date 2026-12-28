@@ -42,20 +42,20 @@ pub(super) struct ReconstructParams {
     pub(super) tx_sz: usize,
     pub(super) plane_tx_type: u8,
     pub(super) lossless: bool,
-    pub(super) bit_depth: u8,
+    pub(super) bit_depth: i32,
     pub(super) dc_quant: i32,
     pub(super) ac_quant: i32,
     pub(super) qm_level: Option<u8>,
 }
 
 /// 7.12.2 (`dc_q`)
-pub(super) fn dc_q(b: i32, bit_depth: u8) -> i32 {
-    tables_defs::DC_QLOOKUP[usize::from((bit_depth - 8) >> 1)][b.clamp(0, 255) as usize]
+pub(super) fn dc_q(b: i32, bit_depth: i32) -> i32 {
+    tables_defs::DC_QLOOKUP[(bit_depth as usize - 8) >> 1][b.clamp(0, 255) as usize]
 }
 
 /// 7.12.2 (`ac_q`)
-pub(super) fn ac_q(b: i32, bit_depth: u8) -> i32 {
-    tables_defs::AC_QLOOKUP[usize::from((bit_depth - 8) >> 1)][b.clamp(0, 255) as usize]
+pub(super) fn ac_q(b: i32, bit_depth: i32) -> i32 {
+    tables_defs::AC_QLOOKUP[(bit_depth as usize - 8) >> 1][b.clamp(0, 255) as usize]
 }
 
 /// 7.12.3
@@ -156,7 +156,7 @@ fn inverse_transform_2d(
     tx_sz: usize,
     plane_tx_type: u8,
     lossless: bool,
-    bit_depth: u8,
+    bit_depth: i32,
 ) -> Result<(), Error> {
     let log2_w = tables_defs::TX_WIDTH_LOG2[tx_sz];
     let log2_h = tables_defs::TX_HEIGHT_LOG2[tx_sz];
@@ -168,8 +168,8 @@ fn inverse_transform_2d(
         tables_defs::TRANSFORM_ROW_SHIFT[tx_sz]
     };
     let col_shift = if lossless { 0 } else { 4 };
-    let row_clamp = u32::from(bit_depth) + 8;
-    let col_clamp = (u32::from(bit_depth) + 6).max(16);
+    let row_clamp = bit_depth as u32 + 8;
+    let col_clamp = (bit_depth as u32 + 6).max(16);
     let col_lim = 1i32 << (col_clamp - 1);
     let rect_scale = log2_w.abs_diff(log2_h) == 1;
 

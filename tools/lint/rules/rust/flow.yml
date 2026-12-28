@@ -1,9 +1,12 @@
 # Found for the driver, which counts how deep control flow nests in each function. An `if`
 # that continues an `else` is its chain's next branch, not a level, and is not found.
+# An extracted file nests as the text it is made from does.
 # Blind spot: control flow written inside a macro's arguments.
 id: flow
 language: rust
 severity: hint
+ignores:
+  - "**/*_defs.rs"
 rule:
   any:
     - kind: if_expression

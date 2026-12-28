@@ -3,8 +3,7 @@
 use alloc::vec::Vec;
 
 use super::descriptor::floor_log2;
-use super::frame::CodedFrameHeader;
-use super::sequence::SequenceHeader;
+use super::syntax_defs::{CodedFrameHeader, SequenceHeader};
 use super::tables_defs;
 use super::tile::FrameDecodeState;
 
@@ -59,12 +58,12 @@ fn cdef_block(
         return;
     }
 
-    let bit_depth = sequence.color_config.bit_depth;
-    let coeff_shift = u32::from(bit_depth - 8);
+    let bit_depth = sequence.bit_depth;
+    let coeff_shift = (bit_depth - 8) as u32;
     let (y_dir, var) = cdef_direction(state, r, c, coeff_shift);
 
-    let raw_pri = i32::from(header.cdef.y_pri_strength[idx]) << coeff_shift;
-    let sec_str = i32::from(header.cdef.y_sec_strength[idx]) << coeff_shift;
+    let raw_pri = header.cdef_y_pri_strength[idx] << coeff_shift;
+    let sec_str = header.cdef_y_sec_strength[idx] << coeff_shift;
     let dir = if raw_pri == 0 { 0 } else { y_dir };
     let var_str = if (var >> 6) != 0 {
         floor_log2((var >> 6) as u32).min(12) as i32
@@ -76,7 +75,7 @@ fn cdef_block(
     } else {
         0
     };
-    let damping = i32::from(header.cdef.cdef_damping) + coeff_shift as i32;
+    let damping = header.cdef_damping + coeff_shift as i32;
     let mut params = CdefFilterParams {
         plane: 0,
         r,
@@ -89,13 +88,13 @@ fn cdef_block(
     };
     cdef_filter(sequence, state, &mut cdef_frame[0], &params);
 
-    if sequence.color_config.mono_chrome {
+    if sequence.mono_chrome {
         return;
     }
-    let uv_pri = i32::from(header.cdef.uv_pri_strength[idx]) << coeff_shift;
-    let uv_sec = i32::from(header.cdef.uv_sec_strength[idx]) << coeff_shift;
-    let sub_x = usize::from(sequence.color_config.subsampling_x);
-    let sub_y = usize::from(sequence.color_config.subsampling_y);
+    let uv_pri = header.cdef_uv_pri_strength[idx] << coeff_shift;
+    let uv_sec = header.cdef_uv_sec_strength[idx] << coeff_shift;
+    let sub_x = usize::from(sequence.subsampling_x);
+    let sub_y = usize::from(sequence.subsampling_y);
     let uv_dir = if uv_pri == 0 {
         0
     } else {
@@ -103,7 +102,7 @@ fn cdef_block(
     };
     params.pri_str = uv_pri;
     params.sec_str = uv_sec;
-    params.damping = i32::from(header.cdef.cdef_damping) + coeff_shift as i32 - 1;
+    params.damping = header.cdef_damping + coeff_shift as i32 - 1;
     params.dir = uv_dir;
     params.plane = 1;
     cdef_filter(sequence, state, &mut cdef_frame[1], &params);
@@ -197,8 +196,8 @@ fn cdef_filter(
     if p.pri_str == 0 && p.sec_str == 0 {
         return;
     }
-    let sub_x = usize::from(p.plane > 0 && sequence.color_config.subsampling_x);
-    let sub_y = usize::from(p.plane > 0 && sequence.color_config.subsampling_y);
+    let sub_x = usize::from(p.plane > 0 && sequence.subsampling_x);
+    let sub_y = usize::from(p.plane > 0 && sequence.subsampling_y);
     let x0 = (p.c * MI_SIZE) >> sub_x;
     let y0 = (p.r * MI_SIZE) >> sub_y;
     let w = 8 >> sub_x;

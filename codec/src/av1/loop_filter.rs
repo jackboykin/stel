@@ -1,8 +1,7 @@
 //! 7.14: loop filter process.
 
-use super::frame::{CodedFrameHeader, MAX_LOOP_FILTER};
 use super::intra::round2;
-use super::sequence::SequenceHeader;
+use super::syntax_defs::{CodedFrameHeader, MAX_LOOP_FILTER, SequenceHeader};
 use super::tables_defs;
 use super::tile::FrameDecodeState;
 
@@ -19,17 +18,13 @@ pub(super) fn loop_filter(
     header: &CodedFrameHeader,
     state: &mut FrameDecodeState,
 ) {
-    let num_planes = if sequence.color_config.mono_chrome {
-        1
-    } else {
-        3
-    };
+    let num_planes = sequence.num_planes as usize;
     for plane in 0..num_planes {
-        if plane > 0 && header.loop_filter.level[1 + plane] == 0 {
+        if plane > 0 && header.loop_filter_level[1 + plane] == 0 {
             continue;
         }
-        let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-        let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+        let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+        let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
         let row_step = 1usize << sub_y;
         let col_step = 1usize << sub_x;
         for pass in 0..2 {
@@ -56,8 +51,8 @@ fn loop_filter_edge(
     row: usize,
     col: usize,
 ) {
-    let sub_x = usize::from(plane > 0 && sequence.color_config.subsampling_x);
-    let sub_y = usize::from(plane > 0 && sequence.color_config.subsampling_y);
+    let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+    let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
     let (dx, dy) = if pass == 0 { (1usize, 0usize) } else { (0, 1) };
     let x = col * MI_SIZE;
     let y = row * MI_SIZE;
@@ -119,7 +114,7 @@ fn loop_filter_edge(
         dx,
         dy,
         filter_size,
-        bit_depth: sequence.color_config.bit_depth,
+        bit_depth: sequence.bit_depth,
     };
     let buf = &mut state.curr_frame[plane];
     for i in 0..MI_SIZE {
@@ -155,7 +150,7 @@ struct SampleFilterParams {
     dx: usize,
     dy: usize,
     filter_size: usize,
-    bit_depth: u8,
+    bit_depth: i32,
 }
 
 /// 7.14.4
@@ -172,7 +167,7 @@ fn adaptive_filter_strength(
     let r = state.ref_frames[idx][0];
     let mode = state.y_modes[idx];
     let mode_type = usize::from(mode >= NEARESTMV && mode != GLOBALMV && mode != GLOBAL_GLOBALMV);
-    let delta_lf = if header.delta_lf.as_ref().is_some_and(|d| d.delta_lf_multi) {
+    let delta_lf = if header.delta_lf_multi {
         let i = if plane == 0 { pass } else { plane + 1 };
         i32::from(state.delta_lfs[idx][i])
     } else {
@@ -180,7 +175,7 @@ fn adaptive_filter_strength(
     };
     let lvl =
         adaptive_filter_strength_selection(header, segment, r, mode_type, delta_lf, plane, pass);
-    let sharpness = i32::from(header.loop_filter.sharpness);
+    let sharpness = header.loop_filter_sharpness;
     let shift = if sharpness > 4 {
         2
     } else if sharpness > 0 {
@@ -214,20 +209,18 @@ fn adaptive_filter_strength_selection(
     pass: usize,
 ) -> i32 {
     let i = if plane == 0 { pass } else { plane + 1 };
-    let mut lvl_seg = (delta_lf + i32::from(header.loop_filter.level[i])).clamp(0, MAX_LOOP_FILTER);
+    let mut lvl_seg = (delta_lf + header.loop_filter_level[i]).clamp(0, MAX_LOOP_FILTER);
     let feature = SEG_LVL_ALT_LF_Y_V + i;
-    if let Some(seg) = &header.segmentation
-        && seg.feature_enabled[segment][feature]
-    {
-        lvl_seg = (seg.feature_data[segment][feature] + lvl_seg).clamp(0, MAX_LOOP_FILTER);
+    if header.feature(segment, feature) {
+        lvl_seg = (header.feature_data[segment][feature] + lvl_seg).clamp(0, MAX_LOOP_FILTER);
     }
-    if header.loop_filter.delta_enabled {
+    if header.loop_filter_delta_enabled {
         let n_shift = lvl_seg >> 5;
         if r == INTRA_FRAME {
-            lvl_seg += i32::from(header.loop_filter.ref_deltas[0]) << n_shift;
+            lvl_seg += header.loop_filter_ref_deltas[0] << n_shift;
         } else {
-            lvl_seg += (i32::from(header.loop_filter.ref_deltas[r as usize]) << n_shift)
-                + (i32::from(header.loop_filter.mode_deltas[mode_type]) << n_shift);
+            lvl_seg += (header.loop_filter_ref_deltas[r as usize] << n_shift)
+                + (header.loop_filter_mode_deltas[mode_type] << n_shift);
         }
         lvl_seg = lvl_seg.clamp(0, MAX_LOOP_FILTER);
     }

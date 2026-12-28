@@ -4,12 +4,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::Plane;
-use super::frame::{FilmGrainParams, GrainChromaScaling};
 use super::intra::{clip1, round2};
-use super::sequence::{ColorConfig, SequenceHeader};
+use super::syntax_defs::{FilmGrainParams, MC_IDENTITY, SequenceHeader};
 use super::tables_defs;
-
-const MC_IDENTITY: u8 = 0;
 
 type GrainGrid = [[i32; 82]; 73];
 
@@ -18,14 +15,14 @@ pub struct GrainTables {
     pub scaling: [[i32; 256]; 3],
 }
 
-pub fn grain_tables(color: &ColorConfig, params: &FilmGrainParams) -> GrainTables {
+pub fn grain_tables(color: &SequenceHeader, params: &FilmGrainParams) -> GrainTables {
     GrainTables {
         grain: generate_grain(color, params, grain_range(color.bit_depth)),
         scaling: scaling_lookup(color, params),
     }
 }
 
-const fn grain_range(bit_depth: u8) -> (i32, i32) {
+const fn grain_range(bit_depth: i32) -> (i32, i32) {
     let center = 128i32 << (bit_depth - 8);
     (-center, (256i32 << (bit_depth - 8)) - 1 - center)
 }
@@ -53,25 +50,28 @@ pub(super) fn apply_film_grain(
     params: &FilmGrainParams,
     planes: &mut [Plane],
 ) {
-    let tables = grain_tables(&sequence.color_config, params);
-    let range = grain_range(sequence.color_config.bit_depth);
+    if !params.apply_grain {
+        return;
+    }
+    let tables = grain_tables(sequence, params);
+    let range = grain_range(sequence.bit_depth);
     add_noise(sequence, params, &tables, range, planes);
 }
 
 /// 7.18.3.3
 fn generate_grain(
-    color: &ColorConfig,
+    color: &SequenceHeader,
     params: &FilmGrainParams,
     (grain_min, grain_max): (i32, i32),
 ) -> [GrainGrid; 3] {
     let bit_depth = color.bit_depth;
-    let scale_shift = u32::from(12 - bit_depth + params.grain_scale_shift);
-    let ar_shift = u32::from(params.ar_coeff_shift_minus_6 + 6);
-    let lag = isize::from(params.ar_coeff_lag);
-    let has_y = !params.point_y_value.is_empty();
+    let scale_shift = (12 - bit_depth + params.grain_scale_shift) as u32;
+    let ar_shift = (params.ar_coeff_shift_minus_6 + 6) as u32;
+    let lag = params.ar_coeff_lag as isize;
+    let has_y = params.num_y_points > 0;
 
     let mut luma = [[0i32; 82]; 73];
-    let mut reg = params.grain_seed;
+    let mut reg = params.grain_seed as u16;
     for row in &mut luma {
         for cell in row.iter_mut() {
             let g = if has_y {
@@ -101,20 +101,20 @@ fn generate_grain(
     let sub_y = usize::from(color.subsampling_y);
     let chroma_w = if sub_x != 0 { 44 } else { 82 };
     let chroma_h = if sub_y != 0 { 38 } else { 73 };
-    let has_cb = !params.point_cb_value.is_empty() || params.chroma_scaling_from_luma;
-    let has_cr = !params.point_cr_value.is_empty() || params.chroma_scaling_from_luma;
+    let has_cb = params.num_cb_points > 0 || params.chroma_scaling_from_luma;
+    let has_cr = params.num_cr_points > 0 || params.chroma_scaling_from_luma;
 
     fill_chroma_noise(
         &mut cb,
         (chroma_w, chroma_h),
-        params.grain_seed ^ 0xb524,
+        params.grain_seed as u16 ^ 0xb524,
         has_cb,
         scale_shift,
     );
     fill_chroma_noise(
         &mut cr,
         (chroma_w, chroma_h),
-        params.grain_seed ^ 0x49d8,
+        params.grain_seed as u16 ^ 0x49d8,
         has_cr,
         scale_shift,
     );
@@ -170,7 +170,7 @@ fn fill_chroma_noise(
     }
 }
 
-fn ar_filter_luma(luma: &[[i32; 82]; 73], coeffs: &[u8], x: usize, y: usize, lag: isize) -> i32 {
+fn ar_filter_luma(luma: &[[i32; 82]; 73], coeffs: &[i32], x: usize, y: usize, lag: isize) -> i32 {
     let mut s = 0i32;
     let mut pos = 0usize;
     for dr in -lag..=0 {
@@ -180,7 +180,7 @@ fn ar_filter_luma(luma: &[[i32; 82]; 73], coeffs: &[u8], x: usize, y: usize, lag
                 return s;
             }
             let nx = (x as isize + dc) as usize;
-            s += luma[ny][nx] * (i32::from(coeffs[pos]) - 128);
+            s += luma[ny][nx] * (coeffs[pos] - 128);
             pos += 1;
         }
     }
@@ -207,9 +207,9 @@ fn ar_filter_chroma(
     (sub_x, sub_y): (usize, usize),
     planes: GrainPlaneMask,
 ) -> (i32, i32) {
-    let lag = isize::from(params.ar_coeff_lag);
-    let coeff = |has: bool, coeffs: &[u8], idx: usize| {
-        if has { i32::from(coeffs[idx]) - 128 } else { 0 }
+    let lag = params.ar_coeff_lag as isize;
+    let coeff = |has: bool, coeffs: &[i32], idx: usize| {
+        if has { coeffs[idx] - 128 } else { 0 }
     };
     let mut s0 = 0i32;
     let mut s1 = 0i32;
@@ -246,29 +246,46 @@ fn luma_grain_avg(luma: &[[i32; 82]; 73], x: usize, y: usize, sub_x: usize, sub_
     round2_any(sum, (sub_x + sub_y) as u32)
 }
 
+impl FilmGrainParams {
+    fn points_y(&self) -> (&[i32], &[i32]) {
+        let n = self.num_y_points as usize;
+        (&self.point_y_value[..n], &self.point_y_scaling[..n])
+    }
+
+    fn points_cb(&self) -> (&[i32], &[i32]) {
+        let n = self.num_cb_points as usize;
+        (&self.point_cb_value[..n], &self.point_cb_scaling[..n])
+    }
+
+    fn points_cr(&self) -> (&[i32], &[i32]) {
+        let n = self.num_cr_points as usize;
+        (&self.point_cr_value[..n], &self.point_cr_scaling[..n])
+    }
+}
+
 /// 7.18.3.4
-fn scaling_lookup(color: &ColorConfig, params: &FilmGrainParams) -> [[i32; 256]; 3] {
+fn scaling_lookup(color: &SequenceHeader, params: &FilmGrainParams) -> [[i32; 256]; 3] {
     let num_planes = if color.mono_chrome { 1 } else { 3 };
     let mut luts = [[0i32; 256]; 3];
     for (plane, lut) in luts.iter_mut().enumerate().take(num_planes) {
-        let (xs, ys) = if plane == 0 || params.chroma_scaling_from_luma {
-            (&params.point_y_value, &params.point_y_scaling)
+        let (xs, ys): (&[i32], &[i32]) = if plane == 0 || params.chroma_scaling_from_luma {
+            params.points_y()
         } else if plane == 1 {
-            (&params.point_cb_value, &params.point_cb_scaling)
+            params.points_cb()
         } else {
-            (&params.point_cr_value, &params.point_cr_scaling)
+            params.points_cr()
         };
         if xs.is_empty() {
             continue;
         }
-        let first_x = usize::from(xs[0]);
-        let first_y = i32::from(ys[0]);
+        let first_x = xs[0] as usize;
+        let first_y = ys[0];
         lut[..first_x].fill(first_y);
         for i in 0..(xs.len() - 1) {
-            let x0 = usize::from(xs[i]);
-            let x1 = usize::from(xs[i + 1]);
-            let y0 = i32::from(ys[i]);
-            let y1 = i32::from(ys[i + 1]);
+            let x0 = xs[i] as usize;
+            let x1 = xs[i + 1] as usize;
+            let y0 = ys[i];
+            let y1 = ys[i + 1];
             let dx = (x1 - x0) as i32;
             let dy = y1 - y0;
             let delta = dy * ((65536 + (dx >> 1)) / dx);
@@ -276,8 +293,8 @@ fn scaling_lookup(color: &ColorConfig, params: &FilmGrainParams) -> [[i32; 256];
                 lut[x0 + x] = y0 + ((x as i32 * delta + 32768) >> 16);
             }
         }
-        let last_x = usize::from(xs[xs.len() - 1]);
-        let last_y = i32::from(ys[ys.len() - 1]);
+        let last_x = xs[xs.len() - 1] as usize;
+        let last_y = ys[ys.len() - 1];
         lut[last_x..].fill(last_y);
     }
     luts
@@ -312,8 +329,15 @@ struct ClipBounds {
 }
 
 #[derive(Clone, Copy)]
+struct GrainChromaScaling {
+    mult: i32,
+    luma_mult: i32,
+    offset: i32,
+}
+
+#[derive(Clone, Copy)]
 struct ChromaBlendConfig {
-    bit_depth: u8,
+    bit_depth: i32,
     scaling_shift: u32,
     min_val: i32,
     max_chroma: i32,
@@ -329,13 +353,9 @@ fn add_noise(
 ) {
     let w = planes[0].width;
     let h = planes[0].height;
-    let num_planes = if sequence.color_config.mono_chrome {
-        1
-    } else {
-        3
-    };
-    let sub_x = usize::from(sequence.color_config.subsampling_x);
-    let sub_y = usize::from(sequence.color_config.subsampling_y);
+    let num_planes = sequence.num_planes as usize;
+    let sub_x = usize::from(sequence.subsampling_x);
+    let sub_y = usize::from(sequence.subsampling_y);
 
     let shape = PlaneLayout {
         num_planes,
@@ -378,7 +398,7 @@ fn build_noise_image(
     }
 
     for luma_num in 0..num_stripes {
-        let mut reg = params.grain_seed;
+        let mut reg = params.grain_seed as u16;
         reg ^= (((luma_num * 37 + 178) & 255) as u16) << 8;
         reg ^= ((luma_num * 173 + 105) & 255) as u16;
         let mut x = 0;
@@ -528,11 +548,11 @@ fn blend_noise(
     (w, h): (usize, usize),
     planes: &mut [Plane],
 ) {
-    let bit_depth = sequence.color_config.bit_depth;
-    let bd_shift = u32::from(bit_depth - 8);
+    let bit_depth = sequence.bit_depth;
+    let bd_shift = (bit_depth - 8) as u32;
     let clip = if params.clip_to_restricted_range {
         let max_luma = 235i32 << bd_shift;
-        let max_chroma = if sequence.color_config.matrix_coefficients == MC_IDENTITY {
+        let max_chroma = if sequence.matrix_coefficients == MC_IDENTITY {
             max_luma
         } else {
             240i32 << bd_shift
@@ -550,7 +570,7 @@ fn blend_noise(
             max_chroma: max_v,
         }
     };
-    let scaling_shift = u32::from(params.grain_scaling_minus_8 + 8);
+    let scaling_shift = (params.grain_scaling_minus_8 + 8) as u32;
     let chroma_cfg = ChromaBlendConfig {
         bit_depth,
         scaling_shift,
@@ -558,13 +578,13 @@ fn blend_noise(
         max_chroma: clip.max_chroma,
     };
 
-    if !sequence.color_config.mono_chrome {
-        let sub_x = usize::from(sequence.color_config.subsampling_x);
-        let sub_y = usize::from(sequence.color_config.subsampling_y);
+    if !sequence.mono_chrome {
+        let sub_x = usize::from(sequence.subsampling_x);
+        let sub_y = usize::from(sequence.subsampling_y);
         let cw = (w + sub_x) >> sub_x;
         let ch = (h + sub_y) >> sub_y;
-        let has_cb = !params.point_cb_value.is_empty() || params.chroma_scaling_from_luma;
-        let has_cr = !params.point_cr_value.is_empty() || params.chroma_scaling_from_luma;
+        let has_cb = params.num_cb_points > 0 || params.chroma_scaling_from_luma;
+        let has_cr = params.num_cr_points > 0 || params.chroma_scaling_from_luma;
         let (y_slice, uv_slice) = planes.split_at_mut(1);
         let y_samples = &y_slice[0].samples;
         let (u_slice, v_slice) = uv_slice.split_at_mut(1);
@@ -620,7 +640,7 @@ fn blend_noise(
         }
     }
 
-    if !params.point_y_value.is_empty() {
+    if params.num_y_points > 0 {
         let y_samples = &mut planes[0].samples;
         for (i, sample) in y_samples.iter_mut().enumerate() {
             let orig = i32::from(*sample);
@@ -643,9 +663,8 @@ fn blend_chroma_sample(
     let merged = if from_luma {
         avg_luma
     } else {
-        let combined =
-            avg_luma * (i32::from(scale.luma_mult) - 128) + orig * (i32::from(scale.mult) - 128);
-        let v = (combined >> 6) + ((i32::from(scale.offset) - 256) << (cfg.bit_depth - 8));
+        let combined = avg_luma * (scale.luma_mult - 128) + orig * (scale.mult - 128);
+        let v = (combined >> 6) + ((scale.offset - 256) << (cfg.bit_depth - 8));
         i32::from(clip1(v, cfg.bit_depth))
     };
     let noise = round2(
@@ -655,8 +674,8 @@ fn blend_chroma_sample(
     (orig + noise).clamp(cfg.min_val, cfg.max_chroma) as u16
 }
 
-fn scale_lut(lut: &[i32; 256], index: i32, bit_depth: u8) -> i32 {
-    let shift = u32::from(bit_depth - 8);
+fn scale_lut(lut: &[i32; 256], index: i32, bit_depth: i32) -> i32 {
+    let shift = (bit_depth - 8) as u32;
     let x = (index >> shift) as usize;
     let rem = index - ((x as i32) << shift);
     if bit_depth == 8 || x == 255 {
