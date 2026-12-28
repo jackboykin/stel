@@ -1098,15 +1098,15 @@ fn loop_blocks(
                 work.push(*at.get(&t)?);
             }
         }
-        // A construct inside owns its merge block even when nothing reaches
-        // it, and each copy of the construct needs its own.
-        let own = insts
-            .iter()
-            .rev()
-            .nth(1)
-            .filter(|i| b != h && matches!(i.opcode, spv::OPSELECTIONMERGE | spv::OPLOOPMERGE));
-        if let Some(m) = own {
-            work.push(*at.get(&m.operands[0])?);
+        // A nested construct owns its merge and continue blocks even when
+        // nothing reaches them.
+        let own = match insts.iter().rev().nth(1) {
+            Some(m) if b != h && m.opcode == spv::OPSELECTIONMERGE => &m.operands[..1],
+            Some(m) if b != h && m.opcode == spv::OPLOOPMERGE => &m.operands[..2],
+            _ => &[],
+        };
+        for l in own {
+            work.push(*at.get(l)?);
         }
     }
     let mut blocks: Vec<usize> = seen.into_iter().collect();

@@ -1793,7 +1793,7 @@ mod tests {
     use alloc::format;
     use alloc::string::String;
 
-    use crate::tests::refusal;
+    use crate::tests::{compiled_body, refusal};
 
     const TYPES: &str = "%uint = OpTypeInt 32 0
 %float = OpTypeFloat 32
@@ -1906,6 +1906,55 @@ OpBranchConditional %some %t{k} %m{k}
         let most = crate::structure::NESTING as u32;
         let too_deep = format!("control flow nests deeper than {most} constructs");
         assert_eq!(nested(most + 1), too_deep);
+    }
+
+    const LANE: &str = "OpDecorate %id BuiltIn LocalInvocationIndex
+%uint = OpTypeInt 32 0
+%bool = OpTypeBool
+%true = OpConstantTrue %bool
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%in = OpTypePointer Input %uint
+%id = OpVariable %in Input";
+
+    #[test]
+    fn a_merge_nothing_reaches_may_read_what_was_never_computed() {
+        let body = "OpSelectionMerge %after None
+OpBranchConditional %true %leaves %skipped
+%skipped = OpLabel
+%lane = OpLoad %uint %id
+OpBranch %after
+%leaves = OpLabel
+OpReturn
+%after = OpLabel
+%sum = OpIAdd %uint %lane %one";
+        assert_eq!(compiled_body(LANE, body), Ok(()));
+    }
+
+    #[test]
+    fn a_loop_copied_keeps_a_continue_nothing_reaches() {
+        let body = "%lane = OpLoad %uint %id
+%some = OpINotEqual %bool %lane %zero
+OpBranch %outer
+%outer = OpLabel
+%trip = OpPhi %uint %zero %entry %next %again
+%more = OpULessThan %bool %trip %one
+OpLoopMerge %done %again None
+OpBranchConditional %more %inner %done
+%inner = OpLabel
+OpLoopMerge %left %unreached None
+OpBranchConditional %some %breaks %left
+%breaks = OpLabel
+OpBranch %left
+%unreached = OpLabel
+OpBranch %inner
+%left = OpLabel
+OpBranch %again
+%again = OpLabel
+%next = OpIAdd %uint %trip %one
+OpBranch %outer
+%done = OpLabel";
+        assert_eq!(compiled_body(LANE, body), Ok(()));
     }
 
     fn calls(count: u32, twice: bool) -> String {

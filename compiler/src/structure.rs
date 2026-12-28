@@ -179,6 +179,7 @@ struct Builder<'a> {
     f: &'a SpvFunc,
     idx: Vec<Option<usize>>,
     seen: Vec<bool>,
+    reached: Vec<bool>,
     /// Merge labels of every enclosing construct: a branch to one that is
     /// not a named jump leaves the structure.
     merges: Vec<u32>,
@@ -214,6 +215,7 @@ pub fn build(
         f,
         idx,
         seen: vec![false; id_count],
+        reached: vec![false; id_count],
         merges: Vec::new(),
         next_id: *next_id,
         sel_bits,
@@ -274,8 +276,15 @@ impl<'a> Builder<'a> {
         Ok(Dest::Chain)
     }
 
+    fn take(&mut self, t: u32, s: &Scope) -> Result<Dest, CompileError> {
+        if let Some(reached) = self.reached.get_mut(t as usize) {
+            *reached = true;
+        }
+        self.classify(t, s)
+    }
+
     fn go(&mut self, t: u32, from: u32, s: Scope) -> Result<Body, CompileError> {
-        let end = match self.classify(t, &s)? {
+        let end = match self.take(t, &s)? {
             Dest::Flow => End::Flow { from },
             Dest::Jump(to) => End::Jump { from, to },
             Dest::Chain => return self.region(t, Some(from), s, false),
@@ -326,20 +335,14 @@ impl<'a> Builder<'a> {
                 .map(|i| &insts[i])
                 .filter(|i| matches!(i.opcode, spv::OPSELECTIONMERGE | spv::OPLOOPMERGE));
             if !header && merge.is_some_and(|m| m.opcode == spv::OPLOOPMERGE) {
-                let (lp, next) = self.lp(lbl, prev, &s)?;
+                let lp = self.lp(lbl, prev, &s)?;
+                let next = self.after(lp.merge);
                 items.push(Item::Loop(Box::new(lp)));
                 match next {
-                    Some(m) => {
-                        (lbl, prev) = (m, None);
-                        continue;
-                    }
-                    None => {
-                        return Ok(Body {
-                            items,
-                            end: End::Joined,
-                        });
-                    }
+                    Step::End(end) => return Ok(Body { items, end }),
+                    Step::Next(m, from) => (lbl, prev) = (m, from),
                 }
+                continue;
             }
             if self.seen[lbl as usize] {
                 return Err(CompileError::new(format!(
@@ -379,7 +382,7 @@ impl<'a> Builder<'a> {
     }
 
     fn branch(&mut self, lbl: u32, t: u32, s: &Scope) -> Result<Step, CompileError> {
-        Ok(match self.classify(t, s)? {
+        Ok(match self.take(t, s)? {
             Dest::Flow => Step::End(End::Flow { from: lbl }),
             Dest::Jump(to) => Step::End(End::Jump { from: lbl, to }),
             Dest::Chain => Step::Next(t, Some(lbl)),
@@ -388,6 +391,7 @@ impl<'a> Builder<'a> {
 
     fn after(&self, merge: Merge) -> Step {
         match merge {
+            Merge::Own(m) if !self.reached[m as usize] => Step::End(End::Unreachable),
             Merge::Own(m) => Step::Next(m, None),
             Merge::Flow | Merge::To(_) => Step::End(End::Joined),
         }
@@ -444,7 +448,7 @@ impl<'a> Builder<'a> {
             Dest::Jump(x) => Some(x),
             Dest::Chain => None,
         };
-        let (dt, df) = (dest(self.classify(t, s)?), dest(self.classify(f, s)?));
+        let (dt, df) = (dest(self.take(t, s)?), dest(self.take(f, s)?));
         struct CondJumpChoice {
             when: bool,
             to: Target,
@@ -476,12 +480,7 @@ impl<'a> Builder<'a> {
         self.branch(lbl, rest, s)
     }
 
-    fn lp(
-        &mut self,
-        header: u32,
-        pre: Option<u32>,
-        s: &Scope,
-    ) -> Result<(Loop, Option<u32>), CompileError> {
+    fn lp(&mut self, header: u32, pre: Option<u32>, s: &Scope) -> Result<Loop, CompileError> {
         let insts = self.insts(header)?;
         let lm = &insts[insts.len() - 2];
         let (m, c) = (op(lm, 0)?, op(lm, 1)?);
@@ -516,11 +515,7 @@ impl<'a> Builder<'a> {
             None => None,
         };
         self.merges.pop();
-        let next = match merge {
-            Merge::Own(m) => Some(m),
-            _ => None,
-        };
-        let lp = Loop {
+        Ok(Loop {
             id,
             pre,
             header,
@@ -528,8 +523,7 @@ impl<'a> Builder<'a> {
             body,
             cont,
             merge,
-        };
-        Ok((lp, next))
+        })
     }
 
     fn default_place(
@@ -680,6 +674,9 @@ impl<'a> Builder<'a> {
             }
         }
         self.merges.pop();
+        if merge_default || !merge_lits.is_empty() {
+            self.reached[m as usize] = true;
+        }
         items.push(Item::Switch(Box::new(Switch {
             id,
             from: lbl,

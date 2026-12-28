@@ -258,7 +258,7 @@ mod tests {
         words
     }
 
-    pub(crate) fn refusal(globals: &str, body: &str) -> String {
+    pub(crate) fn compiled_body(globals: &str, body: &str) -> Result<(), String> {
         let module = format!(
             "OpCapability Shader
 OpMemoryModel Logical GLSL450
@@ -278,15 +278,17 @@ OpFunctionEnd
         let bound = case::Pipeline::parse("set\nbinding 0 SingleSlot 1")
             .unwrap()
             .layout;
-        let at = |wave| {
+        let [narrow, wide] = WaveSize::BOTH.map(|wave| {
             compile_compute(&words, "main", &Spec::default(), &bound, wave)
                 .map(drop)
                 .map_err(|e| e.msg)
-                .unwrap_err()
-        };
-        let refused = at(WaveSize::W32);
-        assert_eq!(refused, at(WaveSize::W64));
-        refused
+        });
+        assert_eq!(narrow, wide);
+        narrow
+    }
+
+    pub(crate) fn refusal(globals: &str, body: &str) -> String {
+        compiled_body(globals, body).unwrap_err()
     }
 
     fn compile_glsl(src: &str) -> Vec<u32> {
