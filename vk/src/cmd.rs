@@ -3,11 +3,9 @@ use std::sync::{Arc, Mutex};
 
 use stel_compiler::PushLoc;
 use stel_core::iface::IndirectBuffer;
-use stel_core::mem::BLOCK_SIZE;
-use stel_core::pm4::{
-    DmaCopy, FenceSignal, MAX_IB_DWORDS, Pm4Builder, QueueKind, release_mem_fence64,
-};
+use stel_core::pm4::{DmaCopy, FenceSignal, Pm4Builder, QueueKind, release_mem_fence64};
 
+use super::arena::Arena;
 use super::decode::{self, Coded, Coding, Decode, Parameters, Picture, VideoSession};
 use super::descriptor::{self, Set};
 use super::device::Device;
@@ -133,12 +131,6 @@ impl Default for State {
     }
 }
 
-const IB_CHUNK_DWORDS: usize = {
-    let block = (BLOCK_SIZE / 4) as usize;
-    let hw = MAX_IB_DWORDS as usize;
-    if block < hw { block } else { hw }
-};
-
 /// A command that reads the rendering it is in.
 #[derive(Clone, Copy)]
 pub(crate) enum InRendering {
@@ -204,19 +196,14 @@ pub(crate) struct CommandBuffer {
     continues: bool,
     late: Vec<Late>,
     pub pass: Option<InPass>,
-    words: Vec<u32>,
     ibs: Vec<IndirectBuffer>,
-    /// The memory of `ibs`, apart from `upload`, whose last piece is
-    /// still being filled.
-    ib_memory: Vec<Chunk>,
+    arena: Arena,
     pub state: Tracked,
     pub emitted: Option<EmittedDraw>,
     /// Pending `compute_acquire(invalidate_l0)` paired with a `compute_release`
     /// already emitted, deferred so upcoming compute register writes overlap
     /// with draining waves.
     pending_compute: Option<bool>,
-    upload: Vec<Chunk>,
-    upload_used: u64,
     scratch: Vec<Arc<Chunk>>,
     query_writes: Vec<QueryWrite>,
     executed: Vec<Arc<Ended>>,
@@ -237,7 +224,7 @@ unsafe impl Send for CommandBuffer {}
 pub(crate) struct Ended {
     device: *const Device,
     pub ibs: Vec<IndirectBuffer>,
-    memory: Vec<Chunk>,
+    arena: Arena,
     scratch: Vec<Arc<Chunk>>,
     query_writes: Vec<QueryWrite>,
     executed: Vec<Arc<Ended>>,
@@ -279,25 +266,44 @@ impl Ended {
             e.abandoned();
         }
     }
+
+    /// Whoever has a recording whole is all that still names it, and this is the
+    /// only way its memory is written again.
+    fn retire(mut self) -> Arena {
+        self.finish()
+    }
+
+    fn finish(&mut self) -> Arena {
+        let last = self.last.get_mut().unwrap_or_else(|e| e.into_inner());
+        let arena = core::mem::take(&mut self.arena);
+        let scratch = core::mem::take(&mut self.scratch);
+        if let Err(r) = last.take().map_or(Ok(true), |p| p.wait(u64::MAX)) {
+            eprintln!(
+                "[stel-vk] lost the queue while freeing a command buffer ({r}); its memory stays reserved"
+            );
+            return Arena::default();
+        }
+        for r in scratch {
+            // SAFETY: see the Send impl.
+            unsafe { (*self.device).release_scratch(r) };
+        }
+        arena
+    }
 }
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        let last = *self.last.get_mut().unwrap_or_else(|e| e.into_inner());
-        if let Err(r) = last.map_or(Ok(true), |p| p.wait(u64::MAX)) {
-            eprintln!(
-                "[stel-vk] lost the queue while freeing a command buffer ({r}); its memory stays reserved"
-            );
-            return;
-        }
-        for c in self.memory.drain(..) {
+        for c in self.finish().chunks {
             // SAFETY: see the Send impl.
             unsafe { (*self.device).free(c) };
         }
-        for r in self.scratch.drain(..) {
-            // SAFETY: see the Send impl.
-            unsafe { (*self.device).release_scratch(r) };
-        }
+    }
+}
+
+impl Drop for CommandBuffer {
+    fn drop(&mut self) {
+        self.reset();
+        self.trim();
     }
 }
 
@@ -326,12 +332,12 @@ impl CommandBuffer {
     }
 
     fn reset(&mut self) {
-        self.ended = None;
-        for c in self.upload.drain(..).chain(self.ib_memory.drain(..)) {
-            // SAFETY: see the Send impl.
-            unsafe { (*self.device).free(c) };
+        if let Some(e) = self.ended.take().and_then(Arc::into_inner) {
+            self.arena = e.retire();
         }
-        self.upload_used = 0;
+        for c in self.arena.rewind() {
+            self.device().free(c);
+        }
         for r in self.scratch.drain(..) {
             // SAFETY: see the Send impl.
             unsafe { (*self.device).release_scratch(r) };
@@ -344,39 +350,33 @@ impl CommandBuffer {
         self.executed.clear();
         self.late.clear();
         self.continues = false;
-        self.words.clear();
         self.ibs.clear();
         *self.state = State::default();
         self.error = None;
     }
 
-    fn flush_ib(&mut self) -> Result<(), VkResult> {
-        if self.words.is_empty() {
-            return Ok(());
+    fn trim(&mut self) {
+        if self.arena.idle() {
+            for c in core::mem::take(&mut self.arena).chunks {
+                self.device().free(c);
+            }
         }
-        dump_ib(&self.words);
-        let bytes = self.words.len() as u64 * 4;
-        let chunk = self.device().alloc(bytes, PAGE)?;
-        // SAFETY: the chunk holds `bytes`.
-        unsafe { write_words(chunk.cpu, &self.words) };
-        self.ibs.push(IndirectBuffer {
-            va: chunk.va,
-            dwords: self.words.len() as u32,
-        });
-        self.ib_memory.push(chunk);
-        self.words.clear();
-        Ok(())
+    }
+
+    fn fill<T>(&mut self, bytes: u64, f: impl Fn(&mut Arena) -> Option<T>) -> Result<T, VkResult> {
+        if let Some(put) = f(&mut self.arena) {
+            return Ok(put);
+        }
+        let chunk = self.device().alloc(self.arena.next(bytes), PAGE)?;
+        self.ibs.extend(self.arena.close());
+        self.arena.add(chunk);
+        f(&mut self.arena).ok_or(VK_ERROR_UNKNOWN)
     }
 
     fn push_words(&mut self, dwords: &[u32]) {
-        if !self.words.is_empty()
-            && self.words.len() + dwords.len() > IB_CHUNK_DWORDS
-            && let Err(r) = self.flush_ib()
-        {
+        if let Err(r) = self.fill(dwords.len() as u64 * 4, |a| a.push(dwords)) {
             self.fail(r, "no memory for indirect buffer");
-            return;
         }
-        self.words.extend_from_slice(dwords);
     }
 
     fn close_run(&mut self) -> Result<(), VkResult> {
@@ -384,8 +384,8 @@ impl CommandBuffer {
         if let Some(r) = self.error {
             return Err(r);
         }
-        self.flush_ib()
-            .inspect_err(|&r| self.fail(r, "no memory for indirect buffer"))
+        self.ibs.extend(self.arena.close());
+        Ok(())
     }
 
     /// Buffers recorded elsewhere take their place after what is recorded
@@ -506,43 +506,12 @@ impl CommandBuffer {
         }
     }
 
-    pub(crate) fn upload(&mut self, bytes: u64) -> Result<(u64, *mut u8), VkResult> {
-        self.upload_on(bytes, UPLOAD_ALIGN)
-    }
-
-    fn upload_on(&mut self, bytes: u64, align: u64) -> Result<(u64, *mut u8), VkResult> {
-        struct UploadSpan {
-            offset: u64,
-            va: u64,
-            cpu: *mut u8,
-        }
-        let at = self.upload_used.next_multiple_of(align);
-        let span = match self.upload.last() {
-            Some(c) if at + bytes <= c.bytes() => UploadSpan {
-                offset: at,
-                va: c.va,
-                cpu: c.cpu,
-            },
-            _ => {
-                let chunk = self.device().alloc(bytes.max(UPLOAD_CHUNK), PAGE)?;
-                let start = UploadSpan {
-                    offset: 0,
-                    va: chunk.va,
-                    cpu: chunk.cpu,
-                };
-                self.upload.push(chunk);
-                start
-            }
-        };
-        self.upload_used = span.offset + bytes;
-        // SAFETY: `span.offset + bytes` lies inside the chunk.
-        Ok((span.va + span.offset, unsafe {
-            span.cpu.add(span.offset as usize)
-        }))
+    pub(crate) fn upload(&mut self, bytes: u64, align: u64) -> Result<(u64, *mut u8), VkResult> {
+        self.fill(bytes, |a| a.upload(bytes, align))
     }
 
     pub(crate) fn upload_words(&mut self, words: &[u32]) -> Result<u64, VkResult> {
-        let (va, cpu) = self.upload(words.len() as u64 * 4)?;
+        let (va, cpu) = self.upload(words.len() as u64 * 4, UPLOAD_ALIGN)?;
         // SAFETY: the upload holds the words.
         unsafe { write_words(cpu, words) };
         Ok(va)
@@ -628,20 +597,23 @@ pub(crate) unsafe extern "system" fn destroy_command_pool(
     unsafe {
         if let Some(pool) = drop_handle::<CommandPool>(p) {
             for b in pool.buffers {
-                cb(b).reset();
                 drop_dispatchable::<CommandBuffer>(b);
             }
         }
     }
 }
 
-/// A pool keeps no memory its buffers do not hold, so there is nothing to
-/// trim.
 pub(crate) unsafe extern "system" fn trim_command_pool(
     _h: VkDevice,
-    _p: VkCommandPool,
+    p: VkCommandPool,
     _flags: VkCommandPoolTrimFlags,
 ) {
+    // SAFETY: this driver's pool and its buffers.
+    unsafe {
+        for &b in &handle::<CommandPool>(p).buffers {
+            cb(b).trim();
+        }
+    }
 }
 
 /// The group has one device, so the mask is always that device.
@@ -677,14 +649,11 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 continues: false,
                 late: Vec::new(),
                 pass: None,
-                words: Vec::new(),
                 ibs: Vec::new(),
-                ib_memory: Vec::new(),
+                arena: Arena::default(),
                 state: Tracked::default(),
                 emitted: None,
                 pending_compute: None,
-                upload: Vec::new(),
-                upload_used: 0,
                 scratch: Vec::new(),
                 query_writes: Vec::new(),
                 executed: Vec::new(),
@@ -713,7 +682,6 @@ pub(crate) unsafe extern "system" fn free_command_buffers(
             if b.is_null() {
                 continue;
             }
-            cb(b).reset();
             pool.buffers.retain(|&x| x != b);
             drop_dispatchable::<CommandBuffer>(b);
         }
@@ -746,8 +714,7 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
     if let Err(r) = c.close_run() {
         return r;
     }
-    let mut memory = core::mem::take(&mut c.upload);
-    memory.append(&mut c.ib_memory);
+    let arena = core::mem::take(&mut c.arena);
     let ibs = core::mem::take(&mut c.ibs);
     let scratch = core::mem::take(&mut c.scratch);
     let query_writes = core::mem::take(&mut c.query_writes);
@@ -756,7 +723,7 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
     c.ended = Some(Arc::new(Ended {
         device: c.device,
         ibs,
-        memory,
+        arena,
         scratch,
         query_writes,
         executed,
@@ -769,12 +736,12 @@ pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> V
 /// With `STEL_DUMP_IB` naming a directory, the queue preamble and every
 /// recording that ends are written there as `ib-N.bin`, raw dwords in
 /// order, for a pm4 decoder.
-pub(crate) fn dump_ib(words: &[u32]) {
+pub(crate) fn dump_ib(words: impl FnOnce() -> Vec<u32>) {
     use std::sync::atomic::{AtomicU32, Ordering};
     static SEQ: AtomicU32 = AtomicU32::new(0);
     dump("STEL_DUMP_IB", || {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let bytes = words().iter().flat_map(|w| w.to_le_bytes()).collect();
         vec![(format!("ib-{n}.bin"), bytes)]
     });
 }
@@ -799,9 +766,6 @@ pub(crate) fn dump(var: &str, made: impl FnOnce() -> Vec<(String, Vec<u8>)>) {
     }
 }
 
-/// Upload memory comes in pieces of this size, or one piece as large as a
-/// single request that does not fit.
-const UPLOAD_CHUNK: u64 = 64 * 1024;
 /// Everything uploaded starts on a descriptor slot, which also meets the
 /// shader's scalar loads.
 const UPLOAD_ALIGN: u64 = descriptor::SLOT;
@@ -900,7 +864,7 @@ pub(crate) unsafe extern "system" fn cmd_update_buffer(
 ) {
     // SAFETY: this driver's command buffer and buffer.
     let (c, b) = unsafe { (cb(h), handle::<Buffer>(dst)) };
-    let from = match c.upload(size) {
+    let from = match c.upload(size, UPLOAD_ALIGN) {
         Ok((va, cpu)) => {
             // SAFETY: `data` holds `size` bytes (at most 65536), and so
             // does the upload.
@@ -1501,7 +1465,7 @@ fn record_video(
     bytes: usize,
     f: impl FnOnce(u64, &mut [u8]) -> Result<Package, &'static str>,
 ) {
-    let (va, cpu) = match c.upload_on(bytes as u64, MESSAGE_ALIGN) {
+    let (va, cpu) = match c.upload(bytes as u64, MESSAGE_ALIGN) {
         Ok(at) => at,
         Err(r) => return c.fail(r, "no memory for a video message"),
     };

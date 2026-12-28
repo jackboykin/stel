@@ -156,7 +156,7 @@ fn init_queue(
     let ib = dev.alloc((preamble.len() * 4) as u64, PAGE)?;
     // SAFETY: `ib` holds `preamble.len() * 4` bytes of live VRAM.
     unsafe { write_words(ib.cpu, preamble) };
-    super::cmd::dump_ib(preamble);
+    super::cmd::dump_ib(|| preamble.to_vec());
     let seq = match queue.submit(&[IndirectBuffer {
         va: ib.va,
         dwords: preamble.len() as u32,
@@ -1092,11 +1092,19 @@ pub(crate) unsafe extern "system" fn device_wait_idle(h: VkDevice) -> VkResult {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use core::ptr::{null, null_mut};
+
     use stel_core::iface::{Interface, Memory};
     use stel_core::mem::BLOCK_SIZE;
     use stel_core::props::DeviceProps;
 
     use super::*;
+    use crate::cmd;
+    use crate::vk_defs::{
+        VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_LEVEL_SECONDARY,
+        VkCommandBufferAllocateInfo, VkCommandBufferLevel, VkCommandPool, VkCommandPoolCreateInfo,
+        VkDeviceQueueCreateInfo, zeroed,
+    };
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum Call {
@@ -1258,49 +1266,192 @@ pub(crate) mod tests {
         }
     }
 
+    struct Rig {
+        probe: Arc<Mutex<Probe>>,
+        phys: VkPhysicalDevice,
+        dev: VkDevice,
+        queue: VkQueue,
+        pool: VkCommandPool,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let probe = Arc::default();
+            let shared = shared(&probe);
+            let phys = new_dispatchable(PhysicalDevice { shared });
+            let (mut dev, mut queue) = (null_mut(), null_mut());
+            let mut pool = 0;
+            let prio = 1.0f32;
+            let mut qci: VkDeviceQueueCreateInfo = zeroed();
+            qci.queueFamilyIndex = COMPUTE_FAMILY;
+            qci.queueCount = 1;
+            qci.pQueuePriorities = &prio;
+            let mut dci: VkDeviceCreateInfo = zeroed();
+            dci.queueCreateInfoCount = 1;
+            dci.pQueueCreateInfos = &qci;
+            let mut pci: VkCommandPoolCreateInfo = zeroed();
+            pci.queueFamilyIndex = COMPUTE_FAMILY;
+            // SAFETY: valid test handles, create infos and out pointers.
+            unsafe {
+                assert_eq!(create_device(phys, &dci, null(), &mut dev), VK_SUCCESS);
+                get_device_queue(dev, COMPUTE_FAMILY, 0, &mut queue);
+                cmd::create_command_pool(dev, &pci, null(), &mut pool);
+            }
+            Self {
+                probe,
+                phys,
+                dev,
+                queue,
+                pool,
+            }
+        }
+
+        fn device(&self) -> &Device {
+            // SAFETY: live until the rig is dropped.
+            unsafe { dispatchable(self.dev) }
+        }
+
+        fn asked(&self) -> (u64, u64) {
+            self.device().heap().asked
+        }
+
+        fn buffer(&self, level: VkCommandBufferLevel) -> VkCommandBuffer {
+            let mut info: VkCommandBufferAllocateInfo = zeroed();
+            info.commandPool = self.pool;
+            info.commandBufferCount = 1;
+            info.level = level;
+            let mut b = null_mut();
+            // SAFETY: a valid info and out pointer.
+            unsafe { cmd::allocate_command_buffers(self.dev, &info, &mut b) };
+            b
+        }
+
+        fn record(&self, b: VkCommandBuffer, mark: u32) -> Recorded {
+            // SAFETY: this rig's buffer, and a valid info.
+            unsafe {
+                cmd::begin_command_buffer(b, &zeroed());
+                let c = cmd::cb(b);
+                let (va, cpu) = c.upload(64, 64).unwrap();
+                write_words(cpu, &[mark; 16]);
+                c.emit(|p| p.put(&[mark; 16]));
+                assert_eq!(cmd::end_command_buffer(b), VK_SUCCESS);
+                let ib = cmd::ended(b).unwrap().ibs[0];
+                let words = cpu.offset(ib.va as isize - va as isize);
+                Recorded {
+                    va: [va, ib.va],
+                    cpu: [cpu.cast(), words.cast()],
+                    mark,
+                }
+            }
+        }
+
+        fn submit(&self, b: VkCommandBuffer) {
+            let mut info: VkSubmitInfo = zeroed();
+            info.commandBufferCount = 1;
+            info.pCommandBuffers = &b;
+            // SAFETY: this rig's queue and buffer.
+            assert_eq!(unsafe { queue_submit(self.queue, 1, &info, 0) }, VK_SUCCESS);
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            // SAFETY: nothing uses the handles after this.
+            unsafe {
+                cmd::destroy_command_pool(self.dev, self.pool, null());
+                destroy_device(self.dev, null());
+                drop_dispatchable::<PhysicalDevice>(self.phys);
+            }
+        }
+    }
+
+    struct Recorded {
+        va: [u64; 2],
+        cpu: [*const [u32; 16]; 2],
+        mark: u32,
+    }
+
+    impl Recorded {
+        fn stands(&self) -> bool {
+            // SAFETY: the fake card keeps its memory as long as it lives.
+            let words = self.cpu.map(|c| unsafe { c.read_volatile() });
+            words == [[self.mark; 16]; 2]
+        }
+    }
+
+    #[test]
+    fn memory_the_card_may_still_read_is_not_written_again() {
+        let rig = Rig::new();
+        let b = rig.buffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+        let first = rig.record(b, 1);
+        rig.submit(b);
+        let waited = rig.probe.lock().unwrap().waits;
+        let second = rig.record(b, 2);
+        assert_eq!(rig.probe.lock().unwrap().waits, waited + 1);
+        assert_eq!(first.va, second.va);
+        rig.submit(b);
+        rig.probe.lock().unwrap().fail = Some(Call::Wait);
+        let third = rig.record(b, 3);
+        assert_ne!(second.va, third.va);
+        assert!(second.stands() && third.stands());
+    }
+
+    #[test]
+    fn a_secondary_a_primary_holds_is_not_written_again() {
+        let rig = Rig::new();
+        let primary = rig.buffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+        let secondary = rig.buffer(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+        let held = rig.record(secondary, 1);
+        // SAFETY: this rig's buffers.
+        unsafe {
+            cmd::begin_command_buffer(primary, &zeroed());
+            cmd::cmd_execute_commands(primary, 1, &secondary);
+            cmd::end_command_buffer(primary);
+        }
+        let next = rig.record(secondary, 2);
+        assert_ne!(held.va, next.va);
+        assert!(held.stands() && next.stands());
+    }
+
+    #[test]
+    fn a_frame_like_the_last_asks_for_no_memory() {
+        let rig = Rig::new();
+        let b = rig.buffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+        let frame = |mark| {
+            rig.record(b, mark);
+            rig.submit(b);
+            // SAFETY: this rig's queue and pool.
+            unsafe {
+                queue_wait_idle(rig.queue);
+                cmd::reset_command_pool(rig.dev, rig.pool, 0);
+            }
+        };
+        let before = rig.asked();
+        frame(1);
+        let kept = rig.asked();
+        assert_eq!(kept, (before.0 + 1, before.1));
+        frame(2);
+        assert_eq!(rig.asked(), kept);
+        // SAFETY: this rig's pool.
+        let trim = || unsafe { cmd::trim_command_pool(rig.dev, rig.pool, 0) };
+        trim();
+        assert_eq!(rig.asked(), (kept.0, kept.1 + 1));
+        let recorded = rig.record(b, 3);
+        trim();
+        assert_eq!(rig.asked(), (kept.0 + 1, kept.1 + 1));
+        assert!(recorded.stands());
+        // SAFETY: this rig's buffer, not used again.
+        unsafe { cmd::free_command_buffers(rig.dev, rig.pool, 1, &b) };
+        assert_eq!(rig.asked(), (kept.0 + 1, kept.1 + 2));
+    }
+
     #[test]
     fn compute_only_device_uses_only_compute_queue() {
-        use super::super::vk_defs::{
-            VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-            VkDeviceQueueCreateInfo, zeroed,
-        };
-
-        let probe = Arc::default();
-        let shared = shared(&probe);
-        let phys = new_dispatchable(PhysicalDevice { shared });
-        let prio = 1.0f32;
-        let mut qci: VkDeviceQueueCreateInfo = zeroed();
-        qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-        qci.queueFamilyIndex = COMPUTE_FAMILY;
-        qci.queueCount = 1;
-        qci.pQueuePriorities = &prio;
-        let mut dci: VkDeviceCreateInfo = zeroed();
-        dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-        dci.queueCreateInfoCount = 1;
-        dci.pQueueCreateInfos = &qci;
-
-        let mut dev_h: VkDevice = core::ptr::null_mut();
-        // SAFETY: valid test handles and create infos.
-        let r = unsafe { create_device(phys, &dci, core::ptr::null(), &mut dev_h) };
-        assert_eq!(r, VK_SUCCESS);
-        assert_eq!(probe.lock().unwrap().created, [Engine::Compute]);
-
-        // SAFETY: `dev_h` is live until destroyed below.
-        let dev = unsafe { dispatchable::<Device>(dev_h) };
+        let rig = Rig::new();
+        assert_eq!(rig.probe.lock().unwrap().created, [Engine::Compute]);
+        let dev = rig.device();
         assert!(dev.queue(GRAPHICS_FAMILY).is_none());
-        assert!(dev.queue(COMPUTE_FAMILY).is_some());
         assert!(dev.rings.get().is_none());
         assert!(dev.queue(COMPUTE_FAMILY).unwrap().drain.get().is_some());
-
-        let mut q_h: VkQueue = core::ptr::null_mut();
-        // SAFETY: valid device and out pointer.
-        unsafe { get_device_queue(dev_h, COMPUTE_FAMILY, 0, &mut q_h) };
-        assert!(!q_h.is_null());
-
-        // SAFETY: nothing uses either handle after this.
-        unsafe {
-            destroy_device(dev_h, core::ptr::null());
-            drop_dispatchable::<PhysicalDevice>(phys);
-        }
     }
 }

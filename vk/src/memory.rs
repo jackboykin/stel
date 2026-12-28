@@ -107,14 +107,14 @@ enum Backing {
 
 #[cfg(test)]
 impl Chunk {
-    pub(crate) fn host(va: u64, cpu: *mut u8) -> Self {
+    pub(crate) fn host(va: u64, cpu: *mut u8, bytes: u64) -> Self {
         Self {
             va,
             cpu,
             backing: Backing::Carved {
                 block: 0,
                 first: 0,
-                count: 0,
+                count: (bytes / PAGE) as usize,
             },
         }
     }
@@ -134,6 +134,26 @@ impl Chunk {
             Backing::Shared(m) => Some(m),
             _ => None,
         }
+    }
+
+    pub(crate) fn place(&self, at: u64) -> (u64, *mut u8) {
+        assert!(at <= self.bytes());
+        // SAFETY: `at` lies in the chunk.
+        (self.va + at, unsafe { self.cpu.add(at as usize) })
+    }
+
+    pub(crate) fn write(&self, at: u64, words: &[u32]) {
+        assert!(at + words.len() as u64 * 4 <= self.bytes());
+        // SAFETY: the words lie in the chunk.
+        unsafe { write_words(self.place(at).1, words) };
+    }
+
+    pub(crate) fn read(&self, at: u64, dwords: u32) -> Vec<u32> {
+        assert!(at + u64::from(dwords) * 4 <= self.bytes());
+        let from = self.place(at).1.cast::<u32>();
+        // SAFETY: the words lie in the chunk.
+        let word = |i| unsafe { from.add(i as usize).read_volatile() };
+        (0..dwords).map(word).collect()
     }
 
     pub(crate) fn bytes(&self) -> u64 {
@@ -162,6 +182,8 @@ pub(crate) struct Heap {
     slabs: Vec<Slab>,
     pool: Vec<Pooled>,
     pool_bytes: u64,
+    #[cfg(test)]
+    pub asked: (u64, u64),
 }
 
 impl Heap {
@@ -234,6 +256,10 @@ impl Heap {
         place: Blocks,
         mtype: MemType,
     ) -> Result<Chunk, Error> {
+        #[cfg(test)]
+        {
+            self.asked.0 += 1;
+        }
         if bytes > BLOCK_SIZE / 2 || align > BLOCK_SIZE / 2 {
             let mem = self.alloc_blocks(card, bytes, align, place, mtype)?;
             return Ok(Chunk {
@@ -279,6 +305,10 @@ impl Heap {
     }
 
     pub(crate) fn free(&mut self, card: &mut dyn Interface, chunk: Chunk) -> Result<(), Error> {
+        #[cfg(test)]
+        {
+            self.asked.1 += 1;
+        }
         match chunk.backing {
             Backing::Own { mem, place, mtype } => self.recycle(card, mem, place, mtype),
             Backing::Shared(mem) => card.free(mem),

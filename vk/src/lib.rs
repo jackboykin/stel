@@ -1,6 +1,7 @@
 use stel_vk_defs as vk_defs;
 
 mod advert;
+mod arena;
 mod blend;
 mod cmd;
 mod decode;

@@ -849,7 +849,7 @@ mod tests {
         vram.resize(slots * SLOT_DWORDS, 0xdead_beef);
         let mut p = Pool {
             device: core::ptr::null(),
-            mem: Some(Chunk::host(0x10_0000, vram.as_mut_ptr().cast())),
+            mem: Some(Chunk::host(0x10_0000, vram.as_mut_ptr().cast(), 0)),
             mirror: vec![0; slots * SLOT_DWORDS].into_boxed_slice(),
             used: vec![0; slots.div_ceil(64)].into_boxed_slice(),
             sets: (0..sets).map(|_| Set::FREE).collect(),

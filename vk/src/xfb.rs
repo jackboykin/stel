@@ -104,8 +104,8 @@ pub(crate) fn begin(c: &mut CommandBuffer, resumed: &[(u64, u64)]) {
 /// A state block for this command buffer's transform feedback, zeroed
 /// when it runs.
 fn state_block(c: &mut CommandBuffer) -> Option<u64> {
-    match c.upload(STATE_BYTES + STATE_ALIGN) {
-        Ok((va, _)) => Some(va.next_multiple_of(STATE_ALIGN)),
+    match c.upload(STATE_BYTES, STATE_ALIGN) {
+        Ok((va, _)) => Some(va),
         Err(r) => {
             c.fail(r, "no memory for a transform feedback state block");
             None
