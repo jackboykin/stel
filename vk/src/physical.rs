@@ -79,17 +79,16 @@ use super::vk_defs::{
     VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
     VkPhysicalDeviceProtectedMemoryProperties, VkPhysicalDeviceRobustness2PropertiesKHR,
     VkPhysicalDeviceSamplerFilterMinmaxProperties,
-    VkPhysicalDeviceShaderIntegerDotProductProperties, VkPhysicalDeviceSparseImageFormatInfo2,
-    VkPhysicalDeviceSubgroupProperties, VkPhysicalDeviceSubgroupSizeControlProperties,
-    VkPhysicalDeviceTexelBufferAlignmentProperties, VkPhysicalDeviceTimelineSemaphoreProperties,
-    VkPhysicalDeviceToolProperties, VkPhysicalDeviceTransformFeedbackPropertiesEXT,
+    VkPhysicalDeviceShaderIntegerDotProductProperties, VkPhysicalDeviceSubgroupProperties,
+    VkPhysicalDeviceSubgroupSizeControlProperties, VkPhysicalDeviceTexelBufferAlignmentProperties,
+    VkPhysicalDeviceTimelineSemaphoreProperties, VkPhysicalDeviceToolProperties,
+    VkPhysicalDeviceTransformFeedbackPropertiesEXT,
     VkPhysicalDeviceVertexAttributeDivisorProperties,
     VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT, VkPhysicalDeviceVideoFormatInfoKHR,
     VkPhysicalDeviceVulkan11Properties, VkPhysicalDeviceVulkan12Properties,
     VkPhysicalDeviceVulkan13Properties, VkQueueFamilyProperties, VkQueueFamilyProperties2,
     VkQueueFamilyQueryResultStatusPropertiesKHR, VkQueueFamilyVideoPropertiesKHR, VkResult,
-    VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties,
-    VkSparseImageFormatProperties2, VkStructureType, VkVideoCapabilitiesKHR,
+    VkSemaphoreTypeCreateInfo, VkStructureType, VkVideoCapabilitiesKHR,
     VkVideoCodecOperationFlagsKHR, VkVideoDecodeAV1CapabilitiesKHR, VkVideoDecodeCapabilitiesKHR,
     VkVideoDecodeH264CapabilitiesKHR, VkVideoFormatPropertiesKHR, VkVideoProfileInfoKHR,
     VkVideoProfileListInfoKHR,
@@ -1020,20 +1019,6 @@ pub(crate) fn image_format_properties(
     })
 }
 
-pub(crate) unsafe extern "system" fn get_sparse_image_format_properties(
-    _h: VkPhysicalDevice,
-    _format: VkFormat,
-    _ty: VkImageType,
-    _samples: VkSampleCountFlagBits,
-    _usage: VkImageUsageFlags,
-    _tiling: VkImageTiling,
-    count: *mut u32,
-    _out: *mut VkSparseImageFormatProperties,
-) {
-    // SAFETY: valid count pointer.
-    unsafe { *count = 0 };
-}
-
 pub(crate) unsafe extern "system" fn get_format_properties2(
     _h: VkPhysicalDevice,
     format: VkFormat,
@@ -1281,16 +1266,6 @@ pub(crate) unsafe extern "system" fn get_video_format_properties(
             p.imageUsageFlags = offered;
         })
     }
-}
-
-pub(crate) unsafe extern "system" fn get_sparse_image_format_properties2(
-    _h: VkPhysicalDevice,
-    _info: *const VkPhysicalDeviceSparseImageFormatInfo2,
-    count: *mut u32,
-    _out: *mut VkSparseImageFormatProperties2,
-) {
-    // SAFETY: valid count pointer.
-    unsafe { *count = 0 };
 }
 
 pub(crate) unsafe extern "system" fn enumerate_physical_device_groups(

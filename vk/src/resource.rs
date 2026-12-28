@@ -29,14 +29,16 @@ use super::vk_defs::{
     VkDeviceImageSubresourceInfo, VkDeviceMemory, VkDeviceSize, VkExtent3D, VkFence, VkFormat,
     VkImage, VkImageAspectFlags, VkImageCreateInfo, VkImageDrmFormatModifierExplicitCreateInfoEXT,
     VkImageDrmFormatModifierPropertiesEXT, VkImageMemoryRequirementsInfo2,
-    VkImageSparseMemoryRequirementsInfo2, VkImageSubresource, VkImageSubresource2,
-    VkMemoryDedicatedRequirements, VkMemoryRequirements, VkMemoryRequirements2, VkQueue, VkResult,
+    VkImageSparseMemoryRequirementsInfo2, VkImageSubresource, VkImageSubresource2, VkImageTiling,
+    VkImageType, VkImageUsageFlags, VkMemoryDedicatedRequirements, VkMemoryRequirements,
+    VkMemoryRequirements2, VkPhysicalDevice, VkPhysicalDeviceSparseImageFormatInfo2, VkQueue,
+    VkResult, VkSampleCountFlagBits, VkSparseImageFormatProperties, VkSparseImageFormatProperties2,
     VkSparseImageMemoryRequirements, VkSparseImageMemoryRequirements2, VkSubresourceLayout,
     VkSubresourceLayout2, VkVideoDecodeAV1SessionParametersCreateInfoKHR,
     VkVideoDecodeH264SessionParametersAddInfoKHR, VkVideoDecodeH264SessionParametersCreateInfoKHR,
     VkVideoSessionCreateInfoKHR, VkVideoSessionKHR, VkVideoSessionMemoryRequirementsKHR,
     VkVideoSessionParametersCreateInfoKHR, VkVideoSessionParametersKHR,
-    VkVideoSessionParametersUpdateInfoKHR,
+    VkVideoSessionParametersUpdateInfoKHR, zeroed,
 };
 
 pub(crate) struct Buffer {
@@ -133,6 +135,10 @@ impl Image {
         &self.planes[n.min(last)]
     }
 
+    fn needs(&self, dev: &Device) -> VkMemoryRequirements {
+        requirements(dev, self.bytes, self.align(), self.video)
+    }
+
     pub(crate) fn align(&self) -> u64 {
         self.planes
             .iter()
@@ -195,28 +201,47 @@ impl Create<VkBufferCreateInfo> for Buffer {
         if info.size > VA_WINDOW_BYTES {
             return Err(VK_ERROR_OUT_OF_DEVICE_MEMORY);
         }
-        Ok(Self {
+        Ok(Self::of(info))
+    }
+}
+
+impl Buffer {
+    fn of(info: &VkBufferCreateInfo) -> Self {
+        Self {
             size: info.size,
             align: buffer_align(info.usage),
             video: info.usage & VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR != 0,
             va: 0,
-        })
+        }
+    }
+
+    fn needs(&self, dev: &Device) -> VkMemoryRequirements {
+        let size = self.size.next_multiple_of(self.align);
+        requirements(dev, size, self.align, self.video)
     }
 }
 
-fn memory_type_bits(dev: &Device, video: bool) -> u32 {
-    if video {
-        1
-    } else {
-        dev.shared.memory_type_bits()
-    }
-}
-
-fn buffer_requirements(dev: &Device, b: &Buffer) -> VkMemoryRequirements {
+fn requirements(dev: &Device, size: u64, alignment: u64, video: bool) -> VkMemoryRequirements {
     VkMemoryRequirements {
-        size: b.size.next_multiple_of(b.align),
-        alignment: b.align,
-        memoryTypeBits: memory_type_bits(dev, b.video),
+        size,
+        alignment,
+        memoryTypeBits: if video {
+            1
+        } else {
+            dev.shared.memory_type_bits()
+        },
+    }
+}
+
+/// The second version's answer: no resource needs memory of its own.
+///
+/// # Safety
+/// `out` is valid, with its chain.
+unsafe fn answer(out: *mut VkMemoryRequirements2, needs: VkMemoryRequirements) {
+    // SAFETY: per the contract above.
+    unsafe {
+        (*out).memoryRequirements = needs;
+        dedicated((*out).pNext);
     }
 }
 
@@ -226,10 +251,7 @@ pub(crate) unsafe extern "system" fn get_buffer_memory_requirements(
     out: *mut VkMemoryRequirements,
 ) {
     // SAFETY: this driver's device and buffer; valid out pointer.
-    unsafe {
-        let dev = dispatchable::<Device>(h);
-        *out = buffer_requirements(dev, handle::<Buffer>(b));
-    }
+    unsafe { *out = handle::<Buffer>(b).needs(dispatchable(h)) };
 }
 
 pub(crate) unsafe extern "system" fn get_buffer_memory_requirements2(
@@ -237,12 +259,8 @@ pub(crate) unsafe extern "system" fn get_buffer_memory_requirements2(
     info: *const VkBufferMemoryRequirementsInfo2,
     out: *mut VkMemoryRequirements2,
 ) {
-    // SAFETY: valid info naming this driver's device and buffer; valid out pointer.
-    unsafe {
-        let dev = dispatchable::<Device>(h);
-        (*out).memoryRequirements = buffer_requirements(dev, handle::<Buffer>((*info).buffer));
-        dedicated((*out).pNext);
-    }
+    // SAFETY: valid info naming this driver's device and buffer; valid out chain.
+    unsafe { answer(out, handle::<Buffer>((*info).buffer).needs(dispatchable(h))) };
 }
 
 /// # Safety
@@ -535,15 +553,7 @@ pub(crate) unsafe extern "system" fn get_image_memory_requirements(
     out: *mut VkMemoryRequirements,
 ) {
     // SAFETY: this driver's device and image; valid out pointer.
-    unsafe {
-        let dev = dispatchable::<Device>(h);
-        let img = handle::<Image>(i);
-        *out = VkMemoryRequirements {
-            size: img.bytes,
-            alignment: img.align(),
-            memoryTypeBits: memory_type_bits(dev, img.video),
-        };
-    }
+    unsafe { *out = handle::<Image>(i).needs(dispatchable(h)) };
 }
 
 pub(crate) unsafe extern "system" fn bind_image_memory(
@@ -563,10 +573,7 @@ pub(crate) unsafe extern "system" fn get_image_memory_requirements2(
     out: *mut VkMemoryRequirements2,
 ) {
     // SAFETY: valid info naming this driver's image; valid out chain.
-    unsafe {
-        get_image_memory_requirements(h, (*info).image, &mut (*out).memoryRequirements);
-        dedicated((*out).pNext);
-    }
+    unsafe { answer(out, handle::<Image>((*info).image).needs(dispatchable(h))) };
 }
 
 /// Answer a chained `VkMemoryDedicatedRequirements`: no resource needs
@@ -607,26 +614,6 @@ pub(crate) unsafe extern "system" fn bind_image_memory2(
     VK_SUCCESS
 }
 
-pub(crate) unsafe extern "system" fn get_image_sparse_memory_requirements(
-    _h: VkDevice,
-    _i: VkImage,
-    count: *mut u32,
-    _out: *mut VkSparseImageMemoryRequirements,
-) {
-    // SAFETY: valid count pointer.
-    unsafe { *count = 0 };
-}
-
-pub(crate) unsafe extern "system" fn get_image_sparse_memory_requirements2(
-    _h: VkDevice,
-    _info: *const VkImageSparseMemoryRequirementsInfo2,
-    count: *mut u32,
-    _out: *mut VkSparseImageMemoryRequirements2,
-) {
-    // SAFETY: valid count pointer.
-    unsafe { *count = 0 };
-}
-
 pub(crate) unsafe extern "system" fn get_device_buffer_memory_requirements(
     h: VkDevice,
     info: *const VkDeviceBufferMemoryRequirements,
@@ -634,17 +621,11 @@ pub(crate) unsafe extern "system" fn get_device_buffer_memory_requirements(
 ) {
     // SAFETY: valid device, info and out chain.
     unsafe {
-        let dev = dispatchable::<Device>(h);
-        let i = &*(*info).pCreateInfo;
-        let b = Buffer {
-            size: i.size,
-            align: buffer_align(i.usage),
-            video: i.usage & VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR != 0,
-            va: 0,
-        };
-        (*out).memoryRequirements = buffer_requirements(dev, &b);
-        dedicated((*out).pNext);
-    }
+        answer(
+            out,
+            Buffer::of(&*(*info).pCreateInfo).needs(dispatchable(h)),
+        )
+    };
 }
 
 pub(crate) unsafe extern "system" fn get_device_image_memory_requirements(
@@ -654,28 +635,32 @@ pub(crate) unsafe extern "system" fn get_device_image_memory_requirements(
 ) {
     // SAFETY: valid device, info and out chain.
     unsafe {
-        let dev = dispatchable::<Device>(h);
-        let req = match image(&*(*info).pCreateInfo) {
-            Ok(img) => VkMemoryRequirements {
-                size: img.bytes,
-                alignment: img.align(),
-                memoryTypeBits: memory_type_bits(dev, img.video),
-            },
-            Err(_) => crate::vk_defs::zeroed(),
-        };
-        (*out).memoryRequirements = req;
-        dedicated((*out).pNext);
+        let made = image(&*(*info).pCreateInfo);
+        answer(out, made.map_or(zeroed(), |img| img.needs(dispatchable(h))));
     }
 }
 
-pub(crate) unsafe extern "system" fn get_device_image_sparse_memory_requirements(
-    _h: VkDevice,
-    _info: *const VkDeviceImageMemoryRequirements,
-    count: *mut u32,
-    _out: *mut VkSparseImageMemoryRequirements2,
-) {
-    // SAFETY: valid count pointer.
-    unsafe { *count = 0 };
+macro_rules! lists_none {
+    ($($name:ident($($of:ty),+; $out:ty);)+) => {$(
+        pub(crate) unsafe extern "system" fn $name($(_: $of,)+ count: *mut u32, _: *mut $out) {
+            // SAFETY: valid count pointer.
+            unsafe { *count = 0 };
+        }
+    )+};
+}
+
+lists_none! {
+    get_image_sparse_memory_requirements(VkDevice, VkImage; VkSparseImageMemoryRequirements);
+    get_image_sparse_memory_requirements2(
+        VkDevice, *const VkImageSparseMemoryRequirementsInfo2; VkSparseImageMemoryRequirements2);
+    get_device_image_sparse_memory_requirements(
+        VkDevice, *const VkDeviceImageMemoryRequirements; VkSparseImageMemoryRequirements2);
+    get_sparse_image_format_properties(
+        VkPhysicalDevice, VkFormat, VkImageType, VkSampleCountFlagBits, VkImageUsageFlags,
+        VkImageTiling; VkSparseImageFormatProperties);
+    get_sparse_image_format_properties2(
+        VkPhysicalDevice, *const VkPhysicalDeviceSparseImageFormatInfo2;
+        VkSparseImageFormatProperties2);
 }
 
 /// No queue family offers sparse binding, so no valid program calls this.
@@ -748,7 +733,7 @@ pub(crate) unsafe extern "system" fn get_device_image_subresource_layout(
         let info = &*info;
         (*out).subresourceLayout = match image(&*info.pCreateInfo) {
             Ok(img) => subresource_layout(&img, &(*info.pSubresource).imageSubresource),
-            Err(_) => crate::vk_defs::zeroed(),
+            Err(_) => zeroed(),
         };
     }
 }
