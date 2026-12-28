@@ -188,9 +188,8 @@ impl DrmCard {
         self.file.as_raw_fd()
     }
 
-    /// Always invoke `STEL_WAIT` without consulting the user-space fence word first.
     pub fn wait_ioctl(&self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
-        wait_on(self.raw_fd(), queue, value, timeout_ns)
+        wait(self.raw_fd(), queue, value, timeout_ns)
     }
 
     pub fn sleeper(&self) -> Result<Sleeper, Error> {
@@ -301,13 +300,6 @@ fn memory_kind(flags: u32) -> MemoryKind {
 }
 
 fn wait(fd: RawFd, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
-    if queue.completed() >= value {
-        return Ok(true);
-    }
-    wait_on(fd, queue, value, timeout_ns)
-}
-
-fn wait_on(fd: RawFd, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
     let start = Instant::now();
     let limit = Duration::from_nanos(timeout_ns);
     loop {

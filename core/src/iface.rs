@@ -1,3 +1,5 @@
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use super::device::{Device, Work};
 use super::error::{Error, ErrorKind};
 use super::mem::{BLOCK_SIZE, PAGES_PER_BLOCK, VramBlock};
@@ -65,12 +67,12 @@ impl Memory {
 #[derive(Debug, Clone, Copy)]
 pub struct Queue {
     pub id: u32,
-    fence: *const u64,
+    fence: *const AtomicU64,
 }
 
-// SAFETY: `fence` is a read-only view of device memory live until `destroy_queue`.
+// SAFETY: `fence` is a word that is only read, live until `destroy_queue`.
 unsafe impl Send for Queue {}
-// SAFETY: `fence` is only read via volatile loads.
+// SAFETY: as above, and it is atomic.
 unsafe impl Sync for Queue {}
 
 impl Queue {
@@ -80,7 +82,10 @@ impl Queue {
     /// `fence` must point to a live, 8-byte aligned, readable fence word until
     /// `destroy_queue` is called.
     pub const unsafe fn from_raw(id: u32, fence: *const u64) -> Self {
-        Self { id, fence }
+        Self {
+            id,
+            fence: fence.cast(),
+        }
     }
 
     /// The highest sequence number written to this queue's fence word.
@@ -89,7 +94,7 @@ impl Queue {
     /// for its own process's work.
     pub fn completed(&self) -> u64 {
         // SAFETY: `fence` is the queue's fence word, live until `destroy_queue`.
-        unsafe { core::ptr::read_volatile(self.fence) }
+        unsafe { &*self.fence }.load(Ordering::Acquire)
     }
 }
 
