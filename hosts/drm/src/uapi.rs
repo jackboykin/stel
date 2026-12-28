@@ -11,7 +11,7 @@ use std::os::fd::RawFd;
 use stel_core::ledger::{self, Ledger};
 use stel_core::wire::{
     self, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, ReadLedger,
-    Submit, SyncFile, Wait,
+    Submit, SyncFile, Wait, WireError,
 };
 
 pub const PROT_READ: c_int = 1;
@@ -355,14 +355,6 @@ pub const DRM_IOCTL_PRIME_HANDLE_TO_FD: c_ulong = drm_iowr::<DrmPrimeHandle>(0x2
 pub const DRM_IOCTL_PRIME_FD_TO_HANDLE: c_ulong = drm_iowr::<DrmPrimeHandle>(0x2e);
 
 pub const STEL_IOCTL_INFO: c_ulong = stel_iowr::<Info>(wire::INFO);
-pub const STEL_IOCTL_ALLOC: c_ulong = stel_iowr::<Alloc>(wire::ALLOC);
-pub const STEL_IOCTL_MEMORY: c_ulong = stel_iowr::<WireMemory>(wire::MEMORY);
-pub const STEL_IOCTL_QUEUE_CREATE: c_ulong = stel_iowr::<QueueCreate>(wire::QUEUE_CREATE);
-pub const STEL_IOCTL_QUEUE_DESTROY: c_ulong = stel_iowr::<QueueDestroy>(wire::QUEUE_DESTROY);
-pub const STEL_IOCTL_SUBMIT: c_ulong = stel_iowr::<Submit>(wire::SUBMIT);
-pub const STEL_IOCTL_WAIT: c_ulong = stel_iowr::<Wait>(wire::WAIT);
-pub const STEL_IOCTL_FLUSH_HDP: c_ulong = stel_iowr::<FlushHdp>(wire::FLUSH_HDP);
-pub const STEL_IOCTL_SYNC_FILE: c_ulong = stel_iowr::<SyncFile>(wire::SYNC_FILE);
 pub const STEL_IOCTL_LEDGER: c_ulong = stel_iowr::<ReadLedger>(wire::LEDGER);
 
 unsafe extern "C" {
@@ -437,14 +429,6 @@ macro_rules! impl_ioctl {
 }
 
 impl_ioctl!(
-    Alloc => STEL_IOCTL_ALLOC,
-    WireMemory => STEL_IOCTL_MEMORY,
-    QueueCreate => STEL_IOCTL_QUEUE_CREATE,
-    QueueDestroy => STEL_IOCTL_QUEUE_DESTROY,
-    Submit => STEL_IOCTL_SUBMIT,
-    Wait => STEL_IOCTL_WAIT,
-    FlushHdp => STEL_IOCTL_FLUSH_HDP,
-    SyncFile => STEL_IOCTL_SYNC_FILE,
     DrmGemClose => DRM_IOCTL_GEM_CLOSE,
     DrmCrtcGetSequence => DRM_IOCTL_CRTC_GET_SEQUENCE,
     DrmCrtcQueueSequence => DRM_IOCTL_CRTC_QUEUE_SEQUENCE,
@@ -454,6 +438,43 @@ impl_ioctl!(
     DrmModeGetProperty => DRM_IOCTL_MODE_GETPROPERTY,
     DrmModeObjSetProperty => DRM_IOCTL_MODE_OBJ_SETPROPERTY,
     DrmSetClientCap => DRM_IOCTL_SET_CLIENT_CAP,
+);
+
+pub trait Call: Ioctl {
+    const WHAT: &str;
+
+    fn err(&self) -> &WireError;
+}
+
+macro_rules! impl_call {
+    ($($ty:ty => $call:ident, $what:literal;)+) => {
+        $(
+            // SAFETY: `$ty` is the record of `wire::$call`, all integers, and
+            // the kernel writes to nothing it points at.
+            unsafe impl Ioctl for $ty {
+                const REQ: c_ulong = stel_iowr::<$ty>(wire::$call);
+            }
+
+            impl Call for $ty {
+                const WHAT: &str = $what;
+
+                fn err(&self) -> &WireError {
+                    &self.err
+                }
+            }
+        )+
+    };
+}
+
+impl_call!(
+    Alloc => ALLOC, "stel alloc";
+    WireMemory => MEMORY, "stel memory";
+    QueueCreate => QUEUE_CREATE, "stel queue create";
+    QueueDestroy => QUEUE_DESTROY, "stel queue destroy";
+    Submit => SUBMIT, "stel submit";
+    Wait => WAIT, "stel wait";
+    FlushHdp => FLUSH_HDP, "stel flush hdp";
+    SyncFile => SYNC_FILE, "stel sync file";
 );
 
 pub fn ioctl_call<T: Ioctl>(fd: RawFd, arg: &mut T) -> Result<(), i32> {
