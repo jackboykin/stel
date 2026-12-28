@@ -836,7 +836,6 @@ impl SpvModule {
             module.constants[id as usize] = Some(Constant { ty, val });
         }
         module.promote_local_vars();
-        module.fold_function_constants();
         module.unroll_loops();
         module.select_small_branches();
         for (ep, sizes) in local_size_ids {

@@ -13,6 +13,7 @@ pub mod ir;
 pub mod lower;
 mod mem2reg;
 pub mod opt;
+mod reach;
 pub mod record;
 pub mod regalloc;
 pub mod regcheck;

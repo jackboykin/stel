@@ -501,7 +501,7 @@ fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'
     let mut trees = vec![None; spv.id_count];
     let mut constructs = 0;
     for f in &funcs {
-        let tree = structure::build(f, spv.id_count, &bits, &known, &mut constructs)?;
+        let tree = structure::build(f, spv.id_count, &bits, &mut constructs)?;
         trees[f.id as usize] = Some(Rc::new(tree));
     }
     let div = divergence::analyze(spv, &funcs, &blocks, &trees);
@@ -1928,6 +1928,31 @@ OpBranch %after
 OpReturn
 %after = OpLabel
 %sum = OpIAdd %uint %lane %one";
+        assert_eq!(compiled_body(LANE, body), Ok(()));
+    }
+
+    #[test]
+    fn a_loop_left_at_once_takes_nothing_from_its_continue() {
+        let body = "OpBranch %head
+%head = OpLabel
+%turn = OpPhi %uint %zero %entry %next %again
+OpLoopMerge %done %again None
+OpBranch %within
+%within = OpLabel
+OpSelectionMerge %after None
+OpBranchConditional %true %leaves %skipped
+%leaves = OpLabel
+OpBranch %done
+%skipped = OpLabel
+%made = OpIAdd %uint %turn %one
+OpBranch %after
+%after = OpLabel
+OpBranch %again
+%again = OpLabel
+%next = OpIAdd %uint %made %one
+OpBranch %head
+%done = OpLabel
+%got = OpIAdd %uint %turn %one";
         assert_eq!(compiled_body(LANE, body), Ok(()));
     }
 

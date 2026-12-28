@@ -26,32 +26,6 @@ impl Body {
         matches!(self.end, End::Unreachable)
             && self.items.iter().all(|i| matches!(i, Item::Block(_)))
     }
-
-    fn falls(&self) -> bool {
-        let to_next = |m: &Merge| *m == Merge::To(Target::Fall);
-        matches!(
-            self.end,
-            End::Jump {
-                to: Target::Fall,
-                ..
-            }
-        ) || self.items.iter().any(|item| match item {
-            Item::Block(_) => false,
-            Item::If(i) => to_next(&i.merge) || i.then.falls() || i.els.falls(),
-            Item::Loop(l) => {
-                to_next(&l.merge) || l.body.falls() || l.cont.as_ref().is_some_and(Body::falls)
-            }
-            Item::Switch(s) => to_next(&s.merge),
-            Item::CondJump { to, .. } => *to == Target::Fall,
-        })
-    }
-
-    fn untaken() -> Self {
-        Body {
-            items: Vec::new(),
-            end: End::Unreachable,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -179,25 +153,17 @@ struct Builder<'a> {
     f: &'a SpvFunc,
     idx: Vec<Option<usize>>,
     seen: Vec<bool>,
-    reached: Vec<bool>,
     /// Merge labels of every enclosing construct: a branch to one that is
     /// not a named jump leaves the structure.
     merges: Vec<u32>,
     next_id: usize,
     sel_bits: &'a dyn Fn(u32) -> Option<u32>,
-    known: &'a dyn Fn(u32) -> Option<u32>,
 }
 
-/// Build the tree of `f`. `sel_bits` gives the bit width of an integer id,
-/// needed to read `OpSwitch` literals, and `known` a condition the module
-/// fixes, whose other side is then left out. Loops and switches are numbered
-/// from `next_id`, which is left past the last, so the trees of a module's
-/// functions share no number.
 pub fn build(
     f: &SpvFunc,
     id_count: usize,
     sel_bits: &dyn Fn(u32) -> Option<u32>,
-    known: &dyn Fn(u32) -> Option<u32>,
     next_id: &mut usize,
 ) -> Result<Body, CompileError> {
     let first = f
@@ -215,11 +181,9 @@ pub fn build(
         f,
         idx,
         seen: vec![false; id_count],
-        reached: vec![false; id_count],
         merges: Vec::new(),
         next_id: *next_id,
         sel_bits,
-        known,
     };
     let body = b.region(first, None, Scope::default(), false)?;
     *next_id = b.next_id;
@@ -276,15 +240,8 @@ impl<'a> Builder<'a> {
         Ok(Dest::Chain)
     }
 
-    fn take(&mut self, t: u32, s: &Scope) -> Result<Dest, CompileError> {
-        if let Some(reached) = self.reached.get_mut(t as usize) {
-            *reached = true;
-        }
-        self.classify(t, s)
-    }
-
     fn go(&mut self, t: u32, from: u32, s: Scope) -> Result<Body, CompileError> {
-        let end = match self.take(t, &s)? {
+        let end = match self.classify(t, &s)? {
             Dest::Flow => End::Flow { from },
             Dest::Jump(to) => End::Jump { from, to },
             Dest::Chain => return self.region(t, Some(from), s, false),
@@ -336,7 +293,7 @@ impl<'a> Builder<'a> {
                 .filter(|i| matches!(i.opcode, spv::OPSELECTIONMERGE | spv::OPLOOPMERGE));
             if !header && merge.is_some_and(|m| m.opcode == spv::OPLOOPMERGE) {
                 let lp = self.lp(lbl, prev, &s)?;
-                let next = self.after(lp.merge);
+                let next = Self::after(lp.merge);
                 items.push(Item::Loop(Box::new(lp)));
                 match next {
                     Step::End(end) => return Ok(Body { items, end }),
@@ -382,16 +339,15 @@ impl<'a> Builder<'a> {
     }
 
     fn branch(&mut self, lbl: u32, t: u32, s: &Scope) -> Result<Step, CompileError> {
-        Ok(match self.take(t, s)? {
+        Ok(match self.classify(t, s)? {
             Dest::Flow => Step::End(End::Flow { from: lbl }),
             Dest::Jump(to) => Step::End(End::Jump { from: lbl, to }),
             Dest::Chain => Step::Next(t, Some(lbl)),
         })
     }
 
-    fn after(&self, merge: Merge) -> Step {
+    fn after(merge: Merge) -> Step {
         match merge {
-            Merge::Own(m) if !self.reached[m as usize] => Step::End(End::Unreachable),
             Merge::Own(m) => Step::Next(m, None),
             Merge::Flow | Merge::To(_) => Step::End(End::Joined),
         }
@@ -410,12 +366,15 @@ impl<'a> Builder<'a> {
         let f = op(term, 2)?;
         let (merge, inner) = self.merge_of(m, s)?;
         self.merges.push(m);
-        let mut arm = |to: u32, taken: bool| match (self.known)(cond) {
-            Some(k) if (k != 0) != taken => Ok(Body::untaken()),
-            _ => self.go(to, lbl, inner),
+        let then = self.go(t, lbl, inner)?;
+        let els = if t == f {
+            Body {
+                items: Vec::new(),
+                end: End::Unreachable,
+            }
+        } else {
+            self.go(f, lbl, inner)?
         };
-        let then = arm(t, true)?;
-        let els = arm(f, false)?;
         self.merges.pop();
         items.push(Item::If(Box::new(If {
             from: lbl,
@@ -424,7 +383,7 @@ impl<'a> Builder<'a> {
             els,
             merge,
         })));
-        Ok(self.after(merge))
+        Ok(Self::after(merge))
     }
 
     fn cond_jump(
@@ -440,15 +399,12 @@ impl<'a> Builder<'a> {
         if t == f {
             return self.branch(lbl, t, s);
         }
-        if let Some(k) = (self.known)(cond) {
-            return self.branch(lbl, if k != 0 { t } else { f }, s);
-        }
         let dest = |d: Dest| match d {
             Dest::Flow => Some(Target::Flow),
             Dest::Jump(x) => Some(x),
             Dest::Chain => None,
         };
-        let (dt, df) = (dest(self.take(t, s)?), dest(self.take(f, s)?));
+        let (dt, df) = (dest(self.classify(t, s)?), dest(self.classify(f, s)?));
         struct CondJumpChoice {
             when: bool,
             to: Target,
@@ -585,11 +541,11 @@ impl<'a> Builder<'a> {
         items: &mut Vec<Item>,
     ) -> Result<Step, CompileError> {
         let sel = op(term, 0)?;
-        let Some(bits @ (8 | 16 | 32)) = (self.sel_bits)(sel) else {
+        if !matches!((self.sel_bits)(sel), Some(8 | 16 | 32)) {
             return Err(CompileError::new(format!(
                 "OpSwitch in %{lbl} on a selector that is no integer of one word"
             )));
-        };
+        }
         let (merge, mut inner) = self.merge_of(m, s)?;
         let id = self.next_id;
         self.next_id += 1;
@@ -616,7 +572,7 @@ impl<'a> Builder<'a> {
                 }),
             }
         }
-        let (mut merge_lits, mut merge_default) = (Vec::new(), default == m);
+        let (mut merge_lits, merge_default) = (Vec::new(), default == m);
         order.retain(|c| {
             if c.label == m {
                 merge_lits.extend(&c.lits);
@@ -632,23 +588,6 @@ impl<'a> Builder<'a> {
             };
             order.insert(self.default_place(default, &labels, [lbl, m])?, case);
         }
-        let known = (self.known)(sel);
-        if let Some(v) = known {
-            let mask = u32::MAX >> (32 - bits);
-            let hit = |lits: &[u32]| lits.iter().any(|&l| l & mask == v & mask);
-            let taken = (order.iter().position(|c| hit(&c.lits)))
-                .or_else(|| (!hit(&merge_lits)).then(|| order.iter().position(|c| c.default))?);
-            // Only the taken case is entered: the ones before it are never
-            // reached, and the ones after it only while each falls into the
-            // next.
-            order.drain(..taken.unwrap_or(order.len()));
-            for (k, case) in order.iter_mut().enumerate() {
-                case.lits.clear();
-                case.default = k == 0;
-            }
-            merge_lits.clear();
-            merge_default = order.is_empty();
-        }
         self.merges.push(m);
         let mut cases = Vec::with_capacity(order.len());
         for k in 0..order.len() {
@@ -662,21 +601,14 @@ impl<'a> Builder<'a> {
                 ..inner
             };
             let body = self.region(label, Some(lbl), scope, false)?;
-            let last = known.is_some() && !body.falls();
             cases.push(Case {
                 label,
                 lits: lits.clone(),
                 default,
                 body,
             });
-            if last {
-                break;
-            }
         }
         self.merges.pop();
-        if merge_default || !merge_lits.is_empty() {
-            self.reached[m as usize] = true;
-        }
         items.push(Item::Switch(Box::new(Switch {
             id,
             from: lbl,
@@ -686,7 +618,7 @@ impl<'a> Builder<'a> {
             merge_default,
             merge,
         })));
-        Ok(self.after(merge))
+        Ok(Self::after(merge))
     }
 }
 

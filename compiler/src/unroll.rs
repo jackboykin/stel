@@ -50,6 +50,8 @@ struct Plan {
 impl SpvModule {
     pub(crate) fn unroll_loops(&mut self) {
         loop {
+            self.fold_function_constants();
+            self.leave_out_unreached();
             let mut any = false;
             for at in 0..self.functions.len() {
                 let Some(mut f) = self.functions[at].take() else {
@@ -70,7 +72,6 @@ impl SpvModule {
             if !any {
                 return;
             }
-            self.fold_function_constants();
         }
     }
 
@@ -170,7 +171,7 @@ impl SpvModule {
         {
             return None;
         }
-        let size = self.live_size(f, &blocks, body);
+        let size: usize = blocks.iter().map(|&b| f.blocks[b].insts.len()).sum();
         if let Some(bound) = self.const_u32(bound_id) {
             let trips = trip_count(test.opcode, init, bound, step)?;
             let laid = size.saturating_mul(trips as usize);
@@ -263,37 +264,6 @@ impl SpvModule {
                 cond,
             },
         })
-    }
-
-    fn live_size(&self, f: &SpvFunc, blocks: &[usize], body: u32) -> usize {
-        let at: BTreeMap<u32, usize> = blocks.iter().map(|&b| (f.blocks[b].label, b)).collect();
-        let mut seen = BTreeSet::new();
-        let mut work = Vec::from([body]);
-        while let Some(l) = work.pop() {
-            let Some(&b) = at.get(&l).filter(|_| seen.insert(l)) else {
-                continue;
-            };
-            let Some(t) = f.blocks[b].insts.last() else {
-                continue;
-            };
-            let known = t.operands.first().and_then(|&c| self.const_u32(c));
-            match (t.opcode, known) {
-                (spv::OPBRANCHCONDITIONAL, Some(c)) => {
-                    work.push(t.operands[if c != 0 { 1 } else { 2 }])
-                }
-                (spv::OPSWITCH, Some(v)) => {
-                    let case = t.operands[2..]
-                        .chunks(2)
-                        .find(|c| c[0] == v && c.len() == 2);
-                    work.push(case.map_or(t.operands[1], |c| c[1]));
-                }
-                _ => work.extend(t.targets()),
-            }
-        }
-        seen.iter()
-            .filter_map(|l| at.get(l))
-            .map(|&b| f.blocks[b].insts.len())
-            .sum()
     }
 
     fn lay_out(&mut self, f: &mut SpvFunc, plan: &Plan) {
