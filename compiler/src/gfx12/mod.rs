@@ -4,6 +4,8 @@ pub mod emit;
 pub mod encode;
 mod hazard;
 pub mod hazardcheck;
+#[macro_use]
+mod isa;
 pub mod raw;
 mod rsrc;
 pub mod tail;

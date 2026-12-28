@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Extract gfx12 instructions from AMD's machine-readable RDNA4 ISA into Rust,
-for those manifest.json names under the encoding each is emitted in: each
-one's opcode, the decoder's name for it, its shape and its encoding's table,
-by AMD's own names.
+"""Extract gfx12 instructions from AMD's machine-readable RDNA4 ISA into rows
+of Rust, those the code names: each one's opcode, the decoder's name for it,
+its shape and its encoding's table, and the fields of the encodings, by AMD's
+own names. What a row means is `compiler/src/gfx12/isa.rs`.
 
 An instruction's opcode is the same in an encoding and its literal and DPP
 forms, and a VOP1, VOP2 or VOPC instruction's VOP3 opcode is its own plus an
@@ -10,86 +10,22 @@ offset that depends only on the encoding; both are checked over the whole ISA,
 and the offsets are written out too.
 """
 
-import argparse
-import json
 import pathlib
+import re
 import sys
-import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+
+import extracted
+
+OUTPUT = "compiler/src/gfx12/isa_defs.rs"
+XML = "amdgpu_isa_rdna4.xml"
+REACHED = re.compile(r"IMAGE_SAMPLE(_C)?(_D|_L|_B|_LZ)?(_O)?")
 FORMS = ("_INST_LITERAL", "_VOP_DPP8", "_VOP_DPP16")
 PROMOTED = ("VOP1", "VOP2", "VOPC")
 
-
-# One row an instruction: the constant the encoder writes, the variant the
-# decoder answers with, AMD's name in lower case, and its shape.
-MACRO = """\
-/// What AMD's description says an instruction's operands are, in the encoding
-/// it is listed under here. A size is in dwords of registers, and 0 where
-/// there is none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shape {
-    /// The register it writes.
-    pub out: u8,
-    /// Each operand it reads that its encoding names, but a lane mask.
-    pub ins: [u8; 4],
-    /// The source fields of its encoding it uses, a lane mask one of them.
-    pub srcs: u8,
-    /// The register that holds what it moves to or from memory.
-    pub data: u8,
-    /// The bytes of memory it reads or writes in each lane.
-    pub mem: u8,
-    pub flags: u16,
-}
-
-/// It reads memory into a register.
-pub const LOAD: u16 = 1 << 0;
-/// It writes memory and no register.
-pub const STORE: u16 = 1 << 1;
-/// It reads memory and writes it in one step.
-pub const ATOMIC: u16 = 1 << 2;
-/// It is in the transcendental subgroup.
-pub const TRANS: u16 = 1 << 3;
-/// It writes EXEC beside its destination.
-pub const EXEC: u16 = 1 << 4;
-/// It reads a lane mask its encoding names.
-pub const MASK: u16 = 1 << 5;
-/// It multiplies matrices, whose registers AMD counts for a wave of 32 lanes.
-pub const MATRIX: u16 = 1 << 6;
-pub const BRANCH: u16 = 1 << 7;
-pub const CONDITIONAL: u16 = 1 << 8;
-pub const TERMINATOR: u16 = 1 << 9;
-
-macro_rules! isa {
-    ($($enc:ident { $(
-        $code:ident = $value:literal, $op:ident, $name:literal,
-        $out:literal [$($in:literal)*] $srcs:literal $data:literal $mem:literal $flags:expr;
-    )* })*) => {
-        $($(pub const $code: u32 = $value;)*)*
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Op { $($($op,)*)* }
-
-        const SHAPES: &[Shape] = &[$($(Shape {
-            out: $out, ins: [$($in),*], srcs: $srcs, data: $data, mem: $mem, flags: $flags,
-        },)*)*];
-
-        impl Op {
-            pub fn name(self) -> &'static str {
-                match self { $($(Op::$op => $name,)*)* }
-            }
-
-            #[inline]
-            pub fn shape(self) -> Shape {
-                SHAPES[self as usize]
-            }
-        }
-
-        $(pub const $enc: &[(u32, Op)] = &[$(($code, Op::$op),)*];)*
-    };
-}
-""".splitlines()
 
 REGISTERS = ("OPR_SDST", "OPR_SREG", "OPR_VGPR")
 MEMORY = ("OPR_GPUMEM", "OPR_DSMEM")
@@ -195,65 +131,90 @@ def vop3_offsets(ops):
     return offsets
 
 
-def generate(archive, pin, manifest):
+def short(enc):
+    return enc.removeprefix("ENC_").removesuffix("_ENC")
+
+
+def home(encodings):
+    """The encoding an instruction is emitted in: its own before VOP3's, which
+    any VOP1, VOP2 or VOPC instruction can be promoted to."""
+    return next((e for e in encodings if e not in ("ENC_VOP3", "VOP3_SDST_ENC")), encodings[0])
+
+
+def fields(root):
+    """Each field of an encoding, as its first bit counted from the
+    instruction's own and how many it has, one that lies in two places numbered
+    by the first of its bits each holds; and what `ENCODING` is, where that is
+    one thing. A DPP form's own fields are said once, from the start of the
+    dword it adds."""
+    facts = {}
+    for e in root.iter("Encoding"):
+        name, start = short(e.findtext("EncodingName")), 0
+        for form in ("DPP8", "DPP16"):
+            if name.endswith(f"_VOP_{form}"):
+                plain = 64 if name.startswith("VOP3") else 32
+                name, start = form, plain
+        for f in e.iter("Field"):
+            field, held = f.findtext("FieldName"), 0
+            places = sorted(f.iter("Range"), key=lambda r: int(r.get("Order") or 0))
+            for r in places:
+                at, bits = int(r.findtext("BitOffset")) - start, int(r.findtext("BitCount"))
+                said = f"{name}_{field}" + (f"_{held}" if len(places) > 1 else "")
+                held += bits
+                if at < 0:
+                    continue
+                if facts.setdefault(said, ("(u8, u8)", f"({at}, {bits})"))[1] != f"({at}, {bits})":
+                    raise SystemExit(f"{said} lies in two places")
+                if field == "ENCODING":
+                    worth = {
+                        int(i.text, 2) >> at & (1 << bits) - 1
+                        for i in e.find("EncodingIdentifiers")
+                    }
+                    if len(worth) == 1:
+                        facts[f"{said}_IS"] = ("u32", f"0b{worth.pop():0{bits}b}")
+    return facts
+
+
+def generate(archive, pin, _):
     with zipfile.ZipFile(archive) as z:
-        root = ET.fromstring(z.read(manifest["xml"]))
+        root = ET.fromstring(z.read(XML))
     ops = opcodes(root)
-    described = {ins.findtext("InstructionName"): ins for ins in root.iter("Instruction")}
-    out = [
-        "//! GFX12 ISA instructions: each one's opcode under the encoding it is emitted",
-        "//! in, its name, its operands' sizes and what it does to memory, and the table",
-        "//! of its encoding; and where VOP3 places a VOP1, VOP2 or VOPC opcode.",
-        "//!",
-        f"//! Generated mechanically from AMD's machine-readable GPU ISA, release {pin['release']}",
-        f"//! (`{pin['url']}`), `{manifest['xml']}`, by `tools/extract-isa/extract.py`.",
-        "//!",
-        "//! Upstream's copyright and license notice is in `NOTICE`.",
+    named = set(extracted.asked(OUTPUT))
+    variants = {n: "".join(part.capitalize() for part in n.split("_")) for n in ops}
+    for _, _, code in extracted.parts():
+        named.update(re.findall(r"\bOp::(\w+)", code))
+    out = extracted.head(
+        "GFX12 ISA instructions: each one's opcode under the encoding it is emitted\n"
+        "//! in, its name, its operands' sizes and what it does to memory, and the table\n"
+        "//! of its encoding; where VOP3 places a VOP1, VOP2 or VOPC opcode; and where an\n"
+        "//! encoding's fields lie.",
+        f"AMD's machine-readable GPU ISA, release {pin['release']}",
+        f"(`{pin['url']}`), `{XML}`, by `tools/extract-isa/extract.py`.",
+    )
+    rows = {}
+    for ins in root.iter("Instruction"):
+        name = ins.findtext("InstructionName")
+        if f"OP_{name}" in named or variants[name] in named or REACHED.fullmatch(name):
+            enc = home(list(ops[name]))
+            rows.setdefault(short(enc), []).append(
+                f"    OP_{name} = 0x{ops[name][enc]:03x}, {variants[name]}, "
+                f'"{name.lower()}", {shape(ins, enc)};'
+            )
+    facts = fields(root)
+    out += [
+        "pub use super::isa::{",
+        "    ATOMIC, BRANCH, CONDITIONAL, EXEC, LOAD, MASK, MATRIX, STORE, Shape, TERMINATOR, TRANS,",
+        "};",
         "",
-        *MACRO,
         "isa! {",
     ]
-    seen = set()
-    for enc, names in manifest["opcodes"].items():
-        out.append(f"{enc.removeprefix('ENC_').removesuffix('_ENC')} {{")
-        for name in names:
-            if name in seen:
-                raise SystemExit(f"{name} is named twice")
-            seen.add(name)
-            if name not in ops:
-                raise SystemExit(f"{name} is not an RDNA4 instruction")
-            if enc not in ops[name]:
-                raise SystemExit(f"{name} has no {enc} encoding")
-            variant = "".join(part.capitalize() for part in name.split("_"))
-            row = f'OP_{name} = 0x{ops[name][enc]:03x}, {variant}, "{name.lower()}"'
-            out.append(f"    {row}, {shape(described[name], enc)};")
-        out.append("}")
+    for enc, said in rows.items():
+        out += [f"{enc} {{", *said, "}"]
     out += ["}", ""]
     for enc, off in vop3_offsets(ops).items():
         out.append(f"pub const VOP3_FROM_{enc}: u32 = 0x{off:03x};")
-    return "\n".join(out) + "\n"
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--isa", type=pathlib.Path, required=True, help="the pinned ISA archive")
-    ap.add_argument("--check", action="store_true")
-    args = ap.parse_args()
-    tool = pathlib.Path(__file__).resolve().parent
-    pin = tomllib.loads((tool / "pin.toml").read_text())
-    manifest = json.loads((tool / "manifest.json").read_text())
-    out = tool.parent.parent / manifest["output"]
-    content = generate(args.isa, pin, manifest)
-    if args.check:
-        if not out.exists() or out.read_text() != content:
-            print(f"out of date: {manifest['output']}", file=sys.stderr)
-            return 1
-        print(f"verified {manifest['output']}")
-        return 0
-    out.write_text(content)
-    print(f"wrote {manifest['output']}")
-    return 0
+    return {OUTPUT: "\n".join(out + extracted.written(OUTPUT, facts)) + "\n"}
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(extracted.door("--isa", "the pinned ISA archive", __file__, generate))
