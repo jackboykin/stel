@@ -12,7 +12,8 @@ use super::device::Device;
 use super::draw::{Draw, DrawState, Rendering};
 use super::event::Event;
 use super::gfx12::dispatch::{DispatchShader, Grid, Groups, ScratchRing, emit_dispatch};
-use super::gfx12::draw::EmittedDraw;
+use super::gfx12::draw::{Known, Made};
+use super::gfx12::regs::Regs;
 use super::handle::{
     dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, handle_mut,
     new_dispatchable, new_handle, slice, slice_mut,
@@ -25,7 +26,7 @@ use super::physical::{COMPUTE_FAMILY, MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES, V
 use super::query::{QueryTrack, QueryWrite, end_occlusion, write_timestamp};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image};
-use super::shader::{ComputePipeline, GraphicsPipeline, Pipeline};
+use super::shader::{ComputePipeline, GraphicsPipeline, Held, Pipeline};
 use super::state_defs::MAX_VBS;
 use super::sync::Point;
 use super::vertex::{Bound, IndexBuffer};
@@ -96,8 +97,8 @@ pub(crate) struct CommandPool {
 
 #[derive(Clone, Copy)]
 pub(crate) struct State {
-    pub compute: Option<*const ComputePipeline>,
-    pub graphics: Option<*const GraphicsPipeline>,
+    pub compute: Option<Held<ComputePipeline>>,
+    pub graphics: Option<Held<GraphicsPipeline>>,
     pub push: [u8; MAX_PUSH_CONSTANT_BYTES as usize],
     pub sets: [u64; MAX_BOUND_SETS as usize],
     pub rendering: Option<Rendering>,
@@ -199,7 +200,7 @@ pub(crate) struct CommandBuffer {
     ibs: Vec<IndirectBuffer>,
     arena: Arena,
     pub state: Tracked,
-    pub emitted: Option<EmittedDraw>,
+    known: Option<Box<Known>>,
     /// Pending `compute_acquire(invalidate_l0)` paired with a `compute_release`
     /// already emitted, deferred so upcoming compute register writes overlap
     /// with draining waves.
@@ -344,7 +345,7 @@ impl CommandBuffer {
         }
         self.coding = None;
         self.pass = None;
-        self.emitted = None;
+        self.forget();
         self.pending_compute = None;
         self.query_writes.clear();
         self.executed.clear();
@@ -395,7 +396,7 @@ impl CommandBuffer {
             return;
         }
         self.ibs.extend_from_slice(ibs);
-        self.emitted = None;
+        self.forget();
     }
 
     /// What a pass that began here hands a secondary is the rendering and
@@ -436,7 +437,7 @@ impl CommandBuffer {
 
     fn flush_pending_compute(&mut self) {
         if let Some(inv_l0) = self.pending_compute.take() {
-            self.emit_raw(|p, _| p.compute_acquire(inv_l0));
+            self.emit_raw(|w, _, _| w.p.compute_acquire(inv_l0));
         }
     }
 
@@ -444,7 +445,13 @@ impl CommandBuffer {
         &mut self,
         f: impl FnOnce(&mut Pm4Builder) -> Result<(), stel_core::error::Error>,
     ) {
-        self.emit_from_state(|p, _| f(p));
+        self.emit_from_state(|w, _, _| f(w.p));
+    }
+
+    fn forget(&mut self) {
+        if let Some(known) = &mut self.known {
+            known.forget();
+        }
     }
 
     pub(crate) fn with_state(&mut self, st: State, f: impl FnOnce(&mut Self)) {
@@ -458,7 +465,7 @@ impl CommandBuffer {
     /// The video block takes no packets: a command needing them there fails.
     pub(crate) fn emit_from_state(
         &mut self,
-        f: impl FnOnce(&mut Pm4Builder, &State) -> Result<(), stel_core::error::Error>,
+        f: impl FnOnce(&mut Regs, &mut Made, &State) -> Result<(), stel_core::error::Error>,
     ) {
         self.flush_pending_compute();
         self.emit_raw(f);
@@ -487,7 +494,7 @@ impl CommandBuffer {
 
     fn emit_raw(
         &mut self,
-        f: impl FnOnce(&mut Pm4Builder, &State) -> Result<(), stel_core::error::Error>,
+        f: impl FnOnce(&mut Regs, &mut Made, &State) -> Result<(), stel_core::error::Error>,
     ) {
         if self.kind.is_video() {
             return self.fail(
@@ -497,7 +504,11 @@ impl CommandBuffer {
         }
         let mut buf = [0u32; 1024];
         let mut pm4 = Pm4Builder::new(&mut buf);
-        match f(&mut pm4, &self.state) {
+        // SAFETY: see the Send impl.
+        let ips = &unsafe { &*self.device }.shared.props.ips;
+        let Known { shadow, made } = &mut **self.known.get_or_insert_default();
+        let built = f(&mut Regs::new(&mut pm4, ips, shadow), made, &self.state);
+        match built {
             Ok(()) => self.push_words(pm4.dwords()),
             Err(e) => {
                 report("recording", &e);
@@ -652,7 +663,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 ibs: Vec::new(),
                 arena: Arena::default(),
                 state: Tracked::default(),
-                emitted: None,
+                known: None,
                 pending_compute: None,
                 scratch: Vec::new(),
                 query_writes: Vec::new(),
@@ -967,7 +978,7 @@ fn emit_barrier(c: &mut CommandBuffer, pure_compute: bool, inv_l0: bool) {
                 if let Some(pending) = &mut c.pending_compute {
                     *pending |= inv_l0;
                 } else {
-                    c.emit_raw(|p, _| p.compute_release());
+                    c.emit_raw(|w, _, _| w.p.compute_release());
                     c.pending_compute = Some(inv_l0);
                 }
             } else {
@@ -1022,11 +1033,10 @@ pub(crate) unsafe extern "system" fn cmd_bind_pipeline(
         let st = &mut cb(h).state;
         match (point, pipe) {
             (VK_PIPELINE_BIND_POINT_COMPUTE, Pipeline::Compute(c)) => {
-                st.compute = Some(c);
+                st.compute = Some(Held::new(c));
             }
             (_, Pipeline::Graphics(g)) => {
-                let g: &GraphicsPipeline = g;
-                st.graphics = Some(g);
+                st.graphics = Some(Held::new(g));
                 st.draw = dynamic::bind(&st.draw, &g.draw, g.dynamic);
             }
             _ => {
@@ -1117,8 +1127,6 @@ unsafe fn dispatch(h: VkCommandBuffer, groups: Groups) {
     let Some(pipe) = c.state.compute else {
         return c.fail(VK_ERROR_UNKNOWN, "dispatch without a compute pipeline");
     };
-    // SAFETY: a bound pipeline outlives the recording that uses it.
-    let pipe = unsafe { &*pipe };
     let Ok(push_va) = c.upload_push(pipe.shader.user_data.push) else {
         return;
     };
@@ -1126,18 +1134,15 @@ unsafe fn dispatch(h: VkCommandBuffer, groups: Groups) {
         Ok(s) => s,
         Err(r) => return c.fail(r, "no memory for compute scratch ring"),
     };
-    let ips = c.device().shared.props.ips;
-    let state = *c.state;
     let ds = DispatchShader {
         code_va: pipe.code.va,
         shader: &pipe.shader,
         push_va,
         scratch,
     };
-    c.emitted = None;
     let kind = c.kind.pm4_kind();
     let pending = c.pending_compute.take();
-    c.emit_raw(|p, _| emit_dispatch(p, &ips, kind, &ds, &state, groups, pending));
+    c.emit_raw(|w, _, st| emit_dispatch(w, kind, &ds, st, groups, pending));
 }
 
 pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(

@@ -85,18 +85,18 @@ fn written(state: u64, binding: u64) -> u64 {
 /// the place its counter, at the address given, holds.
 pub(crate) fn begin(c: &mut CommandBuffer, resumed: &[(u64, u64)]) {
     let Some(state) = state_block(c) else { return };
-    let ips = c.device().shared.props.ips;
     // The card's ordered ids are reset only while the geometry engine is
     // idle (radv's `radv_init_streamout_state`); the block and the counters
     // meet the shader's atomics in the l2.
-    c.emit(|p| {
+    c.emit_from_state(|w, _, _| {
+        let p = &mut *w.p;
         p.graphics_barrier()?;
         p.write_data(state, &[0; STATE_BYTES as usize / 4], true)?;
         for &(binding, va) in resumed {
             p.dma_data(claimed(state, binding), va, 4, false, true)?;
             p.dma_data(written(state, binding), va, 4, false, true)?;
         }
-        emit_xfb_ordered_id_reset(p, &ips)
+        emit_xfb_ordered_id_reset(w)
     });
     c.state.xfb.active = Some(state);
 }

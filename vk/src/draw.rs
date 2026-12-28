@@ -5,7 +5,7 @@ use super::blend::Blend;
 use super::depth::{DepthBias, DepthStencil};
 use super::gfx12::dispatch::ScratchRing;
 use super::gfx12::export::PixelExportState;
-use super::shader::GraphicsPipeline;
+use super::shader::{GraphicsPipeline, Held};
 use super::vertex::VertexInput;
 use super::vk_defs::{
     VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_LINE_RASTERIZATION_MODE_DEFAULT,
@@ -179,8 +179,8 @@ pub(crate) enum Draw {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct DrawResources<'a> {
-    pub pipe: &'a GraphicsPipeline,
+pub(crate) struct DrawResources {
+    pub pipe: Held<GraphicsPipeline>,
     /// The targets the draw writes: under multiview, one view's layer of
     /// each, where the state's rendering holds every view.
     pub rendering: Rendering,

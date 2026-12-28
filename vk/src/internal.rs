@@ -19,7 +19,7 @@ use super::gfx12::view::{image_view, sampler};
 use super::handle::{handle, slice};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image, Plane};
-use super::shader::{ComputePipeline, GraphicsPipeline, upload_code};
+use super::shader::{ComputePipeline, GraphicsPipeline, Held, upload_code};
 use super::texel::texel;
 use super::view::ImageView;
 use super::vk_defs::{
@@ -85,10 +85,11 @@ const COPY_SHADERS: [&[u8]; COPIES] = [
     include_bytes!("../shaders/blit_volume.spv"),
 ];
 
-fn clear_pipeline(dev: &Device) -> Result<*const GraphicsPipeline, VkResult> {
+fn clear_pipeline(dev: &Device) -> Result<Held<GraphicsPipeline>, VkResult> {
     let mut cache = dev.internal.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = cache.clear_gfx.as_deref() {
-        return Ok(p as *const GraphicsPipeline);
+        // SAFETY: cached on the device for its life.
+        return Ok(unsafe { Held::new(p) });
     }
     let layout = PipelineLayoutDesc {
         sets: Vec::new(),
@@ -118,9 +119,10 @@ fn clear_pipeline(dev: &Device) -> Result<*const GraphicsPipeline, VkResult> {
         draw: DrawState::default(),
         dynamic: 0,
     });
-    let ptr = &*pipe as *const GraphicsPipeline;
+    // SAFETY: as above.
+    let held = unsafe { Held::new(&*pipe) };
     cache.clear_gfx = Some(pipe);
-    Ok(ptr)
+    Ok(held)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,11 +179,12 @@ impl Copy {
     }
 }
 
-fn copy_pipeline(dev: &Device, k: Copy) -> Result<*const ComputePipeline, VkResult> {
+fn copy_pipeline(dev: &Device, k: Copy) -> Result<Held<ComputePipeline>, VkResult> {
     let mut cache = dev.internal.lock().unwrap_or_else(|e| e.into_inner());
     let slot = &mut cache.copies[k as usize];
     if let Some(p) = slot.as_deref() {
-        return Ok(p as *const ComputePipeline);
+        // SAFETY: cached on the device for its life.
+        return Ok(unsafe { Held::new(p) });
     }
     let shader = compile_compute(
         &words(COPY_SHADERS[k as usize]),
@@ -196,9 +199,10 @@ fn copy_pipeline(dev: &Device, k: Copy) -> Result<*const ComputePipeline, VkResu
     })?;
     let code = upload_code(dev, &shader.code)?;
     let pipe = Box::new(ComputePipeline { shader, code });
-    let ptr = &*pipe as *const ComputePipeline;
+    // SAFETY: as above.
+    let held = unsafe { Held::new(&*pipe) };
     *slot = Some(pipe);
-    Ok(ptr)
+    Ok(held)
 }
 
 fn words(spv: &[u8]) -> Vec<u32> {
@@ -425,7 +429,7 @@ fn clear_state(
 
 /// One clear draw, on a copy of the bound state so the application's stays
 /// as it bound it.
-fn emit_one_clear(c: &mut CommandBuffer, pipe: *const GraphicsPipeline, clear: ClearDraw) {
+fn emit_one_clear(c: &mut CommandBuffer, pipe: Held<GraphicsPipeline>, clear: ClearDraw) {
     let ClearDraw {
         rendering,
         draw: draw_state,
@@ -554,8 +558,6 @@ fn dispatch_copy(
     extent: [u32; 3],
 ) -> Result<(), Refusal> {
     let pipe = copy_pipeline(c.device(), k).map_err(|r| (r, "building a copy shader"))?;
-    // SAFETY: cached on the device for its life.
-    let pipe = unsafe { &*pipe };
     let set_va = c
         .upload_words(set)
         .map_err(|r| (r, "no memory for copy descriptors"))?;
@@ -565,7 +567,6 @@ fn dispatch_copy(
         st.push[k * 4..(k + 1) * 4].copy_from_slice(&v.to_le_bytes());
     }
     let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8), extent[2]];
-    let ips = c.device().shared.props.ips;
     // A shader with no registers left for its constants reads them from
     // memory.
     let push_va = match pipe.shader.user_data.push {
@@ -582,7 +583,7 @@ fn dispatch_copy(
         scratch: None,
     };
     let kind = c.kind.pm4_kind();
-    c.emit(|p| emit_dispatch(p, &ips, kind, &ds, &st, groups.into(), None));
+    c.emit_from_state(|w, _, _| emit_dispatch(w, kind, &ds, &st, groups.into(), None));
     Ok(())
 }
 

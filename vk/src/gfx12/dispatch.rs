@@ -1,57 +1,17 @@
 use stel_compiler::{ComputeShader, MAX_COMPUTE_USER_SGPRS, PushLoc, WaveSize};
-use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_regs as gc;
 use stel_core::platform::field_set;
 use stel_core::pm4::{Pm4Builder, QueueKind};
 use stel_core::pm4_defs::{
-    PACKET3_DISPATCH_DIRECT, PACKET3_DISPATCH_INDIRECT, PACKET3_LOAD_SH_REG_INDEX,
-    PACKET3_SET_BASE, PACKET3_SET_SH_REG, PACKET3_SET_SH_REG_START,
+    PACKET3_DISPATCH_DIRECT, PACKET3_DISPATCH_INDIRECT, PACKET3_LOAD_SH_REG_INDEX, PACKET3_SET_BASE,
 };
 use stel_core::pm4_fields::{PFP_SET_BASE_BASE_INDEX, PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE};
-use stel_core::props::IpTable;
 use stel_core::reg::Reg;
 
+use super::regs::Regs;
 use crate::cmd::State;
 use crate::physical::MAX_PUSH_CONSTANT_BYTES;
-
-/// A register space: the packet that writes it, and the space's first
-/// register, which the packet's offsets count from.
-#[derive(Clone, Copy)]
-pub(crate) struct Space {
-    pub packet: u32,
-    pub start: u32,
-}
-
-pub(crate) const SH: Space = Space {
-    packet: PACKET3_SET_SH_REG,
-    start: PACKET3_SET_SH_REG_START,
-};
-
-pub(crate) fn set_regs(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
-    space: Space,
-    reg: Reg,
-    values: &[u32],
-) -> Result<(), Error> {
-    let at = ips.reg_offset(GC_HWID, reg)?.dword() - space.start;
-    p.push(Pm4Builder::type3_header(space.packet, 1 + values.len()))?;
-    p.push(at)?;
-    for &v in values {
-        p.push(v)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn set_sh(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
-    reg: Reg,
-    values: &[u32],
-) -> Result<(), Error> {
-    set_regs(p, ips, SH, reg, values)
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Grid {
@@ -81,13 +41,7 @@ pub(crate) struct UserData {
 }
 
 impl UserData {
-    pub(crate) fn set(
-        &self,
-        p: &mut Pm4Builder,
-        ips: &IpTable,
-        sgpr: Option<u8>,
-        values: &[u32],
-    ) -> Result<(), Error> {
+    pub(crate) fn set(&self, w: &mut Regs, sgpr: Option<u8>, values: &[u32]) -> Result<(), Error> {
         let Some(sgpr) = sgpr else { return Ok(()) };
         if sgpr as usize + values.len() > self.count as usize {
             return Err(ErrorKind::InvalidArgument.at(
@@ -96,34 +50,26 @@ impl UserData {
                 values.len(),
             ));
         }
-        set_sh(p, ips, self.reg0.after(sgpr as u32), values)
+        w.set(self.reg0.after(sgpr as u32), values)
     }
 
-    pub(crate) fn set_va(
-        &self,
-        p: &mut Pm4Builder,
-        ips: &IpTable,
-        sgpr: Option<u8>,
-        va: u64,
-    ) -> Result<(), Error> {
-        self.set(p, ips, sgpr, &[va as u32, (va >> 32) as u32])
+    pub(crate) fn set_va(&self, w: &mut Regs, sgpr: Option<u8>, va: u64) -> Result<(), Error> {
+        self.set(w, sgpr, &[va as u32, (va >> 32) as u32])
     }
 
     pub(crate) fn set_sets(
         &self,
-        p: &mut Pm4Builder,
-        ips: &IpTable,
+        w: &mut Regs,
         sgprs: &[Option<u8>],
         st: &State,
     ) -> Result<(), Error> {
         let mut sets = sgprs.iter().zip(st.sets);
-        sets.try_for_each(|(&sgpr, va)| self.set_va(p, ips, sgpr, va))
+        sets.try_for_each(|(&sgpr, va)| self.set_va(w, sgpr, va))
     }
 
     pub(crate) fn set_push(
         &self,
-        p: &mut Pm4Builder,
-        ips: &IpTable,
+        w: &mut Regs,
         push: PushLoc,
         st: &State,
         push_va: Option<u64>,
@@ -142,13 +88,13 @@ impl UserData {
                         dwords,
                     )
                 })?;
-                self.set(p, ips, Some(sgpr), words)
+                self.set(w, Some(sgpr), words)
             }
             PushLoc::Indirect { sgpr } => {
                 let va = push_va.ok_or_else(|| {
                     ErrorKind::InvalidArgument.at("indirect push constant VA missing", sgpr, 0u8)
                 })?;
-                self.set_va(p, ips, Some(sgpr), va)
+                self.set_va(w, Some(sgpr), va)
             }
         }
     }
@@ -182,8 +128,7 @@ pub(crate) struct DispatchShader<'a> {
 }
 
 pub(crate) fn emit_dispatch(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
+    w: &mut Regs,
     kind: QueueKind,
     ds: &DispatchShader<'_>,
     st: &State,
@@ -199,26 +144,19 @@ pub(crate) fn emit_dispatch(
         ));
     }
     let va = ds.code_va;
-    set_sh(
-        p,
-        ips,
-        gc::COMPUTE_PGM_LO,
-        &[(va >> 8) as u32, (va >> 40) as u32],
-    )?;
-    set_sh(p, ips, gc::COMPUTE_PGM_RSRC1, &s.rsrc[..2])?;
-    set_sh(p, ips, gc::COMPUTE_PGM_RSRC3, &s.rsrc[2..])?;
-    set_sh(p, ips, gc::COMPUTE_RESOURCE_LIMITS, &[s.resource_limits])?;
-    set_sh(p, ips, gc::COMPUTE_NUM_THREAD_X, &s.workgroup)?;
+    w.set(gc::COMPUTE_PGM_LO, &[(va >> 8) as u32, (va >> 40) as u32])?;
+    w.set(gc::COMPUTE_PGM_RSRC1, &s.rsrc[..2])?;
+    w.set(gc::COMPUTE_PGM_RSRC3, &s.rsrc[2..])?;
+    w.set(gc::COMPUTE_RESOURCE_LIMITS, &[s.resource_limits])?;
+    w.set(gc::COMPUTE_NUM_THREAD_X, &s.workgroup)?;
     if let Some(sr) = ds.scratch {
-        set_sh(
-            p,
-            ips,
+        w.set(
             gc::COMPUTE_DISPATCH_SCRATCH_BASE_LO,
             &[(sr.va >> 8) as u32, (sr.va >> 40) as u32],
         )?;
-        set_sh(p, ips, gc::COMPUTE_TMPRING_SIZE, &[sr.tmpring_size])?;
+        w.set(gc::COMPUTE_TMPRING_SIZE, &[sr.tmpring_size])?;
     } else {
-        set_sh(p, ips, gc::COMPUTE_TMPRING_SIZE, &[0])?;
+        w.set(gc::COMPUTE_TMPRING_SIZE, &[0])?;
     }
 
     let user = UserData {
@@ -226,8 +164,8 @@ pub(crate) fn emit_dispatch(
         count: MAX_COMPUTE_USER_SGPRS,
     };
     let ud = &s.user_data;
-    user.set_sets(p, ips, &ud.sets, st)?;
-    user.set_push(p, ips, ud.push, st, ds.push_va)?;
+    user.set_sets(w, &ud.sets, st)?;
+    user.set_push(w, ud.push, st, ds.push_va)?;
 
     let wave32 = match s.wave {
         WaveSize::W32 => gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask(),
@@ -239,20 +177,20 @@ pub(crate) fn emit_dispatch(
     let from_zero = gc::COMPUTE_DISPATCH_INITIATOR_FORCE_START_AT_000.mask();
     match groups {
         Groups::Given(Grid { base, count }) => {
-            user.set(p, ips, ud.grid_size, &count)?;
+            user.set(w, ud.grid_size, &count)?;
             // A base moves the first workgroup's id; the packet then takes
             // end values, not counts (radv_get_dispatch_params).
             if base != [0; 3] {
-                set_sh(p, ips, gc::COMPUTE_START_X, &base)?;
+                w.set(gc::COMPUTE_START_X, &base)?;
             }
             if let Some(inv_l0) = pending_acquire {
-                p.compute_acquire(inv_l0)?;
+                w.p.compute_acquire(inv_l0)?;
             }
-            p.push(Pm4Builder::type3_compute_header(PACKET3_DISPATCH_DIRECT, 4))?;
+            w.p.push(Pm4Builder::type3_compute_header(PACKET3_DISPATCH_DIRECT, 4))?;
             for (b, n) in base.iter().zip(count) {
-                p.push(b + n)?;
+                w.p.push(b + n)?;
             }
-            p.push(if base == [0; 3] {
+            w.p.push(if base == [0; 3] {
                 initiator | from_zero
             } else {
                 initiator
@@ -263,39 +201,39 @@ pub(crate) fn emit_dispatch(
         // the same three words, found at offset 0 of the base.
         Groups::At(va) => {
             if let Some(inv_l0) = pending_acquire {
-                p.compute_acquire(inv_l0)?;
+                w.p.compute_acquire(inv_l0)?;
             }
             if let Some(sgpr) = ud.grid_size {
-                let reg = ips.reg_offset(GC_HWID, user.reg0.after(sgpr.into()))?;
-                p.push(Pm4Builder::type3_header(PACKET3_LOAD_SH_REG_INDEX, 4))?;
-                p.push(va as u32)?;
-                p.push((va >> 32) as u32)?;
-                p.push(reg.dword() - PACKET3_SET_SH_REG_START)?;
-                p.push(3)?;
+                let at = w.given_away(user.reg0.after(sgpr.into()), 3)?;
+                w.p.push(Pm4Builder::type3_header(PACKET3_LOAD_SH_REG_INDEX, 4))?;
+                w.p.push(va as u32)?;
+                w.p.push((va >> 32) as u32)?;
+                w.p.push(at)?;
+                w.p.push(3)?;
             }
             if kind == QueueKind::Compute {
-                p.push(Pm4Builder::type3_compute_header(
+                w.p.push(Pm4Builder::type3_compute_header(
                     PACKET3_DISPATCH_INDIRECT,
                     3,
                 ))?;
-                p.push(va as u32)?;
-                p.push((va >> 32) as u32)?;
-                p.push(initiator | from_zero)
+                w.p.push(va as u32)?;
+                w.p.push((va >> 32) as u32)?;
+                w.p.push(initiator | from_zero)
             } else {
-                p.push(Pm4Builder::type3_compute_header(PACKET3_SET_BASE, 3))?;
-                p.push(field_set(
+                w.p.push(Pm4Builder::type3_compute_header(PACKET3_SET_BASE, 3))?;
+                w.p.push(field_set(
                     0,
                     PFP_SET_BASE_BASE_INDEX.1,
                     PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
                 ))?;
-                p.push(va as u32)?;
-                p.push((va >> 32) as u32)?;
-                p.push(Pm4Builder::type3_compute_header(
+                w.p.push(va as u32)?;
+                w.p.push((va >> 32) as u32)?;
+                w.p.push(Pm4Builder::type3_compute_header(
                     PACKET3_DISPATCH_INDIRECT,
                     2,
                 ))?;
-                p.push(0)?;
-                p.push(initiator | from_zero)
+                w.p.push(0)?;
+                w.p.push(initiator | from_zero)
             }
         }
     }
@@ -304,9 +242,12 @@ pub(crate) fn emit_dispatch(
 #[cfg(test)]
 mod tests {
     use stel_compiler::ComputeUserData;
+    use stel_core::discovery_defs::GC_HWID;
+    use stel_core::pm4_defs::{PACKET3_SET_SH_REG, PACKET3_SET_SH_REG_START};
 
+    use super::super::regs::Shadow;
     use super::*;
-    use crate::testing::{navi48, packets};
+    use crate::testing::{navi48, packets, recorded};
 
     fn base_shader(user_data: ComputeUserData) -> ComputeShader {
         ComputeShader {
@@ -342,29 +283,27 @@ mod tests {
         for (i, b) in st.push.iter_mut().enumerate() {
             *b = i as u8;
         }
-        let mut buf = [0u32; 160];
-        let mut pm4 = Pm4Builder::new(&mut buf);
-        emit_dispatch(
-            &mut pm4,
-            &props.ips,
-            QueueKind::Graphics,
-            &DispatchShader {
-                code_va: 0x1_0000_0000,
-                shader: &shader,
-                push_va: None,
-                scratch: None,
-            },
-            &st,
-            [3, 2, 1].into(),
-            None,
-        )
-        .unwrap();
+        let pm4 = recorded(&mut Shadow::default(), |w| {
+            emit_dispatch(
+                w,
+                QueueKind::Graphics,
+                &DispatchShader {
+                    code_va: 0x1_0000_0000,
+                    shader: &shader,
+                    push_va: None,
+                    scratch: None,
+                },
+                &st,
+                [3, 2, 1].into(),
+                None,
+            )
+        });
 
         let sh_off =
             |reg| props.ips.reg_offset(GC_HWID, reg).unwrap().dword() - PACKET3_SET_SH_REG_START;
         let user0 = sh_off(gc::COMPUTE_USER_DATA_0);
         let rlimits = sh_off(gc::COMPUTE_RESOURCE_LIMITS);
-        let pk = packets(pm4.dwords());
+        let pk = packets(&pm4);
         let sh: Vec<Vec<u32>> = pk
             .iter()
             .filter(|p| p.op == PACKET3_SET_SH_REG)
@@ -413,7 +352,6 @@ mod tests {
 
     #[test]
     fn the_initiator_launches_the_waves_the_shader_was_compiled_for() {
-        let props = navi48();
         let wave32 = |wave, groups: Groups| {
             let mut shader = base_shader(ComputeUserData {
                 sets: [None; 4],
@@ -422,25 +360,16 @@ mod tests {
                 count: 8,
             });
             shader.wave = wave;
-            let mut buf = [0u32; 160];
-            let mut pm4 = Pm4Builder::new(&mut buf);
             let ds = DispatchShader {
                 code_va: 1 << 32,
                 shader: &shader,
                 push_va: None,
                 scratch: None,
             };
-            emit_dispatch(
-                &mut pm4,
-                &props.ips,
-                QueueKind::Graphics,
-                &ds,
-                &State::default(),
-                groups,
-                None,
-            )
-            .unwrap();
-            let pk = packets(pm4.dwords());
+            let pm4 = recorded(&mut Shadow::default(), |w| {
+                emit_dispatch(w, QueueKind::Graphics, &ds, &State::default(), groups, None)
+            });
+            let pk = packets(&pm4);
             let initiator = *pk.last().unwrap().body.last().unwrap();
             initiator & gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask() != 0
         };
@@ -465,26 +394,24 @@ mod tests {
                 grid_size,
                 count: 8,
             });
-            let mut buf = [0u32; 160];
-            let mut pm4 = Pm4Builder::new(&mut buf);
             let groups = Groups::At(0x2_0000_0040);
             let st = State::default();
-            emit_dispatch(
-                &mut pm4,
-                &props.ips,
-                QueueKind::Graphics,
-                &DispatchShader {
-                    code_va: 1 << 32,
-                    shader: &shader,
-                    push_va: None,
-                    scratch: None,
-                },
-                &st,
-                groups,
-                None,
-            )
-            .unwrap();
-            let all: Vec<(u32, Vec<u32>)> = (packets(pm4.dwords()).iter())
+            let pm4 = recorded(&mut Shadow::default(), |w| {
+                emit_dispatch(
+                    w,
+                    QueueKind::Graphics,
+                    &DispatchShader {
+                        code_va: 1 << 32,
+                        shader: &shader,
+                        push_va: None,
+                        scratch: None,
+                    },
+                    &st,
+                    groups,
+                    None,
+                )
+            });
+            let all: Vec<(u32, Vec<u32>)> = (packets(&pm4).iter())
                 .filter(|p| p.op != PACKET3_SET_SH_REG)
                 .map(|p| (p.header, p.body.to_vec()))
                 .collect();
@@ -519,30 +446,28 @@ mod tests {
             count: 4,
         });
         let st = State::default();
-        let mut buf = [0u32; 160];
-        let mut pm4 = Pm4Builder::new(&mut buf);
-        emit_dispatch(
-            &mut pm4,
-            &props.ips,
-            QueueKind::Graphics,
-            &DispatchShader {
-                code_va: 0x1_0000_0000,
-                shader: &shader,
-                push_va: Some(0x0000_0099_abcd_ef00),
-                scratch: None,
-            },
-            &st,
-            [1, 1, 1].into(),
-            None,
-        )
-        .unwrap();
+        let pm4 = recorded(&mut Shadow::default(), |w| {
+            emit_dispatch(
+                w,
+                QueueKind::Graphics,
+                &DispatchShader {
+                    code_va: 0x1_0000_0000,
+                    shader: &shader,
+                    push_va: Some(0x0000_0099_abcd_ef00),
+                    scratch: None,
+                },
+                &st,
+                [1, 1, 1].into(),
+                None,
+            )
+        });
         let user0 = props
             .ips
             .reg_offset(GC_HWID, gc::COMPUTE_USER_DATA_0)
             .unwrap()
             .dword()
             - PACKET3_SET_SH_REG_START;
-        let pk = packets(pm4.dwords());
+        let pk = packets(&pm4);
         assert!(
             pk.iter()
                 .any(|p| p.op == PACKET3_SET_SH_REG && p.body == [user0 + 2, 0xabcd_ef00, 0x99]),
@@ -556,28 +481,26 @@ mod tests {
         let shader = base_shader(ComputeUserData::default());
         let st = State::default();
         let sr = ScratchRing::new(0x0000_0881_2345_6700, 512, 4096);
-        let mut buf = [0u32; 160];
-        let mut pm4 = Pm4Builder::new(&mut buf);
-        emit_dispatch(
-            &mut pm4,
-            &props.ips,
-            QueueKind::Graphics,
-            &DispatchShader {
-                code_va: 0x1_0000_0000,
-                shader: &shader,
-                push_va: None,
-                scratch: Some(sr),
-            },
-            &st,
-            [1, 1, 1].into(),
-            None,
-        )
-        .unwrap();
+        let pm4 = recorded(&mut Shadow::default(), |w| {
+            emit_dispatch(
+                w,
+                QueueKind::Graphics,
+                &DispatchShader {
+                    code_va: 0x1_0000_0000,
+                    shader: &shader,
+                    push_va: None,
+                    scratch: Some(sr),
+                },
+                &st,
+                [1, 1, 1].into(),
+                None,
+            )
+        });
         let sh_off =
             |reg| props.ips.reg_offset(GC_HWID, reg).unwrap().dword() - PACKET3_SET_SH_REG_START;
         let base_lo = sh_off(gc::COMPUTE_DISPATCH_SCRATCH_BASE_LO);
         let tmpring = sh_off(gc::COMPUTE_TMPRING_SIZE);
-        let pk = packets(pm4.dwords());
+        let pk = packets(&pm4);
         assert!(
             pk.iter()
                 .any(|p| p.op == PACKET3_SET_SH_REG && p.body == [base_lo, 0x8123_4567, 0x8]),
@@ -592,27 +515,24 @@ mod tests {
 
     #[test]
     fn mec_indirect_dispatch_omits_set_base_and_passes_va() {
-        let props = navi48();
         let shader = base_shader(ComputeUserData::default());
         let st = State::default();
-        let mut buf = [0u32; 160];
-        let mut pm4 = Pm4Builder::new(&mut buf);
-        emit_dispatch(
-            &mut pm4,
-            &props.ips,
-            QueueKind::Compute,
-            &DispatchShader {
-                code_va: 1 << 32,
-                shader: &shader,
-                push_va: None,
-                scratch: None,
-            },
-            &st,
-            Groups::At(0x2_0000_0040),
-            None,
-        )
-        .unwrap();
-        let non_sh: Vec<_> = packets(pm4.dwords())
+        let pm4 = recorded(&mut Shadow::default(), |w| {
+            emit_dispatch(
+                w,
+                QueueKind::Compute,
+                &DispatchShader {
+                    code_va: 1 << 32,
+                    shader: &shader,
+                    push_va: None,
+                    scratch: None,
+                },
+                &st,
+                Groups::At(0x2_0000_0040),
+                None,
+            )
+        });
+        let non_sh: Vec<_> = packets(&pm4)
             .into_iter()
             .filter(|p| p.op != PACKET3_SET_SH_REG)
             .collect();

@@ -144,8 +144,7 @@ impl QueryPool {
 }
 
 pub(crate) fn set_occlusion_counting(c: &mut CommandBuffer, enable: bool) {
-    let ips = c.device().shared.props.ips;
-    c.emit(|p| emit_occlusion_counting(p, &ips, enable));
+    c.emit_from_state(|w, _, _| emit_occlusion_counting(w, enable));
 }
 
 pub(crate) unsafe extern "system" fn create_query_pool(

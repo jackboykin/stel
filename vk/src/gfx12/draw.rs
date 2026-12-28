@@ -1,5 +1,4 @@
-use stel_compiler::{InterpMode, MAX_GRAPHICS_USER_SGPRS, PsSource};
-use stel_core::discovery_defs::GC_HWID;
+use stel_compiler::{InterpMode, MAX_GRAPHICS_USER_SGPRS, PixelShader, PsSource};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS, color_target, no_color_target};
 use stel_core::gc::v12_0_db::{DepthTarget, depth_target, no_depth_target};
@@ -7,26 +6,22 @@ use stel_core::gc::v12_0_rsrc::attr_ring;
 use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
 use stel_core::platform::{field_get, field_set};
 use stel_core::pm4::Pm4Builder;
-use stel_core::pm4_defs::{
-    PACKET3_INDEX_BASE, PACKET3_INDEX_BUFFER_SIZE, PACKET3_SET_BASE, PACKET3_SET_CONTEXT_REG,
-    PACKET3_SET_CONTEXT_REG_START, PACKET3_SET_SH_REG_START, PACKET3_SET_UCONFIG_REG,
-    PACKET3_SET_UCONFIG_REG_INDEX, PACKET3_SET_UCONFIG_REG_START,
-};
+use stel_core::pm4_defs::{PACKET3_INDEX_BASE, PACKET3_INDEX_BUFFER_SIZE, PACKET3_SET_BASE};
 use stel_core::pm4_fields::{
     PFP_SET_BASE_BASE_INDEX, PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
-    PFP_SET_UCONFIG_REG_INDEX_INDEX, PFP_SET_UCONFIG_REG_INDEX_INDEX_INDEX_TYPE,
+    PFP_SET_UCONFIG_REG_INDEX_INDEX_INDEX_TYPE,
 };
-use stel_core::props::IpTable;
-use stel_core::reg::{Field, Reg};
 
 use super::blend::blend_regs;
 use super::depth::{bias_regs, depth_regs};
-use super::dispatch::{ScratchRing, Space, UserData, set_regs, set_sh};
+use super::dispatch::UserData;
 use super::export::PixelExportState;
+use super::regs::{Regs, Shadow, fields};
 use crate::blend::Blend;
 use crate::cmd::State;
 use crate::depth::{DepthBias, DepthStencil};
 use crate::draw::{Draw, DrawResources, Multisample, Raster, Rendering};
+use crate::shader::{GraphicsPipeline, Held};
 use crate::state_defs::{index_type, polygon_mode, restart_index, topology};
 use crate::vertex::IndexBuffer;
 use crate::vk_defs::{
@@ -38,23 +33,6 @@ use crate::vk_defs::{
     zeroed,
 };
 
-pub(crate) const CONTEXT: Space = Space {
-    packet: PACKET3_SET_CONTEXT_REG,
-    start: PACKET3_SET_CONTEXT_REG_START,
-};
-pub(crate) const UCONFIG: Space = Space {
-    packet: PACKET3_SET_UCONFIG_REG,
-    start: PACKET3_SET_UCONFIG_REG_START,
-};
-
-fn set(p: &mut Pm4Builder, ips: &IpTable, reg: Reg, values: &[u32]) -> Result<(), Error> {
-    set_regs(p, ips, CONTEXT, reg, values)
-}
-
-fn set_all(p: &mut Pm4Builder, ips: &IpTable, regs: &[(Reg, u32)]) -> Result<(), Error> {
-    regs.iter().try_for_each(|&(reg, v)| set(p, ips, reg, &[v]))
-}
-
 fn invalid(what: &'static str) -> Error {
     ErrorKind::InvalidArgument.at(what, 0u8, 0u8)
 }
@@ -65,188 +43,368 @@ fn corners(x0: u32, y0: u32, x1: u32, y1: u32) -> [u32; 2] {
     [x0 | y0 << 16, (x1 - 1) | (y1 - 1) << 16]
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct EmittedDraw {
-    colors: [Option<ColorTarget>; TARGETS],
+type Colors = [Option<ColorTarget>; TARGETS];
+
+#[derive(Clone, Copy, PartialEq)]
+struct Targets {
+    colors: Colors,
     depth: Option<DepthTarget>,
     area: VkRect2D,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Blending {
     blend: Blend,
-    depth_stencil: DepthStencil,
+    colors: Colors,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Tests {
+    tests: DepthStencil,
     bias: DepthBias,
+    target: Option<DepthTarget>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Placed {
     viewport: VkViewport,
     scissor: VkRect2D,
     raster: Raster,
-    multisample: Multisample,
-    pipe: usize,
-    scratch: Option<ScratchRing>,
+    has_depth: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Coverage {
+    ms: Multisample,
+    tile_pipes: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Program {
+    pipe: Held<GraphicsPipeline>,
     tail_vgprs: u32,
     export: PixelExportState,
 }
 
-fn rect_eq(a: VkRect2D, b: VkRect2D) -> bool {
-    a.offset.x == b.offset.x
-        && a.offset.y == b.offset.y
-        && a.extent.width == b.extent.width
-        && a.extent.height == b.extent.height
+#[derive(Default)]
+pub(crate) struct Made {
+    targets: Option<Targets>,
+    blend: Option<Blending>,
+    tests: Option<Tests>,
+    raster: Option<Raster>,
+    placed: Option<Placed>,
+    coverage: Option<Coverage>,
+    program: Option<Program>,
 }
 
-fn vp_eq(a: VkViewport, b: VkViewport) -> bool {
-    a.x.to_bits() == b.x.to_bits()
-        && a.y.to_bits() == b.y.to_bits()
-        && a.width.to_bits() == b.width.to_bits()
-        && a.height.to_bits() == b.height.to_bits()
-        && a.minDepth.to_bits() == b.minDepth.to_bits()
-        && a.maxDepth.to_bits() == b.maxDepth.to_bits()
+#[derive(Default)]
+pub(crate) struct Known {
+    pub shadow: Shadow,
+    pub made: Made,
 }
 
-fn emit_shaders_and_draw(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
+impl Known {
+    pub(crate) fn forget(&mut self) {
+        self.shadow.forget();
+        self.made = Made::default();
+    }
+}
+
+pub(crate) fn emit_draw(
+    w: &mut Regs,
+    made: &mut Made,
+    gb_addr_config: u32,
     st: &State,
     res: &DrawResources,
     draw: Draw,
-    prev: Option<&EmittedDraw>,
 ) -> Result<(), Error> {
-    let pipe = res.pipe;
-    let pipe_addr = pipe as *const _ as usize;
-    let vs = &pipe.vs;
-    let ps = &pipe.ps;
+    let tile_pipes = 1 << field_get(gb_addr_config, r::GB_ADDR_CONFIG_NUM_PIPES);
+    emit_state(w, made, tile_pipes, st, &res.rendering)?;
+    let program = Program {
+        pipe: res.pipe,
+        tail_vgprs: res.tail_vgprs,
+        export: res.export,
+    };
+    w.made(&mut made.program, program, |w, k| {
+        emit_vertex_program(w, &k.pipe)?;
+        emit_pixel_program(w, &k.pipe, k.tail_vgprs)?;
+        emit_exports(w, &k.pipe.ps, &k.export)
+    })?;
+    emit_packets(w, st, res, draw)
+}
 
-    let vs_dirty = prev.is_none_or(|e| e.pipe != pipe_addr);
-    let topo_dirty = vs_dirty || prev.is_none_or(|e| e.raster.topology != st.draw.raster.topology);
-    let ps_dirty = vs_dirty || prev.is_none_or(|e| e.tail_vgprs != res.tail_vgprs);
-    let export_dirty = vs_dirty || prev.is_none_or(|e| e.export != res.export);
+fn emit_state(
+    w: &mut Regs,
+    made: &mut Made,
+    tile_pipes: u32,
+    st: &State,
+    rendering: &Rendering,
+) -> Result<(), Error> {
+    let &Rendering {
+        colors,
+        depth,
+        area,
+        ..
+    } = rendering;
+    let d = &st.draw;
+    // A draw that rasterizes nothing is placed nowhere, and its pipeline
+    // need say no place: an empty one serves.
+    let nowhere = d.raster.discard;
+    let viewport = d.viewport.or(nowhere.then(zeroed));
+    let scissor = d.scissor.or(nowhere.then(zeroed));
 
-    if let Some(sr) = res.scratch
-        && prev.is_none_or(|e| e.scratch != res.scratch)
-    {
-        set(
-            p,
-            ips,
-            r::SPI_TMPRING_SIZE,
-            &[sr.tmpring_size, (sr.va >> 8) as u32, (sr.va >> 40) as u32],
-        )?;
+    let targets = Targets {
+        colors,
+        depth,
+        area,
+    };
+    w.made(&mut made.targets, targets, emit_targets)?;
+    let blend = Blending {
+        blend: d.blend,
+        colors,
+    };
+    w.made(&mut made.blend, blend, |w, k| {
+        w.set_all(&blend_regs(&k.blend, &k.colors).ok_or(invalid("blend state"))?)
+    })?;
+    let tests = Tests {
+        tests: d.depth,
+        bias: d.bias,
+        target: depth,
+    };
+    w.made(&mut made.tests, tests, |w, k| {
+        let target = k.target.as_ref();
+        w.set_all(&depth_regs(&k.tests, target).ok_or(invalid("stencil op"))?)?;
+        let (bias, fmt) = bias_regs(&k.bias, target);
+        w.set(r::PA_SU_POLY_OFFSET_CLAMP, &bias)?;
+        w.set(r::PA_SU_POLY_OFFSET_DB_FMT_CNTL, &[fmt])
+    })?;
+    w.made(&mut made.raster, d.raster, emit_raster)?;
+    let placed = Placed {
+        viewport: viewport.ok_or(invalid("a draw without a viewport"))?,
+        scissor: scissor.ok_or(invalid("a draw without a scissor"))?,
+        raster: d.raster,
+        has_depth: depth.is_some_and(|t| t.format != e::Z_INVALID),
+    };
+    w.made(&mut made.placed, placed, |w, k| {
+        emit_viewport(w, &k.viewport, &k.raster, k.has_depth)?;
+        emit_guardband(w, &k.viewport, &k.raster)?;
+        emit_scissor(w, &k.scissor, &k.viewport)
+    })?;
+    let coverage = Coverage {
+        ms: d.multisample,
+        tile_pipes,
+    };
+    w.made(&mut made.coverage, coverage, emit_coverage)
+}
+
+fn emit_targets(w: &mut Regs, k: &Targets) -> Result<(), Error> {
+    for (i, t) in k.colors.iter().enumerate() {
+        match t {
+            Some(t) => w.set_all(&color_target(t, i))?,
+            None => w.set_all(&[no_color_target(i)])?,
+        }
     }
-    if vs_dirty {
-        let vs_va = pipe.vs_code.va;
-        set_sh(p, ips, r::SPI_SHADER_PGM_HI_ES, &[(vs_va >> 40) as u32])?;
-        set_sh(p, ips, r::SPI_SHADER_PGM_LO_ES, &[(vs_va >> 8) as u32])?;
-        set_sh(p, ips, r::SPI_SHADER_PGM_RSRC1_GS, &vs.rsrc[..2])?;
-        set_sh(p, ips, r::SPI_SHADER_PGM_RSRC4_GS, &[vs.rsrc[2]])?;
+    match &k.depth {
+        Some(t) => w.set_all(&depth_target(t))?,
+        None => w.set_all(&no_depth_target())?,
+    }
+    emit_area(w, k)
+}
 
-        let mut gs_out_cfg = field_set(
-            0,
-            r::SPI_SHADER_GS_OUT_CONFIG_PS_VS_EXPORT_COUNT,
-            vs.outputs.len().max(1) as u32 - 1,
-        );
-        gs_out_cfg = field_set(
-            gs_out_cfg,
-            r::SPI_SHADER_GS_OUT_CONFIG_PS_PRIM_EXPORT_COUNT,
-            vs.prim_param.is_some() as u32,
-        );
-        gs_out_cfg = field_set(
-            gs_out_cfg,
-            r::SPI_SHADER_GS_OUT_CONFIG_PS_NO_PC_EXPORT,
-            (vs.outputs.is_empty() && vs.prim_param.is_none()) as u32,
-        );
-        gs_out_cfg = field_set(
-            gs_out_cfg,
-            r::SPI_SHADER_GS_OUT_CONFIG_PS_NUM_INTERP,
-            ps.inputs.len() as u32,
-        );
-        set_sh(p, ips, r::SPI_SHADER_GS_OUT_CONFIG_PS, &[gs_out_cfg])?;
-
-        let stages_en = field_set(0, r::VGT_SHADER_STAGES_EN_GS_EN, 0)
-            | field_set(0, r::VGT_SHADER_STAGES_EN_GS_W32_EN, 1)
-            | field_set(0, r::VGT_SHADER_STAGES_EN_PRIMGEN_PASSTHRU_NO_MSG, 1)
-            | field_set(
-                0,
-                r::VGT_SHADER_STAGES_EN_NGG_WAVE_ID_EN,
-                vs.user_data.xfb.is_some() as u32,
-            );
-        set(p, ips, r::VGT_SHADER_STAGES_EN, &[stages_en])?;
-        set(p, ips, r::PA_CL_VS_OUT_CNTL, &[0])?;
-        let gs_inst = field_set(0, r::VGT_GS_INSTANCE_CNT_CNT, 1)
-            | field_set(0, r::VGT_GS_INSTANCE_CNT_ENABLE, 0);
-        set(p, ips, r::VGT_GS_INSTANCE_CNT, &[gs_inst])?;
-        set(
-            p,
-            ips,
+fn emit_vertex_program(w: &mut Regs, pipe: &GraphicsPipeline) -> Result<(), Error> {
+    let (vs, ps) = (&pipe.vs, &pipe.ps);
+    let va = pipe.vs_code.va;
+    w.set(r::SPI_SHADER_PGM_HI_ES, &[(va >> 40) as u32])?;
+    w.set(r::SPI_SHADER_PGM_LO_ES, &[(va >> 8) as u32])?;
+    w.set(r::SPI_SHADER_PGM_RSRC1_GS, &vs.rsrc[..2])?;
+    w.set(r::SPI_SHADER_PGM_RSRC4_GS, &[vs.rsrc[2]])?;
+    let prim_param = vs.prim_param.is_some();
+    w.set_all(&[
+        (
+            r::SPI_SHADER_GS_OUT_CONFIG_PS,
+            fields(&[
+                (
+                    r::SPI_SHADER_GS_OUT_CONFIG_PS_VS_EXPORT_COUNT,
+                    vs.outputs.len().max(1) as u32 - 1,
+                ),
+                (
+                    r::SPI_SHADER_GS_OUT_CONFIG_PS_PRIM_EXPORT_COUNT,
+                    prim_param as u32,
+                ),
+                (
+                    r::SPI_SHADER_GS_OUT_CONFIG_PS_NO_PC_EXPORT,
+                    (vs.outputs.is_empty() && !prim_param) as u32,
+                ),
+                (
+                    r::SPI_SHADER_GS_OUT_CONFIG_PS_NUM_INTERP,
+                    ps.inputs.len() as u32,
+                ),
+            ]),
+        ),
+        (
+            r::VGT_SHADER_STAGES_EN,
+            fields(&[
+                (r::VGT_SHADER_STAGES_EN_GS_EN, 0),
+                (r::VGT_SHADER_STAGES_EN_GS_W32_EN, 1),
+                (r::VGT_SHADER_STAGES_EN_PRIMGEN_PASSTHRU_NO_MSG, 1),
+                (
+                    r::VGT_SHADER_STAGES_EN_NGG_WAVE_ID_EN,
+                    vs.user_data.xfb.is_some() as u32,
+                ),
+            ]),
+        ),
+        (r::PA_CL_VS_OUT_CNTL, 0),
+        (
+            r::VGT_GS_INSTANCE_CNT,
+            fields(&[
+                (r::VGT_GS_INSTANCE_CNT_CNT, 1),
+                (r::VGT_GS_INSTANCE_CNT_ENABLE, 0),
+            ]),
+        ),
+        (
             r::SPI_SHADER_IDX_FORMAT,
-            &[field_set(
-                0,
+            fields(&[(
                 r::SPI_SHADER_IDX_FORMAT_IDX0_EXPORT_FORMAT,
                 e::SPI_SHADER_1COMP,
-            )],
-        )?;
-        set(
-            p,
-            ips,
+            )]),
+        ),
+        (
             r::SPI_SHADER_POS_FORMAT,
-            &[field_set(
-                0,
+            fields(&[(
                 r::SPI_SHADER_POS_FORMAT_POS0_EXPORT_FORMAT,
                 e::SPI_SHADER_4COMP,
-            )],
-        )?;
-        set(
-            p,
-            ips,
+            )]),
+        ),
+        (
             r::GE_MAX_OUTPUT_PER_SUBGROUP,
-            &[field_set(
-                0,
+            fields(&[(
                 r::GE_MAX_OUTPUT_PER_SUBGROUP_MAX_VERTS_PER_SUBGROUP,
                 vs.subgroup_verts,
-            )],
-        )?;
-        set(
-            p,
-            ips,
+            )]),
+        ),
+        (
             r::GE_NGG_SUBGRP_CNTL,
-            &[field_set(0, r::GE_NGG_SUBGRP_CNTL_PRIM_AMP_FACTOR, 1)],
-        )?;
+            fields(&[(r::GE_NGG_SUBGRP_CNTL_PRIM_AMP_FACTOR, 1)]),
+        ),
+        (
+            r::GE_CNTL,
+            fields(&[
+                (r::GE_CNTL_PRIMS_PER_SUBGRP, vs.subgroup_verts),
+                (r::GE_CNTL_VERTS_PER_SUBGRP, vs.subgroup_verts),
+                (r::GE_CNTL_PRIM_GRP_SIZE, 256),
+                (r::GE_CNTL_DIS_PG_SIZE_ADJUST_FOR_STRIP, 1),
+            ]),
+        ),
+        (r::VGT_PRIMITIVEID_EN, 0),
+    ])
+}
 
-        let mut ge_cntl = field_set(0, r::GE_CNTL_PRIMS_PER_SUBGRP, vs.subgroup_verts);
-        ge_cntl = field_set(ge_cntl, r::GE_CNTL_VERTS_PER_SUBGRP, vs.subgroup_verts);
-        ge_cntl = field_set(ge_cntl, r::GE_CNTL_PRIM_GRP_SIZE, 256);
-        ge_cntl = field_set(ge_cntl, r::GE_CNTL_DIS_PG_SIZE_ADJUST_FOR_STRIP, 1);
-        set_regs(p, ips, UCONFIG, r::GE_CNTL, &[ge_cntl])?;
-        set_regs(p, ips, UCONFIG, r::VGT_PRIMITIVEID_EN, &[0])?;
-    }
-    if topo_dirty {
-        let out_prim = match st.draw.raster.topology {
-            VK_PRIMITIVE_TOPOLOGY_POINT_LIST => e::POINTLIST,
-            VK_PRIMITIVE_TOPOLOGY_LINE_LIST
-            | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
-            | VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
-            | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => e::LINESTRIP,
-            _ => e::TRISTRIP,
+fn emit_pixel_program(w: &mut Regs, pipe: &GraphicsPipeline, tail_vgprs: u32) -> Result<(), Error> {
+    let (vs, ps) = (&pipe.vs, &pipe.ps);
+    let va = pipe.ps_code.va;
+    let vgprs = ps.num_vgprs.max(tail_vgprs).max(1);
+    let rsrc1 = (ps.rsrc[0] & !0x3f) | ((vgprs.div_ceil(8) - 1) & 0x3f);
+    w.set(
+        r::SPI_SHADER_PGM_LO_PS,
+        &[(va >> 8) as u32, (va >> 40) as u32],
+    )?;
+    w.set(r::SPI_SHADER_PGM_RSRC1_PS, &[rsrc1, ps.rsrc[1]])?;
+    w.set(r::SPI_SHADER_PGM_RSRC4_PS, &[ps.rsrc[2]])?;
+    let control = fields(&[(r::SPI_PS_IN_CONTROL_PS_W32_EN, 1)]);
+    w.set(r::SPI_PS_IN_CONTROL, &[control])?;
+    w.set(r::SPI_PS_INPUT_ENA, &[ps.spi_ps_input_ena])?;
+    w.set(r::SPI_PS_INPUT_ADDR, &[ps.spi_ps_input_ena])?;
+    // An input the vertex stage does not give reads as the default
+    // (`radv_emit_ps_inputs`, `offset_to_ps_input`).
+    let slot = |slot: u32, how, v: u32| fields(&[(r::SPI_PS_INPUT_CNTL_0_OFFSET, slot), (how, v)]);
+    let absent = slot(0x20, r::SPI_PS_INPUT_CNTL_0_DEFAULT_VAL, 3);
+    for (i, inp) in ps.inputs.iter().enumerate() {
+        let given = match inp.from {
+            PsSource::Location(at) => vs.outputs.iter().position(|&loc| loc == at).map(|at| {
+                let flat = (inp.mode == InterpMode::Flat) as u32;
+                slot(at as u32, r::SPI_PS_INPUT_CNTL_0_FLAT_SHADE, flat)
+            }),
+            PsSource::PointCoord => Some(slot(0x20, r::SPI_PS_INPUT_CNTL_0_PT_SPRITE_TEX, 1)),
+            PsSource::PrimitiveId => vs
+                .prim_param
+                .map(|at| slot(at.into(), r::SPI_PS_INPUT_CNTL_0_PRIM_ATTR, 1)),
         };
-        set_regs(
-            p,
-            ips,
-            UCONFIG,
-            r::VGT_GS_OUT_PRIM_TYPE,
-            &[field_set(0, r::VGT_GS_OUT_PRIM_TYPE_OUTPRIM_TYPE, out_prim)],
-        )?;
+        let cntl = given.unwrap_or(absent);
+        w.set(r::SPI_PS_INPUT_CNTL_0.after(i as u32), &[cntl])?;
     }
+    Ok(())
+}
+
+fn emit_exports(w: &mut Regs, ps: &PixelShader, x: &PixelExportState) -> Result<(), Error> {
+    let z_order = if ps.early_fragment_tests || !ps.writes_memory {
+        e::EARLY_Z_THEN_LATE_Z
+    } else {
+        e::LATE_Z
+    };
+    let kills = x.tail_key.mask_kills;
+    let shader = fields(&[
+        (r::DB_SHADER_CONTROL_Z_EXPORT_ENABLE, ps.writes_depth as u32),
+        (
+            r::DB_SHADER_CONTROL_MASK_EXPORT_ENABLE,
+            (ps.writes_mask && !kills) as u32,
+        ),
+        (
+            r::DB_SHADER_CONTROL_KILL_ENABLE,
+            (ps.can_discard || kills) as u32,
+        ),
+        (r::DB_SHADER_CONTROL_Z_ORDER, z_order),
+        (
+            r::DB_SHADER_CONTROL_DEPTH_BEFORE_SHADER,
+            ps.early_fragment_tests as u32,
+        ),
+        (
+            r::DB_SHADER_CONTROL_EXEC_ON_HIER_FAIL,
+            ps.writes_memory as u32,
+        ),
+        (r::DB_SHADER_CONTROL_EXEC_ON_NOOP, ps.writes_memory as u32),
+    ]);
+    w.set_all(&[
+        (
+            r::SPI_SHADER_Z_FORMAT,
+            fields(&[(r::SPI_SHADER_Z_FORMAT_Z_EXPORT_FORMAT, x.z_format)]),
+        ),
+        (r::SPI_SHADER_COL_FORMAT, x.col_format),
+        (r::CB_SHADER_MASK, x.cb_shader_mask),
+        (r::SX_PS_DOWNCONVERT, x.sx_ps_downconvert),
+        (r::SX_BLEND_OPT_EPSILON, x.sx_blend_opt_epsilon),
+        (r::SX_BLEND_OPT_CONTROL, x.sx_blend_opt_control),
+        (r::DB_SHADER_CONTROL, shader),
+        (
+            r::PA_SC_HISZ_CONTROL,
+            fields(&[(r::PA_SC_HISZ_CONTROL_ROUND, 2)]),
+        ),
+    ])
+}
+
+fn emit_packets(w: &mut Regs, st: &State, res: &DrawResources, draw: Draw) -> Result<(), Error> {
+    if let Some(sr) = res.scratch {
+        let ring = [sr.tmpring_size, (sr.va >> 8) as u32, (sr.va >> 40) as u32];
+        w.set(r::SPI_TMPRING_SIZE, &ring)?;
+    }
+    emit_source(w, st, draw)?;
 
     // The hardware loads these into s8 on.
     let user = UserData {
         reg0: r::SPI_SHADER_USER_DATA_GS_0,
         count: MAX_GRAPHICS_USER_SGPRS,
     };
+    let vs = &res.pipe.vs;
     let ud = &vs.user_data;
     if ud.attr_ring.is_some() {
         let params = vs
             .prim_param
             .map_or(vs.outputs.len() as u32, |slot| u32::from(slot) + 1);
         let desc = attr_ring(res.rings_va, res.rings_bytes, params);
-        user.set(p, ips, ud.attr_ring, &desc)?;
+        user.set(w, ud.attr_ring, &desc)?;
     }
-    user.set_sets(p, ips, &ud.sets, st)?;
-    user.set_va(p, ips, ud.vertex_table, res.vertex_table_va)?;
-    user.set_va(p, ips, ud.xfb, res.xfb_table_va)?;
+    user.set_sets(w, &ud.sets, st)?;
+    user.set_va(w, ud.vertex_table, res.vertex_table_va)?;
+    user.set_va(w, ud.xfb, res.xfb_table_va)?;
     let (base_vertex, base_instance) = match draw {
         Draw::Direct {
             first_vertex,
@@ -261,154 +419,25 @@ fn emit_shaders_and_draw(
         Draw::Indirect { .. } => (0, 0),
         Draw::ByteCount { first_instance, .. } => (0, first_instance),
     };
-    user.set(p, ips, Some(ud.base_vertex), &[base_vertex])?;
-    user.set(p, ips, ud.base_instance, &[base_instance])?;
-    // Where an indirect draw has the card write them, counted in dwords
-    // from the first shader register; none for the instance is 0.
-    let sh_dword = |sgpr: u8| -> Result<u32, Error> {
-        let at = ips.reg_offset(GC_HWID, user.reg0.after(sgpr.into()))?;
-        Ok(at.dword() - PACKET3_SET_SH_REG_START)
-    };
-    let first_vertex_reg = sh_dword(ud.base_vertex)?;
-    let first_instance_reg = ud.base_instance.map(sh_dword).transpose()?.unwrap_or(0);
-    user.set(p, ips, ud.view_index, &[res.view])?;
-    user.set_push(p, ips, ud.push, st, res.vs_push_va)?;
-
-    if ps_dirty {
-        let ps_va = pipe.ps_code.va;
-        let combined_vgprs = ps.num_vgprs.max(res.tail_vgprs);
-        let vgprs_field = (combined_vgprs.max(1).div_ceil(8) - 1) & 0x3f;
-        let rsrc1_ps = (ps.rsrc[0] & !0x3f) | vgprs_field;
-        set_sh(
-            p,
-            ips,
-            r::SPI_SHADER_PGM_LO_PS,
-            &[(ps_va >> 8) as u32, (ps_va >> 40) as u32],
-        )?;
-        set_sh(p, ips, r::SPI_SHADER_PGM_RSRC1_PS, &[rsrc1_ps, ps.rsrc[1]])?;
-        set_sh(p, ips, r::SPI_SHADER_PGM_RSRC4_PS, &[ps.rsrc[2]])?;
-    }
-    if vs_dirty {
-        set(
-            p,
-            ips,
-            r::SPI_PS_IN_CONTROL,
-            &[field_set(0, r::SPI_PS_IN_CONTROL_PS_W32_EN, 1)],
-        )?;
-        set(p, ips, r::SPI_PS_INPUT_ENA, &[ps.spi_ps_input_ena])?;
-        set(p, ips, r::SPI_PS_INPUT_ADDR, &[ps.spi_ps_input_ena])?;
-        // An input the vertex stage does not give reads as the default
-        // (`radv_emit_ps_inputs`, `offset_to_ps_input`).
-        let absent = field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, 0x20)
-            | field_set(0, r::SPI_PS_INPUT_CNTL_0_DEFAULT_VAL, 3);
-        for (i, inp) in ps.inputs.iter().enumerate() {
-            let slot = |slot: u32| field_set(0, r::SPI_PS_INPUT_CNTL_0_OFFSET, slot);
-            let given = match inp.from {
-                PsSource::Location(at) => vs.outputs.iter().position(|&loc| loc == at).map(|at| {
-                    let flat = (inp.mode == InterpMode::Flat) as u32;
-                    slot(at as u32) | field_set(0, r::SPI_PS_INPUT_CNTL_0_FLAT_SHADE, flat)
-                }),
-                PsSource::PointCoord => {
-                    Some(slot(0x20) | field_set(0, r::SPI_PS_INPUT_CNTL_0_PT_SPRITE_TEX, 1))
-                }
-                PsSource::PrimitiveId => vs.prim_param.map(|at| {
-                    slot(u32::from(at)) | field_set(0, r::SPI_PS_INPUT_CNTL_0_PRIM_ATTR, 1)
-                }),
-            };
-            let cntl = given.unwrap_or(absent);
-            set(p, ips, r::SPI_PS_INPUT_CNTL_0.after(i as u32), &[cntl])?;
-        }
-    }
-    if export_dirty {
-        set(
-            p,
-            ips,
-            r::SPI_SHADER_Z_FORMAT,
-            &[field_set(
-                0,
-                r::SPI_SHADER_Z_FORMAT_Z_EXPORT_FORMAT,
-                res.export.z_format,
-            )],
-        )?;
-        set(p, ips, r::SPI_SHADER_COL_FORMAT, &[res.export.col_format])?;
-        set(p, ips, r::CB_SHADER_MASK, &[res.export.cb_shader_mask])?;
-        set(
-            p,
-            ips,
-            r::SX_PS_DOWNCONVERT,
-            &[res.export.sx_ps_downconvert],
-        )?;
-        set(
-            p,
-            ips,
-            r::SX_BLEND_OPT_EPSILON,
-            &[res.export.sx_blend_opt_epsilon],
-        )?;
-        set(
-            p,
-            ips,
-            r::SX_BLEND_OPT_CONTROL,
-            &[res.export.sx_blend_opt_control],
-        )?;
-
-        let z_order = if ps.early_fragment_tests || !ps.writes_memory {
-            e::EARLY_Z_THEN_LATE_Z
-        } else {
-            e::LATE_Z
-        };
-        let mut db_shader = field_set(
-            0,
-            r::DB_SHADER_CONTROL_Z_EXPORT_ENABLE,
-            ps.writes_depth as u32,
-        );
-        let tail = &res.export.tail_key;
-        db_shader = field_set(
-            db_shader,
-            r::DB_SHADER_CONTROL_MASK_EXPORT_ENABLE,
-            (ps.writes_mask && !tail.mask_kills) as u32,
-        );
-        db_shader = field_set(
-            db_shader,
-            r::DB_SHADER_CONTROL_KILL_ENABLE,
-            (ps.can_discard || tail.mask_kills) as u32,
-        );
-        db_shader = field_set(db_shader, r::DB_SHADER_CONTROL_Z_ORDER, z_order);
-        db_shader = field_set(
-            db_shader,
-            r::DB_SHADER_CONTROL_DEPTH_BEFORE_SHADER,
-            ps.early_fragment_tests as u32,
-        );
-        db_shader = field_set(
-            db_shader,
-            r::DB_SHADER_CONTROL_EXEC_ON_HIER_FAIL,
-            ps.writes_memory as u32,
-        );
-        db_shader = field_set(
-            db_shader,
-            r::DB_SHADER_CONTROL_EXEC_ON_NOOP,
-            ps.writes_memory as u32,
-        );
-        set(p, ips, r::DB_SHADER_CONTROL, &[db_shader])?;
-        set(
-            p,
-            ips,
-            r::PA_SC_HISZ_CONTROL,
-            &[field_set(0, r::PA_SC_HISZ_CONTROL_ROUND, 2)],
-        )?;
-    }
+    user.set(w, Some(ud.base_vertex), &[base_vertex])?;
+    user.set(w, ud.base_instance, &[base_instance])?;
+    user.set(w, ud.view_index, &[res.view])?;
+    user.set_push(w, ud.push, st, res.vs_push_va)?;
+    let first = |sgpr: u8| user.reg0.after(sgpr.into());
+    let (first_vertex, first_instance) = (first(ud.base_vertex), ud.base_instance.map(first));
 
     let user = UserData {
         reg0: r::SPI_SHADER_USER_DATA_PS_0,
         count: MAX_GRAPHICS_USER_SGPRS,
     };
-    let ud = &ps.user_data;
-    user.set_va(p, ips, Some(ud.epilog_pc), res.tail_va)?;
-    user.set_sets(p, ips, &ud.sets, st)?;
-    user.set_push(p, ips, ud.push, st, res.ps_push_va)?;
-    user.set(p, ips, ud.view_index, &[res.view])?;
+    let ud = &res.pipe.ps.user_data;
+    user.set_va(w, Some(ud.epilog_pc), res.tail_va)?;
+    user.set_sets(w, &ud.sets, st)?;
+    user.set_push(w, ud.push, st, res.ps_push_va)?;
+    user.set(w, ud.view_index, &[res.view])?;
     let ms = &st.draw.multisample;
-    user.set(p, ips, ud.iter_mask, &[ms.iter_mask()])?;
-    user.set(p, ips, ud.sample_locs, &sample_locs(ms.samples.max(1)))?;
+    user.set(w, ud.iter_mask, &[ms.iter_mask()])?;
+    user.set(w, ud.sample_locs, &sample_locs(ms.samples.max(1)))?;
 
     match draw {
         Draw::Direct {
@@ -416,8 +445,8 @@ fn emit_shaders_and_draw(
             instances,
             ..
         } => {
-            p.num_instances(instances)?;
-            p.draw_index_auto(vertices)
+            w.p.num_instances(instances)?;
+            w.p.draw_index_auto(vertices)
         }
         Draw::Indexed {
             indices,
@@ -431,8 +460,8 @@ fn emit_shaders_and_draw(
             let elem = if ib.ty == VK_INDEX_TYPE_UINT16 { 2 } else { 4 };
             let max_count = (ib.bytes / elem).saturating_sub(first_index as u64);
             let start = ib.va + first_index as u64 * elem;
-            p.num_instances(instances)?;
-            p.draw_index_2(max_count.min(u32::MAX as u64) as u32, start, indices)
+            w.p.num_instances(instances)?;
+            w.p.draw_index_2(max_count.min(u32::MAX as u64) as u32, start, indices)
         }
         Draw::Indirect {
             indexed,
@@ -440,13 +469,12 @@ fn emit_shaders_and_draw(
             stride,
             count_va,
             ..
-        } => p.draw_indirect_multi(
-            indexed,
-            (first_vertex_reg, first_instance_reg),
-            count,
-            stride,
-            count_va,
-        ),
+        } => {
+            let vertex = w.given_away(first_vertex, 1)?;
+            let instance = first_instance.map(|reg| w.given_away(reg, 1));
+            let regs = (vertex, instance.transpose()?.unwrap_or(0));
+            w.p.draw_indirect_multi(indexed, regs, count, stride, count_va)
+        }
         Draw::ByteCount {
             instances,
             counter_va,
@@ -454,162 +482,20 @@ fn emit_shaders_and_draw(
             stride,
             ..
         } => {
-            set_all(
-                p,
-                ips,
-                &[
-                    (r::VGT_STRMOUT_DRAW_OPAQUE_VERTEX_STRIDE, stride),
-                    (r::VGT_STRMOUT_DRAW_OPAQUE_OFFSET, counter_offset),
-                ],
-            )?;
-            let filled = ips
-                .reg_offset(GC_HWID, r::VGT_STRMOUT_DRAW_OPAQUE_BUFFER_FILLED_SIZE)?
-                .dword()
-                - PACKET3_SET_CONTEXT_REG_START;
-            p.load_context_reg_index(filled, 1, counter_va)?;
-            p.num_instances(instances)?;
-            p.draw_index_auto_opaque()?;
+            w.set_all(&[
+                (r::VGT_STRMOUT_DRAW_OPAQUE_VERTEX_STRIDE, stride),
+                (r::VGT_STRMOUT_DRAW_OPAQUE_OFFSET, counter_offset),
+            ])?;
+            let filled = w.given_away(r::VGT_STRMOUT_DRAW_OPAQUE_BUFFER_FILLED_SIZE, 1)?;
+            w.p.load_context_reg_index(filled, 1, counter_va)?;
+            w.p.num_instances(instances)?;
+            w.p.draw_index_auto_opaque()?;
             for _ in 0..3 {
-                p.event_write(e::SQ_NON_EVENT, 0)?;
+                w.p.event_write(e::SQ_NON_EVENT, 0)?;
             }
             Ok(())
         }
     }
-}
-
-pub(crate) fn emit_draw(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
-    gb_addr_config: u32,
-    st: &State,
-    res: &DrawResources,
-    draw: Draw,
-    prev: Option<&EmittedDraw>,
-) -> Result<EmittedDraw, Error> {
-    let tile_pipes = 1 << field_get(gb_addr_config, r::GB_ADDR_CONFIG_NUM_PIPES);
-    let (vp, sc) = emit_inputs(p, ips, tile_pipes, st, &res.rendering, draw, prev)?;
-    emit_shaders_and_draw(p, ips, st, res, draw, prev)?;
-    Ok(EmittedDraw {
-        colors: res.rendering.colors,
-        depth: res.rendering.depth,
-        area: res.rendering.area,
-        blend: st.draw.blend,
-        depth_stencil: st.draw.depth,
-        bias: st.draw.bias,
-        viewport: vp,
-        scissor: sc,
-        raster: st.draw.raster,
-        multisample: st.draw.multisample,
-        pipe: res.pipe as *const _ as usize,
-        scratch: res.scratch.or_else(|| prev.and_then(|e| e.scratch)),
-        tail_vgprs: res.tail_vgprs,
-        export: res.export,
-    })
-}
-
-fn emit_inputs(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
-    tile_pipes: u32,
-    st: &State,
-    rendering: &Rendering,
-    draw: Draw,
-    prev: Option<&EmittedDraw>,
-) -> Result<(VkViewport, VkRect2D), Error> {
-    let vp_sc = emit_state(p, ips, tile_pipes, st, rendering, prev)?;
-    emit_index(p, ips, st, draw)?;
-    if let Draw::Indirect { va, .. } = draw {
-        // The base the indirect draw packet's offsets count from (radv
-        // writes the command's own address and offset 0).
-        p.push(Pm4Builder::type3_header(PACKET3_SET_BASE, 3))?;
-        p.push(field_set(
-            0,
-            PFP_SET_BASE_BASE_INDEX.1,
-            PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
-        ))?;
-        p.push(va as u32)?;
-        p.push((va >> 32) as u32)?;
-    }
-    Ok(vp_sc)
-}
-
-fn emit_state(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
-    tile_pipes: u32,
-    st: &State,
-    rendering: &Rendering,
-    prev: Option<&EmittedDraw>,
-) -> Result<(VkViewport, VkRect2D), Error> {
-    // A draw that rasterizes nothing is placed nowhere, and its pipeline
-    // need say no place: an empty one serves.
-    let nowhere = st
-        .draw
-        .raster
-        .discard
-        .then_some((zeroed::<VkViewport>(), zeroed::<VkRect2D>()));
-    let vp =
-        (st.draw.viewport.or(nowhere.map(|n| n.0))).ok_or(invalid("a draw without a viewport"))?;
-    let sc =
-        (st.draw.scissor.or(nowhere.map(|n| n.1))).ok_or(invalid("a draw without a scissor"))?;
-    let colors_dirty = prev.is_none_or(|e| e.colors != rendering.colors);
-    let depth_dirty = prev.is_none_or(|e| e.depth != rendering.depth);
-    let blend_dirty = colors_dirty || prev.is_none_or(|e| e.blend != st.draw.blend);
-    let depth_regs_dirty = depth_dirty || prev.is_none_or(|e| e.depth_stencil != st.draw.depth);
-    let bias_dirty = depth_dirty || prev.is_none_or(|e| e.bias != st.draw.bias);
-    let area_dirty = prev.is_none_or(|e| !rect_eq(e.area, rendering.area));
-    let vp_changed = prev.is_none_or(|e| !vp_eq(e.viewport, vp));
-    let raster_changed = prev.is_none_or(|e| e.raster != st.draw.raster);
-    let scissor_dirty = vp_changed || prev.is_none_or(|e| !rect_eq(e.scissor, sc));
-    let ms_dirty = prev.is_none_or(|e| e.multisample != st.draw.multisample);
-
-    if colors_dirty {
-        for (i, t) in rendering.colors.iter().enumerate() {
-            match t {
-                Some(t) => set_all(p, ips, &color_target(t, i))?,
-                None => set_all(p, ips, &[no_color_target(i)])?,
-            }
-        }
-    }
-    if blend_dirty {
-        let blend = blend_regs(&st.draw.blend, &rendering.colors).ok_or(invalid("blend state"))?;
-        set_all(p, ips, &blend)?;
-    }
-    let depth = rendering.depth.as_ref();
-    if depth_dirty {
-        match depth {
-            Some(t) => set_all(p, ips, &depth_target(t))?,
-            None => set_all(p, ips, &no_depth_target())?,
-        }
-    }
-    if depth_regs_dirty {
-        let tests = depth_regs(&st.draw.depth, depth).ok_or(invalid("stencil op"))?;
-        set_all(p, ips, &tests)?;
-    }
-    if bias_dirty {
-        let (bias, fmt) = bias_regs(&st.draw.bias, depth);
-        set(p, ips, r::PA_SU_POLY_OFFSET_CLAMP, &bias)?;
-        set(p, ips, r::PA_SU_POLY_OFFSET_DB_FMT_CNTL, &[fmt])?;
-    }
-    if area_dirty {
-        emit_area(p, ips, rendering)?;
-    }
-    if vp_changed || raster_changed || depth_dirty {
-        emit_viewport(p, ips, &vp, &st.draw.raster, depth)?;
-    }
-    if vp_changed || raster_changed {
-        emit_guardband(p, ips, &vp, &st.draw.raster)?;
-    }
-    if scissor_dirty {
-        emit_scissor(p, ips, &sc, &vp)?;
-    }
-    if raster_changed {
-        emit_raster(p, ips, &st.draw.raster)?;
-    }
-    if ms_dirty {
-        emit_coverage(p, ips, tile_pipes, &st.draw.multisample)?;
-    }
-    Ok((vp, sc))
 }
 
 const fn pack_locs(locs: [(i8, i8); 4]) -> u32 {
@@ -640,7 +526,7 @@ fn sample_locs(samples: u32) -> [u32; 2] {
 
 /// Default Vulkan sample locations and centroid priorities, as
 /// `radv_emit_default_sample_locations` emits them on gfx12.
-fn emit_sample_locations(p: &mut Pm4Builder, ips: &IpTable, samples: u32) -> Result<(), Error> {
+fn emit_sample_locations(w: &mut Regs, samples: u32) -> Result<(), Error> {
     let centroid: u64 = match samples {
         2 => 0x1010_1010_1010_1010,
         4 => 0x3210_3210_3210_3210,
@@ -650,7 +536,7 @@ fn emit_sample_locations(p: &mut Pm4Builder, ips: &IpTable, samples: u32) -> Res
     let [w0, w1] = sample_locs(samples);
     if samples == 8 {
         let seq = [w0, w1, 0, 0, w0, w1, 0, 0, w0, w1, 0, 0, w0, w1];
-        set(p, ips, r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y0_0, &seq)?;
+        w.set(r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y0_0, &seq)?;
     } else {
         for reg in [
             r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y0_0,
@@ -658,12 +544,10 @@ fn emit_sample_locations(p: &mut Pm4Builder, ips: &IpTable, samples: u32) -> Res
             r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X0Y1_0,
             r::PA_SC_AA_SAMPLE_LOCS_PIXEL_X1Y1_0,
         ] {
-            set(p, ips, reg, &[w0])?;
+            w.set(reg, &[w0])?;
         }
     }
-    set(
-        p,
-        ips,
+    w.set(
         r::PA_SC_CENTROID_PRIORITY_0,
         &[centroid as u32, (centroid >> 32) as u32],
     )
@@ -674,22 +558,17 @@ fn emit_sample_locations(p: &mut Pm4Builder, ips: &IpTable, samples: u32) -> Res
 /// stipple, discard rectangles, hiz or vrs attachment
 /// (`radv_emit_msaa_state`, `radv_emit_default_sample_locations`,
 /// `radv_get_disabled_binning_state`).
-fn emit_coverage(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
-    tile_pipes: u32,
-    ms: &Multisample,
-) -> Result<(), Error> {
-    let all = |fs: &[(Field, u32)]| fs.iter().fold(0, |m, &(f, v)| field_set(m, f, v));
+fn emit_coverage(w: &mut Regs, k: &Coverage) -> Result<(), Error> {
+    let &Coverage { ms, tile_pipes } = k;
     let samples = ms.samples.max(1);
     let log_samples = samples.ilog2().min(3);
     let msaa = samples > 1;
     let per_sample = ms.invocations() > 1;
     let half = ms.mask & 0xffff;
     let mask = half | (half << 16);
-    set(p, ips, r::PA_SC_AA_MASK_X0Y0_X1Y0, &[mask, mask])?;
+    w.set(r::PA_SC_AA_MASK_X0Y0_X1Y0, &[mask, mask])?;
     let aa_config = if msaa {
-        all(&[
+        fields(&[
             (r::PA_SC_AA_CONFIG_MSAA_NUM_SAMPLES, log_samples),
             (r::PA_SC_AA_CONFIG_MSAA_EXPOSED_SAMPLES, log_samples),
             (r::PA_SC_AA_CONFIG_PS_ITER_SAMPLES, ms.invocations().ilog2()),
@@ -697,15 +576,15 @@ fn emit_coverage(
     } else {
         0
     };
-    set(p, ips, r::PA_SC_AA_CONFIG, &[aa_config])?;
-    let mode0 = all(&[
+    w.set(r::PA_SC_AA_CONFIG, &[aa_config])?;
+    let mode0 = fields(&[
         (r::PA_SC_MODE_CNTL_0_ALTERNATE_RBS_PER_TILE, 1),
         (r::PA_SC_MODE_CNTL_0_VPORT_SCISSOR_ENABLE, 1),
         (r::PA_SC_MODE_CNTL_0_MSAA_ENABLE, msaa as u32),
     ]);
-    set(p, ips, r::PA_SC_MODE_CNTL_0, &[mode0])?;
+    w.set(r::PA_SC_MODE_CNTL_0, &[mode0])?;
     // radv's dithered alpha-to-coverage offsets, written whether or not it is on.
-    let a2m = all(&[
+    let a2m = fields(&[
         (
             r::DB_ALPHA_TO_MASK_ALPHA_TO_MASK_ENABLE,
             ms.alpha_to_coverage as u32,
@@ -716,11 +595,9 @@ fn emit_coverage(
         (r::DB_ALPHA_TO_MASK_ALPHA_TO_MASK_OFFSET3, 2),
         (r::DB_ALPHA_TO_MASK_OFFSET_ROUND, 1),
     ]);
-    set(p, ips, r::DB_ALPHA_TO_MASK, &[a2m])?;
+    w.set(r::DB_ALPHA_TO_MASK, &[a2m])?;
     let max_dist = [0, 4, 6, 7][log_samples as usize];
-    set(
-        p,
-        ips,
+    w.set(
         r::PA_SC_SAMPLE_PROPERTIES,
         &[field_set(
             0,
@@ -728,7 +605,7 @@ fn emit_coverage(
             max_dist,
         )],
     )?;
-    let mut eqaa = all(&[
+    let mut eqaa = fields(&[
         (r::DB_EQAA_HIGH_QUALITY_INTERSECTIONS, 1),
         (r::DB_EQAA_STATIC_ANCHOR_ASSOCIATIONS, 1),
     ]);
@@ -736,22 +613,17 @@ fn emit_coverage(
         eqaa = field_set(eqaa, r::DB_EQAA_MASK_EXPORT_NUM_SAMPLES, log_samples);
         eqaa = field_set(eqaa, r::DB_EQAA_ALPHA_TO_MASK_NUM_SAMPLES, log_samples);
     }
-    set(p, ips, r::DB_EQAA, &[eqaa])?;
-    emit_sample_locations(p, ips, samples)?;
+    w.set(r::DB_EQAA, &[eqaa])?;
+    emit_sample_locations(w, samples)?;
     let conservative = field_set(
         0,
         r::PA_SC_CONSERVATIVE_RASTERIZATION_CNTL_NULL_SQUAD_AA_MASK_ENABLE,
         1,
     );
-    set(
-        p,
-        ips,
-        r::PA_SC_CONSERVATIVE_RASTERIZATION_CNTL,
-        &[conservative],
-    )?;
+    w.set(r::PA_SC_CONSERVATIVE_RASTERIZATION_CNTL, &[conservative])?;
     // Each bit is one combination of the four cliprects; all pass when none is set.
-    set(p, ips, r::PA_SC_CLIPRECT_RULE, &[0xffff])?;
-    let mode1 = all(&[
+    w.set(r::PA_SC_CLIPRECT_RULE, &[0xffff])?;
+    let mode1 = fields(&[
         (r::PA_SC_MODE_CNTL_1_WALK_FENCE_ENABLE, 1),
         (
             r::PA_SC_MODE_CNTL_1_WALK_FENCE_SIZE,
@@ -768,17 +640,17 @@ fn emit_coverage(
         (r::PA_SC_MODE_CNTL_1_WALK_ALIGN8_PRIM_FITS_ST, 1),
         (r::PA_SC_MODE_CNTL_1_PS_ITER_SAMPLE, per_sample as u32),
     ]);
-    set(p, ips, r::PA_SC_MODE_CNTL_1, &[mode1])?;
+    w.set(r::PA_SC_MODE_CNTL_1, &[mode1])?;
     // A fragment's coordinate is its center's, or, shaded per sample, its
     // sample's.
-    let baryc = all(&[
+    let baryc = fields(&[
         (
             r::SPI_BARYC_CNTL_POS_FLOAT_LOCATION,
             if per_sample { 2 } else { 0 },
         ),
         (r::SPI_BARYC_CNTL_FRONT_FACE_ALL_BITS, 1),
     ]);
-    set(p, ips, r::SPI_BARYC_CNTL, &[baryc])?;
+    w.set(r::SPI_BARYC_CNTL, &[baryc])?;
     // The rate the card shades at is its shading-rate combiners'; sample
     // shading overrides it with `PS_ITER_SAMPLES` (`radv_emit_fsr_state`).
     let vrs = if per_sample {
@@ -786,9 +658,7 @@ fn emit_coverage(
     } else {
         0
     };
-    set(
-        p,
-        ips,
+    w.set(
         r::PA_CL_VRS_CNTL,
         &[field_set(
             0,
@@ -797,7 +667,7 @@ fn emit_coverage(
         )],
     )?;
     // Binning off; gfx12 still wants 128x128 bins named (2 = log2(128) - 5).
-    let binner = all(&[
+    let binner = fields(&[
         (r::PA_SC_BINNER_CNTL_0_BINNING_MODE, e::BINNING_DISABLED),
         (r::PA_SC_BINNER_CNTL_0_BIN_SIZE_X_EXTEND, 2),
         (r::PA_SC_BINNER_CNTL_0_BIN_SIZE_Y_EXTEND, 2),
@@ -806,23 +676,16 @@ fn emit_coverage(
         (r::PA_SC_BINNER_CNTL_0_OPTIMAL_BIN_SELECTION, 1),
         (r::PA_SC_BINNER_CNTL_0_FLUSH_ON_BINNING_TRANSITION, 1),
     ]);
-    set(p, ips, r::PA_SC_BINNER_CNTL_0, &[binner])
+    w.set(r::PA_SC_BINNER_CNTL_0, &[binner])
 }
 
 /// The guard band: how far past the viewport, in clip space, primitives
 /// are kept whole rather than clipped, and the screen offset that centres
 /// the viewport in the rasterizer's 16.8 fixed-point range
 /// (`radv_emit_guardband_state` over mesa's `ac_compute_guardband`).
-fn emit_guardband(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
-    v: &VkViewport,
-    ra: &Raster,
-) -> Result<(), Error> {
+fn emit_guardband(w: &mut Regs, v: &VkViewport, ra: &Raster) -> Result<(), Error> {
     let g = guardband(v, ra);
-    set(
-        p,
-        ips,
+    w.set(
         r::PA_CL_GB_VERT_CLIP_ADJ,
         &[g.clip[1], g.discard[1], g.clip[0], g.discard[0]].map(f32::to_bits),
     )?;
@@ -835,7 +698,7 @@ fn emit_guardband(
         r::PA_SU_HARDWARE_SCREEN_OFFSET_HW_SCREEN_OFFSET_Y,
         g.offset[1] >> 4,
     );
-    set(p, ips, r::PA_SU_HARDWARE_SCREEN_OFFSET, &[offset])
+    w.set(r::PA_SU_HARDWARE_SCREEN_OFFSET, &[offset])
 }
 
 #[derive(Debug, PartialEq)]
@@ -901,8 +764,8 @@ fn guardband(v: &VkViewport, ra: &Raster) -> Guardband {
 /// smallest bound target (radv: the framebuffer, which is no larger than
 /// any attachment). Without a target the screen is the render area's far
 /// corner.
-fn emit_area(p: &mut Pm4Builder, ips: &IpTable, rendering: &Rendering) -> Result<(), Error> {
-    let a = rendering.area;
+fn emit_area(w: &mut Regs, k: &Targets) -> Result<(), Error> {
+    let a = k.area;
     let (x, y) = (a.offset.x.max(0) as u32, a.offset.y.max(0) as u32);
     let (x1, y1) = (x + a.extent.width, y + a.extent.height);
     if x1 <= x || y1 <= y {
@@ -912,18 +775,14 @@ fn emit_area(p: &mut Pm4Builder, ips: &IpTable, rendering: &Rendering) -> Result
             a.extent.height,
         ));
     }
-    set(p, ips, r::PA_SC_WINDOW_SCISSOR_TL, &corners(x, y, x1, y1))?;
-    let colors = rendering
-        .colors
-        .iter()
-        .flatten()
-        .map(|t| (t.width, t.height));
-    let depth = rendering.depth.iter().map(|t| (t.width, t.height));
-    let (w, h) = colors
+    w.set(r::PA_SC_WINDOW_SCISSOR_TL, &corners(x, y, x1, y1))?;
+    let colors = k.colors.iter().flatten().map(|t| (t.width, t.height));
+    let depth = k.depth.iter().map(|t| (t.width, t.height));
+    let (width, height) = colors
         .chain(depth)
         .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
         .unwrap_or((x1, y1));
-    set(p, ips, r::PA_SC_SCREEN_SCISSOR_TL, &[0, w | h << 16])
+    w.set(r::PA_SC_SCREEN_SCISSOR_TL, &[0, width | height << 16])
 }
 
 /// Viewport 0 as radv's transform gives it: x and y scale by half the
@@ -932,15 +791,8 @@ fn emit_area(p: &mut Pm4Builder, ips: &IpTable, rendering: &Rendering) -> Result
 /// `PA_SC_VPORT_ZMAX_0`. Depth is clamped to the viewport's range when
 /// clamping is on and to 0..1 when not; a depth target clamps to 0..1 as
 /// well (no unrestricted depth range), and keeps the hardware's clamp on.
-fn emit_viewport(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
-    v: &VkViewport,
-    ra: &Raster,
-    depth: Option<&DepthTarget>,
-) -> Result<(), Error> {
+fn emit_viewport(w: &mut Regs, v: &VkViewport, ra: &Raster, has_depth: bool) -> Result<(), Error> {
     let (sx, sy) = (v.width / 2.0, v.height / 2.0);
-    let has_depth = depth.is_some_and(|t| t.format != e::Z_INVALID);
     let (mut zmin, mut zmax) = if ra.depth_clamp {
         (v.minDepth.min(v.maxDepth), v.minDepth.max(v.maxDepth))
     } else {
@@ -959,22 +811,17 @@ fn emit_viewport(
         zmin,
         zmax,
     ];
-    set(p, ips, r::PA_CL_VPORT_XSCALE, &values.map(f32::to_bits))?;
+    w.set(r::PA_CL_VPORT_XSCALE, &values.map(f32::to_bits))?;
     let off = !ra.depth_clamp && !has_depth;
     let control = field_set(0, r::DB_VIEWPORT_CONTROL_DISABLE_VIEWPORT_CLAMP, off as u32);
-    set(p, ips, r::DB_VIEWPORT_CONTROL, &[control])
+    w.set(r::DB_VIEWPORT_CONTROL, &[control])
 }
 
 /// Scissor 0, cut to the viewport's bounds as radv cuts it (the viewport's
 /// left and top edges truncated, its right and bottom rounded up). An empty
 /// scissor is written as radv writes it on gfx12, whose bottom-right is
 /// inclusive: top-left 1,1 and bottom-right 0,0.
-fn emit_scissor(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
-    s: &VkRect2D,
-    v: &VkViewport,
-) -> Result<(), Error> {
+fn emit_scissor(w: &mut Regs, s: &VkRect2D, v: &VkViewport) -> Result<(), Error> {
     let edges = |at: f32, size: f32| {
         let (mid, half) = (at + size / 2.0, (size / 2.0).abs());
         ((mid - half) as i64, (mid + half).ceil() as i64)
@@ -991,7 +838,7 @@ fn emit_scissor(
     } else {
         corners(x0 as u32, y0 as u32, x1 as u32, y1 as u32)
     };
-    set(p, ips, r::PA_SC_VPORT_SCISSOR_0_TL, &regs)
+    w.set(r::PA_SC_VPORT_SCISSOR_0_TL, &regs)
 }
 
 /// Culling, winding, polygon mode, depth bias, lines, clipping and the
@@ -999,11 +846,11 @@ fn emit_scissor(
 /// from 0 to 1) and depth is clipped unless clamped; the viewport transform
 /// being always on, with w exported as w, is the queue preamble's
 /// (`PA_CL_VTE_CNTL`).
-fn emit_raster(p: &mut Pm4Builder, ips: &IpTable, ra: &Raster) -> Result<(), Error> {
+fn emit_raster(w: &mut Regs, ra: &Raster) -> Result<(), Error> {
     let fill = polygon_mode(ra.polygon_mode).ok_or(invalid("polygon mode"))?;
     let bias = ra.depth_bias as u32;
     let cull = |bit| (ra.cull & bit != 0) as u32;
-    let fields = [
+    let mode = fields(&[
         (
             r::PA_SU_SC_MODE_CNTL_CULL_FRONT,
             cull(VK_CULL_MODE_FRONT_BIT),
@@ -1022,14 +869,14 @@ fn emit_raster(p: &mut Pm4Builder, ips: &IpTable, ra: &Raster) -> Result<(), Err
         ),
         (r::PA_SU_SC_MODE_CNTL_POLYMODE_FRONT_PTYPE, fill),
         (r::PA_SU_SC_MODE_CNTL_POLYMODE_BACK_PTYPE, fill),
-    ];
-    let mode = fields.iter().fold(0, |m, &(f, v)| field_set(m, f, v));
-    set(p, ips, r::PA_SU_SC_MODE_CNTL, &[mode])?;
+    ]);
+
+    w.set(r::PA_SU_SC_MODE_CNTL, &[mode])?;
 
     // Line width in eighths of a pixel.
     let width = (ra.line_width * 8.0).clamp(0.0, 65535.0) as u32;
     let line = field_set(0, r::PA_SU_LINE_CNTL_WIDTH, width);
-    set(p, ips, r::PA_SU_LINE_CNTL, &[line])?;
+    w.set(r::PA_SU_LINE_CNTL, &[line])?;
     // A rectangular line ends square to its direction; every other kind
     // ends along an axis, as the card's own lines do.
     let square = ra.line_mode == VK_LINE_RASTERIZATION_MODE_RECTANGULAR;
@@ -1038,7 +885,7 @@ fn emit_raster(p: &mut Pm4Builder, ips: &IpTable, ra: &Raster) -> Result<(), Err
         r::PA_SC_LINE_CNTL_PERPENDICULAR_ENDCAP_ENA,
         square as u32,
     );
-    set(p, ips, r::PA_SC_LINE_CNTL, &[ends])?;
+    w.set(r::PA_SC_LINE_CNTL, &[ends])?;
     // Stippling restarts with each line of a list, and with each strip.
     let list = ra.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST
         || ra.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY;
@@ -1047,18 +894,29 @@ fn emit_raster(p: &mut Pm4Builder, ips: &IpTable, ra: &Raster) -> Result<(), Err
         r::PA_SC_LINE_STIPPLE_RESET_AUTO_RESET_CNTL,
         if list { 1 } else { 2 },
     );
-    set(p, ips, r::PA_SC_LINE_STIPPLE_RESET, &[reset])?;
+    w.set(r::PA_SC_LINE_STIPPLE_RESET, &[reset])?;
 
     let unclipped = !ra.depth_clip as u32;
-    let fields = [
+    let clip = fields(&[
         (r::PA_CL_CLIP_CNTL_DX_CLIP_SPACE_DEF, 1),
         (r::PA_CL_CLIP_CNTL_DX_LINEAR_ATTR_CLIP_ENA, 1),
         (r::PA_CL_CLIP_CNTL_ZCLIP_NEAR_DISABLE, unclipped),
         (r::PA_CL_CLIP_CNTL_ZCLIP_FAR_DISABLE, unclipped),
         (r::PA_CL_CLIP_CNTL_DX_RASTERIZATION_KILL, ra.discard as u32),
-    ];
-    let clip = fields.iter().fold(0, |m, &(f, v)| field_set(m, f, v));
-    set(p, ips, r::PA_CL_CLIP_CNTL, &[clip])?;
+    ]);
+
+    w.set(r::PA_CL_CLIP_CNTL, &[clip])?;
+
+    let out = match ra.topology {
+        VK_PRIMITIVE_TOPOLOGY_POINT_LIST => e::POINTLIST,
+        VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
+        | VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
+        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => e::LINESTRIP,
+        _ => e::TRISTRIP,
+    };
+    let out = fields(&[(r::VGT_GS_OUT_PRIM_TYPE_OUTPRIM_TYPE, out)]);
+    w.set(r::VGT_GS_OUT_PRIM_TYPE, &[out])?;
 
     // Patch lists need tessellation shaders, which do not exist.
     let prim = topology(ra.topology)
@@ -1068,38 +926,40 @@ fn emit_raster(p: &mut Pm4Builder, ips: &IpTable, ra: &Raster) -> Result<(), Err
     // (`ac_cmdbuf_set_ucfg_reg_idx`); AMD's gfx12 packet table calls that
     // index reserved. mesa is what has run on the card, so it is followed.
     let prim = field_set(0, r::VGT_PRIMITIVE_TYPE_PRIM_TYPE, prim);
-    set_uconfig_index(p, ips, r::VGT_PRIMITIVE_TYPE, 1, prim)?;
+    w.set_index(r::VGT_PRIMITIVE_TYPE, 1, prim)?;
 
     // Draws without indices ignore restarting (radv keeps the hardware's
     // switch for that set rather than turning restart off per draw).
-    let fields = [
+    let restart = fields(&[
         (
             r::GE_MULTI_PRIM_IB_RESET_EN_RESET_EN,
             ra.primitive_restart as u32,
         ),
         (r::GE_MULTI_PRIM_IB_RESET_EN_DISABLE_FOR_AUTO_INDEX, 1),
-    ];
-    let restart = fields.iter().fold(0, |m, &(f, v)| field_set(m, f, v));
-    set_regs(p, ips, UCONFIG, r::GE_MULTI_PRIM_IB_RESET_EN, &[restart])
+    ]);
+
+    w.set(r::GE_MULTI_PRIM_IB_RESET_EN, &[restart])
 }
 
-fn set_uconfig_index(
-    p: &mut Pm4Builder,
-    ips: &IpTable,
-    reg: Reg,
-    index: u32,
-    value: u32,
-) -> Result<(), Error> {
-    let at = ips.reg_offset(GC_HWID, reg)?.dword() - PACKET3_SET_UCONFIG_REG_START;
-    p.push(Pm4Builder::type3_header(PACKET3_SET_UCONFIG_REG_INDEX, 2))?;
-    p.push(field_set(at, PFP_SET_UCONFIG_REG_INDEX_INDEX.1, index))?;
-    p.push(value)
+fn emit_source(w: &mut Regs, st: &State, draw: Draw) -> Result<(), Error> {
+    emit_index(w, st, draw)?;
+    if let Draw::Indirect { va, .. } = draw {
+        // The base the indirect draw packet's offsets count from (radv
+        // writes the command's own address and offset 0).
+        let base = fields(&[(
+            PFP_SET_BASE_BASE_INDEX.1,
+            PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
+        )]);
+        let header = Pm4Builder::type3_header(PACKET3_SET_BASE, 3);
+        w.p.put(&[header, base, va as u32, (va >> 32) as u32])?;
+    }
+    Ok(())
 }
 
 /// An indexed draw's index buffer (`radv_emit_index_buffer`, and the index
 /// type and restart index of `radv_emit_draw_registers`): the type, where
 /// the indices start and how many lie between there and the buffer's end.
-fn emit_index(p: &mut Pm4Builder, ips: &IpTable, st: &State, draw: Draw) -> Result<(), Error> {
+fn emit_index(w: &mut Regs, st: &State, draw: Draw) -> Result<(), Error> {
     let first = match draw {
         Draw::Indexed { first_index, .. } => first_index,
         Draw::Indirect { indexed: true, .. } => 0,
@@ -1115,31 +975,38 @@ fn emit_index(p: &mut Pm4Builder, ips: &IpTable, st: &State, draw: Draw) -> Resu
     let start = va + first as u64 * size;
     let value = field_set(0, r::VGT_INDEX_TYPE_INDEX_TYPE, hw);
     let index = PFP_SET_UCONFIG_REG_INDEX_INDEX_INDEX_TYPE;
-    set_uconfig_index(p, ips, r::VGT_INDEX_TYPE, index, value)?;
+    w.set_index(r::VGT_INDEX_TYPE, index, value)?;
     if st.draw.raster.primitive_restart {
         let at = restart_index(ty).ok_or(invalid("index type"))?;
-        set(p, ips, r::VGT_MULTI_PRIM_IB_RESET_INDX, &[at])?;
+        w.set(r::VGT_MULTI_PRIM_IB_RESET_INDX, &[at])?;
     }
-    p.push(Pm4Builder::type3_header(PACKET3_INDEX_BASE, 2))?;
-    p.push(start as u32)?;
-    p.push((start >> 32) as u32)?;
-    p.push(Pm4Builder::type3_header(PACKET3_INDEX_BUFFER_SIZE, 1))?;
-    p.push(count.min(u32::MAX as u64) as u32)
+    w.p.push(Pm4Builder::type3_header(PACKET3_INDEX_BASE, 2))?;
+    w.p.push(start as u32)?;
+    w.p.push((start >> 32) as u32)?;
+    w.p.push(Pm4Builder::type3_header(PACKET3_INDEX_BUFFER_SIZE, 1))?;
+    w.p.push(count.min(u32::MAX as u64) as u32)
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
+    use stel_core::discovery_defs::GC_HWID;
     use stel_core::gc::v12_0_cb::{ColorEncoding, ColorTarget, TARGETS};
     use stel_core::gc::v12_0_cb_defs::{COLOR_8_8_8_8, NUMBER_UNORM, SWAP_ALT};
     use stel_core::gc::v12_0_surface::{Dim, Tiling};
+    use stel_core::pm4_defs::{
+        PACKET3_SET_CONTEXT_REG, PACKET3_SET_CONTEXT_REG_START, PACKET3_SET_UCONFIG_REG,
+        PACKET3_SET_UCONFIG_REG_INDEX, PACKET3_SET_UCONFIG_REG_START,
+    };
+    use stel_core::props::IpTable;
+    use stel_core::reg::{Field, Reg};
 
     use super::*;
     use crate::blend::Attachment;
     use crate::depth::{DepthBias, DepthStencil, StencilFace};
     use crate::draw::DrawState;
-    use crate::testing::{navi48, packets};
+    use crate::testing::{navi48, packets, recorded};
     use crate::vk_defs::{
         VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_OP_ADD,
         VK_COMPARE_OP_EQUAL, VK_COMPARE_OP_LESS, VK_COMPARE_OP_NOT_EQUAL,
@@ -1159,13 +1026,17 @@ mod tests {
         }
     }
 
+    fn placed(known: &mut Known, st: &State, draw: Draw) -> Vec<u32> {
+        let Known { shadow, made } = known;
+        recorded(shadow, |w| {
+            emit_state(w, made, 16, st, &st.rendering.unwrap())?;
+            emit_source(w, st, draw)
+        })
+    }
+
     fn written(st: &State, draw: Draw) -> Written {
-        let ips = navi48().ips;
-        let mut buf = [0u32; 1024];
-        let mut pm4 = Pm4Builder::new(&mut buf);
-        emit_inputs(&mut pm4, &ips, 16, st, &st.rendering.unwrap(), draw, None).unwrap();
         let (mut regs, mut others) = (HashMap::new(), Vec::new());
-        for pkt in packets(pm4.dwords()) {
+        for pkt in packets(&placed(&mut Known::default(), st, draw)) {
             let start = match pkt.op {
                 PACKET3_SET_CONTEXT_REG => Some(PACKET3_SET_CONTEXT_REG_START),
                 PACKET3_SET_UCONFIG_REG | PACKET3_SET_UCONFIG_REG_INDEX => {
@@ -1186,7 +1057,7 @@ mod tests {
         Written {
             regs,
             packets: others,
-            ips,
+            ips: navi48().ips,
         }
     }
 
@@ -1641,55 +1512,20 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_draw_state_emits_no_redundant_registers() {
-        let ips = navi48().ips;
+    fn a_draw_writes_only_what_the_last_left_otherwise() {
+        let mut known = Known::default();
         let mut st = state(rect(0, 0, 64, 64));
-        let rendering = st.rendering.unwrap();
-        let draw = Draw::Direct {
-            vertices: 3,
-            instances: 1,
-            first_vertex: 0,
-            first_instance: 0,
-        };
-        let mut buf1 = [0u32; 1024];
-        let mut pm4_1 = Pm4Builder::new(&mut buf1);
-        let (vp, sc) = emit_inputs(&mut pm4_1, &ips, 16, &st, &rendering, draw, None).unwrap();
-        let first_len = pm4_1.dwords().len();
-        assert!(first_len > 100);
-        let emitted = EmittedDraw {
-            colors: rendering.colors,
-            depth: rendering.depth,
-            area: rendering.area,
-            blend: st.draw.blend,
-            depth_stencil: st.draw.depth,
-            bias: st.draw.bias,
-            viewport: vp,
-            scissor: sc,
-            raster: st.draw.raster,
-            multisample: st.draw.multisample,
-            pipe: 0,
-            scratch: None,
-            tail_vgprs: 0,
-            export: PixelExportState {
-                tail_key: Default::default(),
-                col_format: 0,
-                z_format: 0,
-                cb_shader_mask: 0,
-                sx_ps_downconvert: 0,
-                sx_blend_opt_epsilon: 0,
-                sx_blend_opt_control: 0,
-            },
-        };
-
-        let mut buf2 = [0u32; 1024];
-        let mut pm4_2 = Pm4Builder::new(&mut buf2);
-        emit_inputs(&mut pm4_2, &ips, 16, &st, &rendering, draw, Some(&emitted)).unwrap();
-        assert_eq!(pm4_2.dwords().len(), 0);
-
+        assert!(placed(&mut known, &st, DIRECT_TEST).len() > 100);
+        assert_eq!(placed(&mut known, &st, DIRECT_TEST), []);
         st.draw.scissor = Some(rect(4, 4, 32, 32));
-        let mut buf3 = [0u32; 1024];
-        let mut pm4_3 = Pm4Builder::new(&mut buf3);
-        emit_inputs(&mut pm4_3, &ips, 16, &st, &rendering, draw, Some(&emitted)).unwrap();
-        assert!(!pm4_3.dwords().is_empty() && pm4_3.dwords().len() <= 8);
+        assert_eq!(placed(&mut known, &st, DIRECT_TEST).len(), 4);
+        known.forget();
+        assert!(placed(&mut known, &st, DIRECT_TEST).len() > 100);
+
+        let reg = r::SPI_SHADER_USER_DATA_GS_0;
+        let mut set = || recorded(&mut known.shadow, |w| w.set(reg, &[7])).len();
+        assert_eq!((set(), set()), (3, 0));
+        recorded(&mut known.shadow, |w| w.given_away(reg, 1).map(drop));
+        assert_eq!(recorded(&mut known.shadow, |w| w.set(reg, &[7])).len(), 3);
     }
 }

@@ -46,14 +46,12 @@ fn upload_vertex_table(c: &mut CommandBuffer) -> Option<u64> {
 }
 
 pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
-    let Some(pipe_ptr) = c.state.graphics else {
+    let Some(pipe) = c.state.graphics else {
         return c.fail(VK_ERROR_UNKNOWN, "draw without a graphics pipeline");
     };
     let Some(rendering) = c.state.rendering else {
         return c.fail(VK_ERROR_UNKNOWN, "draw outside rendering");
     };
-    // SAFETY: bound pipeline outlives command recording.
-    let pipe = unsafe { &*pipe_ptr };
     let vertex_table_va = if pipe.vs.user_data.vertex_table.is_some() {
         let Some(va) = upload_vertex_table(c) else {
             return;
@@ -116,25 +114,9 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
         export,
         view: 0,
     };
-    let props = &c.device().shared.props;
-    let ips = props.ips;
-    let gb_addr_config = props.gc.gb_addr_config;
+    let gb_addr_config = c.device().shared.props.gc.gb_addr_config;
     let emit_one = |c: &mut CommandBuffer, res: &DrawResources| {
-        let prev = c.emitted;
-        let mut next = None;
-        c.emit_from_state(|p, st| {
-            next = Some(emit_draw(
-                p,
-                &ips,
-                gb_addr_config,
-                st,
-                res,
-                draw,
-                prev.as_ref(),
-            )?);
-            Ok(())
-        });
-        c.emitted = next;
+        c.emit_from_state(|w, made, st| emit_draw(w, made, gb_addr_config, st, res, draw));
     };
     // Under multiview the draw is replayed once a view, each into its own
     // layer of the targets and told its view.

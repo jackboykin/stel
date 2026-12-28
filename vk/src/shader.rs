@@ -139,6 +139,38 @@ pub(crate) struct ComputePipeline {
     pub code: Chunk,
 }
 
+pub(crate) struct Held<T>(*const T);
+
+impl<T> Held<T> {
+    /// # Safety
+    /// `pipe` outlives every recording this is held by.
+    pub(crate) unsafe fn new(pipe: &T) -> Self {
+        Self(pipe)
+    }
+}
+
+impl<T> Clone for Held<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Held<T> {}
+
+impl<T> PartialEq for Held<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<T> core::ops::Deref for Held<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: `new`'s contract.
+        unsafe { &*self.0 }
+    }
+}
+
 pub(crate) struct GraphicsPipeline {
     pub vs: VertexShader,
     pub vs_code: Chunk,

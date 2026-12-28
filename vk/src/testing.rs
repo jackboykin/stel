@@ -1,5 +1,9 @@
 use stel_core::discovery::parse_discovery_binary;
+use stel_core::error::Error;
+use stel_core::pm4::Pm4Builder;
 use stel_core::props::DeviceProps;
+
+use super::gfx12::regs::{Regs, Shadow};
 
 pub(crate) fn navi48() -> DeviceProps {
     let mut props = DeviceProps::new();
@@ -9,6 +13,16 @@ pub(crate) fn navi48() -> DeviceProps {
     )
     .unwrap();
     props
+}
+
+pub(crate) fn recorded(
+    shadow: &mut Shadow,
+    f: impl FnOnce(&mut Regs) -> Result<(), Error>,
+) -> Vec<u32> {
+    let mut buf = [0; 1024];
+    let mut p = Pm4Builder::new(&mut buf);
+    f(&mut Regs::new(&mut p, &navi48().ips, shadow)).unwrap();
+    p.dwords().to_vec()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
