@@ -111,16 +111,20 @@ fn shadowing(words: &mut Vec<u32>, _: &Env) -> Result<(), Error> {
 /// `CONTEXT_CONTROL` without shadowing (here `shadowing`), and that layout
 /// for the backends mesa was run with.
 fn graphics(words: &mut Vec<u32>, env: &Env) -> Result<(), Error> {
-    let mut regs = mesa::GRAPHICS.regs.to_vec();
+    set_regs(words, &with_borders(mesa::GRAPHICS.regs, env.borders_va))?;
+    pixel_pipe_stat(words, env.gc.num_rb_pipes)
+}
+
+fn with_borders(regs: &[RegWrite], va: u64) -> Vec<RegWrite> {
+    let mut regs = regs.to_vec();
     for reg in &mut regs {
         reg.value = match reg.name {
-            "TA_BC_BASE_ADDR" => (env.borders_va >> 8) as u32,
-            "TA_BC_BASE_ADDR_HI" => (env.borders_va >> 40) as u32,
+            "TA_BC_BASE_ADDR" | "TA_CS_BC_BASE_ADDR" => (va >> 8) as u32,
+            "TA_BC_BASE_ADDR_HI" | "TA_CS_BC_BASE_ADDR_HI" => (va >> 40) as u32,
             _ => reg.value,
         };
     }
-    set_regs(words, &regs)?;
-    pixel_pipe_stat(words, env.gc.num_rb_pipes)
+    regs
 }
 
 /// Occlusion counters: counter 0 of each render backend, `STRIDE(2)` apart,
@@ -153,8 +157,8 @@ fn pixel_pipe_stat(words: &mut Vec<u32>, rbs: u32) -> Result<(), Error> {
 /// radv's gfx12 compute queue state (`gfx12_init_compute_preamble_state`):
 /// active shader-engine CU masks, zeroed start offsets, and dispatch
 /// interleave via `SET_SH_REG_INDEX`.
-fn compute(words: &mut Vec<u32>, _: &Env) -> Result<(), Error> {
-    set_regs(words, mesa::COMPUTE.regs)?;
+fn compute(words: &mut Vec<u32>, env: &Env) -> Result<(), Error> {
+    set_regs(words, &with_borders(mesa::COMPUTE.regs, env.borders_va))?;
     for &reg in mesa::COMPUTE.indexed {
         debug_assert!(!reg.name.is_empty());
         words.push(Pm4Builder::type3_header(PACKET3_SET_SH_REG_INDEX, 2));
@@ -345,8 +349,10 @@ mod tests {
         })
         .unwrap();
         let (regs, _) = decode(&words);
-        assert_eq!(regs.get(&0x28080), Some(&0x1234_5678));
-        assert_eq!(regs.get(&0x28084), Some(&0x80));
+        for (lo, hi) in [(0x28080, 0x28084), (0x30e00, 0x30e04)] {
+            assert_eq!(regs.get(&lo), Some(&0x1234_5678));
+            assert_eq!(regs.get(&hi), Some(&0x80));
+        }
     }
 
     /// For 4 shader engines, by mesa's rule worked by hand: 1400 KiB per
