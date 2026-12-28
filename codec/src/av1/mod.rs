@@ -33,8 +33,15 @@ use tile::FrameDecodeState;
 
 use super::{Error, Picture};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Layers {
+    Highest,
+    All,
+}
+
 pub struct Decoder {
     operating_point: usize,
+    layers: Layers,
     sequence: Option<SequenceHeader>,
     refs: ReferenceStore,
     seen_frame_header: bool,
@@ -48,9 +55,10 @@ pub struct Decoder {
 
 impl Decoder {
     /// `operating_point` is what `choose_operating_point` (6.4.1) returns.
-    pub fn new(operating_point: usize) -> Self {
+    pub fn new(operating_point: usize, layers: Layers) -> Self {
         Self {
             operating_point,
+            layers,
             sequence: None,
             refs: ReferenceStore::default(),
             seen_frame_header: false,
@@ -98,32 +106,27 @@ impl Decoder {
         Ok(out)
     }
 
-    /// 7.18.1: filters a temporal unit's pictures by the operating point's
-    /// spatial layer policy.
     fn flush_temporal_unit(&self, pending: &mut Vec<(i32, Picture)>, out: &mut Vec<Picture>) {
-        if self.operating_point_idc() == 0 {
-            out.extend(pending.drain(..).map(|(_, pic)| pic));
-        } else {
-            let max_spatial = pending.iter().map(|(sid, _)| *sid).max();
-            out.extend(
-                pending
-                    .drain(..)
-                    .filter(|(sid, _)| Some(*sid) == max_spatial)
-                    .map(|(_, pic)| pic),
-            );
-        }
+        let highest = pending.iter().map(|(layer, _)| *layer).max();
+        let all = self.layers == Layers::All || self.operating_point_idc() == 0;
+        let given = pending.drain(..);
+        out.extend(
+            given
+                .filter(|(layer, _)| all || Some(*layer) == highest)
+                .map(|(_, picture)| picture),
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Decoder;
+    use super::{Decoder, Layers};
 
     /// The first units of two of libaom's test vectors, whose names and
     /// checksum files say what they hold.
     #[test]
     fn sequence_headers_of_real_streams() {
-        let mut decoder = Decoder::new(0);
+        let mut decoder = Decoder::new(0, Layers::Highest);
         let size_16x16 = [
             0x12, 0x00, 0x0a, 0x0a, 0, 0, 0, 0x01, 0x9f, 0xfb, 0xff, 0xf3, 0x00, 0x80,
         ];

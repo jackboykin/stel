@@ -1,3 +1,12 @@
+//! stel-codec-judge <suite> <directory> <list> [--strike|--part]
+//!
+//! Decodes a suite's streams (`av1`, `argon` or `h264`) and compares the
+//! pictures with the checksums or pictures that come with them.
+//!
+//! `<list>` names the streams the decoder refuses. A refused stream must be
+//! listed and a listed one must be refused; `--strike` removes those that no
+//! longer are. With `--part` the directory holds only part of the suite.
+
 mod md5;
 
 use std::collections::BTreeMap;
@@ -508,7 +517,7 @@ fn vectors_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
             height: height.parse::<usize>().ok()?,
         })
     });
-    let mut decoder = av1::Decoder::new(0);
+    let mut decoder = av1::Decoder::new(0, av1::Layers::Highest);
     let mut given = 0;
     for (unit, data) in ivf::frames(stream)?.into_iter().enumerate() {
         let pictures = match decoded(decoder.units(data), unit) {
@@ -559,7 +568,7 @@ fn argon_outcome(stream: &[u8], sums: &str, annexb: bool) -> Result<Outcome, Str
         .split_whitespace()
         .next()
         .ok_or("an empty checksum file")?;
-    let mut decoder = av1::Decoder::new(0);
+    let mut decoder = av1::Decoder::new(0, av1::Layers::All);
     let mut md5 = Md5::new();
     let mut given = 0;
     let mut rest = stream;

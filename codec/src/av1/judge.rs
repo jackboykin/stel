@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::super::{Error, Judged, Nv12};
 use super::syntax_defs::{KEY_FRAME, REFS_PER_FRAME};
-use super::{CodedFrameHeader, Decoder, SequenceHeader};
+use super::{CodedFrameHeader, Decoder, Layers, SequenceHeader};
 
 const NUM_REF_FRAMES: usize = super::syntax_defs::NUM_REF_FRAMES as usize;
 const SLOTS: usize = NUM_REF_FRAMES + 1;
@@ -64,7 +64,7 @@ impl Tap {
 }
 
 pub fn sequence(mut stream: &[u8]) -> Result<Option<SequenceHeader>, Error> {
-    let mut decoder = Decoder::new(0);
+    let mut decoder = Decoder::new(0, Layers::Highest);
     let (mut pending, mut out) = (Vec::new(), Vec::new());
     while !stream.is_empty() && decoder.sequence.is_none() {
         let taken = decoder.open_bitstream_unit(stream, &mut pending, &mut out)?;
@@ -75,7 +75,7 @@ pub fn sequence(mut stream: &[u8]) -> Result<Option<SequenceHeader>, Error> {
 
 pub fn judge<O: Other>(other: &mut O, mut stream: &[u8]) -> Result<Judged, O::Error> {
     let cpu = |e: Error| O::Error::from(format!("cpu: {e:?}"));
-    let mut decoder = Decoder::new(0);
+    let mut decoder = Decoder::new(0, Layers::Highest);
     decoder.tap = Some(Tap::default());
     let mut slots = [None::<usize>; NUM_REF_FRAMES];
     let mut shown = Vec::new();
