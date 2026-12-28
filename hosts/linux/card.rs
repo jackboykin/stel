@@ -153,12 +153,6 @@ struct Ear {
     plugs: Plugs,
 }
 
-struct Mapping {
-    key: u64,
-    va: u64,
-    count: u32,
-}
-
 /// A queue's fence block, with the reference its queue holds on it.
 #[derive(Clone, Copy)]
 struct FenceBo(*mut c_void);
@@ -167,7 +161,7 @@ struct FenceBo(*mut c_void);
 unsafe impl Send for FenceBo {}
 
 pub(crate) struct Open {
-    core: card::Open<KVec<Mapping>, KLock>,
+    core: card::Open<(), KLock>,
     /// Each queue's fence block, by the queue's id: there from before the
     /// id names a queue until after it no longer does.
     fences: Lock<level::Part, [FenceBo; MAX_QUEUES], KLock>,
@@ -759,7 +753,7 @@ extern "C" fn stel_open_new(p: *mut Card) -> *mut Open {
         // holds it by pointer.
         unsafe {
             Lock::make(&raw mut (*at).fences).write([FenceBo(core::ptr::null_mut()); MAX_QUEUES]);
-            c.core.open(kp, free, &raw mut (*at).core, KVec::new()).await
+            c.core.open(kp, free, &raw mut (*at).core, ()).await
         }
     });
     match made {
@@ -892,19 +886,15 @@ extern "C" fn stel_blocks_free(p: *mut Card, blocks: *const u32, count: u32, epo
     });
 }
 
-fn full(_: kernel::alloc::AllocError) -> Error {
-    ErrorKind::OutOfMemory.at("mapping record", 0u8, 0u8)
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn stel_open_map(
     p: *mut Card,
     o: *mut Open,
-    key: u64,
     blocks: *const u32,
     count: u32,
     bo_gen: u64,
     uncached: bool,
+    va: *mut u64,
 ) -> c_int {
     let mtype = if uncached { MemType::Uc } else { MemType::Nc };
     let (c, o) = (card(p), open(o));
@@ -913,15 +903,17 @@ extern "C" fn stel_open_map(
             if bo_gen != o.core.epoch() {
                 return Err(ErrorKind::Lost.at("bo generation", bo_gen, o.core.epoch()));
             }
-            room.kept.reserve(1, GFP_KERNEL).map_err(full)?;
             let blocks = blocks_of(blocks, count);
-            let va = whole.map(kp, held, &mut room.space, blocks, mtype).await?;
-            room.kept.push(Mapping { key, va, count }, GFP_KERNEL).map_err(full)
+            whole.map(kp, held, &mut room.space, blocks, mtype).await
         });
         enter.await
     });
     match mapped {
-        Ok(()) => 0,
+        Ok(at) => {
+            // SAFETY: glue.c passes a writable `va`.
+            unsafe { *va = at };
+            0
+        }
         Err(e) => {
             pr_debug!("map: {}\n", Show(e));
             errno(&e)
@@ -933,12 +925,11 @@ extern "C" fn stel_open_map(
 extern "C" fn stel_open_map_bus(
     p: *mut Card,
     o: *mut Open,
-    key: u64,
     runs: *const BusRun,
     run_count: u32,
-    slots: u32,
     writable: bool,
     uncached: bool,
+    va: *mut u64,
     stuck: *mut u64,
 ) -> c_int {
     if run_count == 0 || runs.is_null() {
@@ -958,20 +949,21 @@ extern "C" fn stel_open_map_bus(
     let mut exposed = 0;
     let mapped = c.run(async |kp, free| {
         let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, _, held, room| {
-            room.kept.reserve(1, GFP_KERNEL).map_err(full)?;
             let map = whole.map_bus(kp, held, &mut room.space, runs, perms, mtype);
-            let va = map.await.inspect_err(|_| {
+            map.await.inspect_err(|_| {
                 if whole.ended() {
                     exposed = o.core.epoch();
                 }
-            })?;
-            let count = slots;
-            room.kept.push(Mapping { key, va, count }, GFP_KERNEL).map_err(full)
+            })
         });
         enter.await
     });
     match mapped {
-        Ok(()) => 0,
+        Ok(at) => {
+            // SAFETY: glue.c passes a writable `va`.
+            unsafe { *va = at };
+            0
+        }
         Err(e) => {
             // SAFETY: glue.c supplies a writable generation for a failed open.
             unsafe { *stuck = exposed };
@@ -981,33 +973,22 @@ extern "C" fn stel_open_map_bus(
     }
 }
 
-/// Take a buffer's mapping out of an open's space. 0 if the card no longer
-/// reaches it; otherwise the generation it was mapped in, whose reset must
-/// finish before that is so.
 #[unsafe(no_mangle)]
-extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, key: u64) -> u64 {
+extern "C" fn stel_open_unmap(p: *mut Card, o: *mut Open, va: u64, count: u32) -> u64 {
     let (c, o) = (card(p), open(o));
-    c.run(async |kp, free| {
-        let record = c.core.kept(kp, free, &o.core, |maps| {
-            let i = maps.iter().position(|m| m.key == key)?;
-            let last = maps.len() - 1;
-            maps.swap(i, last);
-            maps.pop()
-        });
-        let Ok(Some(m)) = record.await else {
-            return 0;
-        };
+    let unmapped = c.run(async |kp, free| {
         let enter = c.core.enter(kp, free, Op::Unmap, &o.core, async |whole, v, held, room| {
-            whole.unmap(kp, held, v, &mut room.space, m.va, m.count).await
+            whole.unmap(kp, held, v, &mut room.space, va, count).await
         });
-        match enter.await {
-            Ok(()) => 0,
-            Err(e) => {
-                pr_debug!("unmap: {}\n", Show(e));
-                o.core.epoch()
-            }
+        enter.await
+    });
+    match unmapped {
+        Ok(()) => 0,
+        Err(e) => {
+            pr_debug!("unmap: {}\n", Show(e));
+            o.core.epoch()
         }
-    })
+    }
 }
 
 pub(crate) fn queue_create(
@@ -1134,13 +1115,8 @@ pub(crate) fn flush_open_hdp(c: &Card, o: &Open) -> Result<(), Error> {
     c.now(|kp, free| c.core.flush_open_hdp(kp, free, &o.core))
 }
 
-pub(crate) fn mapping_va(c: &Card, o: &Open, key: u64) -> Result<u64, Error> {
-    c.core.check_open(&o.core)?;
-    let found = c.run(async |kp, free| {
-        let look = |maps: &mut KVec<Mapping>| maps.iter().find(|m| m.key == key).map(|m| m.va);
-        c.core.kept(kp, free, &o.core, look).await
-    });
-    found?.ok_or(ErrorKind::InvalidArgument.at("handle mapped in this open", 0u8, 0u8))
+pub(crate) fn check_open(c: &Card, o: &Open) -> Result<(), Error> {
+    c.core.check_open(&o.core)
 }
 
 pub(crate) fn ledger(c: &Card) -> &Ledger {

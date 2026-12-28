@@ -183,16 +183,16 @@ extern const u32 stel_cursor_side;
 int stel_blocks_alloc(struct stel_card *card, u32 *blocks, u32 count, bool contiguous,
 		      u64 *gen_out);
 void stel_blocks_free(struct stel_card *card, const u32 *blocks, u32 count, u64 gen);
-int stel_open_map(struct stel_card *card, struct stel_open *open, u64 key, const u32 *blocks,
-		  u32 count, u64 bo_gen, bool uncached);
-int stel_open_map_bus(struct stel_card *card, struct stel_open *open, u64 key,
-		      const struct stel_bus_run *runs, u32 run_count, u32 slots, bool writable,
-		      bool uncached, u64 *stuck);
+int stel_open_map(struct stel_card *card, struct stel_open *open, const u32 *blocks, u32 count,
+		  u64 bo_gen, bool uncached, u64 *va);
+int stel_open_map_bus(struct stel_card *card, struct stel_open *open,
+		      const struct stel_bus_run *runs, u32 run_count, bool writable, bool uncached,
+		      u64 *va, u64 *stuck);
 /*
- * 0, or the generation whose reset must finish before the card no longer
- * reaches the mapping.
+ * Take count blocks from va out of the open's space: 0, or the generation
+ * whose reset must finish before the card no longer reaches them.
  */
-u64 stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 key);
+u64 stel_open_unmap(struct stel_card *card, struct stel_open *open, u64 va, u32 count);
 
 struct stel_card *stel_glue_card(struct drm_device *dev);
 struct stel_open *stel_glue_open(struct drm_file *file);
@@ -208,7 +208,7 @@ void stel_glue_rest(struct drm_device *dev, unsigned long key, u64 seen);
 void stel_glue_watch(struct drm_device *dev);
 int stel_glue_bo_create(struct drm_file *file, u64 bytes, bool host, bool contiguous, bool uncached,
 			u32 *handle);
-int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_offset, u64 *bytes,
+int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *va, u64 *map_offset, u64 *bytes,
 			bool *host, bool *writable);
 /*
  * Hidden 1-block gem object backing a queue: exposes only the 4 KiB fence page

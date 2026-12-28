@@ -36,7 +36,7 @@ unsafe extern "C" {
     fn stel_glue_bo_lookup(
         file: *mut DrmFile,
         handle: u32,
-        key: *mut u64,
+        va: *mut u64,
         map_offset: *mut u64,
         bytes: *mut u64,
         host: *mut bool,
@@ -150,7 +150,8 @@ fn placement(
     file: *mut DrmFile,
     handle: u32,
 ) -> Result<Placement, Error> {
-    let mut key = 0u64;
+    card::check_open(c, o)?;
+    let mut va = 0u64;
     let mut map_offset = 0u64;
     let mut bytes = 0u64;
     let (mut host, mut writable) = (false, true);
@@ -159,7 +160,7 @@ fn placement(
         stel_glue_bo_lookup(
             file,
             handle,
-            &mut key,
+            &mut va,
             &mut map_offset,
             &mut bytes,
             &mut host,
@@ -179,7 +180,7 @@ fn placement(
     Ok(Placement {
         handle,
         flags,
-        va: card::mapping_va(c, o, key)?,
+        va,
         bytes,
         map_offset,
     })

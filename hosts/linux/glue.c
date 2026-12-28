@@ -72,6 +72,9 @@ struct stel_device {
 	 * past the generation they were mapped in.
 	 */
 	spinlock_t retire_lock;
+	/* Guards files, and each object's maps and stuck_gen. */
+	spinlock_t maps_lock;
+	struct list_head files;
 	struct list_head retiring_bos;
 	u64 reset_done_gen;
 	struct work_struct reset_work;
@@ -127,6 +130,9 @@ enum stel_bo_kind {
 struct stel_bo {
 	struct drm_gem_object base;
 	enum stel_bo_kind kind;
+	struct list_head maps;
+	/* The card may reach its memory until this generation's reset is done. */
+	u64 stuck_gen;
 	union {
 		struct {
 			/* The firmware's scanout, or blocks never had: not ours to free. */
@@ -147,7 +153,6 @@ struct stel_bo {
 		} vram;
 		struct {
 			struct list_head retire_link;
-			u64 retire_gen;
 			struct sg_table *sgt;
 			struct stel_bus_run *runs;
 			u32 nr_runs;
@@ -165,54 +170,44 @@ struct stel_bo {
 	};
 };
 
+struct stel_file {
+	struct list_head link;
+	struct stel_device *sd;
+	struct stel_open *open;
+	/* Only compared: it may be freed before this is. */
+	struct drm_file *drm;
+	/* Guards maps, and is held across mapping and unmapping. */
+	struct mutex maps_lock;
+	struct list_head maps;
+	struct kref refs;
+};
+
+/*
+ * An object mapped in a file's address space, until either goes. It outlasts
+ * the file's handles because a compositor imports and closes the same few
+ * buffers for every frame. Maps with no handle are ended when room runs out.
+ */
+struct stel_map {
+	struct list_head of_bo;
+	struct list_head of_file;
+	struct stel_bo *bo;
+	struct stel_file *file;
+	u64 va;
+};
+
+static struct stel_file *to_file(struct drm_file *file)
+{
+	return file->driver_priv;
+}
+
 static struct stel_bo *to_bo(struct drm_gem_object *obj)
 {
 	return container_of(obj, struct stel_bo, base);
 }
 
-static void stel_bo_retire(struct stel_device *sd, struct stel_bo *bo, u64 stuck_gen)
+static void stel_bo_destroy(struct stel_bo *bo)
 {
-	unsigned long flags;
-
-	spin_lock_irqsave(&sd->retire_lock, flags);
-	if (stuck_gen > sd->reset_done_gen) {
-		if (list_empty(&bo->bus.retire_link)) {
-			drm_gem_object_get(&bo->base);
-			list_add_tail(&bo->bus.retire_link, &sd->retiring_bos);
-		}
-		bo->bus.retire_gen = max(bo->bus.retire_gen, stuck_gen);
-	}
-	spin_unlock_irqrestore(&sd->retire_lock, flags);
-}
-
-static void stel_retire_drain(struct stel_device *sd, u64 up_to_gen)
-{
-	struct stel_bo *bo, *put;
-	unsigned long flags;
-
-	for (;;) {
-		put = NULL;
-		spin_lock_irqsave(&sd->retire_lock, flags);
-		if (up_to_gen > sd->reset_done_gen)
-			sd->reset_done_gen = up_to_gen;
-		list_for_each_entry(bo, &sd->retiring_bos, bus.retire_link)
-		{
-			if (bo->bus.retire_gen <= sd->reset_done_gen) {
-				list_del_init(&bo->bus.retire_link);
-				put = bo;
-				break;
-			}
-		}
-		spin_unlock_irqrestore(&sd->retire_lock, flags);
-		if (!put)
-			break;
-		drm_gem_object_put(&put->base);
-	}
-}
-
-static void stel_bo_free(struct drm_gem_object *obj)
-{
-	struct stel_bo *bo = to_bo(obj);
+	struct drm_gem_object *obj = &bo->base;
 	struct stel_device *sd = to_sd(obj->dev);
 	u32 i;
 
@@ -247,35 +242,194 @@ static void stel_bo_free(struct drm_gem_object *obj)
 	kfree(bo);
 }
 
-static int stel_bo_open(struct drm_gem_object *obj, struct drm_file *file)
+static void stel_retire_drain(struct stel_device *sd, u64 up_to_gen)
 {
-	struct stel_bo *bo = to_bo(obj);
+	struct stel_bo *bo, *n;
+	unsigned long flags;
+	LIST_HEAD(done);
+
+	spin_lock_irqsave(&sd->retire_lock, flags);
+	sd->reset_done_gen = max(sd->reset_done_gen, up_to_gen);
+	list_for_each_entry_safe(bo, n, &sd->retiring_bos, bus.retire_link)
+	{
+		if (bo->stuck_gen <= sd->reset_done_gen)
+			list_move(&bo->bus.retire_link, &done);
+	}
+	spin_unlock_irqrestore(&sd->retire_lock, flags);
+	list_for_each_entry_safe(bo, n, &done, bus.retire_link) stel_bo_destroy(bo);
+}
+
+static void stel_file_release(struct kref *refs) __releases(&sd->maps_lock)
+{
+	struct stel_file *file = container_of(refs, struct stel_file, refs);
+	struct stel_device *sd = file->sd;
+
+	list_del(&file->link);
+	spin_unlock(&sd->maps_lock);
+	kfree(file);
+}
+
+static void stel_file_put(struct stel_device *sd, struct stel_file *file)
+{
+	kref_put_lock(&file->refs, stel_file_release, &sd->maps_lock);
+}
+
+static struct stel_map *stel_map_of(struct stel_device *sd, struct stel_bo *bo,
+				    struct stel_file *file)
+{
+	struct stel_map *m;
+
+	lockdep_assert_held(&sd->maps_lock);
+	list_for_each_entry(m, &bo->maps, of_bo)
+	{
+		if (!file || m->file == file)
+			return m;
+	}
+	return NULL;
+}
+
+static void stel_map_end(struct stel_device *sd, struct stel_map *m)
+{
+	struct stel_bo *bo = m->bo;
+	u32 blocks = DIV_ROUND_UP(bo->base.size, stel_block_bytes);
+	u64 stuck;
+
+	lockdep_assert_held(&m->file->maps_lock);
+	stuck = stel_open_unmap(sd->card, m->file->open, m->va, blocks);
+	list_del(&m->of_file);
+	spin_lock(&sd->maps_lock);
+	bo->stuck_gen = max(bo->stuck_gen, stuck);
+	list_del(&m->of_bo);
+	/* The object may be freed from here on. */
+	spin_unlock(&sd->maps_lock);
+	kfree(m);
+}
+
+static bool stel_shed(struct stel_device *sd)
+{
+	struct stel_file *file, *done = NULL;
+	struct stel_map *m, *n;
+	bool any = false;
+
+	spin_lock(&sd->maps_lock);
+	list_for_each_entry(file, &sd->files, link)
+	{
+		/* Our reference keeps it listed while the lock is dropped. */
+		kref_get(&file->refs);
+		spin_unlock(&sd->maps_lock);
+		if (done)
+			stel_file_put(sd, done);
+		done = file;
+		mutex_lock(&file->maps_lock);
+		list_for_each_entry_safe(m, n, &file->maps, of_file)
+		{
+			if (drm_vma_node_is_allowed(&m->bo->base.vma_node, file->drm))
+				continue;
+			stel_map_end(sd, m);
+			any = true;
+		}
+		mutex_unlock(&file->maps_lock);
+		spin_lock(&sd->maps_lock);
+	}
+	spin_unlock(&sd->maps_lock);
+	if (done)
+		stel_file_put(sd, done);
+	return any;
+}
+
+static int stel_map_begin(struct stel_device *sd, struct stel_bo *bo, struct stel_file *file,
+			  u64 *stuck)
+{
+	struct stel_map *m;
+	int r;
+
+	lockdep_assert_held(&file->maps_lock);
+	spin_lock(&sd->maps_lock);
+	m = stel_map_of(sd, bo, file);
+	spin_unlock(&sd->maps_lock);
+	if (m)
+		return 0;
+	m = kmalloc(sizeof(*m), GFP_KERNEL);
+	if (!m)
+		return -ENOMEM;
+	m->bo = bo;
+	m->file = file;
+	if (bo->kind == STEL_BO_VRAM)
+		r = stel_open_map(sd->card, file->open, bo->vram.blocks, bo->vram.count,
+				  bo->vram.gen, bo->vram.uncached, &m->va);
+	else
+		r = stel_open_map_bus(sd->card, file->open, bo->bus.runs, bo->bus.nr_runs,
+				      bo->kind == STEL_BO_HOST || bo->bus.import.writable,
+				      bo->kind == STEL_BO_HOST && bo->bus.host.uncached, &m->va,
+				      stuck);
+	if (r) {
+		kfree(m);
+		return r;
+	}
+	list_add(&m->of_file, &file->maps);
+	spin_lock(&sd->maps_lock);
+	list_add(&m->of_bo, &bo->maps);
+	spin_unlock(&sd->maps_lock);
+	return 0;
+}
+
+static int stel_bo_open(struct drm_gem_object *obj, struct drm_file *drm)
+{
+	struct stel_file *file = to_file(drm);
 	struct stel_device *sd = to_sd(obj->dev);
+	struct stel_bo *bo = to_bo(obj);
 	u64 stuck = 0;
 	int r;
 
-	if (bo->kind == STEL_BO_VRAM)
-		return stel_open_map(sd->card, file->driver_priv, (u64)(uintptr_t)obj,
-				     bo->vram.blocks, bo->vram.count, bo->vram.gen,
-				     bo->vram.uncached);
-	r = stel_open_map_bus(sd->card, file->driver_priv, (u64)(uintptr_t)obj, bo->bus.runs,
-			      bo->bus.nr_runs, DIV_ROUND_UP(obj->size, stel_block_bytes),
-			      bo->kind == STEL_BO_HOST || bo->bus.import.writable,
-			      bo->kind == STEL_BO_HOST && bo->bus.host.uncached, &stuck);
-	/* An open that failed after writing entries gets no close. */
-	if (stuck)
-		stel_bo_retire(sd, bo, stuck);
+	do {
+		mutex_lock(&file->maps_lock);
+		r = stel_map_begin(sd, bo, file, &stuck);
+		mutex_unlock(&file->maps_lock);
+	} while ((r == -ENOMEM || r == -ENOSPC) && stel_shed(sd));
+	if (stuck) {
+		spin_lock(&sd->maps_lock);
+		bo->stuck_gen = max(bo->stuck_gen, stuck);
+		spin_unlock(&sd->maps_lock);
+	}
 	return r;
 }
 
-static void stel_bo_close(struct drm_gem_object *obj, struct drm_file *file)
+static void stel_bo_free(struct drm_gem_object *obj)
 {
-	struct stel_bo *bo = to_bo(obj);
 	struct stel_device *sd = to_sd(obj->dev);
-	u64 stuck = stel_open_unmap(sd->card, file->driver_priv, (u64)(uintptr_t)obj);
+	struct stel_bo *bo = to_bo(obj);
+	unsigned long flags;
+	struct stel_file *file;
+	struct stel_map *m;
+	bool stuck;
 
-	if (stuck && bo->kind != STEL_BO_VRAM)
-		stel_bo_retire(sd, bo, stuck);
+	for (;;) {
+		spin_lock(&sd->maps_lock);
+		m = stel_map_of(sd, bo, NULL);
+		file = m ? m->file : NULL;
+		if (file)
+			kref_get(&file->refs);
+		spin_unlock(&sd->maps_lock);
+		if (!file)
+			break;
+		mutex_lock(&file->maps_lock);
+		spin_lock(&sd->maps_lock);
+		m = stel_map_of(sd, bo, file);
+		spin_unlock(&sd->maps_lock);
+		if (m)
+			stel_map_end(sd, m);
+		mutex_unlock(&file->maps_lock);
+		stel_file_put(sd, file);
+	}
+
+	spin_lock_irqsave(&sd->retire_lock, flags);
+	/* Vram needs no wait: the reset replaces its allocator. */
+	stuck = bo->kind != STEL_BO_VRAM && bo->stuck_gen > sd->reset_done_gen;
+	if (stuck)
+		list_add_tail(&bo->bus.retire_link, &sd->retiring_bos);
+	spin_unlock_irqrestore(&sd->retire_lock, flags);
+	if (!stuck)
+		stel_bo_destroy(bo);
 }
 
 static struct sg_table *stel_bo_get_sg_table(struct drm_gem_object *obj)
@@ -456,7 +610,6 @@ static const struct vm_operations_struct stel_bo_vm_ops = {
 static const struct drm_gem_object_funcs stel_bo_funcs = {
 	.free = stel_bo_free,
 	.open = stel_bo_open,
-	.close = stel_bo_close,
 	.get_sg_table = stel_bo_get_sg_table,
 	.mmap = stel_bo_mmap,
 	.vm_ops = &stel_bo_vm_ops,
@@ -471,11 +624,10 @@ static struct stel_bo *stel_bo_new(struct stel_device *sd, enum stel_bo_kind kin
 	if (!bo)
 		return NULL;
 	bo->kind = kind;
+	INIT_LIST_HEAD(&bo->maps);
 	if (kind == STEL_BO_VRAM) {
 		bo->vram.count = vram_blocks;
 		bo->vram.blocks = (u32 *)(bo + 1);
-	} else {
-		INIT_LIST_HEAD(&bo->bus.retire_link);
 	}
 	bo->base.funcs = &stel_bo_funcs;
 	drm_gem_private_object_init(&sd->drm, &bo->base, gem_size);
@@ -752,10 +904,12 @@ void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr)
 	drm_gem_object_put(&bo->base);
 }
 
-int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_offset, u64 *bytes,
+int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *va, u64 *map_offset, u64 *bytes,
 			bool *host, bool *writable)
 {
 	struct drm_gem_object *obj = drm_gem_object_lookup(file, handle);
+	struct stel_device *sd = to_sd(file->minor->dev);
+	struct stel_map *m;
 	struct stel_bo *bo;
 	int r;
 
@@ -763,7 +917,13 @@ int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *key, u64 *map_of
 		return -ENOENT;
 	bo = to_bo(obj);
 	r = drm_gem_create_mmap_offset(obj);
-	*key = (u64)(uintptr_t)obj;
+	spin_lock(&sd->maps_lock);
+	m = stel_map_of(sd, bo, to_file(file));
+	if (m)
+		*va = m->va;
+	else
+		r = -ENOENT;
+	spin_unlock(&sd->maps_lock);
 	*map_offset = drm_vma_node_offset_addr(&obj->vma_node);
 	*bytes = obj->size;
 	*host = bo->kind != STEL_BO_VRAM;
@@ -779,7 +939,7 @@ struct stel_card *stel_glue_card(struct drm_device *dev)
 
 struct stel_open *stel_glue_open(struct drm_file *file)
 {
-	return file->driver_priv;
+	return to_file(file)->open;
 }
 
 u64 stel_glue_host_bytes(struct drm_device *dev)
@@ -856,7 +1016,7 @@ static void stel_watch_work_fn(struct work_struct *work)
 	busy = stel_card_watch(sd->card, elapsed);
 	mutex_lock(&sd->drm.filelist_mutex);
 	list_for_each_entry(file, &sd->drm.filelist, lhead) busy |=
-		stel_open_watch(sd->card, file->driver_priv, file, elapsed);
+		stel_open_watch(sd->card, to_file(file)->open, file, elapsed);
 	mutex_unlock(&sd->drm.filelist_mutex);
 	/* A point may have moved and its interrupt been lost. */
 	stel_wake(sd);
@@ -1037,23 +1197,48 @@ int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram, 
 	return fd;
 }
 
-static int stel_drm_open(struct drm_device *dev, struct drm_file *file)
+static int stel_drm_open(struct drm_device *dev, struct drm_file *drm_file)
 {
-	file->driver_priv = stel_open_new(to_sd(dev)->card);
-	return file->driver_priv ? 0 : -ENOMEM;
+	struct stel_file *file = kzalloc(sizeof(*file), GFP_KERNEL);
+
+	if (!file)
+		return -ENOMEM;
+	file->open = stel_open_new(to_sd(dev)->card);
+	if (!file->open) {
+		kfree(file);
+		return -ENOMEM;
+	}
+	file->sd = to_sd(dev);
+	file->drm = drm_file;
+	mutex_init(&file->maps_lock);
+	INIT_LIST_HEAD(&file->maps);
+	kref_init(&file->refs);
+	spin_lock(&file->sd->maps_lock);
+	list_add(&file->link, &file->sd->files);
+	spin_unlock(&file->sd->maps_lock);
+	drm_file->driver_priv = file;
+	return 0;
 }
 
-static void stel_drm_postclose(struct drm_device *dev, struct drm_file *file)
+static void stel_drm_postclose(struct drm_device *dev, struct drm_file *drm_file)
 {
-	stel_open_free(to_sd(dev)->card, file->driver_priv, file);
+	struct stel_file *file = to_file(drm_file);
+	struct stel_device *sd = to_sd(dev);
+	struct stel_map *m, *n;
+
+	mutex_lock(&file->maps_lock);
+	list_for_each_entry_safe(m, n, &file->maps, of_file) stel_map_end(sd, m);
+	mutex_unlock(&file->maps_lock);
+	stel_open_free(sd->card, file->open, drm_file);
+	stel_file_put(sd, file);
 }
 
-/* Queues go first, so the handles closing after them suspend nothing. */
+/* Queues go first, so the unmapping after them suspends nothing. */
 static int stel_release(struct inode *inode, struct file *filp)
 {
 	struct drm_file *file = filp->private_data;
 
-	stel_open_quiesce(to_sd(file->minor->dev)->card, file->driver_priv, file);
+	stel_open_quiesce(to_sd(file->minor->dev)->card, to_file(file)->open, file);
 	return drm_release(inode, filp);
 }
 
@@ -1969,7 +2154,7 @@ static void stel_reset_work_fn(struct work_struct *work)
 	up_write(&sd->reset_rw);
 	mutex_lock(&sd->drm.filelist_mutex);
 	list_for_each_entry(file, &sd->drm.filelist, lhead)
-		stel_open_note_end(sd->card, file->driver_priv);
+		stel_open_note_end(sd->card, to_file(file)->open);
 	mutex_unlock(&sd->drm.filelist_mutex);
 	stel_wake(sd);
 	/*
@@ -2017,7 +2202,7 @@ static int stel_debugfs_state(struct seq_file *m, void *data)
 	stel_card_show(sd->card, m);
 	mutex_lock(&sd->drm.filelist_mutex);
 	list_for_each_entry(file, &sd->drm.filelist, lhead)
-		stel_open_show(sd->card, file->driver_priv, m);
+		stel_open_show(sd->card, to_file(file)->open, m);
 	mutex_unlock(&sd->drm.filelist_mutex);
 	return 0;
 }
@@ -2083,6 +2268,8 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	spin_lock_init(&sd->points_lock);
 	spin_lock_init(&sd->blank_lock);
 	spin_lock_init(&sd->retire_lock);
+	spin_lock_init(&sd->maps_lock);
+	INIT_LIST_HEAD(&sd->files);
 	init_rwsem(&sd->reset_rw);
 	INIT_LIST_HEAD(&sd->retiring_bos);
 	{

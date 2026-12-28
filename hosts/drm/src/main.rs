@@ -455,6 +455,25 @@ fn stage_open() -> Result<(), String> {
     )?;
     card.free(own).map_err(|e| format!("free own: {e}"))?;
 
+    let again = card
+        .share(&shared_a)
+        .map_err(|e| format!("share again: {e}"))?;
+    let was = shared_b.va;
+    card_b
+        .free(shared_b)
+        .map_err(|e| format!("close shared_b: {e}"))?;
+    // Takes the address, had the map been given up.
+    let between = card_b
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
+        .map_err(|e| format!("alloc between: {e}"))?;
+    let shared_b = card_b
+        .accept(again)
+        .map_err(|e| format!("accept again: {e}"))?;
+    check(
+        shared_b.va == was,
+        "a buffer closed and accepted again moved",
+    )?;
+
     card.free(shared_a)
         .map_err(|e| format!("free shared_a: {e}"))?;
     let still_b = read_dwords(shared_b.cpu, 64, 2);
@@ -469,6 +488,15 @@ fn stage_open() -> Result<(), String> {
     card_b
         .free(shared_b)
         .map_err(|e| format!("free shared_b: {e}"))?;
+    let after = card_b
+        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
+        .map_err(|e| format!("alloc after: {e}"))?;
+    check(after.va == was, "a buffer that is gone kept its place")?;
+    for mem in [between, after] {
+        card_b
+            .free(mem)
+            .map_err(|e| format!("free beside shared_b: {e}"))?;
+    }
     drop(card_b);
     println!("open: two opens + PRIME share/accept + cross-open GPU write ok");
 
@@ -811,6 +839,9 @@ fn stage_hostile() -> Result<(), String> {
             .map_err(|e| format!("destroy sync q: {e}"))?;
     }
     println!("hostile: sync files refuse unsubmitted numbers, bogus queues and filled outputs");
+
+    crowd_out(&node)?;
+    println!("hostile: objects an open closed cannot crowd it out of its space");
 
     for i in 0..100 {
         let mut c = DrmCard::open_path(&node).map_err(|e| format!("churn open {i}: {e}"))?;
@@ -2552,6 +2583,34 @@ fn touch_by_the_block(card: &mut DrmCard) -> Result<(), String> {
         "a page beside the hole read back wrong",
     )?;
     card.free(mem).map_err(|e| format!("free touched: {e}"))
+}
+
+fn crowd_out(node: &Path) -> Result<(), String> {
+    // Three times this is more than one open's space can hold.
+    const EACH: usize = 6000;
+    let open = || DrmCard::open_path(node).map_err(|e| format!("open: {e}"));
+    let mut victim = open()?;
+    let mut crowd = [open()?, open()?, open()?];
+    for (c, client) in crowd.iter_mut().enumerate() {
+        for i in 0..EACH {
+            let mem = client
+                .alloc(PAGE_SIZE, Blocks::Host, MemType::Nc)
+                .map_err(|e| format!("client {c} alloc {i}: {e}"))?;
+            let fd = client
+                .share(&mem)
+                .map_err(|e| format!("client {c} share {i}: {e}"))?;
+            let taken = victim
+                .accept(fd)
+                .map_err(|e| format!("accept {i} of client {c}: {e}"))?;
+            victim
+                .free(taken)
+                .map_err(|e| format!("close {i} of client {c}: {e}"))?;
+        }
+    }
+    let own = victim
+        .alloc(4 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
+        .map_err(|e| format!("alloc in a crowded space: {e}"))?;
+    victim.free(own).map_err(|e| format!("free own: {e}"))
 }
 
 fn main() -> ExitCode {
