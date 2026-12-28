@@ -121,11 +121,11 @@ impl LowerCtx<'_> {
             _ => None,
         };
         let res = match op {
-            spv::OPFDIV => self.quotient(blk, a, b),
+            spv::OPFDIV => self.quotient(blk, a, b)?,
             // a - b * floor(a / b), as SPIR-V defines it: the remainder
             // takes the sign of b.
             spv::OPFREM | spv::OPFMOD => {
-                let q = self.quotient(blk, a, b);
+                let q = self.quotient(blk, a, b)?;
                 let cut = match op {
                     spv::OPFREM => UnOp::Trunc,
                     _ => UnOp::Floor,
@@ -155,84 +155,19 @@ impl LowerCtx<'_> {
                     _ => met,
                 }
             }
-            spv::OPUDIV | spv::OPUMOD if self.consts.get(&b).is_some_and(|&d| d != 0) => {
-                let d = self.consts[&b];
-                let q = self.divided_by(blk, int, a, d);
-                if op == spv::OPUDIV {
-                    return Ok(q);
-                }
-                let qd = self.bin(blk, int, BinOp::Mul, q, b);
-                self.bin(blk, int, BinOp::Sub, a, qd)
-            }
-            spv::OPUDIV => {
-                // Exact for every b != 0:
-                // 1) `r = floor(rcp(b) * (2^32 - 2048))` keeps `b * r <= 2^32` even with the
-                //    u32 to f32 conversion rounding down and `v_rcp_f32` one ulp off.
-                // 2) One integer Newton step: `e = -b*r (mod 2^32); r += mul_hi(r, e)`.
-                // 3) `q = mul_hi(a, r)` is then at most 2 below the quotient, which two
-                //    steps of `if rem >= b { q += 1; rem -= b }` recover.
-                let bf = self.un(blk, V, UnOp::CvtF32U32, b);
-                let rcp = self.un(blk, V, UnOp::Rcp, bf);
-                let scale = self.emit_const_s(blk, 0x4f7f_fff8);
-                let rf = self.bin(blk, V, BinOp::MulF, rcp, scale);
-                let r0 = self.un(blk, V, UnOp::CvtU32F32, rf);
-                let br = self.bin(blk, V, BinOp::Mul, b, r0);
-                let zero = self.emit_const_s(blk, 0);
-                let err = self.bin(blk, V, BinOp::Sub, zero, br);
-                let corr = self.bin(blk, V, BinOp::MulHiU, r0, err);
-                let r1 = self.bin(blk, V, BinOp::Add, r0, corr);
-                let q0 = self.bin(blk, V, BinOp::MulHiU, a, r1);
-                let qb = self.bin(blk, V, BinOp::Mul, q0, b);
-                let rem0 = self.bin(blk, V, BinOp::Sub, a, qb);
-                let one = self.emit_const_s(blk, 1);
-
-                let ge1 = self
-                    .func
-                    .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::GeU32, rem0, b));
-                let q1_inc = self.bin(blk, V, BinOp::Add, q0, one);
-                let q1 = self.select(blk, V, ge1, q1_inc, q0);
-                let rem1_dec = self.bin(blk, V, BinOp::Sub, rem0, b);
-                let rem1 = self.select(blk, V, ge1, rem1_dec, rem0);
-
-                let ge2 = self
-                    .func
-                    .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::GeU32, rem1, b));
-                let q2_inc = self.bin(blk, V, BinOp::Add, q1, one);
-                self.select(blk, V, ge2, q2_inc, q1)
-            }
+            spv::OPUDIV => match self.consts.get(&b) {
+                Some(&d) if d != 0 => self.divided_by(blk, int, a, d),
+                _ => self.soft(blk, "quotient(u1;u1;", &[&[a], &[b]])?[0],
+            },
             spv::OPUMOD => {
                 let q = self.lower_bin_elem(blk, spv::OPUDIV, a, b)?;
-                let qb = self.bin(blk, V, BinOp::Mul, q, b);
-                self.bin(blk, V, BinOp::Sub, a, qb)
+                let info = self.like(&[a, q]);
+                let taken = self.bin(blk, info, BinOp::Mul, q, b);
+                self.bin(blk, info, BinOp::Sub, a, taken)
             }
-            spv::OPSDIV | spv::OPSREM | spv::OPSMOD => {
-                let top = self.emit_const_s(blk, 31);
-                let sa = self.bin(blk, V, BinOp::Ashr, a, top);
-                let sb = self.bin(blk, V, BinOp::Ashr, b, top);
-                let ua = self.negated_where(blk, a, sa);
-                let ub = self.negated_where(blk, b, sb);
-                let q = self.lower_bin_elem(blk, spv::OPUDIV, ua, ub)?;
-                if op == spv::OPSDIV {
-                    let differ = self.bin(blk, V, BinOp::Xor, sa, sb);
-                    return Ok(self.negated_where(blk, q, differ));
-                }
-                let qb = self.bin(blk, V, BinOp::Mul, q, ub);
-                let left = self.bin(blk, V, BinOp::Sub, ua, qb);
-                let rem = self.negated_where(blk, left, sa);
-                if op == spv::OPSREM {
-                    return Ok(rem);
-                }
-                let zero = self.emit_const_s(blk, 0);
-                let signs = self.bin(blk, V, BinOp::Xor, rem, b);
-                let cmp = |c, x| Op::Cmp(c, x, zero);
-                let some = self.func.emit(blk, self.func.vcc(), cmp(CmpOp::NeU32, rem));
-                let differ = self
-                    .func
-                    .emit(blk, self.func.vcc(), cmp(CmpOp::LtI32, signs));
-                let moves = self.bin(blk, self.func.vcc(), BinOp::And, some, differ);
-                let moved = self.bin(blk, V, BinOp::Add, rem, b);
-                self.select(blk, V, moves, moved, rem)
-            }
+            spv::OPSDIV => self.soft(blk, "quotient(i1;i1;", &[&[a], &[b]])?[0],
+            spv::OPSREM => self.soft(blk, "remainder(i1;i1;", &[&[a], &[b]])?[0],
+            spv::OPSMOD => self.soft(blk, "modulus(i1;i1;", &[&[a], &[b]])?[0],
             _ => match (int_cmp, float_cmp) {
                 (Some(c), _) if !div => self.func.emit(blk, ValInfo::SCC, Op::Cmp(c, a, b)),
                 (Some(c), _) | (None, Some(c)) => {
@@ -267,11 +202,6 @@ impl LowerCtx<'_> {
                 self.bin(blk, info, BinOp::Lshr, sum, s)
             }
         }
-    }
-
-    fn negated_where(&mut self, blk: BlockId, x: Val, sign: Val) -> Val {
-        let flipped = self.bin(blk, ValInfo::V1, BinOp::Xor, x, sign);
-        self.bin(blk, ValInfo::V1, BinOp::Sub, flipped, sign)
     }
 
     pub(super) fn lower_alu(
@@ -502,8 +432,6 @@ impl LowerCtx<'_> {
             spv::GLSL_STD_450_CEIL => Some(UnOp::Ceil),
             spv::GLSL_STD_450_TRUNC => Some(UnOp::Trunc),
             spv::GLSL_STD_450_ROUND | spv::GLSL_STD_450_ROUNDEVEN => Some(UnOp::Rndne),
-            spv::GLSL_STD_450_SQRT => Some(UnOp::Sqrt),
-            spv::GLSL_STD_450_INVERSESQRT => Some(UnOp::Rsq),
             spv::GLSL_STD_450_EXP2 => Some(UnOp::Exp2),
             spv::GLSL_STD_450_LOG2 => Some(UnOp::Log2),
             spv::GLSL_STD_450_SIN => Some(UnOp::Sin),
@@ -537,6 +465,14 @@ impl LowerCtx<'_> {
                     x = self.bin(blk, V, BinOp::MulF, x, inv_2pi);
                 }
                 out.push(self.un(blk, V, un, x));
+            }
+        } else if ext_op == spv::GLSL_STD_450_SQRT {
+            for x in a {
+                out.push(self.root(blk, x)?);
+            }
+        } else if ext_op == spv::GLSL_STD_450_INVERSESQRT {
+            for x in a {
+                out.push(self.over_root(blk, x)?);
             }
         } else if let Some((bop, float)) = min_max {
             let b = self.get_val(blk, args[1])?.as_components()?;

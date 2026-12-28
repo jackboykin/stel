@@ -138,7 +138,7 @@ impl LowerCtx<'_> {
     pub(super) fn inverse(&mut self, blk: BlockId, m: &[Val]) -> Result<Vec<Val>, CompileError> {
         let n = Self::side(m)?;
         let det = self.determinant(blk, m)?;
-        let over = self.un(blk, V, UnOp::Rcp, det);
+        let over = self.over(blk, det)?;
         let without = |k: usize| (0..n).filter(|&x| x != k).collect::<Vec<usize>>();
         let mut out = Vec::with_capacity(n * n);
         for c in 0..n {

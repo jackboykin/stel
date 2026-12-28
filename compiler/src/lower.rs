@@ -24,6 +24,7 @@ mod laneless;
 mod matrix;
 mod memory;
 mod pixel;
+mod soft;
 mod ssa;
 mod stage;
 mod subgroup;
@@ -463,24 +464,26 @@ fn need_ty(inst: &SpvInst, what: &str) -> Result<u32, CompileError> {
         .ok_or_else(|| CompileError::new(format!("{what}: missing result type")))
 }
 
-fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'a>, CompileError> {
-    let mut blocks = vec![None; spv.id_count];
-    let mut types = vec![None; spv.id_count];
-    for p in funcs.iter().flat_map(|f| &f.params) {
-        if let Some(slot) = types.get_mut(p.id as usize) {
-            *slot = Some(p.ty);
+fn result_types<'f>(funcs: impl Iterator<Item = &'f SpvFunc>, id_count: usize) -> Vec<Option<u32>> {
+    let mut types = vec![None; id_count];
+    for f in funcs {
+        let made = f.blocks.iter().flat_map(|b| &b.insts);
+        let made = made.filter_map(|i| i.result.zip(i.ty));
+        for (id, ty) in f.params.iter().map(|p| (p.id, p.ty)).chain(made) {
+            if let Some(slot) = types.get_mut(id as usize) {
+                *slot = Some(ty);
+            }
         }
     }
+    types
+}
+
+fn analyze<'a>(spv: &'a SpvModule, funcs: Vec<&'a SpvFunc>) -> Result<Analysis<'a>, CompileError> {
+    let mut blocks = vec![None; spv.id_count];
+    let types = result_types(funcs.iter().copied(), spv.id_count);
     for b in funcs.iter().flat_map(|f| &f.blocks) {
         if let Some(slot) = blocks.get_mut(b.label as usize) {
             *slot = Some(b);
-        }
-        for i in &b.insts {
-            if let (Some(r), Some(ty)) = (i.result, i.ty)
-                && let Some(slot) = types.get_mut(r as usize)
-            {
-                *slot = Some(ty);
-            }
         }
     }
     let bits = |id: u32| {
@@ -668,6 +671,7 @@ struct LowerCtx<'a> {
     consts: BTreeMap<Val, u32>,
     tables: BTreeMap<Vec<u32>, u32>,
     phis_resolved: Vec<bool>,
+    other: Option<soft::Other<'a>>,
 }
 
 impl<'a> LowerCtx<'a> {
@@ -737,6 +741,7 @@ impl<'a> LowerCtx<'a> {
             consts: BTreeMap::new(),
             tables: BTreeMap::new(),
             phis_resolved: vec![false; id_count],
+            other: None,
         }
     }
 
@@ -1768,7 +1773,11 @@ impl<'a> LowerCtx<'a> {
                 let out = self.lower_alu(blk, op, &inst.operands)?;
                 self.set_val(res, out);
             }
-            _ if self.long(inst) => return self.lower_long(blk, inst),
+            _ if self.long(inst) => {
+                let res = need_result(inst, "a 64-bit integer instruction")?;
+                let out = self.lower_long(blk, inst)?;
+                self.set_val(res, out);
+            }
             _ => {
                 let res = inst.result.ok_or_else(|| unsupported(op))?;
                 let out = self.lower_alu(blk, op, &inst.operands)?;

@@ -71,17 +71,25 @@ const NORMS: [Norm; 8] = [
     unpack(spv::GLSL_STD_450_UNPACKSNORM2X16, snorm(16)),
 ];
 
-/// atan(t) over t for t in [0, 1], as a polynomial in t squared, lowest
-/// power first: the fit of least relative error, 4.4e-6. The whole of
-/// `atan2` built on it stays within 76 units in the last place.
-const ATAN: [f32; 6] = [
-    f32::from_bits(0x3f7f_ffb7),
-    f32::from_bits(0xbeaa_7e45),
-    f32::from_bits(0x3e48_54c8),
-    f32::from_bits(0xbdf8_4c2e),
-    f32::from_bits(0x3d6b_6d4e),
-    f32::from_bits(0xbc5c_dd25),
-];
+fn soft_of_one(op: u32) -> Option<&'static str> {
+    Some(match op {
+        spv::GLSL_STD_450_TAN => "tan1(f1;",
+        spv::GLSL_STD_450_ASIN => "asin1(f1;",
+        spv::GLSL_STD_450_ACOS => "acos1(f1;",
+        spv::GLSL_STD_450_ATAN => "atan1(f1;",
+        spv::GLSL_STD_450_EXP => "natural(f1;",
+        spv::GLSL_STD_450_LOG => "ln(f1;",
+        spv::GLSL_STD_450_SINH => "sinh1(f1;",
+        spv::GLSL_STD_450_COSH => "cosh1(f1;",
+        spv::GLSL_STD_450_TANH => "tanh1(f1;",
+        spv::GLSL_STD_450_ASINH => "asinh1(f1;",
+        spv::GLSL_STD_450_ACOSH => "acosh1(f1;",
+        spv::GLSL_STD_450_ATANH => "atanh1(f1;",
+        spv::GLSL_STD_450_RADIANS => "radians1(f1;",
+        spv::GLSL_STD_450_DEGREES => "degrees1(f1;",
+        _ => return None,
+    })
+}
 
 impl LowerCtx<'_> {
     fn float(&mut self, blk: BlockId, k: f32) -> Val {
@@ -90,188 +98,6 @@ impl LowerCtx<'_> {
 
     fn mulf(&mut self, blk: BlockId, a: Val, b: Val) -> Val {
         self.bin(blk, V, BinOp::MulF, a, b)
-    }
-
-    fn exp(&mut self, blk: BlockId, x: Val) -> Val {
-        let scale = self.float(blk, core::f32::consts::LOG2_E);
-        let scaled = self.mulf(blk, x, scale);
-        self.un(blk, V, UnOp::Exp2, scaled)
-    }
-
-    fn ln(&mut self, blk: BlockId, x: Val) -> Val {
-        let log2 = self.un(blk, V, UnOp::Log2, x);
-        let scale = self.float(blk, core::f32::consts::LN_2);
-        self.mulf(blk, log2, scale)
-    }
-
-    fn sin_or_cos(&mut self, blk: BlockId, op: UnOp, x: Val) -> Val {
-        let turns = self.float(blk, 1.0 / core::f32::consts::TAU);
-        let x = self.mulf(blk, x, turns);
-        self.un(blk, V, op, x)
-    }
-
-    fn atan2(&mut self, blk: BlockId, y: Val, x: Val) -> Val {
-        let (tall, wide) = (
-            self.un(blk, V, UnOp::AbsF, y),
-            self.un(blk, V, UnOp::AbsF, x),
-        );
-        let least = self.bin(blk, V, BinOp::MinF, tall, wide);
-        let most = self.bin(blk, V, BinOp::MaxF, tall, wide);
-        // The reciprocal of the largest floats is below the least normal
-        // one, so a size above one is quartered first, and the quotient
-        // after.
-        let (one, quarter) = (self.float(blk, 1.0), self.float(blk, 0.25));
-        let large = self
-            .func
-            .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::GtF, most, one));
-        let scale = self.select(blk, V, large, quarter, one);
-        let scaled = self.mulf(blk, most, scale);
-        let over = self.un(blk, V, UnOp::Rcp, scaled);
-        let t = self.mulf(blk, least, over);
-        let t = self.mulf(blk, t, scale);
-        let square = self.mulf(blk, t, t);
-        let [rest @ .., last] = ATAN;
-        let mut p = self.float(blk, last);
-        for k in rest.into_iter().rev() {
-            let k = self.float(blk, k);
-            let up = self.mulf(blk, p, square);
-            p = self.bin(blk, V, BinOp::AddF, up, k);
-        }
-        let mut angle = self.mulf(blk, t, p);
-        let zero = self.float(blk, 0.0);
-        struct AngleTurn {
-            cmp: CmpOp,
-            lhs: Val,
-            rhs: Val,
-            from: f32,
-        }
-        let turned = [
-            AngleTurn {
-                cmp: CmpOp::GtF,
-                lhs: tall,
-                rhs: wide,
-                from: core::f32::consts::FRAC_PI_2,
-            },
-            AngleTurn {
-                cmp: CmpOp::LtF,
-                lhs: x,
-                rhs: zero,
-                from: core::f32::consts::PI,
-            },
-        ];
-        for AngleTurn {
-            cmp,
-            lhs: a,
-            rhs: b,
-            from,
-        } in turned
-        {
-            let from = self.float(blk, from);
-            let other = self.bin(blk, V, BinOp::SubF, from, angle);
-            let when = self.func.emit(blk, self.func.vcc(), Op::Cmp(cmp, a, b));
-            angle = self.select(blk, V, when, other, angle);
-        }
-        let minus = self.un(blk, V, UnOp::NegF, angle);
-        let below = self
-            .func
-            .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::LtF, y, zero));
-        self.select(blk, V, below, minus, angle)
-    }
-
-    fn of_one(&mut self, blk: BlockId, op: u32, x: Val) -> Option<Val> {
-        let k = |this: &mut Self, k: f32| this.float(blk, k);
-        Some(match op {
-            // The factors are rounded once, from doubles: a quotient of
-            // floats can be a bit off the nearest.
-            spv::GLSL_STD_450_RADIANS => {
-                let by = k(self, (core::f64::consts::PI / 180.0) as f32);
-                self.mulf(blk, x, by)
-            }
-            spv::GLSL_STD_450_DEGREES => {
-                let by = k(self, (180.0 / core::f64::consts::PI) as f32);
-                self.mulf(blk, x, by)
-            }
-            spv::GLSL_STD_450_TAN => {
-                let sin = self.sin_or_cos(blk, UnOp::Sin, x);
-                let cos = self.sin_or_cos(blk, UnOp::Cos, x);
-                let over = self.un(blk, V, UnOp::Rcp, cos);
-                self.mulf(blk, sin, over)
-            }
-            spv::GLSL_STD_450_ATAN => {
-                let one = k(self, 1.0);
-                self.atan2(blk, x, one)
-            }
-            // Vulkan defines their precision as atan2(x, sqrt(1 - x²)) and
-            // atan2(sqrt(1 - x²), x).
-            spv::GLSL_STD_450_ASIN | spv::GLSL_STD_450_ACOS => {
-                let (one, minus) = (k(self, 1.0), self.un(blk, V, UnOp::NegF, x));
-                let under = self.fma(blk, minus, x, one);
-                let root = self.un(blk, V, UnOp::Sqrt, under);
-                match op {
-                    spv::GLSL_STD_450_ASIN => self.atan2(blk, x, root),
-                    _ => self.atan2(blk, root, x),
-                }
-            }
-            spv::GLSL_STD_450_EXP => self.exp(blk, x),
-            spv::GLSL_STD_450_LOG => self.ln(blk, x),
-            spv::GLSL_STD_450_SINH | spv::GLSL_STD_450_COSH => {
-                let minus = self.un(blk, V, UnOp::NegF, x);
-                let (up, down) = (self.exp(blk, x), self.exp(blk, minus));
-                let both = match op {
-                    spv::GLSL_STD_450_SINH => BinOp::SubF,
-                    _ => BinOp::AddF,
-                };
-                let both = self.bin(blk, V, both, up, down);
-                let half = k(self, 0.5);
-                self.mulf(blk, both, half)
-            }
-            // Their difference over their sum. Past ten either way the
-            // quotient is one to the last bit, and the powers would
-            // overflow, so x stops there.
-            spv::GLSL_STD_450_TANH => {
-                let (lo, hi) = (k(self, -10.0), k(self, 10.0));
-                let x = self.bin(blk, V, BinOp::MaxF, x, lo);
-                let x = self.bin(blk, V, BinOp::MinF, x, hi);
-                let minus = self.un(blk, V, UnOp::NegF, x);
-                let (up, down) = (self.exp(blk, x), self.exp(blk, minus));
-                let diff = self.bin(blk, V, BinOp::SubF, up, down);
-                let sum = self.bin(blk, V, BinOp::AddF, up, down);
-                let over = self.un(blk, V, UnOp::Rcp, sum);
-                self.mulf(blk, diff, over)
-            }
-            spv::GLSL_STD_450_ASINH => {
-                let size = self.un(blk, V, UnOp::AbsF, x);
-                let square = self.mulf(blk, x, x);
-                let one = k(self, 1.0);
-                let under = self.bin(blk, V, BinOp::AddF, square, one);
-                let root = self.un(blk, V, UnOp::Sqrt, under);
-                let sum = self.bin(blk, V, BinOp::AddF, size, root);
-                let ln = self.ln(blk, sum);
-                let minus = self.un(blk, V, UnOp::NegF, ln);
-                let zero = k(self, 0.0);
-                let below = (self.func).emit(blk, self.func.vcc(), Op::Cmp(CmpOp::LtF, x, zero));
-                self.select(blk, V, below, minus, ln)
-            }
-            spv::GLSL_STD_450_ACOSH => {
-                let square = self.mulf(blk, x, x);
-                let one = k(self, 1.0);
-                let under = self.bin(blk, V, BinOp::SubF, square, one);
-                let root = self.un(blk, V, UnOp::Sqrt, under);
-                let sum = self.bin(blk, V, BinOp::AddF, x, root);
-                self.ln(blk, sum)
-            }
-            spv::GLSL_STD_450_ATANH => {
-                let one = k(self, 1.0);
-                let above = self.bin(blk, V, BinOp::AddF, one, x);
-                let below = self.bin(blk, V, BinOp::SubF, one, x);
-                let over = self.un(blk, V, UnOp::Rcp, below);
-                let ratio = self.mulf(blk, above, over);
-                let ln = self.ln(blk, ratio);
-                let half = k(self, 0.5);
-                self.mulf(blk, ln, half)
-            }
-            _ => return None,
-        })
     }
 
     pub(super) fn glsl_composed(
@@ -293,27 +119,14 @@ impl LowerCtx<'_> {
             };
             return Ok(Some(LoweredVal::from_components(out)));
         }
-        let out: Vec<Val> = match op {
-            spv::GLSL_STD_450_RADIANS
-            | spv::GLSL_STD_450_DEGREES
-            | spv::GLSL_STD_450_TAN
-            | spv::GLSL_STD_450_ASIN
-            | spv::GLSL_STD_450_ACOS
-            | spv::GLSL_STD_450_ATAN
-            | spv::GLSL_STD_450_EXP
-            | spv::GLSL_STD_450_LOG
-            | spv::GLSL_STD_450_SINH
-            | spv::GLSL_STD_450_COSH
-            | spv::GLSL_STD_450_TANH
-            | spv::GLSL_STD_450_ASINH
-            | spv::GLSL_STD_450_ACOSH
-            | spv::GLSL_STD_450_ATANH => {
-                let each = a.iter().map(|&x| self.of_one(blk, op, x));
-                match each.collect::<Option<Vec<Val>>>() {
-                    Some(out) => out,
-                    None => return Ok(None),
-                }
+        if let Some(name) = soft_of_one(op) {
+            let mut out = Vec::with_capacity(a.len());
+            for x in a {
+                out.extend(self.soft(blk, name, &[&[x]])?);
             }
+            return Ok(Some(LoweredVal::from_components(out)));
+        }
+        let out: Vec<Val> = match op {
             spv::GLSL_STD_450_UNPACKHALF2X16 => {
                 let x = at(&a, 0);
                 let sixteen = self.emit_const_s(blk, 16);
@@ -359,8 +172,11 @@ impl LowerCtx<'_> {
             }
             spv::GLSL_STD_450_ATAN2 => {
                 let x = arg(self, 1)?;
-                let each = a.iter().zip(&x).map(|(&y, &x)| self.atan2(blk, y, x));
-                each.collect()
+                let mut out = Vec::with_capacity(a.len());
+                for (&y, &x) in a.iter().zip(&x) {
+                    out.extend(self.soft(blk, "atan2(f1;f1;", &[&[y], &[x]])?);
+                }
+                out
             }
             spv::GLSL_STD_450_SSIGN => {
                 let (lo, hi) = (self.emit_const_s(blk, u32::MAX), self.emit_const_s(blk, 1));
@@ -391,7 +207,7 @@ impl LowerCtx<'_> {
                 for (k, &x) in x.iter().enumerate() {
                     let (from, to) = (at(&a, k), at(&to, k));
                     let span = self.bin(blk, V, BinOp::SubF, to, from);
-                    let over = self.un(blk, V, UnOp::Rcp, span);
+                    let over = self.over(blk, span)?;
                     let along = self.bin(blk, V, BinOp::SubF, x, from);
                     let t = self.mulf(blk, along, over);
                     let t = self.bin(blk, V, BinOp::MaxF, t, zero);
@@ -457,7 +273,7 @@ impl LowerCtx<'_> {
             }
             spv::GLSL_STD_450_NORMALIZE => {
                 let square = self.sum_of_products(blk, a.iter().copied().zip(a.iter().copied()))?;
-                let over = self.un(blk, V, UnOp::Rsq, square);
+                let over = self.over_root(blk, square)?;
                 a.iter().map(|&x| self.mulf(blk, x, over)).collect()
             }
             spv::GLSL_STD_450_CROSS => {
@@ -512,7 +328,7 @@ impl LowerCtx<'_> {
                 let none = self
                     .func
                     .emit(blk, self.func.vcc(), Op::Cmp(CmpOp::LtF, k, zero));
-                let root = self.un(blk, V, UnOp::Sqrt, k);
+                let root = self.root(blk, k)?;
                 let ed = self.mulf(blk, eta, d);
                 let along = self.bin(blk, V, BinOp::AddF, ed, root);
                 let mut out = Vec::with_capacity(a.len());
@@ -608,7 +424,7 @@ impl LowerCtx<'_> {
             return Ok(self.un(blk, V, UnOp::AbsF, x));
         }
         let square = self.sum_of_products(blk, v.iter().copied().zip(v.iter().copied()))?;
-        Ok(self.un(blk, V, UnOp::Sqrt, square))
+        self.root(blk, square)
     }
 
     pub(super) fn lower_wide(

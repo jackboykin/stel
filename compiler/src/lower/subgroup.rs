@@ -124,12 +124,14 @@ impl LowerCtx<'_> {
                 .collect());
         };
         let (a, b) = ([a0, a1], [b0, b1]);
-        let signed = matches!(op, BinOp::MinI | BinOp::MaxI);
+        let mut end = |name| self.soft(blk, name, &[&a, &b]);
         let out = match op {
+            BinOp::MinI => return end("least(i641;i641;"),
+            BinOp::MinU => return end("least(u641;u641;"),
+            BinOp::MaxI => return end("most(i641;i641;"),
+            BinOp::MaxU => return end("most(u641;u641;"),
             BinOp::Add => self.add_u64_pair(blk, a, b),
             BinOp::Mul => self.mul_u64_pair(blk, a, b),
-            BinOp::MinI | BinOp::MinU => self.extreme64(blk, signed, true, a, b)?,
-            BinOp::MaxI | BinOp::MaxU => self.extreme64(blk, signed, false, a, b)?,
             BinOp::And | BinOp::Or | BinOp::Xor => {
                 [0, 1].map(|k| self.bin(blk, ValInfo::V1, op, a[k], b[k]))
             }

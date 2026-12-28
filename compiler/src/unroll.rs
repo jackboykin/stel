@@ -1213,6 +1213,8 @@ mod tests {
             constants,
             globals: alloc::vec![None; id_count],
             functions,
+            names: Vec::new(),
+            soft: Default::default(),
         }
     }
 

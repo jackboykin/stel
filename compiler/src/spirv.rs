@@ -1,13 +1,16 @@
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
-use core::cell::Cell;
+use core::cell::{Cell, OnceCell};
 
 use crate::record::CompileError;
 use crate::spec::Spec;
 use crate::spirv_operands::{self as spv_ops, OpShape, Tail};
 use crate::{WaveSize, spirv_defs as spv};
+
+const OPNAME: u16 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryPoint {
@@ -393,6 +396,8 @@ pub struct SpvModule {
     pub constants: Vec<Option<Constant>>,
     pub globals: Vec<Option<GlobalVar>>,
     pub functions: Vec<Option<SpvFunc>>,
+    pub(crate) names: Vec<(String, u32)>,
+    pub(crate) soft: OnceCell<Box<SpvModule>>,
 }
 
 struct RawModule {
@@ -412,6 +417,7 @@ struct RawModule {
     spec_ops: Vec<SpvInst>,
     local_size_ids: Vec<(u32, [u32; 3])>,
     non_semantic: Vec<u32>,
+    names: Vec<(String, u32)>,
 }
 
 impl SpvModule {
@@ -450,6 +456,7 @@ impl SpvModule {
             spec_ops: Vec::new(),
             local_size_ids: Vec::new(),
             non_semantic: Vec::new(),
+            names: Vec::new(),
         };
 
         let mut cur_fn: Option<SpvFunc> = None;
@@ -544,6 +551,12 @@ impl SpvModule {
                         } else if name.starts_with("NonSemantic.") {
                             m.non_semantic.push(id);
                         }
+                    }
+                }
+                OPNAME => {
+                    let name = decode_string(&ops[1..]);
+                    if name.contains('(') {
+                        m.names.push((name, ops[0]));
                     }
                 }
                 spv::OPENTRYPOINT => {
@@ -1530,6 +1543,10 @@ fn compact(raw: RawModule) -> Result<Compacted, CompileError> {
         constants,
         globals,
         functions,
+        names: (raw.names.into_iter())
+            .map(|(name, id)| (name, remap(id)))
+            .collect(),
+        soft: OnceCell::new(),
     };
     Ok(Compacted {
         module,
