@@ -40,6 +40,7 @@ use super::stel::mem::{BLOCK_SIZE, VramBlock};
 use super::stel::platform::{Bar, Platform, block};
 use super::stel::pm4::{IndirectBuffer, OFF_FENCE};
 use super::stel::props::{Axis, DeviceProps, FORMATS, Pixels, Scanout, Timing};
+use super::stel::smu::v14_0_2::{ENERGY_TICK_S, counts_energy};
 use super::stel::step::Resume;
 use super::stel::sync::{Before, Free, Lock, Slot, Token, Turn, enter};
 use super::stel::vm::{BusRun, MemType, PagePerms, VA_WINDOW_BYTES};
@@ -133,6 +134,30 @@ pub(crate) struct CMode {
     vsync_low: bool,
 }
 
+/// Mirrors `struct stel_sensed` in `stel.h`.
+#[repr(C)]
+pub(crate) struct CSensed {
+    socket_uw: i64,
+    energy_uj: i64,
+    gfx_hz: i64,
+    memory_hz: i64,
+    edge_mc: i64,
+    hotspot_mc: i64,
+    memory_mc: i64,
+    fan_rpm: i64,
+    gfx_mv: i64,
+    gfx_busy_percent: i64,
+}
+
+/// Mirrors `struct stel_vram` in `stel.h`.
+#[repr(C)]
+pub(crate) struct CVram {
+    total: i64,
+    used: i64,
+}
+
+#[unsafe(export_name = "stel_energy_tick_s")]
+static STEL_ENERGY_TICK_S: u32 = ENERGY_TICK_S;
 #[unsafe(export_name = "stel_block_bytes")]
 static STEL_BLOCK_BYTES: u64 = BLOCK_SIZE;
 #[unsafe(export_name = "stel_va_window_bytes")]
@@ -1166,6 +1191,43 @@ pub(crate) fn from_c<'a>(p: *mut Card) -> &'a Card {
 
 pub(crate) fn open_from_c<'a>(p: *mut Open) -> &'a Open {
     open(p)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_sense(p: *mut Card, out: *mut CSensed) -> c_int {
+    let c = card(p);
+    let sensed = c.run(async |kp, free| {
+        let ask = c.core.ask(kp, free, Op::Sense, async |whole, _, held, _| whole.metrics(kp, held).await);
+        ask.await
+    });
+    let (m, free) = match sensed.and_then(|m| Ok((m, free_vram(c)?))) {
+        Ok(read) => read,
+        Err(e) => return errno(&e),
+    };
+    let total = props_ref(c).vram_size_bytes;
+    let scaled = |v: u32, by: i64| i64::from(v).saturating_mul(by);
+    let sensed = CSensed {
+        socket_uw: scaled(m.socket_power_w, 1_000_000),
+        energy_uj: c.ledger.energy_uj() as i64,
+        gfx_hz: scaled(m.gfxclk_post_ds_mhz, 1_000_000),
+        memory_hz: scaled(m.uclk_mhz, 1_000_000),
+        edge_mc: scaled(m.temp_edge_c, 1000),
+        hotspot_mc: scaled(m.temp_hotspot_c, 1000),
+        memory_mc: scaled(m.temp_mem_c, 1000),
+        fan_rpm: m.fan_rpm.into(),
+        gfx_mv: m.vdd_gfx_mv.into(),
+        gfx_busy_percent: m.gfx_activity_pct.into(),
+        vram_total: total as i64,
+        vram_used: total.saturating_sub(free) as i64,
+    };
+    // SAFETY: glue.c passes a writable `out`.
+    unsafe { out.write(sensed) };
+    0
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_counts_energy(p: *mut Card) -> bool {
+    counts_energy(props_ref(card(p)))
 }
 
 #[unsafe(no_mangle)]

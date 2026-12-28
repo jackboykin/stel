@@ -118,6 +118,24 @@ void stel_open_show(struct stel_card *card, struct stel_open *open, void *m);
 void stel_card_show_last_end(struct stel_card *card, void *m);
 void stel_glue_seq_write(void *m, const char *s, size_t len);
 
+struct stel_sensed {
+	s64 socket_uw;
+	s64 energy_uj;
+	s64 gfx_hz;
+	s64 memory_hz;
+	s64 edge_mc;
+	s64 hotspot_mc;
+	s64 memory_mc;
+	s64 fan_rpm;
+	s64 gfx_mv;
+	s64 gfx_busy_percent;
+	s64 vram_total;
+	s64 vram_used;
+};
+int stel_card_sense(struct stel_card *card, struct stel_sensed *out);
+bool stel_card_counts_energy(struct stel_card *card);
+extern const u32 stel_energy_tick_s;
+
 /* Whether the display's connector senses a sink: 1 or 0, or -errno. */
 int stel_card_plugged(struct stel_card *card);
 /* The edid of the display's monitor, as many whole blocks as fit: its length, or -errno. */

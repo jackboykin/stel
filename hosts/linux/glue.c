@@ -8,10 +8,13 @@
  * is Rust's (stel.h).
  */
 #include <linux/aperture.h>
+#include <linux/devm-helpers.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-fence.h>
 #include <linux/dma-mapping.h>
 #include <linux/file.h>
+#include <linux/hwmon.h>
+#include <linux/hwmon-sysfs.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/mm.h>
@@ -84,6 +87,7 @@ struct stel_device {
 	struct work_struct video_work;
 	struct work_struct plug_work;
 	struct work_struct pulse_work;
+	struct delayed_work energy_work;
 	unsigned long watched_at;
 	int irq;
 	bool scans;
@@ -2248,6 +2252,151 @@ static int stel_debugfs_last_end(struct seq_file *m, void *data)
 	return 0;
 }
 
+static s64 stel_sensed_at(const struct stel_sensed *now, size_t at)
+{
+	return *(const s64 *)((const u8 *)now + at);
+}
+
+static ssize_t stel_sensed_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct stel_device *sd = dev_get_drvdata(dev);
+	struct stel_sensed now;
+	int r = stel_card_sense(sd->card, &now);
+
+	return r
+		       ?: sysfs_emit(buf, "%lld\n",
+				     stel_sensed_at(&now, to_sensor_dev_attr(attr)->index));
+}
+
+/* Named as amdgpu names them, for the tools that read those. */
+static SENSOR_DEVICE_ATTR_RO(gpu_busy_percent, stel_sensed,
+			     offsetof(struct stel_sensed, gfx_busy_percent));
+static SENSOR_DEVICE_ATTR_RO(mem_info_vram_total, stel_sensed,
+			     offsetof(struct stel_sensed, vram_total));
+static SENSOR_DEVICE_ATTR_RO(mem_info_vram_used, stel_sensed,
+			     offsetof(struct stel_sensed, vram_used));
+
+static struct attribute *stel_attrs[] = {
+	&sensor_dev_attr_gpu_busy_percent.dev_attr.attr,
+	&sensor_dev_attr_mem_info_vram_total.dev_attr.attr,
+	&sensor_dev_attr_mem_info_vram_used.dev_attr.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(stel);
+
+/* hwmon has no type for a clock, only the names its files go by. */
+static SENSOR_DEVICE_ATTR_RO(freq1_input, stel_sensed, offsetof(struct stel_sensed, gfx_hz));
+static SENSOR_DEVICE_ATTR_RO(freq2_input, stel_sensed, offsetof(struct stel_sensed, memory_hz));
+static DEVICE_STRING_ATTR_RO(freq1_label, 0444, "sclk");
+static DEVICE_STRING_ATTR_RO(freq2_label, 0444, "mclk");
+
+static struct attribute *stel_clock_attrs[] = {
+	&sensor_dev_attr_freq1_input.dev_attr.attr,
+	&dev_attr_freq1_label.attr.attr,
+	&sensor_dev_attr_freq2_input.dev_attr.attr,
+	&dev_attr_freq2_label.attr.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(stel_clock);
+
+static const struct stel_sensor {
+	enum hwmon_sensor_types type;
+	int channel;
+	size_t at;
+	const char *label;
+} stel_sensors[] = {
+	{hwmon_power, 0, offsetof(struct stel_sensed, socket_uw), "PPT"},
+	{hwmon_energy, 0, offsetof(struct stel_sensed, energy_uj)},
+	{hwmon_temp, 0, offsetof(struct stel_sensed, edge_mc), "edge"},
+	{hwmon_temp, 1, offsetof(struct stel_sensed, hotspot_mc), "junction"},
+	{hwmon_temp, 2, offsetof(struct stel_sensed, memory_mc), "mem"},
+	{hwmon_fan, 0, offsetof(struct stel_sensed, fan_rpm)},
+	{hwmon_in, 0, offsetof(struct stel_sensed, gfx_mv), "vddgfx"},
+};
+
+static const struct hwmon_channel_info *const stel_channels[] = {
+	HWMON_CHANNEL_INFO(power, HWMON_P_AVERAGE | HWMON_P_LABEL),
+	HWMON_CHANNEL_INFO(energy, HWMON_E_INPUT),
+	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT | HWMON_T_LABEL, HWMON_T_INPUT | HWMON_T_LABEL,
+			   HWMON_T_INPUT | HWMON_T_LABEL),
+	HWMON_CHANNEL_INFO(fan, HWMON_F_INPUT),
+	HWMON_CHANNEL_INFO(in, HWMON_I_INPUT | HWMON_I_LABEL),
+	NULL,
+};
+
+static const struct stel_sensor *stel_sensor_of(enum hwmon_sensor_types type, int channel)
+{
+	const struct stel_sensor *s = stel_sensors;
+
+	while (s->type != type || s->channel != channel)
+		s++;
+	return s;
+}
+
+static umode_t stel_sensor_visible(const void *data, enum hwmon_sensor_types type, u32 attr,
+				   int channel)
+{
+	const struct stel_device *sd = data;
+
+	return type != hwmon_energy || stel_card_counts_energy(sd->card) ? 0444 : 0;
+}
+
+static int stel_sensor_read(struct device *dev, enum hwmon_sensor_types type, u32 attr, int channel,
+			    long *val)
+{
+	struct stel_device *sd = dev_get_drvdata(dev);
+	struct stel_sensed now;
+	int r = stel_card_sense(sd->card, &now);
+
+	if (r)
+		return r;
+	*val = stel_sensed_at(&now, stel_sensor_of(type, channel)->at);
+	return 0;
+}
+
+static int stel_sensor_label(struct device *dev, enum hwmon_sensor_types type, u32 attr,
+			     int channel, const char **label)
+{
+	*label = stel_sensor_of(type, channel)->label;
+	return 0;
+}
+
+static const struct hwmon_ops stel_hwmon_ops = {
+	.is_visible = stel_sensor_visible,
+	.read = stel_sensor_read,
+	.read_string = stel_sensor_label,
+};
+
+static const struct hwmon_chip_info stel_chip = {
+	.ops = &stel_hwmon_ops,
+	.info = stel_channels,
+};
+
+static void stel_energy_work_fn(struct work_struct *work)
+{
+	struct stel_device *sd =
+		container_of(to_delayed_work(work), struct stel_device, energy_work);
+	struct stel_sensed now;
+
+	/* One the card refuses is made up by the next. */
+	stel_card_sense(sd->card, &now);
+	queue_delayed_work(system_power_efficient_wq, &sd->energy_work,
+			   round_jiffies_relative(stel_energy_tick_s * HZ));
+}
+
+static void stel_watch_power(struct stel_device *sd)
+{
+	struct device *dev = sd->drm.dev;
+	struct device *chip = devm_hwmon_device_register_with_info(dev, "stel", sd, &stel_chip,
+								   stel_clock_groups);
+
+	if (IS_ERR(chip))
+		drm_warn(&sd->drm, "stel: no sensors: %pe\n", chip);
+	else if (stel_card_counts_energy(sd->card) &&
+		 !devm_delayed_work_autocancel(dev, &sd->energy_work, stel_energy_work_fn))
+		queue_delayed_work(system_power_efficient_wq, &sd->energy_work, 0);
+}
+
 static int stel_map_bars(struct pci_dev *pdev, struct stel_bars *b)
 {
 	b->vram_len = pci_resource_len(pdev, 0);
@@ -2365,6 +2514,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	}
 	drm_client_register(&sd->client);
 	drm_client_setup(&sd->drm, NULL);
+	stel_watch_power(sd);
 	drm_info(&sd->drm, "stel: card up\n");
 	return 0;
 
@@ -2440,6 +2590,7 @@ static struct pci_driver stel_pci_driver = {
 	.probe = stel_probe,
 	.remove = stel_remove,
 	.shutdown = stel_shutdown,
+	.dev_groups = stel_groups,
 	.driver.pm = pm_sleep_ptr(&stel_pm),
 };
 module_pci_driver(stel_pci_driver);
