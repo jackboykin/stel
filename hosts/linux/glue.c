@@ -64,7 +64,7 @@ struct stel_device {
 	 */
 	atomic64_t turns;
 	spinlock_t points_lock;
-	struct list_head points;
+	struct list_head pending;
 	u64 host_limit_pages;
 	atomic64_t host_used_pages;
 	/*
@@ -146,6 +146,9 @@ struct stel_bo {
 			/* Card generation whose allocator handed out `blocks`. */
 			u64 gen;
 			u64 fence_context;
+			/* Its unsignalled fences, and its place among queues with any. */
+			struct list_head points;
+			struct list_head pending;
 			/* What a mapping reads once a reset has zapped it. */
 			struct page *dead_page;
 			u32 count;
@@ -862,6 +865,8 @@ int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out, u64 *map_of
 		return -ENOMEM;
 	bo->vram.fence_only = true;
 	bo->vram.fence_context = dma_fence_context_alloc(1);
+	INIT_LIST_HEAD(&bo->vram.points);
+	INIT_LIST_HEAD(&bo->vram.pending);
 	r = stel_blocks_alloc(sd->card, bo->vram.blocks, 1, false, &bo->vram.gen);
 	if (r) {
 		bo->vram.borrowed = true;
@@ -1036,64 +1041,74 @@ static void stel_video_work_fn(struct work_struct *work)
 	drm_dev_exit(idx);
 }
 
-/*
- * Where a queue's point stands: 1 once its fence word reaches value, 0
- * while it waits, or how it ends unreached: -ENODEV once unplugged, -EIO
- * on a fault or after a reset, -ECANCELED once its queue is destroyed. A
- * fault outranks the word, which nothing on a faulted card vouches for.
- */
-static int stel_point(struct stel_device *sd, struct stel_bo *bo, u64 fence_vram, u64 value)
-{
-	int idx;
-	int r;
+struct stel_reading {
+	int lost;
+	bool dead;
+	u64 reached;
+};
 
-	if (!drm_dev_enter(&sd->drm, &idx))
-		return -ENODEV;
+static struct stel_reading stel_queue_read(struct stel_bo *bo)
+{
+	struct stel_device *sd = to_sd(bo->base.dev);
+	struct stel_reading at = {.dead = READ_ONCE(bo->vram.queue_dead)};
+	int idx;
+
+	if (!drm_dev_enter(&sd->drm, &idx)) {
+		at.lost = -ENODEV;
+		return at;
+	}
 	if (stel_card_faulting(sd->card) || bo->vram.gen != stel_card_gen(sd->card))
-		r = -EIO;
-	else if (readq(sd->bars.vram + fence_vram) >= value)
-		r = 1;
+		at.lost = -EIO;
 	else
-		r = READ_ONCE(bo->vram.queue_dead) ? -ECANCELED : 0;
+		at.reached = readq(sd->bars.vram + bo->vram.blocks[0] * stel_block_bytes +
+				   stel_off_fence);
 	drm_dev_exit(idx);
-	return r;
+	return at;
 }
 
-long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 fence_vram, u64 value,
-		    u64 timeout_ns)
+/*
+ * Where a queue's point stands: 1 once its fence word reaches value, 0
+ * while it waits, or how it ends unreached. A fault outranks the word,
+ * which nothing on a faulted card vouches for.
+ */
+static int stel_point(struct stel_reading at, u64 value)
 {
-	struct stel_device *sd = to_sd(dev);
+	if (at.lost)
+		return at.lost;
+	if (at.reached >= value)
+		return 1;
+	return at.dead ? -ECANCELED : 0;
+}
+
+long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 value, u64 timeout_ns)
+{
 	struct stel_bo *bo = fence_bo;
 	long r;
 	int s;
 
-	if (fence_vram + 8 > sd->bars.vram_len)
-		return -EINVAL;
 	if (timeout_ns) {
 		r = wait_event_interruptible_timeout(
-			sd->fence_wq, stel_point(sd, bo, fence_vram, value),
+			to_sd(dev)->fence_wq, stel_point(stel_queue_read(bo), value),
 			(long)clamp_t(u64, nsecs_to_jiffies64(timeout_ns), 1,
 				      MAX_SCHEDULE_TIMEOUT));
 		if (r == -ERESTARTSYS)
 			return r;
 	}
-	s = stel_point(sd, bo, fence_vram, value);
+	s = stel_point(stel_queue_read(bo), value);
 	return s == -ECANCELED ? -EINVAL : s;
 }
 
 /*
  * A queue's point as a dma-fence, for a sync file: seqno is the point, on
- * its queue's own timeline. While unsignalled it sits on the device's list,
- * which holds a reference, and nowhere else does it reach the card. It holds
- * no reference on its block: each way a queue goes signals its fences first
- * (stel_glue_fence_bo_release), so a listed fence's block is alive.
+ * its queue's own timeline. While unsignalled it sits on its queue's list,
+ * which holds a reference, and nowhere else does it reach the card. The list
+ * holds none on the queue's block: each way a queue goes signals its fences
+ * first (stel_glue_fence_bo_release), so a pending queue's block is alive.
  */
 struct stel_fence {
 	/* First, so the default release frees the whole. */
 	struct dma_fence base;
 	struct list_head link;
-	struct stel_bo *bo;
-	u64 fence_vram;
 };
 
 static const char *stel_fence_driver_name(struct dma_fence *f)
@@ -1109,36 +1124,39 @@ static const char *stel_fence_timeline_name(struct dma_fence *f)
 /*
  * No release and no wait, so a signalled fence lets go of these and may
  * outlive the module; nothing else needs the driver. With no signaled
- * either, a fence signals in one place, stel_signal.
+ * either, a fence signals in one place, stel_signal_all.
  */
 static const struct dma_fence_ops stel_fence_ops = {
 	.get_driver_name = stel_fence_driver_name,
 	.get_timeline_name = stel_fence_timeline_name,
 };
 
-/*
- * Signal each listed fence whose point stands, with the error it ended
- * with. Fences signal outside the list's lock, which then nests in nothing.
- */
-static void stel_signal(struct stel_device *sd)
+/* Take from a queue the fences whose points stand. Under the points lock. */
+static void stel_queue_take(struct stel_bo *bo, struct list_head *done)
 {
+	struct stel_reading at = stel_queue_read(bo);
 	struct stel_fence *f, *n;
-	unsigned long flags;
-	LIST_HEAD(done);
 	int s;
 
-	spin_lock_irqsave(&sd->points_lock, flags);
-	list_for_each_entry_safe(f, n, &sd->points, link)
+	list_for_each_entry_safe(f, n, &bo->vram.points, link)
 	{
-		s = stel_point(sd, f->bo, f->fence_vram, f->base.seqno);
+		s = stel_point(at, f->base.seqno);
 		if (!s)
 			continue;
 		if (s < 0)
 			dma_fence_set_error(&f->base, s);
-		list_move_tail(&f->link, &done);
+		list_move_tail(&f->link, done);
 	}
-	spin_unlock_irqrestore(&sd->points_lock, flags);
-	list_for_each_entry_safe(f, n, &done, link)
+	if (list_empty(&bo->vram.points))
+		list_del_init(&bo->vram.pending);
+}
+
+/* Fences signal outside the points lock, which then nests in nothing. */
+static void stel_signal_all(struct list_head *done)
+{
+	struct stel_fence *f, *n;
+
+	list_for_each_entry_safe(f, n, done, link)
 	{
 		dma_fence_signal(&f->base);
 		dma_fence_put(&f->base);
@@ -1152,21 +1170,27 @@ static void stel_signal(struct stel_device *sd)
  */
 static void stel_wake(struct stel_device *sd)
 {
+	struct stel_bo *bo, *n;
+	unsigned long flags;
+	LIST_HEAD(done);
+
 	wake_up_all(&sd->fence_wq);
-	stel_signal(sd);
+	spin_lock_irqsave(&sd->points_lock, flags);
+	list_for_each_entry_safe(bo, n, &sd->pending, vram.pending) stel_queue_take(bo, &done);
+	spin_unlock_irqrestore(&sd->points_lock, flags);
+	stel_signal_all(&done);
 }
 
-int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram, u64 value)
+int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 value)
 {
 	struct stel_device *sd = to_sd(dev);
 	struct stel_bo *bo = fence_bo;
 	struct sync_file *file;
 	struct stel_fence *f;
 	unsigned long flags;
+	LIST_HEAD(done);
 	int fd;
 
-	if (fence_vram + 8 > sd->bars.vram_len)
-		return -EINVAL;
 	fd = get_unused_fd_flags(O_CLOEXEC);
 	if (fd < 0)
 		return fd;
@@ -1176,8 +1200,6 @@ int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram, 
 		return -ENOMEM;
 	}
 	dma_fence_init64(&f->base, &stel_fence_ops, NULL, bo->vram.fence_context, value);
-	f->bo = bo;
-	f->fence_vram = fence_vram;
 	file = sync_file_create(&f->base);
 	if (!file) {
 		dma_fence_put(&f->base);
@@ -1185,14 +1207,17 @@ int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram, 
 		return -ENOMEM;
 	}
 	/*
-	 * The caller's reference keeps the block alive until the fence is
-	 * listed; the walk after sees a queue that went meanwhile, and a point
-	 * already reached signals here.
+	 * Listed before the queue is read, so a point reached or a queue gone
+	 * meanwhile is seen here or by the wake that tells of it. The caller's
+	 * reference keeps the block until then.
 	 */
 	spin_lock_irqsave(&sd->points_lock, flags);
-	list_add_tail(&f->link, &sd->points);
+	list_add_tail(&f->link, &bo->vram.points);
+	if (list_empty(&bo->vram.pending))
+		list_add_tail(&bo->vram.pending, &sd->pending);
+	stel_queue_take(bo, &done);
 	spin_unlock_irqrestore(&sd->points_lock, flags);
-	stel_signal(sd);
+	stel_signal_all(&done);
 	fd_install(fd, file->file);
 	return fd;
 }
@@ -2283,7 +2308,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		atomic64_set(&sd->host_used_pages, 0);
 	}
 	sd->crc_wait = -1;
-	INIT_LIST_HEAD(&sd->points);
+	INIT_LIST_HEAD(&sd->pending);
 	INIT_WORK(&sd->reset_work, stel_reset_work_fn);
 	INIT_DELAYED_WORK(&sd->watch_work, stel_watch_work_fn);
 	INIT_WORK(&sd->video_work, stel_video_work_fn);

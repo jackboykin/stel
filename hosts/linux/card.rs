@@ -1069,7 +1069,6 @@ pub(crate) fn queue_try_submit(
 /// block stays this open's while anyone sleeps on it, even if the queue goes.
 pub(crate) struct Fence {
     pub(crate) bo: *mut c_void,
-    pub(crate) vram: u64,
     pub(crate) submitted: u64,
     at: super::stel::mem::VramAt,
 }
@@ -1096,12 +1095,10 @@ fn fence_of(c: &Card, o: &Open, id: u32, free: &mut Token<Free>) -> Result<Fence
     let bo = bo.ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
     let mut fence = Fence {
         bo,
-        vram: 0,
         submitted: 0,
         at: VramBlock(0).at(0),
     };
     let at = c.core.queue(free, &o.core, id)?;
-    fence.vram = at.fence.offset();
     fence.submitted = at.submitted;
     fence.at = at.fence;
     Ok(fence)

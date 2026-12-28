@@ -220,16 +220,15 @@ void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr);
 void stel_glue_fence_bo_get(void *bo_ptr);
 void stel_glue_fence_bo_put(void *bo_ptr);
 /*
- * 1 if the fence word at fence_vram reached value, 0 on timeout,
+ * 1 if the fence word of fence_bo's queue reached value, 0 on timeout,
  * -ENODEV once unplugged, -EIO on fault/reset, -EINVAL if queue destroyed.
  */
-long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 fence_vram, u64 value,
-		    u64 timeout_ns);
+long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 value, u64 timeout_ns);
 /*
- * A new sync file fd whose fence signals once the fence word at fence_vram
+ * A new sync file fd whose fence signals once the fence word of its queue
  * reaches value, or with -ENODEV, -EIO or -ECANCELED as stel_glue_wait
  * would end; or a negative errno. The caller holds fence_bo for the call.
  */
-int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 fence_vram, u64 value);
+int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 value);
 
 #endif

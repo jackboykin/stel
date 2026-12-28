@@ -45,14 +45,12 @@ unsafe extern "C" {
     fn stel_glue_wait(
         dev: *mut DrmDevice,
         fence_bo: *mut c_void,
-        fence_vram: u64,
         value: u64,
         timeout_ns: u64,
     ) -> i64;
     fn stel_glue_sync_file(
         dev: *mut DrmDevice,
         fence_bo: *mut c_void,
-        fence_vram: u64,
         value: u64,
     ) -> c_int;
     fn stel_glue_watch(dev: *mut DrmDevice);
@@ -293,7 +291,7 @@ fn submit(
             }) => {
                 // SAFETY: `dev` is the call's; `fence` holds its block.
                 let ret = unsafe {
-                    stel_glue_wait(dev, fence.bo, fence.vram, want_seq, RING_FULL_WAIT_NS)
+                    stel_glue_wait(dev, fence.bo, want_seq, RING_FULL_WAIT_NS)
                 };
                 if ret < 0 {
                     let code = ret as c_int;
@@ -338,7 +336,7 @@ fn wait(
         return Err((Some(e), errno(&e)));
     }
     // SAFETY: `dev` is the call's; `fence` holds its block.
-    let ret = unsafe { stel_glue_wait(dev, fence.bo, fence.vram, r.value, r.timeout_ns) };
+    let ret = unsafe { stel_glue_wait(dev, fence.bo, r.value, r.timeout_ns) };
     if ret < 0 {
         let code = ret as c_int;
         let err = if code == ERESTARTSYS.to_errno() {
@@ -366,7 +364,7 @@ fn sync_file(
     }
     // SAFETY: `dev` is the call's; `fence` holds its block until the
     // file's fence is listed.
-    let fd = unsafe { stel_glue_sync_file(dev, fence.bo, fence.vram, r.seq) };
+    let fd = unsafe { stel_glue_sync_file(dev, fence.bo, r.seq) };
     if fd < 0 {
         return Err(from_errno("sync file", fd));
     }
