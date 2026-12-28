@@ -162,16 +162,10 @@ struct stel_bo {
 			struct sg_table *sgt;
 			struct stel_bus_run *runs;
 			u32 nr_runs;
-			union {
-				struct {
-					bool uncached;
-					struct page **pages;
-					u32 nr_pages;
-				} host;
-				struct {
-					bool writable;
-				} import;
-			};
+			bool writable;
+			bool uncached;
+			struct page **pages;
+			u32 nr_pages;
 		} bus;
 	};
 };
@@ -231,13 +225,13 @@ static void stel_bo_destroy(struct stel_bo *bo)
 			sg_free_table(bo->bus.sgt);
 			kfree(bo->bus.sgt);
 		}
-		if (bo->bus.host.pages) {
-			for (i = 0; i < bo->bus.host.nr_pages; i++)
-				if (bo->bus.host.pages[i])
-					__free_page(bo->bus.host.pages[i]);
-			kvfree(bo->bus.host.pages);
+		if (bo->bus.pages) {
+			for (i = 0; i < bo->bus.nr_pages; i++)
+				if (bo->bus.pages[i])
+					__free_page(bo->bus.pages[i]);
+			kvfree(bo->bus.pages);
 		}
-		atomic64_sub(bo->bus.host.nr_pages, &sd->host_used_pages);
+		atomic64_sub(bo->bus.nr_pages, &sd->host_used_pages);
 		break;
 	case STEL_BO_IMPORT:
 		kvfree(bo->bus.runs);
@@ -365,9 +359,7 @@ static int stel_map_begin(struct stel_device *sd, struct stel_bo *bo, struct ste
 				  bo->vram.gen, bo->vram.uncached, &m->va);
 	else
 		r = stel_open_map_bus(sd->card, file->open, bo->bus.runs, bo->bus.nr_runs,
-				      bo->kind == STEL_BO_HOST || bo->bus.import.writable,
-				      bo->kind == STEL_BO_HOST && bo->bus.host.uncached, &m->va,
-				      stuck);
+				      bo->bus.writable, bo->bus.uncached, &m->va, stuck);
 	if (r) {
 		kfree(m);
 		return r;
@@ -444,7 +436,7 @@ static struct sg_table *stel_bo_get_sg_table(struct drm_gem_object *obj)
 
 	if (bo->kind != STEL_BO_HOST)
 		return ERR_PTR(-ENOSYS);
-	return drm_prime_pages_to_sg(obj->dev, bo->bus.host.pages, bo->bus.host.nr_pages);
+	return drm_prime_pages_to_sg(obj->dev, bo->bus.pages, bo->bus.nr_pages);
 }
 
 static const struct file_operations stel_fops;
@@ -456,15 +448,15 @@ static int stel_bo_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 	bool own_file = vma->vm_file->f_op == &stel_fops;
 	int r;
 
+	if (bo->kind != STEL_BO_VRAM && !bo->bus.writable) {
+		if (vma->vm_flags & VM_WRITE)
+			return -EACCES;
+		vm_flags_clear(vma, VM_MAYWRITE);
+	}
 	if (bo->kind == STEL_BO_IMPORT) {
 		if (!own_file || vma->vm_pgoff - drm_vma_node_start(&obj->vma_node) != 0 ||
 		    len != obj->size)
 			return -EINVAL;
-		if (!bo->bus.import.writable) {
-			if (vma->vm_flags & VM_WRITE)
-				return -EACCES;
-			vm_flags_clear(vma, VM_MAYWRITE);
-		}
 		vma->vm_private_data = NULL;
 		vma->vm_ops = NULL;
 		r = dma_buf_mmap(obj->dma_buf, vma, 0);
@@ -539,7 +531,7 @@ static unsigned long stel_bo_pfn(struct stel_bo *bo, pgoff_t at)
 	u64 bus;
 
 	if (bo->kind == STEL_BO_HOST)
-		return page_to_pfn(bo->bus.host.pages[at]);
+		return page_to_pfn(bo->bus.pages[at]);
 	bus = to_sd(bo->base.dev)->bars.vram_bus +
 	      (u64)bo->vram.blocks[at / per_block] * stel_block_bytes;
 	if (bo->vram.fence_only)
@@ -727,10 +719,11 @@ static int stel_bo_create_host(struct drm_file *file, u64 bytes, bool uncached, 
 		atomic64_sub(nr_pages, &sd->host_used_pages);
 		return -ENOMEM;
 	}
-	bo->bus.host.nr_pages = nr_pages;
-	bo->bus.host.uncached = uncached;
-	bo->bus.host.pages = kvcalloc(nr_pages, sizeof(*bo->bus.host.pages), GFP_KERNEL);
-	if (!bo->bus.host.pages) {
+	bo->bus.nr_pages = nr_pages;
+	bo->bus.writable = true;
+	bo->bus.uncached = uncached;
+	bo->bus.pages = kvcalloc(nr_pages, sizeof(*bo->bus.pages), GFP_KERNEL);
+	if (!bo->bus.pages) {
 		r = -ENOMEM;
 		goto err_put;
 	}
@@ -742,7 +735,7 @@ static int stel_bo_create_host(struct drm_file *file, u64 bytes, bool uncached, 
 			if (p) {
 				split_page(p, huge_order);
 				for (k = 0; k < huge_pages; k++)
-					bo->bus.host.pages[i + k] = p + k;
+					bo->bus.pages[i + k] = p + k;
 				i += huge_pages;
 				cond_resched();
 				continue;
@@ -753,12 +746,12 @@ static int stel_bo_create_host(struct drm_file *file, u64 bytes, bool uncached, 
 			r = -ENOMEM;
 			goto err_put;
 		}
-		bo->bus.host.pages[i++] = p;
+		bo->bus.pages[i++] = p;
 		if ((i & 511) == 0)
 			cond_resched();
 	}
 
-	sgt = drm_prime_pages_to_sg(&sd->drm, bo->bus.host.pages, nr_pages);
+	sgt = drm_prime_pages_to_sg(&sd->drm, bo->bus.pages, nr_pages);
 	if (IS_ERR(sgt)) {
 		r = PTR_ERR(sgt);
 		goto err_put;
@@ -806,7 +799,7 @@ static struct drm_gem_object *stel_prime_import_sg_table(struct drm_device *dev,
 	bo->bus.sgt = sgt;
 	bo->bus.runs = runs;
 	bo->bus.nr_runs = nr_runs;
-	bo->bus.import.writable = (attach->dmabuf->file->f_mode & FMODE_WRITE) != 0;
+	bo->bus.writable = (attach->dmabuf->file->f_mode & FMODE_WRITE) != 0;
 	return &bo->base;
 }
 
@@ -935,7 +928,7 @@ int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *va, u64 *map_off
 	*map_offset = drm_vma_node_offset_addr(&obj->vma_node);
 	*bytes = obj->size;
 	*host = bo->kind != STEL_BO_VRAM;
-	*writable = bo->kind != STEL_BO_IMPORT || bo->bus.import.writable;
+	*writable = bo->kind == STEL_BO_VRAM || bo->bus.writable;
 	drm_gem_object_put(obj);
 	return r;
 }
