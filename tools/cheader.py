@@ -227,7 +227,7 @@ def function(text, name):
     return text[m.start() : text.index("\n}\n", m.start()) + 3]
 
 
-def run_c(text, *include, flags=()):
+def run_c(text, *include, flags=(), args=()):
     """What a C program prints, a line as its words."""
     with tempfile.TemporaryDirectory(prefix="stel-probe-") as tmp:
         src, exe = pathlib.Path(tmp) / "probe.c", pathlib.Path(tmp) / "probe"
@@ -235,5 +235,7 @@ def run_c(text, *include, flags=()):
         subprocess.run(
             ["cc", "-w", *flags, *(f"-I{i}" for i in include), str(src), "-o", str(exe)], check=True
         )
-        out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout
-    return [ln.split() for ln in out.splitlines()]
+        out = subprocess.run(
+            [str(exe), *map(str, args)], capture_output=True, text=True, check=True
+        )
+    return [ln.split() for ln in out.stdout.splitlines()]

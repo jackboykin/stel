@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Extract AMD's gfx12 tables as shipped in a pinned mesa into plain Rust, for
-the hand-kept names in manifest.json:
+what the code asks for by name:
 
 - PM4 packet fields from the PM4 table, as `(dword, shift, mask)`, the dword
   counted from the packet header (0);
@@ -25,165 +25,85 @@ mesa's format parser reads YAML; PyYAML does the reading (through
 result.
 """
 
-import argparse
 import concurrent.futures
 import functools
 import importlib.util
 import json
-import math
 import pathlib
 import re
 import subprocess
 import sys
 import tempfile
-import tomllib
 import types
 
+TOOL = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOL.parent))
 
-def find(o, name):
-    if isinstance(o, dict):
-        for k, v in o.items():
-            if k == name:
-                return v
-            r = find(v, name)
-            if r is not None:
-                return r
-    return None
+import cheader
+import extracted
+from cheader import function as c_function
 
 
-def field(packets, engine, packet, name):
-    pkt = find(packets[engine], packet)
-    if pkt is None:
-        raise SystemExit(f"{engine} {packet} not in the table")
-    for word, alts in pkt["word"].items():
-        for alt in alts.values():
-            if name in alt:
-                bits = alt[name]["bits_str"]
-                hi, lo = (bits.split(":") + [bits])[:2]
-                hi, lo = int(hi), int(lo)
-                mask = ((1 << (hi - lo + 1)) - 1) << lo
-                return int(word) - 1, lo, mask
-    raise SystemExit(f"{engine} {packet}.{name} not in the table")
+def field(output, lo, hi):
+    """Bits `lo` to `hi` of a word: in the core a type of its own."""
+    mask = ((1 << (hi - lo + 1)) - 1) << lo
+    if output.startswith("core/"):
+        return "Field", f"Field::extracted({lo}, 0x{mask:08x})"
+    return "(u32, u32)", f"({lo}, 0x{mask:08x})"
 
 
-def mask_of(lo, hi):
-    return ((1 << (hi - lo + 1)) - 1) << lo
+def packets(output, engines):
+    """PM4 fields, as the dword that holds each counted from the packet's
+    header, and their enumerants, each by its engine and packet."""
+    facts = {}
+    for engine, by_name in engines.items():
+        for packet, said in by_name.items():
+            for word, alts in said.get("word", {}).items():
+                fields = [f for alt in alts.values() if isinstance(alt, dict) for f in alt.items()]
+                for name, at in fields:
+                    hi, _, lo = at["bits_str"].partition(":")
+                    ty, value = field(output, int(lo or hi), int(hi))
+                    facts.setdefault(
+                        f"{engine}_{packet}_{name}".upper(),
+                        (f"(usize, {ty})", f"({int(word) - 1}, {value})"),
+                    )
+            for name, entries in said.get("enum", {}).items():
+                for entry, e in entries.items():
+                    facts[f"{engine}_{packet}_{name}_{entry}".upper()] = ("u32", f"{e['value']}")
+    return facts
 
 
-def rsrc(db, out, entry):
-    for name in entry.get("descriptors", []):
-        words = [m for m in db["register_mappings"] if m["name"].startswith(name + "_WORD")]
-        if not words:
-            raise SystemExit(f"{name} not in the database")
-        out.append(f"pub const {name}_DWORDS: usize = {len(words)};")
-    for reg, name in entry.get("rsrc_fields", []):
-        fields = db["register_types"].get(reg, {}).get("fields", [])
-        f = next((f for f in fields if f["name"] == name), None)
-        if f is None:
-            raise SystemExit(f"{reg}.{name} not in the database")
-        lo, hi = f["bits"]
-        out.append(f"pub const {reg}_{name}: (u32, u32) = ({lo}, 0x{mask_of(lo, hi):08x});")
-    for enum, name in entry.get("rsrc_enums", []):
-        e = next((e for e in db["enums"][enum]["entries"] if e["name"] == name), None)
-        if e is None:
-            raise SystemExit(f"{enum}.{name} not in the database")
-        ident = f"E_{name}" if name[0].isdigit() else name
-        out.append(f"pub const {ident}: u32 = {e['value']};")
+def registers(output, db, wanted):
+    """A register database's fields, enumerants and descriptor sizes."""
+    facts = {}
+    for reg, said in db["register_types"].items():
+        for f in said["fields"]:
+            facts[f"{reg}_{f['name']}"] = field(output, *f["bits"])
+    for m in db["register_mappings"]:
+        name, word, _ = m["name"].partition("_WORD")
+        if word:
+            _, n = facts.get(f"{name}_DWORDS", ("usize", "0"))
+            facts[f"{name}_DWORDS"] = ("usize", f"{int(n) + 1}")
+    enums = {}
+    for enum in db["enums"].values():
+        for e in enum["entries"]:
+            name = f"E_{e['name']}" if e["name"][0].isdigit() else e["name"]
+            enums.setdefault(name, set()).add(e["value"])
+    for name, values in enums.items():
+        if name in wanted and len(values) > 1:
+            raise SystemExit(f"{name} is worth {values} in different enums")
+        facts[name] = ("u32", f"{min(values)}")
+    return facts
 
 
-def c_enum(mesa, header, name):
-    text = (mesa / header).read_text()
-    m = re.search(rf"\b{name}\s*=\s*(0x[0-9a-fA-F]+|\d+)\s*,", text)
-    if not m:
-        raise SystemExit(f"{name} has no explicit value in {header}")
-    return int(m.group(1), 0)
-
-
-def c_define(text, header, name):
-    """A define's value: a number, or a product of numbers, in parentheses or not."""
-    num = r"(?:0x[0-9a-fA-F]+|\d+)"
-    m = re.search(rf"^#define {name}\s+\(?\s*({num}(?:\s*\*\s*{num})*)\s*\)?\s*$", text, re.M)
-    if not m:
-        raise SystemExit(f"{name} is not a plain number in {header}")
-    return math.prod(int(n, 0) for n in m.group(1).split("*"))
-
-
-def c_structs(mesa, spec, out):
-    """Sizes and field places of structs a header declares, as `cc` lays them
-    out. The header leans on the rest of mesa, so the probe takes the structs
-    it names from its text, in order, instead of including it: a typedef by
-    its name, a tagged struct as `struct tag`. A header that leans on nothing
-    is taken `whole`. A struct gives `<PREFIX>_BYTES`; a field gives `(offset, bytes)`, and one
-    naming an array's first element (`list[0]`) gives `(offset, bytes,
-    count)`: where the array starts, an element's size, and how many it
-    holds. A union member's `.` is a `_` in its name. `functions` of mesa's
-    are pasted after the structs, with `defines` of a header before them, and
-    each of `values` is a C expression the probe prints as a number, of
-    `usize` unless it names its type, after a prelude of C of the manifest's
-    own."""
-    text = (mesa / spec["header"]).read_text()
-    lines = ["#include <stddef.h>", "#include <stdint.h>", "#include <stdio.h>"]
-    for header, names in spec.get("defines", []):
-        htext = (mesa / header).read_text()
-        for name in names:
-            m = re.search(rf"^#define {name}\b.*$", htext, re.M)
-            if not m:
-                raise SystemExit(f"no {name} in {header}")
-            lines.append(m.group(0))
-    lines += spec.get("prelude", [])
-    if spec.get("whole"):
-        lines += ['#pragma GCC diagnostic ignored "-Wunused-const-variable"', text]
-    for name in spec.get("excerpt", []):
-        if name.startswith("struct "):
-            m = re.search(rf"^{name}\s*\{{.*?^\}};$", text, re.M | re.S)
-            if not m:
-                raise SystemExit(f"no {name} in {spec['header']}")
-            lines.append(m.group(0))
-            continue
-        end = re.search(rf"^\}}\s*{name};$", text, re.M)
-        if not end:
-            raise SystemExit(f"no typedef {name} in {spec['header']}")
-        lines.append(text[text.rfind("typedef ", 0, end.start()) : end.end()])
-    if "functions" in spec:
-        source = (mesa / spec["functions"]["source"]).read_text()
-        lines += [c_function(source, name) for name in spec["functions"]["names"]]
-    lines.append("int main(void)\n{")
-    has_array = any("[0]" in f for st in spec.get("structs", []) for f in st["fields"])
-    if has_array and "pub struct ArrayField {" not in out:
-        out += [
-            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
-            "pub struct ArrayField {",
-            "    pub offset: usize,",
-            "    pub bytes: usize,",
-            "    pub count: usize,",
-            "}",
-            "",
-        ]
-    for st in spec.get("structs", []):
-        c, prefix = st["c"], st["prefix"]
-        lines.append(f'   printf("{prefix}_BYTES: usize = %zu\\n", sizeof({c}));')
-        for f in st["fields"]:
-            whole = f.replace("[0]", "")
-            name = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", whole).replace(".", "_").upper()
-            rust = f"{prefix}_{name}"
-            at, one = f"offsetof({c}, {f})", f"sizeof((({c} *)0)->{f})"
-            if whole == f:
-                lines.append(f'   printf("{rust}: (usize, usize) = (%zu, %zu)\\n", {at}, {one});')
-            else:
-                lines.append(
-                    f'   printf("{rust}: ArrayField = ArrayField {{ offset: %zu, bytes: %zu, count: %zu }}\\n", {at}, {one}, '
-                    f"sizeof((({c} *)0)->{whole}) / {one});"
-                )
-    for rust, expr, *ty in spec.get("values", []):
-        ty = ty[0] if ty else "usize"
-        lines.append(f'   printf("{rust}: {ty} = %llu\\n", (unsigned long long)({expr}));')
-    lines.append("   return 0;\n}")
-    with tempfile.TemporaryDirectory(prefix="stel-structs-") as tmp:
-        src, exe = pathlib.Path(tmp) / "probe.c", pathlib.Path(tmp) / "probe"
-        src.write_text("\n".join(lines) + "\n")
-        subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", str(src), "-o", str(exe)], check=True)
-        res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
-    out += [f"pub const {ln};" for ln in res.stdout.splitlines()]
+def cases(spec):
+    """Each surface to ask for: every extent of a group in every mode of it."""
+    for group in spec["cases"]:
+        for of in group["of"]:
+            # A case is a 2d single-sample colour surface unless it says more.
+            mode, bpe, rsrc, samples, holds = of + ["ADDR_RSRC_TEX_2D", 1, "colour"][len(of) - 2 :]
+            for extent in group["extents"]:
+                yield mode, bpe, *extent, rsrc, samples, holds
 
 
 def texels_of(seed, w, h, layers, levels, volume, samples):
@@ -207,24 +127,21 @@ def texels_of(seed, w, h, layers, levels, volume, samples):
     return texels
 
 
-def addrlib_cases(mesa, tool, spec, out):
+def addrlib_cases(mesa, spec, out):
     lib = mesa / "src/amd/addrlib"
     sources = sorted(str(f) for f in (lib / "src").rglob("*.cpp"))
     incs = [lib / "inc", lib / "src", lib / "src/core"] + sorted((lib / "src/chip").iterdir())
-    header = "src/amd/addrlib/inc/addrtypes.h"
+    types = cheader.values(lib / "inc/addrtypes.h")
     lines = []
     asked = []
     holds = {"colour": 0, "depth": 1, "stencil": 2}
-    for n, case in enumerate(spec["cases"]):
-        # A case is a 2d single-sample colour surface unless it says more.
-        mode, bpe, w, h, layers, levels, rsrc, samples, what = (
-            case + ["ADDR_RSRC_TEX_2D", 1, "colour"][len(case) - 6 :]
-        )
+    for n, case in enumerate(cases(spec)):
+        mode, bpe, w, h, layers, levels, rsrc, samples, what = case
         texels = texels_of(n, w, h, layers, levels, rsrc == "ADDR_RSRC_TEX_3D", samples)
         asked.append(texels)
         lines.append(
-            f"{c_enum(mesa, header, mode)} {bpe} {w} {h} {layers} {levels} "
-            f"{c_enum(mesa, header, rsrc)} {samples} {holds[what]} {len(texels)} "
+            f"{types[mode]} {bpe} {w} {h} {layers} {levels} "
+            f"{types[rsrc]} {samples} {holds[what]} {len(texels)} "
             + " ".join(" ".join(map(str, t)) for t in texels)
         )
     with tempfile.TemporaryDirectory(prefix="stel-addrlib-") as tmp:
@@ -238,7 +155,7 @@ def addrlib_cases(mesa, tool, spec, out):
             "-DLITTLEENDIAN_CPU",
             *[f"-I{i}" for i in incs],
             *sources,
-            str(tool / spec["probe"]),
+            str(TOOL / spec["probe"]),
             "-o",
             str(exe),
         ]
@@ -323,15 +240,6 @@ def addrlib_cases(mesa, tool, spec, out):
     out.append("];")
 
 
-def c_function(text, name):
-    """A C function definition's text, from its return type to its closing
-    brace at the start of a line."""
-    m = re.search(rf"^\w[\w ]*\s\**{name}\([^;{{]*\)\s*\{{", text, re.M)
-    if not m:
-        raise SystemExit(f"{name} not found")
-    return text[m.start() : text.index("\n}\n", m.start()) + 3]
-
-
 def ring_constants(mesa):
     """ac_gpu_info.c's gfx12 ring sizing: attribute ring bytes per shader
     engine, and the position and primitive exports the other two rings hold."""
@@ -405,7 +313,7 @@ def amd_headers(mesa):
     return headers
 
 
-def preamble(mesa, tool, spec, out):
+def preamble(mesa, spec, out):
     common = mesa / "src/amd/common"
     attr, pos, prim = ring_constants(mesa)
     out += [
@@ -436,26 +344,12 @@ def preamble(mesa, tool, spec, out):
         tmp = pathlib.Path(tmp)
         gen_amd_headers(mesa, tmp)
         (tmp / "bodies.c").write_text(bodies)
-        exe = tmp / "probe"
-        subprocess.run(
-            [
-                "cc",
-                "-std=gnu11",
-                "-O1",
-                "-w",
-                f"-I{tmp}",
-                f"-I{common}",
-                str(tool / spec["probe"]),
-                "-o",
-                str(exe),
-            ],
-            check=True,
-        )
-        res = subprocess.run(
-            [str(exe), str(se), str(rbs), str(ring_va), str(attr), str(pos), str(prim)],
-            capture_output=True,
-            text=True,
-            check=True,
+        said = cheader.run_c(
+            (TOOL / spec["probe"]).read_text(),
+            tmp,
+            common,
+            flags=["-std=gnu11", "-O1"],
+            args=[se, rbs, ring_va, attr, pos, prim],
         )
     db = json.loads((regs / "gfx12.json").read_text())
     name = {
@@ -470,8 +364,7 @@ def preamble(mesa, tool, spec, out):
         raise SystemExit("an omitted register is not in the database")
     misplaced = spec["misplaced"]["bytes"]
     parts, seen = {}, set()
-    for ln in res.stdout.splitlines():
-        kind, *v = ln.split()
+    for kind, *v in said:
         if kind == "part":
             cur = parts.setdefault(v[0], {"reg": {}, "regindex": {}, "dw": []})
         elif kind == "dw":
@@ -522,6 +415,7 @@ def preamble(mesa, tool, spec, out):
         "pub struct Part {",
         "    pub regs: &'static [RegWrite],",
         "    pub indexed: &'static [IndexedRegWrite],",
+        "    #[cfg(test)]",
         "    pub dwords: &'static [u32],",
         "}",
     ]
@@ -539,6 +433,7 @@ def preamble(mesa, tool, spec, out):
             for r, v in w["regindex"].items()
         ]
         out.append("    ],")
+        out.append("    #[cfg(test)]")
         out.append("    dwords: &[" + ", ".join(f"0x{d:08x}" for d in w["dw"]) + "],")
         out.append("};")
 
@@ -558,12 +453,9 @@ def python_with_yaml():
     return ["uv", "run", "--quiet", "--no-project", "--with", "pyyaml", "python3", "-B"]
 
 
-def format_caps(mesa, tool, spec, out):
+def format_caps(mesa, names, spec, out):
     """radv's gfx12 format support for the formats `format_defs.rs` lists,
     run as mesa runs it."""
-    manifest = json.loads((tool / "manifest.json").read_text())
-    asked = next(e for e in manifest["files"] if e["output"] == spec["formats_of"])
-    names = asked["formats"]["vk_formats"]
     common = mesa / "src/amd/common"
     with tempfile.TemporaryDirectory(prefix="stel-format-caps-") as tmp:
         tmp = pathlib.Path(tmp)
@@ -640,31 +532,24 @@ def format_caps(mesa, tool, spec, out):
         )
         (tmp / "bodies.c").write_text(bodies)
         (tmp / "asked.h").write_text("#define ASKED " + " ".join(f"X({n})" for n in names) + "\n")
-        exe = tmp / "probe"
-        subprocess.run(
-            [
-                "cc",
+        said = cheader.run_c(
+            (TOOL / spec["probe"]).read_text(),
+            tmp,
+            tree / "src",
+            tree / "include",
+            fmt,
+            tree / "src/vulkan/util",
+            common,
+            flags=[
                 "-std=gnu11",
                 "-O1",
-                "-w",
                 "-DUTIL_ARCH_LITTLE_ENDIAN=1",
                 "-DUTIL_ARCH_BIG_ENDIAN=0",
                 "-DHAVE_PTHREAD",
                 "-DHAVE_STRUCT_TIMESPEC",
                 "-DHAVE_TIMESPEC_GET",
-                f"-I{tmp}",
-                f"-I{tree / 'src'}",
-                f"-I{tree / 'include'}",
-                f"-I{fmt}",
-                f"-I{tree / 'src/vulkan/util'}",
-                f"-I{common}",
-                str(tool / spec["probe"]),
-                "-o",
-                str(exe),
             ],
-            check=True,
         )
-        res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
     out += [
         "use super::vk_defs;",
         "",
@@ -707,11 +592,9 @@ def format_caps(mesa, tool, spec, out):
         "pub fn caps(f: vk_defs::VkFormat) -> Option<Caps> {",
         "    Some(match f {",
     ]
-    lines = res.stdout.splitlines()
-    if [ln.split()[0] for ln in lines] != names:
+    if [vk for vk, *_ in said] != names:
         raise SystemExit("the format probe did not answer every format")
-    for ln in lines:
-        vk, lin, opt, buf, cb, num, swap, blend, db, stencil = ln.split()
+    for vk, lin, opt, buf, cb, num, swap, blend, db, stencil in said:
         color = (
             "None"
             if cb == "-1"
@@ -744,7 +627,7 @@ def vk_enum(header, ty):
     return names
 
 
-def state(mesa, tool, spec, out):
+def state(mesa, spec, out):
     """radv's translations of draw state into gfx12 register values, its
     blend equations over every core factor and operation, its constants and
     gfx12 image limits, all as radv's own code gives them."""
@@ -815,27 +698,16 @@ def state(mesa, tool, spec, out):
         lines.append("#define FACTORS " + ", ".join(enums["VkBlendFactor"]))
         lines.append("#define OPS " + ", ".join(enums["VkBlendOp"]))
         (tmp / "asked.h").write_text("\n".join(lines) + "\n")
-        exe = tmp / "probe"
-        subprocess.run(
-            [
-                "cc",
-                "-std=gnu11",
-                "-O1",
-                "-w",
-                f"-I{tmp}",
-                f"-I{tmp / 'include'}",
-                f"-I{mesa / 'src/amd/common'}",
-                str(tool / spec["probe"]),
-                "-o",
-                str(exe),
-            ],
-            check=True,
+        said = cheader.run_c(
+            (TOOL / spec["probe"]).read_text(),
+            tmp,
+            tmp / "include",
+            mesa / "src/amd/common",
+            flags=["-std=gnu11", "-O1"],
         )
-        res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
     maps, consts, blend, limits = {}, [], {"same": [], "alpha": []}, {}
     image = None
-    for ln in res.stdout.splitlines():
-        kind, *v = ln.split()
+    for kind, *v in said:
         if kind == "map":
             maps.setdefault(v[0], []).append((v[1], int(v[2])))
         elif kind == "const":
@@ -990,103 +862,58 @@ def formats(mesa, spec, out):
     out += ["        _ => return None,", "    })", "}"]
 
 
-def generate(mesa, pin, entry, tool):
-    data = json.loads((mesa / entry["table"]).read_text()) if "table" in entry else {}
-    out = [
-        f"//! {entry['doc']}",
-        "//!",
-        f"//! Generated mechanically from mesa {pin['tag']} ({pin['commit']})",
-        f"//! {'`' + entry['table'] + '`, ' if 'table' in entry else ''}{entry['source']}.",
-        "//!",
-        "//! Upstream's copyright and license notice is in `NOTICE`.",
-        "",
-    ]
+ARRAY_FIELD = """
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrayField {
+    pub offset: usize,
+    pub bytes: usize,
+    pub count: usize,
+}
+"""
+
+
+def module(mesa, pin, manifest, output):
+    entry = manifest[output]
+    wanted = extracted.asked(output)
+    out, facts = [], {}
     if "formats" in entry:
         formats(mesa, entry["formats"], out)
     if "format_caps" in entry:
-        format_caps(mesa, tool, entry["format_caps"], out)
+        names = manifest[entry["format_caps"]["formats_of"]]["formats"]["vk_formats"]
+        format_caps(mesa, names, entry["format_caps"], out)
     if "preamble" in entry:
-        preamble(mesa, tool, entry["preamble"], out)
+        preamble(mesa, entry["preamble"], out)
     if "state" in entry:
-        state(mesa, tool, entry["state"], out)
+        state(mesa, entry["state"], out)
     if "addrlib_cases" in entry:
-        addrlib_cases(mesa, tool, entry["addrlib_cases"], out)
-    for engine, packet, name in entry.get("pm4_fields", []):
-        dw, shift, mask = field(data["pm4_packets"], engine, packet, name)
-        rust = f"{engine}_{packet}_{name}".upper()
-        out.append(
-            f"pub const {rust}: (usize, Field) = ({dw}, Field::extracted({shift}, 0x{mask:08x}));"
-        )
-    for engine, packet, name, value in entry.get("pm4_enums", []):
-        e = find(data["pm4_packets"][engine], packet)["enum"][name].get(value)
-        if e is None:
-            raise SystemExit(f"{engine} {packet}.{name} has no {value}")
-        out.append(f"pub const {f'{engine}_{packet}_{name}_{value}'.upper()}: u32 = {e['value']};")
-    rsrc(data, out, entry)
-    for d in entry.get("c_defines", []):
-        text = (mesa / d["header"]).read_text()
-        for name in d["names"]:
-            out.append(f"pub const {name}: u32 = 0x{c_define(text, d['header'], name):08x};")
-    for spec in entry.get("c_structs", []):
-        c_structs(mesa, spec, out)
-    c = entry.get("c_enums")
-    if c:
-        for name in c["names"]:
-            out.append(f"pub const {name}: u32 = {c_enum(mesa, c['header'], name)};")
-    return "\n".join(out) + "\n"
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--mesa", type=pathlib.Path, required=True, help="the pinned mesa tree")
-    ap.add_argument("--check", action="store_true")
-    args = ap.parse_args()
-    tool = pathlib.Path(__file__).resolve().parent
-    pin = tomllib.loads((tool / "pin.toml").read_text())
-    manifest = json.loads((tool / "manifest.json").read_text())
-    stale = []
-    # Each file is generated apart, most of the time spent waiting on a
-    # compiler or a probe, so they are generated side by side.
-    with concurrent.futures.ThreadPoolExecutor() as pool:
-        made = list(pool.map(lambda e: generate(args.mesa, pin, e, tool), manifest["files"]))
-    for entry, content in zip(manifest["files"], made):
-        out = tool.parent.parent / entry["output"]
-        # In the core a field is a type of its own, which lives at the core's root.
-        if entry["output"].startswith("core/src/"):
-            content = re.sub(
-                r": \(u32, u32\) = \((\d+), (0x[0-9a-f]+)\);",
-                r": Field = Field::extracted(\1, \2);",
-                content,
-            )
-        if "Field::extracted(" in content:
-            up = "super::" * len(pathlib.PurePath(entry["output"]).relative_to("core/src").parts)
-            head, body = content.split("\n\n", 1)
-            content = f"{head}\n\nuse {up}reg::Field;\n\n{body}"
-        # A table in a module its crate keeps to itself is not exported.
-        if entry.get("crate_private"):
-            content = re.sub(r"^pub ", "pub(crate) ", content, flags=re.M)
-        # What only the tests read, as their expected values, is compiled only for them:
-        # an item by its name, and a struct's field wherever it is declared or filled.
-        for name in entry.get("test_only", []):
-            item = rf"^( *)((?:pub(?:\(crate\))? )?(?:(?:const|static|fn|struct) )?{name}\b)"
-            content, n = re.subn(item, r"\1#[cfg(test)]\n\1\2", content, flags=re.M)
-            if n == 0:
-                raise SystemExit(f"{entry['output']}: nothing named {name} to keep for tests")
-        if args.check:
-            if not out.exists() or out.read_text() != content:
-                stale.append(entry["output"])
+        addrlib_cases(mesa, entry["addrlib_cases"], out)
+    if "table" in entry:
+        table = json.loads(source(mesa, entry["table"]))
+        if "pm4_packets" in table:
+            facts |= packets(output, table["pm4_packets"])
         else:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(content)
-            print(f"wrote {entry['output']}")
-    if args.check:
-        for s in stale:
-            print(f"out of date: {s}", file=sys.stderr)
-        if stale:
-            return 1
-        print(f"verified {len(manifest['files'])} files")
-    return 0
+            facts |= registers(output, table, wanted)
+    for header in entry.get("headers", []):
+        for name, value in cheader.values(mesa / header).items():
+            facts.setdefault(name, ("u32", cheader.literal(value, "u32")))
+    for spec in entry.get("layouts", []):
+        facts |= cheader.layouts(mesa, spec, wanted)
+    if any(name in wanted and ty == "ArrayField" for name, (ty, _) in facts.items()):
+        out += ARRAY_FIELD.splitlines()
+    out += extracted.written(output, facts)
+    head = extracted.head(
+        entry["doc"],
+        f"mesa {pin['tag']} ({pin['commit']})",
+        f"{'`' + entry['table'] + '`, ' if 'table' in entry else ''}{entry['source']}.",
+    )
+    return "\n".join(head + extracted.reached(output, out) + out) + "\n"
+
+
+def generate(mesa, pin, manifest):
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        made = pool.map(lambda output: module(mesa, pin, manifest, output), manifest)
+    return dict(zip(manifest, made))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(extracted.door("--mesa", "the pinned mesa tree", __file__, generate))

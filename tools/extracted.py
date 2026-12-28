@@ -145,20 +145,23 @@ def asked(output):
 
 
 def written(output, facts):
-    """The constants of `facts`, each name's type and value, that the tree
-    asks of `output`, one that only tests or the model ask for under their
-    condition, as a module that is not exported can say."""
-    lines = []
-    for name, when in sorted_as(facts, asked(output)):
-        ty, value = facts[name]
-        if when and not exported(output):
-            lines.append(f"#[cfg({when})]")
-        lines.append(f"pub const {name}: {ty} = {value};")
-    return lines
+    """The constants the tree asks of `output`, out of each name's type and value."""
+    names = asked(output)
+    return [f"pub const {n}: {ty} = {v};" for n, (ty, v) in facts.items() if n in names]
 
 
-def sorted_as(facts, names):
-    return [(n, names[n]) for n in facts if n in names]
+def gated(output, content):
+    """A module not exported, each item that only tests or the model ask for
+    under their condition, unless all of it is."""
+    names = asked(output)
+    whole = next(when for f, when, _ in parts() if f == output)
+
+    def gate(m):
+        when = names.get(m[2])
+        return f"#[cfg({when})]\n{m[0]}" if when not in (None, whole) else m[0]
+
+    content = re.sub(r"^pub (const|fn) (\w+)", gate, content, flags=re.M)
+    return re.sub(r"^pub ", "pub(crate) ", content, flags=re.M)
 
 
 def exported(output):
@@ -203,9 +206,8 @@ def door(flag, what, tool, generate):
     stale = 0
     for output, content in generate(args.source, pin, manifest).items():
         out = ROOT / output
-        # A table in a module its crate keeps to itself is not exported.
         if not exported(output):
-            content = re.sub(r"^pub ", "pub(crate) ", content, flags=re.M)
+            content = gated(output, content)
         same = out.exists() and out.read_text() == content
         if not args.check:
             out.write_text(content)
