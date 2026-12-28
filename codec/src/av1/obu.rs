@@ -84,6 +84,7 @@ enum UnitMode<'a> {
     LowOverhead,
     AnnexB {
         length: usize,
+        first_unit: bool,
         first_obu: bool,
         seen_frame: &'a mut bool,
     },
@@ -95,8 +96,9 @@ impl Decoder {
         &mut self,
         mut data: &[u8],
         pictures: &mut Vec<(u32, Picture)>,
+        flushed: &mut Vec<Picture>,
     ) -> Result<(), Error> {
-        let mut first_obu = true;
+        let mut first_unit = true;
         while !data.is_empty() {
             let mut bits = Bits::new(data);
             let frame_unit_size = bits.leb128()? as usize;
@@ -107,10 +109,11 @@ impl Decoder {
             let frame_data = data.get(leb_bytes..end).ok_or(Error::Invalid(
                 "B.2: frame_unit_size runs past temporal_unit",
             ))?;
-            self.frame_unit(frame_data, &mut first_obu, pictures)?;
+            self.frame_unit(frame_data, first_unit, pictures, flushed)?;
+            first_unit &= frame_data.is_empty();
             data = &data[end..];
         }
-        if first_obu {
+        if first_unit {
             return Err(Error::Invalid(
                 "B.3: temporal_unit has no temporal delimiter OBU",
             ));
@@ -122,11 +125,12 @@ impl Decoder {
     fn frame_unit(
         &mut self,
         mut data: &[u8],
-        first_obu: &mut bool,
+        first_unit: bool,
         pictures: &mut Vec<(u32, Picture)>,
+        flushed: &mut Vec<Picture>,
     ) -> Result<(), Error> {
         let mut seen_frame = false;
-        let mut unused_out = Vec::new();
+        let mut first_obu = true;
         while !data.is_empty() {
             let mut bits = Bits::new(data);
             let obu_length = bits.leb128()? as usize;
@@ -141,13 +145,14 @@ impl Decoder {
                 obu_data,
                 UnitMode::AnnexB {
                     length: obu_length,
-                    first_obu: *first_obu,
+                    first_unit,
+                    first_obu,
                     seen_frame: &mut seen_frame,
                 },
                 pictures,
-                &mut unused_out,
+                flushed,
             )?;
-            *first_obu = false;
+            first_obu = false;
             data = &data[end..];
         }
         if self.seen_frame_header {
@@ -202,20 +207,23 @@ impl Decoder {
             .ok_or(Error::Invalid("5.3.1: obu_size runs past the data"))?;
         let obu_type = header.obu_type;
 
+        // B.3 allows a temporal delimiter only at the start of a temporal
+        // unit, but the Argon streams put several units in one.
         if let UnitMode::AnnexB {
+            first_unit,
             first_obu,
             seen_frame,
             ..
         } = mode
         {
-            if first_obu && obu_type != OBU_TEMPORAL_DELIMITER {
+            if first_unit && first_obu && obu_type != OBU_TEMPORAL_DELIMITER {
                 return Err(Error::Invalid(
                     "B.3: first OBU in temporal_unit is not a temporal delimiter",
                 ));
             }
             if !first_obu && obu_type == OBU_TEMPORAL_DELIMITER {
                 return Err(Error::Invalid(
-                    "B.3: temporal delimiter outside start of temporal_unit",
+                    "B.3: temporal delimiter past the start of a frame_unit",
                 ));
             }
             if obu_type == OBU_FRAME_HEADER || obu_type == OBU_FRAME {

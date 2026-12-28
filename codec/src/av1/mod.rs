@@ -88,8 +88,8 @@ impl Decoder {
     /// Gives the pictures it outputs, in order.
     pub fn annexb_temporal_unit(&mut self, data: &[u8]) -> Result<Vec<Picture>, Error> {
         let mut pending = Vec::new();
-        self.temporal_unit(data, &mut pending)?;
         let mut out = Vec::new();
+        self.temporal_unit(data, &mut pending, &mut out)?;
         self.flush_temporal_unit(&mut pending, &mut out);
         Ok(out)
     }
