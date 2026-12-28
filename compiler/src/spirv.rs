@@ -10,8 +10,6 @@ use crate::spec::Spec;
 use crate::spirv_operands::{self as spv_ops, OpShape, Tail};
 use crate::{WaveSize, spirv_defs as spv};
 
-const OPNAME: u16 = 5;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryPoint {
     pub model: u32,
@@ -553,7 +551,7 @@ impl SpvModule {
                         }
                     }
                 }
-                OPNAME => {
+                spv::OPNAME => {
                     let name = decode_string(&ops[1..]);
                     if name.contains('(') {
                         m.names.push((name, ops[0]));

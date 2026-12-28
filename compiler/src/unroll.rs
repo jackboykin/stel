@@ -76,8 +76,9 @@ impl SpvModule {
 
     fn plan(&self, f: &SpvFunc) -> Option<Plan> {
         let size: usize = f.blocks.iter().map(|b| b.insts.len()).sum();
+        let at = f.places();
         f.blocks.iter().enumerate().find_map(|(h, blk)| {
-            let plan = self.plan_at(f, h, blk)?;
+            let plan = self.plan_at(f, &at, h, blk)?;
             let grown: usize = (plan.blocks.iter())
                 .map(|&b| f.blocks[b].insts.len())
                 .sum::<usize>()
@@ -86,7 +87,13 @@ impl SpvModule {
         })
     }
 
-    fn plan_at(&self, f: &SpvFunc, h: usize, blk: &SpvBlock) -> Option<Plan> {
+    fn plan_at(
+        &self,
+        f: &SpvFunc,
+        at: &BTreeMap<u32, usize>,
+        h: usize,
+        blk: &SpvBlock,
+    ) -> Option<Plan> {
         let lm = blk.insts.iter().find(|i| i.opcode == spv::OPLOOPMERGE)?;
         let merge = lm.operands[0];
         let cont = lm.operands[1];
@@ -109,7 +116,7 @@ impl SpvModule {
         if phis.clone().any(|p| p.operands.len() != 4) {
             return None;
         }
-        let blocks = loop_blocks(f, h, body, merge)?;
+        let blocks = loop_blocks(f, at, h, body, merge)?;
         let inside = |l: u32| blocks.iter().any(|&b| f.blocks[b].label == l);
         struct LoopPhiIncoming {
             init: u32,
@@ -814,6 +821,9 @@ fn trip_count(opcode: u16, init: u32, bound: u32, step: u32) -> Option<u32> {
 }
 
 fn merge_loop_cond_blocks(f: &mut SpvFunc) {
+    if !f.blocks.iter().any(|b| split_loop_header(b).is_some()) {
+        return;
+    }
     let mut pred_counts: BTreeMap<u32, usize> = BTreeMap::new();
     for blk in &f.blocks {
         if let Some(term) = blk.insts.last() {
@@ -1065,8 +1075,13 @@ fn can_weave_runtime(
     outside_preds == 1
 }
 
-fn loop_blocks(f: &SpvFunc, h: usize, body: u32, merge: u32) -> Option<Vec<usize>> {
-    let at = f.places();
+fn loop_blocks(
+    f: &SpvFunc,
+    at: &BTreeMap<u32, usize>,
+    h: usize,
+    body: u32,
+    merge: u32,
+) -> Option<Vec<usize>> {
     let header = f.blocks[h].label;
     let mut seen = BTreeSet::from([h]);
     let mut work = Vec::from([*at.get(&body)?]);
