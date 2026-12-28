@@ -194,7 +194,8 @@ pub trait Sleep {
     fn wait_file(&self, name: u64) -> Result<(), Error>;
 }
 
-pub const MAX_QUEUES: usize = 8;
+/// Per open, which all of a process's devices share.
+pub const MAX_QUEUES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {
