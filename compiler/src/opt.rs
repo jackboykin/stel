@@ -12,16 +12,12 @@ pub fn optimize(func: &mut Function) {
     merge_straight_blocks(func);
     eliminate_trivial_phis(func);
     let left = close_loops(func);
-    fold_constants(func, &left);
-    share_values(func);
-    fold_constants(func, &left);
+    simplify(func, &left);
     split_addresses(func);
     share_addresses(func);
-    fold_constants(func, &left);
     widen_loads(func);
-    fold_constants(func, &left);
     hoist_invariant(func);
-    share_values(func);
+    simplify(func, &left);
     dce(func);
     fuse(func, &left);
     crate::lower::laneless::define(func);
@@ -342,15 +338,18 @@ struct Fold {
     bytes: Vec<Bytes>,
 }
 
-fn fold_constants(func: &mut Function, left: &BTreeSet<Val>) {
+fn simplify(func: &mut Function, left: &BTreeSet<Val>) {
     let mut fold = Fold::new(func.values.len());
+    let mut first = Firsts::new(func);
     for bi in 0..func.blocks.len() {
         fold.join(&func.blocks[bi], left);
+        first.enter(func, bi);
         let old = core::mem::take(&mut func.blocks[bi].insts);
         let mut out = Vec::with_capacity(old.len());
         for mut inst in old {
             inst.op.map_uses(|u| *u = fold.source(&func.values, *u));
             let Some(dst) = inst.dst else {
+                first.pass(&inst.op);
                 out.push(inst);
                 continue;
             };
@@ -358,12 +357,21 @@ fn fold_constants(func: &mut Function, left: &BTreeSet<Val>) {
                 inst.op = simpler;
             }
             fold.learn(&func.values, dst, &inst.op);
+            if let Some(first) = first.of(&func.values, &inst) {
+                fold.copy_of[dst.0 as usize] = Some(first);
+                continue;
+            }
             out.push(inst);
         }
         func.blocks[bi].insts = out;
         func.blocks[bi]
             .term
             .map_uses(|u| *u = fold.source(&func.values, *u));
+    }
+    for phi in func.blocks.iter_mut().flat_map(|b| &mut b.phis) {
+        for (_, v) in &mut phi.incoming {
+            *v = fold.source(&func.values, *v);
+        }
     }
 }
 
@@ -1689,73 +1697,91 @@ struct First {
     stretch: usize,
 }
 
-/// Computes once what the program would compute again.
-fn share_values(func: &mut Function) {
-    let (succs, preds) = edges(func);
-    let (idom, _) = dominators(&succs, &preds);
-    let Function { values, blocks, .. } = func;
-    let bank = |v: Val| values[v.0 as usize].bank;
-    let mut again: Vec<Option<Val>> = vec![None; values.len()];
-    let mut instead = again.clone();
-    let mut firsts: BTreeMap<(ValInfo, Op), Vec<First>> = BTreeMap::new();
-    let mut left: Vec<Option<usize>> = vec![None; blocks.len()];
-    let mut among: Vec<Option<usize>> = Vec::new();
-    for (b, blk) in blocks.iter_mut().enumerate() {
-        let joined = blk.phis.iter().any(|p| bank(p.dst) == Bank::Vgpr);
-        let mut now = match preds[b][..] {
-            [p] if !joined => left[p],
-            _ => None,
+struct Firsts {
+    preds: Vec<Vec<usize>>,
+    idom: Vec<usize>,
+    again: Vec<Option<Val>>,
+    made: BTreeMap<(ValInfo, Op), Vec<First>>,
+    left: Vec<Option<usize>>,
+    among: Vec<Option<usize>>,
+    block: usize,
+}
+
+impl Firsts {
+    fn new(func: &Function) -> Self {
+        let (succs, preds) = edges(func);
+        let (idom, _) = dominators(&succs, &preds);
+        Self {
+            left: vec![None; preds.len()],
+            preds,
+            idom,
+            again: vec![None; func.values.len()],
+            made: BTreeMap::new(),
+            among: Vec::new(),
+            block: 0,
         }
-        .unwrap_or_else(|| {
-            among.push(None);
-            among.len() - 1
-        });
-        for inst in &mut blk.insts {
-            let mut kind = inst.op.clone();
-            kind.map_uses(|u| *u = again[u.0 as usize].unwrap_or(*u));
-            if kind.writes_exec() {
-                let fewer = matches!(kind, Op::ExecSaveAnd(_) | Op::ExecMaskOff(_));
-                among.push(fewer.then_some(now));
-                now = among.len() - 1;
-            }
-            let Some(dst) = inst.dst else { continue };
-            let Some(reach) = reach(&kind, bank(dst), bank) else {
-                continue;
-            };
-            let reaches = |first: &&First| {
-                dominates(&idom, first.block, b)
-                    && match reach {
-                        Reach::Dominated => true,
-                        Reach::Lanes => core::iter::successors(Some(now), |&s| among[s])
-                            .any(|s| s == first.stretch),
-                        Reach::Exec => first.stretch == now,
-                    }
-            };
-            let shared = bank(dst) != Bank::Scc && !matches!(kind, Op::Const(_));
-            let firsts = firsts.entry((values[dst.0 as usize], kind)).or_default();
-            match firsts.iter().find(reaches) {
-                Some(first) => {
-                    again[dst.0 as usize] = Some(first.val);
-                    instead[dst.0 as usize] = shared.then_some(first.val);
-                }
-                None => firsts.push(First {
-                    val: dst,
-                    block: b,
-                    stretch: now,
-                }),
-            }
-        }
-        left[b] = Some(now);
     }
-    let read = |v: &mut Val| *v = instead[v.0 as usize].unwrap_or(*v);
-    for blk in blocks {
-        blk.insts
-            .retain(|i| i.dst.is_none_or(|d| instead[d.0 as usize].is_none()));
-        for phi in &mut blk.phis {
-            phi.incoming.iter_mut().for_each(|(_, v)| read(v));
+
+    fn enter(&mut self, func: &Function, b: usize) {
+        self.block = b;
+        let mut phis = func.blocks[b].phis.iter();
+        let joined = phis.any(|p| func.info(p.dst).bank == Bank::Vgpr);
+        let goes_on = match self.preds[b][..] {
+            [p] if !joined => self.left[p],
+            _ => None,
+        };
+        self.left[b] = goes_on.or_else(|| {
+            self.among.push(None);
+            Some(self.among.len() - 1)
+        });
+    }
+
+    fn now(&self) -> usize {
+        self.left[self.block].unwrap_or(0)
+    }
+
+    fn pass(&mut self, op: &Op) {
+        if op.writes_exec() {
+            let fewer = matches!(op, Op::ExecSaveAnd(_) | Op::ExecMaskOff(_));
+            self.among.push(fewer.then_some(self.now()));
+            self.left[self.block] = Some(self.among.len() - 1);
         }
-        blk.insts.iter_mut().for_each(|i| i.op.map_uses(read));
-        blk.term.map_uses(read);
+    }
+
+    fn of(&mut self, values: &[ValInfo], inst: &Inst) -> Option<Val> {
+        self.pass(&inst.op);
+        let dst = inst.dst?;
+        let bank = |v: Val| values[v.0 as usize].bank;
+        let mut kind = inst.op.clone();
+        self.again.resize(values.len(), None);
+        kind.map_uses(|u| *u = self.again[u.0 as usize].unwrap_or(*u));
+        let reach = reach(&kind, bank(dst), bank)?;
+        let shared = bank(dst) != Bank::Scc && !matches!(kind, Op::Const(_));
+        let (b, now) = (self.block, self.now());
+        let Self {
+            made, idom, among, ..
+        } = self;
+        let firsts = made.entry((values[dst.0 as usize], kind)).or_default();
+        let first = firsts.iter().find(|first| {
+            dominates(idom, first.block, b)
+                && match reach {
+                    Reach::Dominated => true,
+                    Reach::Lanes => {
+                        core::iter::successors(Some(now), |&s| among[s]).any(|s| s == first.stretch)
+                    }
+                    Reach::Exec => first.stretch == now,
+                }
+        });
+        let Some(first) = first else {
+            firsts.push(First {
+                val: dst,
+                block: b,
+                stretch: now,
+            });
+            return None;
+        };
+        self.again[dst.0 as usize] = Some(first.val);
+        shared.then_some(first.val)
     }
 }
 
@@ -2424,7 +2450,6 @@ fn reassociate_invariant_adds(
                     ensure_pre_const(func, lp.pre, ValInfo::S1, const_acc, defs, pre_consts);
                 inv_mapped.push(c_val);
             }
-            // Sort invariant non-const terms so identical bases match in share_values.
             inv_mapped.sort_by_key(|v| (func.values[v.0 as usize].bank != Bank::Sgpr, v.0));
             let mut acc = inv_mapped[0];
             for &next in &inv_mapped[1..] {
@@ -2768,7 +2793,7 @@ mod tests {
                 },
             )
         });
-        fold_constants(&mut f, &BTreeSet::new());
+        simplify(&mut f, &BTreeSet::new());
         let op = |v: Val| {
             f.blocks[0]
                 .insts
@@ -2797,7 +2822,7 @@ mod tests {
             if_false: y,
         };
         let picked = f.emit(b, ValInfo::V1, pick);
-        fold_constants(&mut f, &BTreeSet::new());
+        simplify(&mut f, &BTreeSet::new());
         let made = f.blocks[0].insts.iter().find(|i| i.dst == Some(picked));
         assert_eq!(made.map(|i| &i.op), Some(&Op::Copy(x)));
     }
@@ -2905,7 +2930,7 @@ mod tests {
         let [few, again] = [0; 2].map(|_| twice(&mut f));
         f.emit_void(b, Op::ExecSet(all));
         let every = twice(&mut f);
-        share_values(&mut f);
+        simplify(&mut f, &BTreeSet::new());
         let made = |v: Val| f.blocks[0].insts.iter().any(|i| i.dst == Some(v));
         assert!(made(few) && !made(again), "made twice for the same lanes");
         assert!(made(every), "lanes that were off are handed nothing");
@@ -3122,7 +3147,7 @@ mod tests {
         );
         f.blocks[b.0].term = Term::EndPgm;
 
-        fold_constants(&mut f, &BTreeSet::new());
+        simplify(&mut f, &BTreeSet::new());
         let last = f.blocks[b.0]
             .insts
             .iter()
