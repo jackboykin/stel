@@ -2536,7 +2536,8 @@
             "regPA_SC_CLIPRECT_RULE",
             "regPA_CL_GB_VERT_CLIP_ADJ",
             "regPA_SU_HARDWARE_SCREEN_OFFSET",
-            "regPA_SC_BINNER_CNTL_0"
+            "regPA_SC_BINNER_CNTL_0",
+            "regSPI_WCL_PIPE_PERCENT_CS0"
           ]
         },
         {
@@ -2681,6 +2682,7 @@
             "CP_INT_CNTL_RING0__GENERIC0_INT_ENABLE",
             "CP_ME1_PIPE0_INT_CNTL__TIME_STAMP_INT_ENABLE",
             "CP_ME1_PIPE0_INT_CNTL__GENERIC0_INT_ENABLE",
+            "SPI_WCL_PIPE_PERCENT_CS0__VALUE",
             "SDMA0_RLC_CGCG_CTRL__CGCG_INT_ENABLE",
             "SDMA1_RLC_CGCG_CTRL__CGCG_INT_ENABLE",
             "COMPUTE_DISPATCH_INITIATOR__COMPUTE_SHADER_EN",

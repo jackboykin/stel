@@ -243,6 +243,7 @@ pub const PA_SC_CLIPRECT_RULE: Reg = Reg::extracted(1, 0x0083);
 pub const PA_CL_GB_VERT_CLIP_ADJ: Reg = Reg::extracted(1, 0x010b);
 pub const PA_SU_HARDWARE_SCREEN_OFFSET: Reg = Reg::extracted(1, 0x008d);
 pub const PA_SC_BINNER_CNTL_0: Reg = Reg::extracted(1, 0x0311);
+pub const SPI_WCL_PIPE_PERCENT_CS0: Reg = Reg::extracted(0, 0x1f69);
 
 pub const CB_COLOR0_BASE: Reg = Reg::extracted(1, 0x0318);
 pub const CB_COLOR0_VIEW: Reg = Reg::extracted(1, 0x0319);
@@ -371,6 +372,7 @@ pub const CP_INT_CNTL_RING0_TIME_STAMP_INT_ENABLE: Field = Field::extracted(26, 
 pub const CP_INT_CNTL_RING0_GENERIC0_INT_ENABLE: Field = Field::extracted(31, 0x80000000);
 pub const CP_ME1_PIPE0_INT_CNTL_TIME_STAMP_INT_ENABLE: Field = Field::extracted(26, 0x04000000);
 pub const CP_ME1_PIPE0_INT_CNTL_GENERIC0_INT_ENABLE: Field = Field::extracted(31, 0x80000000);
+pub const SPI_WCL_PIPE_PERCENT_CS0_VALUE: Field = Field::extracted(0, 0x0000007f);
 pub const SDMA0_RLC_CGCG_CTRL_CGCG_INT_ENABLE: Field = Field::extracted(1, 0x00000002);
 pub const SDMA1_RLC_CGCG_CTRL_CGCG_INT_ENABLE: Field = Field::extracted(1, 0x00000002);
 pub const COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN: Field = Field::extracted(0, 0x00000001);

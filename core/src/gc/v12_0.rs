@@ -461,6 +461,19 @@ pub(crate) fn watch_fences<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Erro
     Ok(())
 }
 
+const COMPUTE_PIPES: u32 = 8;
+
+/// Uncapped, compute's waves fill the shader engines, and a frame waits for
+/// a dispatch to end. 0x50 of 0x7f leaves graphics a third of the slots.
+pub(crate) fn reserve_graphics_waves<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
+    let first = ips.reg_offset(GC_HWID, r::SPI_WCL_PIPE_PERCENT_CS0)?;
+    let cap = field_set(0, r::SPI_WCL_PIPE_PERCENT_CS0_VALUE, 0x50);
+    for pipe in 0..COMPUTE_PIPES {
+        wreg32(p, first.after(pipe), cap);
+    }
+    Ok(())
+}
+
 async fn unhalt_cp<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
     let me_reg = ips.reg_offset(GC_HWID, CP_ME_CNTL)?;
     let mut me = rreg32(p, me_reg);

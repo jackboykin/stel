@@ -1085,6 +1085,10 @@ impl OracleState {
             let db_cntl = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_DOORBELL_CONTROL);
             let quantum = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_QUANTUM);
             let active = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_ACTIVE);
+            let wcl_capped = (0..8).all(|pipe| {
+                let v = self.reg(BASE_GC[0] + gc::SPI_WCL_PIPE_PERCENT_CS0.offset() + pipe);
+                (1..0x7f).contains(&field_get(v, gc::SPI_WCL_PIPE_PERCENT_CS0_VALUE))
+            });
             let mqd_ok = in_range
                 && hdr == 0xc031_0800
                 && (mqd_lo | (mqd_hi << 32)) == (mqd_mc & !3)
@@ -1096,7 +1100,8 @@ impl OracleState {
                 && field_get(db_cntl, gc::CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN) == 1
                 && field_get(db_cntl, gc::CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET) == db
                 && field_get(quantum, gc::CP_HQD_QUANTUM_QUANTUM_EN) == 1
-                && active == 0;
+                && active == 0
+                && wcl_capped;
             let ring_lo = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_BASE_LO) as u64;
             let ring_hi = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_BASE_HI) as u64;
             let rptr_lo =
