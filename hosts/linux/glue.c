@@ -2426,14 +2426,18 @@ static int stel_map_bars(struct pci_dev *pdev, struct stel_bars *b)
 	return 0;
 }
 
+/*
+ * Work can queue other work, so it is refused and not only cancelled. The
+ * interrupt goes last, since a reset under way still masks it.
+ */
 static void stel_quiet(struct stel_device *sd)
 {
+	disable_work_sync(&sd->reset_work);
+	disable_work_sync(&sd->video_work);
+	disable_work_sync(&sd->plug_work);
+	disable_work_sync(&sd->pulse_work);
+	disable_delayed_work_sync(&sd->watch_work);
 	free_irq(sd->irq, sd);
-	cancel_work_sync(&sd->reset_work);
-	cancel_work_sync(&sd->video_work);
-	cancel_work_sync(&sd->plug_work);
-	cancel_work_sync(&sd->pulse_work);
-	cancel_delayed_work_sync(&sd->watch_work);
 }
 
 static uint host_mib;
@@ -2541,10 +2545,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	return 0;
 
 err_irq:
-	free_irq(sd->irq, sd);
-	cancel_work_sync(&sd->video_work);
-	cancel_work_sync(&sd->plug_work);
-	cancel_work_sync(&sd->pulse_work);
+	stel_quiet(sd);
 err_vectors:
 	pci_free_irq_vectors(pdev);
 err_card:
