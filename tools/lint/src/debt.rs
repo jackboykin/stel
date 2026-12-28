@@ -66,7 +66,7 @@ pub(crate) const UNSAFE_FILES: &[&str] = &[
     "vk/src/surface.rs",
     "vk/src/swapchain.rs",
     "vk/src/sync.rs",
-    "vk/defs/src/defs.rs",
+    "vk/defs/src/lib.rs",
     "vk/src/view.rs",
     "vk/src/wayland.rs",
 ];

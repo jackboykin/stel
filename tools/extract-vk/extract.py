@@ -1,30 +1,28 @@
 #!/usr/bin/env python3
 """Extract Vulkan types, enumerants and commands from a pinned vk.xml, and
-the video codecs' standard types from its video.xml, into plain Rust, for
-the hand-kept list of names in manifest.json, and every format as vk.xml's
-`<formats>` describes it.
+the video codecs' standard types from its video.xml, into rows of Rust: those
+the code names and what they rest on, and every format as vk.xml's
+`<formats>` describes it. What the rows mean is `vk/defs/src/lib.rs`.
 
-Every struct and union also gets compile-time checks of its size and of each
-field's offset, taken from a C probe compiled against the same pin's
-vulkan_core.h, so a wrong mapping cannot build. A run of C bitfields becomes
-the 32-bit words that hold it, each bitfield read by a method of its name and
-set by that name after `with_`; the size check covers them. A struct of
-nothing else starts from `default()`, with none set.
+A struct or union's row holds its size and each field's offset, taken from a
+C probe compiled against the same pin's vulkan_core.h, and does not build if
+Rust lays it out otherwise.
 """
 
 from __future__ import annotations
 
-import argparse
 import collections
-import json
 import pathlib
 import re
-import subprocess
 import sys
-import tempfile
-import tomllib
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+
+import cheader
+import extracted
+
+OUTPUT = "vk/defs/src/defs.rs"
 C_TYPES = {
     "void": "c_void",
     "char": "c_char",
@@ -201,94 +199,89 @@ def bitfield(m: ET.Element) -> int | None:
     return int(tail[1:]) if tail.startswith(":") else None
 
 
-def emit_type(reg: Registry, name: str, out: list[str], probes: list[str]) -> None:
-    t = reg.types.get(name)
-    if t is None:
-        raise SystemExit(f"type {name} not in vk.xml")
+def plain_type(reg: Registry, name: str) -> str | None:
+    """What a type that is another's name is, or None for a struct or union."""
+    t = reg.types[name]
     if t.get("alias"):
-        out.append(f"pub type {name} = {t.get('alias')};")
-        return
+        return t.get("alias")
     cat = t.get("category")
     if cat == "handle":
-        dispatchable = t.find("type").text == "VK_DEFINE_HANDLE"
-        out.append(f"pub type {name} = {'*mut c_void' if dispatchable else 'u64'};")
-    elif cat in ("enum",):
-        out.append(f"pub type {name} = {reg.enum_rust.get(name, 'i32')};")
-    elif cat == "bitmask":
-        base = t.find("type").text
-        out.append(f"pub type {name} = {BASE_TYPES[base]};")
-    elif cat in ("struct", "union"):
-        kw = "struct" if cat == "struct" else "union"
-        out.append("#[repr(C)]")
-        derive = len(out)
-        out.append("#[derive(Clone, Copy)]")
-        out.append(f"pub {kw} {name} {{")
-        fields = []
-        field_types = []
-        words: list[list[tuple[str, int, int]]] = []
-        used = 32
-        for m in t.findall("member"):
-            if not for_vulkan(m):
-                continue
-            width = bitfield(m)
-            if width is None:
-                fname, fty = member_decl(reg, m)
-                fields.append((fname, m.find("name").text))
-                field_types.append(fty)
-                out.append(f"    pub {fname}: {fty},")
-                used = 32
-                continue
-            if m.find("type").text != "uint32_t":
-                raise SystemExit(f"{name}: a bitfield not of uint32_t")
-            if used + width > 32:
-                words.append([])
-                out.append(f"    pub bits{len(words) - 1}: u32,")
-                used = 0
-            words[-1].append((m.find("name").text, used, width))
-            used += width
-        out.append("}")
-        out.append("// SAFETY: every field is `Zeroed`, checked at compile time below.")
-        out.append(f"unsafe impl Zeroed for {name} {{}}")
-        if field_types:
-            checks = " ".join(f"z::<{fty}>();" for fty in field_types)
-            out.append(f"const _: fn() = || {{ fn z<T: Zeroed>() {{}} {checks} }};")
-        if words:
-            if not fields:
-                out[derive] = "#[derive(Clone, Copy, Default)]"
-            out.append("")
-            out.append(f"impl {name} {{")
-            for k, word in enumerate(words):
-                for field, at, width in word:
-                    bits, mask = f"self.bits{k}", (1 << width) - 1
-                    shifted = bits + (f" >> {at}" if at else "")
-                    ty, read, value = ("u32", f"& {mask}", f"(value & {mask})")
-                    if width == 1:
-                        ty, read, value = ("bool", "& 1 != 0", "(value as u32)")
-                    shl = f" << {at}" if at else ""
-                    hole = f"({mask}{shl})" if at else str(mask)
-                    out.append(f"    pub const fn {field}(&self) -> {ty} {{")
-                    out.append(f"        {shifted} {read}")
-                    out.append("    }")
-                    out.append(f"    pub const fn with_{field}(mut self, value: {ty}) -> Self {{")
-                    out.append(f"        {bits} = {bits} & !{hole} | {value}{shl};")
-                    out.append("        self")
-                    out.append("    }")
-            out.append("}")
-        probes.append(f'    printf("SIZE {name} %zu\\n", sizeof({name}));')
-        for rust_name, c_name in fields:
-            probes.append(
-                f'    printf("OFF {name} {rust_name} %zu\\n", offsetof({name}, {c_name}));'
-            )
-    elif cat == "basetype" and name in BASE_TYPES:
-        out.append(f"pub type {name} = {BASE_TYPES[name]};")
-    else:
-        raise SystemExit(f"type {name}: category {cat} not supported")
+        return "*mut c_void" if t.find("type").text == "VK_DEFINE_HANDLE" else "u64"
+    if cat == "enum":
+        return reg.enum_rust.get(name, "i32")
+    if cat == "bitmask":
+        return BASE_TYPES[t.find("type").text]
+    if cat == "basetype" and name in BASE_TYPES:
+        return BASE_TYPES[name]
+    if cat in ("struct", "union"):
+        return None
+    raise SystemExit(f"type {name}: category {cat} not supported")
 
 
-def emit_command(reg: Registry, name: str, out: list[str]) -> None:
-    c = reg.commands.get(reg.resolve(name))
-    if c is None:
-        raise SystemExit(f"command {name} not in vk.xml")
+def members(reg: Registry, name: str) -> list[ET.Element]:
+    return [m for m in reg.types[name].findall("member") if for_vulkan(m)]
+
+
+def structs(reg: Registry, include: pathlib.Path, names: list[str]) -> list[str]:
+    """The rows of `layouts!` and of `flags!`, those structs that are one word
+    of C bitfields, as `cc` lays them out."""
+    probe = [
+        "#include <stddef.h>",
+        "#include <stdio.h>",
+        "#include <vulkan/vulkan_core.h>",
+        # A window system's types reach the probe by pointer only.
+        "struct wl_display;",
+        "struct wl_surface;",
+        "#include <vulkan/vulkan_wayland.h>",
+        "int main(void) {",
+    ]
+    for name in names:
+        probe.append(f'printf("{name} . %zu\\n", sizeof({name}));')
+        for m in members(reg, name):
+            if bitfield(m) is None:
+                field = m.find("name").text
+                probe.append(f'printf("{name} {field} %zu\\n", offsetof({name}, {field}));')
+    places = {
+        (of, field): at
+        for of, field, at in cheader.run_c("\n".join([*probe, "return 0; }"]), include)
+    }
+    layouts, flags = [], []
+    numbers: set[str] = set()
+    for name in names:
+        size, own = places[name, "."], members(reg, name)
+        widths = [bitfield(m) for m in own]
+        if None not in widths:
+            if any(m.find("type").text != "uint32_t" for m in own) or sum(widths) > 32:
+                raise SystemExit(f"{name}: bitfields that are not one uint32_t")
+            flags.append(f"    {name} {size} {{")
+            at = 0
+            for m, width in zip(own, widths):
+                field = m.find("name").text
+                flags.append(
+                    f"        {field} with_{field} {at}{'' if width == 1 else f' {width}'},"
+                )
+                at += width
+            flags.append("    }")
+            continue
+        if any(widths):
+            raise SystemExit(f"{name}: bitfields beside other fields")
+        head = f"    {reg.types[name].get('category')} {name} {size}"
+        value = own[0].get("values")
+        if own[0].find("name").text == "sType" and value:
+            head += f" as {reg.enumerants[reg.resolve(value)]}"
+        said = [member_decl(reg, m) for m in own]
+        if all(re.fullmatch(r"[fiu]\d+|usize", ty) or ty in numbers for _, ty in said):
+            numbers.add(name)
+            head += " + PartialEq"
+        layouts.append(f"{head} {{")
+        for m, (field, ty) in zip(own, said):
+            layouts.append(f"        {field}: {ty} = {places[name, m.find('name').text]},")
+        layouts.append("    }")
+    return ["layouts! {", *layouts, "}", "", "flags! {", *flags, "}", ""]
+
+
+def command(reg: Registry, name: str) -> str:
+    c = reg.commands[reg.resolve(name)]
     ret = c.find("proto/type").text
     params = [member_decl(reg, p) for p in c.findall("param") if for_vulkan(p)]
     # A C array parameter is a pointer to its first element (every one in
@@ -296,23 +289,18 @@ def emit_command(reg: Registry, name: str, out: list[str]) -> None:
     params = [(n, f"*const {t}" if t.startswith("[") else t) for n, t in params]
     args = ", ".join(f"{n}: {t}" for n, t in params)
     ret_s = "" if ret == "void" else f" -> {rust_type(reg, ret)}"
-    out.append(f'pub type PFN_{name} = unsafe extern "system" fn({args}){ret_s};')
+    return f"    PFN_{name}({args}){ret_s};"
 
 
 DEVICE_HANDLES = {"VkDevice", "VkQueue", "VkCommandBuffer"}
 
 
 def emit_requires(
-    reg: Registry, root: ET.Element, manifest: dict, out: list[str]
+    reg: Registry, root: ET.Element, wanted: set[str], out: list[str]
 ) -> list[tuple[str, ET.Element]]:
     """Every version's and named extension's commands, by require block, and
     what each named extension depends on. Returns those versions and
     extensions, each with its element."""
-    names = {
-        n[: -len("_EXTENSION_NAME")]
-        for n in manifest.get("extension_constants", [])
-        if n.endswith("_EXTENSION_NAME")
-    }
     providers = []
     for f in root.findall("feature"):
         if for_vulkan(f):
@@ -320,23 +308,10 @@ def emit_requires(
     extensions = []
     for e in root.iter("extension"):
         consts = [en.get("name") for en in e.iter("enum")]
-        if any(
-            c and c.endswith("_EXTENSION_NAME") and c[: -len("_EXTENSION_NAME")] in names
-            for c in consts
-        ):
+        if any(c.endswith("_EXTENSION_NAME") and c in wanted for c in consts):
             providers.append((e.get("name"), e))
             extensions.append(e)
-    out.append("/// The commands a version or extension (`by`) brings, needed once")
-    out.append("/// `depends` holds as well (vk.xml's expression: `,` is or, `+` is and;")
-    out.append("/// empty when unconditional). Device commands are those whose first")
-    out.append("/// parameter is a device, queue or command buffer.")
-    out.append("pub struct Require {")
-    out.append("    pub by: &'static str,")
-    out.append("    pub depends: &'static str,")
-    out.append("    pub instance: &'static [&'static str],")
-    out.append("    pub device: &'static [&'static str],")
-    out.append("}")
-    out.append("")
+    aliases = {}
     out.append("pub const REQUIRES: &[Require] = &[")
     for by, el in providers:
         for r in el.findall("require"):
@@ -347,6 +322,8 @@ def emit_requires(
                 continue
             level = {"instance": [], "device": []}
             for c in cmds:
+                if c in reg.aliases:
+                    aliases[c] = reg.resolve(c)
                 first = reg.commands[reg.resolve(c)].find("param/type").text
                 level["device" if first in DEVICE_HANDLES else "instance"].append(c)
             lists = {k: ", ".join(f'"{c}"' for c in v) for k, v in level.items()}
@@ -354,6 +331,12 @@ def emit_requires(
                 f'    Require {{ by: "{by}", depends: "{r.get("depends") or ""}", '
                 f"instance: &[{lists['instance']}], device: &[{lists['device']}] }},"
             )
+    out.append("];")
+    out.append("")
+    out.append("/// Each command in `REQUIRES` that is another by an older name, and that")
+    out.append("/// one, in order.")
+    out.append("pub const ALIASES: &[(&str, &str)] = &[")
+    out += [f'    ("{a}", "{c}"),' for a, c in sorted(aliases.items())]
     out.append("];")
     out.append("")
     out.append("/// What an extension needs beside it, as a vk.xml expression.")
@@ -477,20 +460,6 @@ def emit_features(
         out.append(f"    ({reg.enumerants[reg.resolve(stype)]}, &[{listed(fs)}]),")
     out.append("];")
     out.append("")
-    out.append("/// What a mandate waits on: an extension offered, or a feature.")
-    out.append("pub enum Term {")
-    out.append("    Extension(&'static str),")
-    out.append("    Feature(Feature),")
-    out.append("}")
-    out.append("")
-    out.append("/// A feature `by` (a version or an extension) makes mandatory: one of")
-    out.append("/// `any`, once one of `when` holds, or always when `when` is empty.")
-    out.append("pub struct Mandate {")
-    out.append("    pub by: &'static str,")
-    out.append("    pub when: &'static [Term],")
-    out.append("    pub any: &'static [Feature],")
-    out.append("}")
-    out.append("")
     out.append("pub const MANDATES: &[Mandate] = &[")
     for by, el in providers:
         rows = []
@@ -595,245 +564,112 @@ def emit_formats(reg: Registry, root: ET.Element, out: list[str]) -> None:
     if len({v for v, _ in rows}) != len(rows):
         raise SystemExit("two formats share a VkFormat value")
     out += [
-        "/// A format as vk.xml's `<formats>` describes it. `block_size` is the",
-        "/// bytes of one texel block, which holds `texels_per_block` texels over",
-        "/// `block_extent` (width, height, depth; 1, 1, 1 when not compressed).",
-        "/// `packed` is the bits of the word a packed format's components share.",
-        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
-        "pub struct FormatDesc {",
-        "    pub format: VkFormat,",
-        "    pub name: &'static str,",
-        "    pub class: &'static str,",
-        "    pub block_size: u8,",
-        "    pub texels_per_block: u8,",
-        "    pub block_extent: [u8; 3],",
-        "    pub packed: Option<u8>,",
-        "    pub compressed: Option<Compression>,",
-        "    pub chroma: Option<Chroma>,",
-        "    pub components: &'static [Component],",
-        "    pub planes: &'static [Plane],",
-        "}",
-        "",
-        "/// One component, in the order vk.xml lists them: a packed format's from",
-        "/// the most significant bits down, any other's in memory order. `bits` is",
-        "/// `None` for a compressed format; `plane` is the plane that holds it in",
-        "/// a multi-planar format.",
-        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
-        "pub struct Component {",
-        "    pub name: ComponentName,",
-        "    pub bits: Option<u8>,",
-        "    pub numeric_format: NumericFormat,",
-        "    pub plane: Option<u8>,",
-        "}",
-        "",
-        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
-        "pub enum ComponentName {",
-        *[f"    {c}," for c in COMPONENTS],
-        "}",
-        "",
-        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
-        "pub enum NumericFormat {",
-        *[f"    {v}," for v in NUMERIC_FORMATS.values()],
-        "}",
-        "",
-        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
-        "pub enum Compression {",
-        *[f"    {v}," for v in COMPRESSIONS.values()],
-        "}",
-        "",
-        "/// Chroma subsampling: 4:2:0, 4:2:2 or 4:4:4.",
-        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
-        "pub enum Chroma {",
-        *[f"    C{c}," for c in CHROMAS],
-        "}",
-        "",
-        "/// A plane of a multi-planar format: its extent is the image's divided",
-        "/// by the divisors, and its texels are laid out as `compatible`'s.",
-        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
-        "pub struct Plane {",
-        "    pub index: u8,",
-        "    pub width_divisor: u8,",
-        "    pub height_divisor: u8,",
-        "    pub compatible: VkFormat,",
-        "}",
-        "",
         "pub const FORMATS: &[FormatDesc] = &[",
         *[f"    {r}" for _, r in rows],
         "];",
         "",
-        "pub fn format_desc(f: VkFormat) -> Option<&'static FormatDesc> {",
-        "    FORMATS",
-        "        .binary_search_by_key(&f, |d| d.format)",
-        "        .ok()",
-        "        .map(|i| &FORMATS[i])",
-        "}",
-        "",
     ]
 
 
-def probe_layouts(include: pathlib.Path, probes: list[str]) -> list[str]:
-    src = "\n".join(
-        [
-            "#include <stddef.h>",
-            "#include <stdio.h>",
-            "#include <vulkan/vulkan_core.h>",
-            # A window system's types reach the probe by pointer only.
-            "struct wl_display;",
-            "struct wl_surface;",
-            "#include <vulkan/vulkan_wayland.h>",
-            "int main(void) {",
-            *probes,
-            "    return 0;",
-            "}",
-        ]
-    )
-    with tempfile.TemporaryDirectory(prefix="stel-vk-") as tmp:
-        c = pathlib.Path(tmp) / "probe.c"
-        exe = pathlib.Path(tmp) / "probe"
-        c.write_text(src + "\n", encoding="utf-8")
-        res = subprocess.run(
-            ["cc", f"-I{include}", str(c), "-o", str(exe)], capture_output=True, text=True
+def reached(reg: Registry, wanted: set[str]) -> tuple[list[str], list[str]]:
+    """The types and constants `wanted` rests on, in vk.xml's order."""
+    types: set[str] = set()
+    named = [*reg.consts, *reg.ext_consts]
+    consts = wanted & set(named)
+    ask = ["VkFormat", "VkStructureType", *(n for n in wanted if n in reg.types)]
+    ask += [reg.parent[reg.resolve(n)] for n in wanted if reg.resolve(n) in reg.enumerants]
+
+    def said(declared: list[ET.Element]) -> None:
+        for m in declared:
+            for word in re.findall(r"\w+", member_decl(reg, m)[1]):
+                if word in reg.types and word not in C_TYPES:
+                    ask.append(word)
+                elif word in named:
+                    consts.add(word)
+
+    for n in wanted:
+        c = reg.commands.get(reg.resolve(n.removeprefix("PFN_")))
+        if n.startswith("PFN_") and c is not None:
+            said(c.findall("param"))
+            ask += {rust_type(reg, c.find("proto/type").text)} & reg.types.keys()
+    while ask:
+        name = ask.pop()
+        if name in types:
+            continue
+        types.add(name)
+        alias = reg.types[name].get("alias")
+        if alias:
+            ask.append(alias)
+        elif reg.types[name].get("category") in ("struct", "union"):
+            said([m for m in members(reg, name) if bitfield(m) is None])
+    return [n for n in reg.types if n in types], [n for n in named if n in consts]
+
+
+def constant(reg: Registry, name: str) -> str:
+    if name in reg.consts:
+        c_ty, v = reg.consts[name]
+        v = v.strip("()").rstrip("LUF")
+        v = f"!{v[1:].rstrip('LUF')}" if v.startswith("~") else v
+        return f"pub const {name}: {C_TYPES[c_ty]} = {v};"
+    v = reg.ext_consts[name]
+    # A video standard's version names a define of the version macro.
+    made = reg.types.get(v)
+    if made is not None:
+        version = re.search(
+            r"VK_MAKE_VIDEO_STD_VERSION\((\d+), *(\d+), *(\d+)\)", "".join(made.itertext())
         )
-        if res.returncode != 0:
-            raise SystemExit(f"layout probe failed to compile:\n{res.stderr}")
-        run = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
-    lines = []
-    for ln in run.stdout.splitlines():
-        parts = ln.split()
-        if parts[0] == "SIZE":
-            lines.append(f"const _: () = assert!(size_of::<{parts[1]}>() == {parts[2]});")
-        else:
-            lines.append(
-                f"const _: () = assert!(offset_of!({parts[1]}, {parts[2]}) == {parts[3]});"
-            )
-    return lines
+        major, minor, patch = (int(n) for n in version.groups())
+        v = str(major << 22 | minor << 12 | patch)
+    if v.startswith('"'):
+        return f"pub const {name}: &core::ffi::CStr = c{v};"
+    return f"pub const {name}: u32 = {v};"
 
 
-def generate(headers: pathlib.Path, pin: dict, manifest: dict) -> str:
+def generate(headers: pathlib.Path, pin: dict, _: dict) -> dict[str, str]:
     root = ET.parse(headers / "registry" / "vk.xml").getroot()
     reg = Registry([root, ET.parse(headers / "registry" / "video.xml").getroot()])
-    out = [
-        "//! Vulkan types, enumerants and commands the driver uses, and every format.",
-        "//!",
-        f"//! Generated mechanically from Vulkan-Headers {pin['tag']} ({pin['commit']})",
-        "//! `registry/vk.xml` and `registry/video.xml` by `tools/extract-vk/extract.py`;",
-        "//! layouts are checked against the same pin's `vulkan_core.h` and",
-        "//! `vulkan_wayland.h`.",
-        "//!",
-        "//! Upstream's copyright and license notice is in `NOTICE`.",
-        "",
+    wanted = {
+        name
+        for file, _, code in extracted.parts()
+        if file != OUTPUT
+        for name in re.findall(r"\b(?:Vk|VK_|PFN_vk|StdVideo|STD_VIDEO_)\w+", code)
+    }
+    types, consts = reached(reg, wanted)
+    plain = [(n, plain_type(reg, n)) for n in types]
+    out = extracted.head(
+        "Vulkan types, enumerants and commands the driver uses, and every format.",
+        f"Vulkan-Headers {pin['tag']} ({pin['commit']})",
+        "`registry/vk.xml` and `registry/video.xml` by `tools/extract-vk/extract.py`;",
+        "layouts are checked against the same pin's `vulkan_core.h` and",
+        "`vulkan_wayland.h`.",
+    )
+    out += [
         "#![allow(non_camel_case_types, non_snake_case)]",
         "",
         "use core::ffi::{c_char, c_void};",
-        "use core::mem::{offset_of, size_of};",
         "",
-        "/// # Safety",
-        "/// Every bit of `Self` may validly be zero.",
-        "pub unsafe trait Zeroed: Copy {}",
-        "",
-        "pub fn zeroed<T: Zeroed>() -> T {",
-        "    // SAFETY: `T: Zeroed` guarantees all-zero is a valid bit pattern.",
-        "    unsafe { core::mem::zeroed() }",
-        "}",
-        "",
-        "// SAFETY: all-zero is valid for primitive scalars, raw pointers, and arrays of `Zeroed`.",
-        "unsafe impl Zeroed for u8 {}",
-        "// SAFETY: primitive scalar.",
-        "unsafe impl Zeroed for u16 {}",
-        "// SAFETY: primitive scalar.",
-        "unsafe impl Zeroed for u32 {}",
-        "// SAFETY: primitive scalar.",
-        "unsafe impl Zeroed for u64 {}",
-        "// SAFETY: primitive scalar.",
-        "unsafe impl Zeroed for i8 {}",
-        "// SAFETY: primitive scalar.",
-        "unsafe impl Zeroed for i16 {}",
-        "// SAFETY: primitive scalar.",
-        "unsafe impl Zeroed for i32 {}",
-        "// SAFETY: primitive scalar.",
-        "unsafe impl Zeroed for i64 {}",
-        "// SAFETY: primitive scalar.",
-        "unsafe impl Zeroed for usize {}",
-        "// SAFETY: primitive scalar.",
-        "unsafe impl Zeroed for f32 {}",
-        "// SAFETY: primitive scalar.",
-        "unsafe impl Zeroed for f64 {}",
-        "// SAFETY: null is valid for raw pointers.",
-        "unsafe impl<T: ?Sized> Zeroed for *const T {}",
-        "// SAFETY: null is valid for raw pointers.",
-        "unsafe impl<T: ?Sized> Zeroed for *mut T {}",
-        "// SAFETY: an array of all-zero `Zeroed` elements is valid.",
-        "unsafe impl<T: Zeroed, const N: usize> Zeroed for [T; N] {}",
+        "use super::{",
+        "    Chroma, Component, ComponentName, Compression, FormatDesc, Mandate, NumericFormat, Plane,",
+        "    Require, Term,",
+        "};",
         "",
     ]
-    for name in manifest["constants"]:
-        c_ty, v = reg.consts[name]
-        ty = C_TYPES[c_ty]
-        v = v.strip("()").rstrip("LUF")
-        v = f"!{v[1:].rstrip('LUF')}" if v.startswith("~") else v
-        out.append(f"pub const {name}: {ty} = {v};")
-    for name in manifest.get("extension_constants", []):
-        v = reg.ext_consts[name]
-        # A video standard's version names a define of the version macro.
-        made = reg.types.get(v)
-        if made is not None:
-            version = re.search(
-                r"VK_MAKE_VIDEO_STD_VERSION\((\d+), *(\d+), *(\d+)\)", "".join(made.itertext())
-            )
-            major, minor, patch = (int(n) for n in version.groups())
-            v = str(major << 22 | minor << 12 | patch)
-        if v.startswith('"'):
-            out.append(f"pub const {name}: &core::ffi::CStr = c{v};")
-        else:
-            out.append(f"pub const {name}: u32 = {v};")
+    out += [constant(reg, n) for n in consts]
+    out += ["", *(f"pub type {n} = {ty};" for n, ty in plain if ty), ""]
+    out += structs(reg, headers / "include", [n for n, ty in plain if not ty])
+    out += [
+        f"pub const {n}: {reg.parent[reg.resolve(n)]} = {reg.enumerants[reg.resolve(n)]};"
+        for n in [*reg.enumerants, *reg.aliases]
+        if n in wanted and reg.resolve(n) in reg.enumerants
+    ]
     out.append("")
-    probes: list[str] = []
-    for name in manifest["types"]:
-        emit_type(reg, name, out, probes)
-    out.append("")
-    for name in manifest["enumerants"]:
-        real = reg.resolve(name)
-        if real not in reg.enumerants:
-            raise SystemExit(f"enumerant {name} not in vk.xml")
-        parent = reg.parent[real]
-        if parent not in manifest["types"]:
-            raise SystemExit(f"enumerant {name} needs its type {parent} in the manifest")
-        out.append(f"pub const {name}: {parent} = {reg.enumerants[real]};")
-    out.append("")
-    for name in manifest["commands"]:
-        emit_command(reg, name, out)
-    out.append("")
-    emit_features(reg, root, emit_requires(reg, root, manifest, out), out)
+    commands = [*reg.commands, *(a for a in reg.aliases if reg.resolve(a) in reg.commands)]
+    rows = [command(reg, n) for n in commands if f"PFN_{n}" in wanted]
+    out += ["commands! {", *rows, "}", ""]
+    emit_features(reg, root, emit_requires(reg, root, wanted, out), out)
     emit_formats(reg, root, out)
-    out += probe_layouts(headers / "include", probes)
-    return "\n".join(out) + "\n"
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument(
-        "--headers", type=pathlib.Path, required=True, help="the pinned Vulkan-Headers tree"
-    )
-    ap.add_argument(
-        "--check", action="store_true", help="verify the output matches the file on disk"
-    )
-    args = ap.parse_args()
-
-    tool = pathlib.Path(__file__).resolve().parent
-    pin = tomllib.loads((tool / "pin.toml").read_text(encoding="utf-8"))
-    manifest = json.loads((tool / "manifest.json").read_text(encoding="utf-8"))
-    out_path = tool.parent.parent / manifest["output"]
-    content = generate(args.headers, pin, manifest)
-    if args.check:
-        if not out_path.exists() or out_path.read_text(encoding="utf-8") != content:
-            print(f"out of date: {manifest['output']}", file=sys.stderr)
-            return 1
-        print(f"verified {manifest['output']}")
-        return 0
-    out_path.write_text(content, encoding="utf-8")
-    print(f"wrote {manifest['output']}")
-    return 0
+    return {OUTPUT: "\n".join(out).rstrip() + "\n"}
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(extracted.door("--headers", "the pinned Vulkan-Headers tree", __file__, generate))

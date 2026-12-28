@@ -165,11 +165,13 @@ def gated(output, content):
 
 
 def exported(output):
-    """Whether the module is `pub` where its crate declares it."""
+    """Whether the module is `pub` where its crate declares it, or all it holds is."""
     module = pathlib.PurePath(output).stem
     crate = output.split("src/")[0] + "src/"
     return any(
-        re.search(rf"\bpub mod {module};", t) for f, t in sources().items() if f.startswith(crate)
+        re.search(rf"\bpub (?:mod {module}|use {module}::\*);", t)
+        for f, t in sources().items()
+        if f.startswith(crate)
     )
 
 
@@ -202,7 +204,8 @@ def door(flag, what, tool, generate):
     args = ap.parse_args()
     tool = pathlib.Path(tool).resolve().parent
     pin = tomllib.loads((tool / "pin.toml").read_text())
-    manifest = json.loads((tool / "manifest.json").read_text())
+    manifest = tool / "manifest.json"
+    manifest = json.loads(manifest.read_text()) if manifest.exists() else {}
     stale = 0
     for output, content in generate(args.source, pin, manifest).items():
         out = ROOT / output
