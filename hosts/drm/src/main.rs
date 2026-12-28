@@ -472,6 +472,9 @@ fn stage_open() -> Result<(), String> {
     drop(card_b);
     println!("open: two opens + PRIME share/accept + cross-open GPU write ok");
 
+    touch_by_the_block(&mut card)?;
+    println!("open: memory maps as touched, a block a fault, past a hole too");
+
     // 8. A sync file for a submission the gpu holds stays pending until the
     // cpu lets it go, then signals clean from the interrupt; one for a
     // number already reached is signalled when made.
@@ -2511,6 +2514,44 @@ fn stage_ledger() -> Result<(), String> {
     let ledger = ioctl_ledger(card.raw_fd()).map_err(|e| format!("ledger: errno {e}"))?;
     print!("{ledger}");
     Ok(())
+}
+
+fn faults() -> Result<u64, String> {
+    let stat = std::fs::read_to_string("/proc/self/stat").map_err(|e| format!("stat: {e}"))?;
+    let after_name = stat.rsplit(')').next().unwrap_or_default();
+    let minflt = after_name.split_whitespace().nth(7);
+    minflt
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| "no fault count in /proc/self/stat".into())
+}
+
+fn touch_by_the_block(card: &mut DrmCard) -> Result<(), String> {
+    const BLOCKS: usize = 4;
+    let page = PAGE_SIZE as usize;
+    let block = BLOCK_SIZE as usize;
+    let mem = card
+        .alloc(BLOCKS as u64 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
+        .map_err(|e| format!("alloc to touch: {e}"))?;
+    let before = faults()?;
+    for at in (0..BLOCKS * block).step_by(page) {
+        write_dwords(mem.cpu, at, &[at as u32]);
+    }
+    let took = faults()? - before;
+    check(
+        // Reading the count faults a little too.
+        took < BLOCKS as u64 + 32,
+        &format!("touching {BLOCKS} blocks took {took} faults"),
+    )?;
+    // SAFETY: one page of the view, not touched again.
+    let holed = unsafe { munmap(mem.cpu.add(block + page).cast(), page) };
+    check(holed == 0, "a page would not unmap")?;
+    let hole = block + page;
+    let mut pages = (0..BLOCKS * block).step_by(page).filter(|&at| at != hole);
+    check(
+        pages.all(|at| read_dwords(mem.cpu, at, 1) == [at as u32]),
+        "a page beside the hole read back wrong",
+    )?;
+    card.free(mem).map_err(|e| format!("free touched: {e}"))
 }
 
 fn main() -> ExitCode {

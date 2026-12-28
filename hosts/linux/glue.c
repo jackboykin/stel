@@ -292,13 +292,8 @@ static const struct file_operations stel_fops;
 static int stel_bo_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 {
 	struct stel_bo *bo = to_bo(obj);
-	struct drm_device *dev = obj->dev;
-	struct stel_device *sd = to_sd(dev);
-	u64 vram_bus = sd->bars.vram_bus;
 	unsigned long len = vma->vm_end - vma->vm_start;
 	bool own_file = vma->vm_file->f_op == &stel_fops;
-	int idx;
-	u32 i;
 	int r;
 
 	if (bo->kind == STEL_BO_IMPORT) {
@@ -338,49 +333,17 @@ static int stel_bo_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 	 */
 	if (!own_file || vma_is_cow_mapping(vma))
 		return -EINVAL;
-	if (!drm_dev_enter(dev, &idx))
-		return -ENODEV;
-	if (stel_card_faulting(sd->card) || bo->vram.gen != stel_card_gen(sd->card)) {
-		r = -EIO;
-		goto out;
-	}
-
+	vma->vm_pgoff -= drm_vma_node_start(&obj->vma_node);
+	if (vma->vm_pgoff || len != obj->size)
+		return -EINVAL;
 	if (bo->vram.fence_only) {
-		if ((vma->vm_flags & VM_WRITE) ||
-		    vma->vm_pgoff - drm_vma_node_start(&obj->vma_node) != 0 || len != PAGE_SIZE) {
-			r = -EINVAL;
-			goto out;
-		}
+		if (vma->vm_flags & VM_WRITE)
+			return -EINVAL;
 		vm_flags_clear(vma, VM_MAYWRITE);
-		vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
-		vma->vm_page_prot = pgprot_noncached(vm_get_page_prot(vma->vm_flags));
-		r = io_remap_pfn_range(
-			vma, vma->vm_start,
-			(vram_bus + (u64)bo->vram.blocks[0] * stel_block_bytes + stel_off_fence) >>
-				PAGE_SHIFT,
-			PAGE_SIZE, vma->vm_page_prot);
-		goto out;
-	}
-
-	if (vma->vm_pgoff - drm_vma_node_start(&obj->vma_node) != 0 ||
-	    len != (u64)bo->vram.count * stel_block_bytes) {
-		r = -EINVAL;
-		goto out;
 	}
 	vm_flags_set(vma, VM_IO | VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
 	vma->vm_page_prot = pgprot_writecombine(vm_get_page_prot(vma->vm_flags));
-	for (i = 0; i < bo->vram.count; i++) {
-		r = io_remap_pfn_range(vma, vma->vm_start + i * stel_block_bytes,
-				       (vram_bus + (u64)bo->vram.blocks[i] * stel_block_bytes) >>
-					       PAGE_SHIFT,
-				       stel_block_bytes, vma->vm_page_prot);
-		if (r)
-			goto out;
-	}
-	r = 0;
-out:
-	drm_dev_exit(idx);
-	return r;
+	return 0;
 }
 
 static struct page *stel_bo_dead_page(struct stel_bo *bo)
@@ -401,23 +364,74 @@ static struct page *stel_bo_dead_page(struct stel_bo *bo)
 	return fresh;
 }
 
+static vm_fault_t stel_insert(struct vm_fault *vmf, unsigned long pfn, unsigned int order)
+{
+#ifdef CONFIG_ARCH_SUPPORTS_PMD_PFNMAP
+	if (order == PMD_ORDER)
+		return vmf_insert_pfn_pmd(vmf, pfn, vmf->flags & FAULT_FLAG_WRITE);
+#endif
+	return vmf_insert_pfn(vmf->vma, vmf->address, pfn);
+}
+
+static unsigned long stel_bo_pfn(struct stel_bo *bo, pgoff_t at)
+{
+	const u32 per_block = stel_block_bytes >> PAGE_SHIFT;
+	u64 bus;
+
+	if (bo->kind == STEL_BO_HOST)
+		return page_to_pfn(bo->bus.host.pages[at]);
+	bus = to_sd(bo->base.dev)->bars.vram_bus +
+	      (u64)bo->vram.blocks[at / per_block] * stel_block_bytes;
+	if (bo->vram.fence_only)
+		bus += stel_off_fence;
+	return PHYS_PFN(bus) + at % per_block;
+}
+
+static bool stel_bo_together(struct stel_bo *bo, pgoff_t at, unsigned int order)
+{
+	unsigned long first = stel_bo_pfn(bo, at);
+	unsigned long i;
+
+	if (!IS_ALIGNED(first, 1ul << order))
+		return false;
+	for (i = 1; i < 1ul << order; i++)
+		if (stel_bo_pfn(bo, at + i) != first + i)
+			return false;
+	return true;
+}
+
 /*
- * A host object's pages come as they are touched. Vram is mapped whole by
- * stel_bo_mmap, so a fault there is on a mapping a reset zapped: the pointer
- * stays good and reads a page of the object's own.
+ * Vram lost to a reset or an unplug reads as a page of the object's own. Both
+ * zap the mappings only after waiting out reset_rw and drm_dev_enter, so none
+ * inserted here survives them.
  */
-static vm_fault_t stel_bo_fault(struct vm_fault *vmf)
+static vm_fault_t stel_bo_huge_fault(struct vm_fault *vmf, unsigned int order)
 {
 	struct vm_area_struct *vma = vmf->vma;
 	struct stel_bo *bo = to_bo(vma->vm_private_data);
+	struct stel_device *sd = to_sd(bo->base.dev);
+	unsigned long start = ALIGN_DOWN(vmf->address, PAGE_SIZE << order);
+	pgoff_t at = linear_page_index(vma, vmf->address) - ((vmf->address - start) >> PAGE_SHIFT);
+	vm_fault_t r = VM_FAULT_FALLBACK;
 	struct page *dead;
+	int idx;
 
-	if (bo->kind == STEL_BO_HOST) {
-		if (vmf->pgoff >= bo->bus.host.nr_pages)
-			return VM_FAULT_SIGBUS;
-		return vmf_insert_pfn(vma, vmf->address,
-				      page_to_pfn(bo->bus.host.pages[vmf->pgoff]));
+	if (order &&
+	    (order != PMD_ORDER || start < vma->vm_start ||
+	     start + (PAGE_SIZE << order) > vma->vm_end || !stel_bo_together(bo, at, order)))
+		return VM_FAULT_FALLBACK;
+
+	if (bo->kind == STEL_BO_HOST)
+		return stel_insert(vmf, stel_bo_pfn(bo, at), order);
+	if (drm_dev_enter(&sd->drm, &idx)) {
+		down_read(&sd->reset_rw);
+		if (bo->vram.gen == stel_card_gen(sd->card))
+			r = stel_insert(vmf, stel_bo_pfn(bo, at), order);
+		up_read(&sd->reset_rw);
+		drm_dev_exit(idx);
 	}
+	if (r != VM_FAULT_FALLBACK || order)
+		return r;
 	dead = stel_bo_dead_page(bo);
 	if (!dead)
 		return VM_FAULT_OOM;
@@ -425,8 +439,16 @@ static vm_fault_t stel_bo_fault(struct vm_fault *vmf)
 				   vm_get_page_prot(vma->vm_flags));
 }
 
+static vm_fault_t stel_bo_fault(struct vm_fault *vmf)
+{
+	return stel_bo_huge_fault(vmf, 0);
+}
+
 static const struct vm_operations_struct stel_bo_vm_ops = {
 	.fault = stel_bo_fault,
+#ifdef CONFIG_ARCH_SUPPORTS_PMD_PFNMAP
+	.huge_fault = stel_bo_huge_fault,
+#endif
 	.open = drm_gem_vm_open,
 	.close = drm_gem_vm_close,
 };
@@ -1035,6 +1057,14 @@ static int stel_release(struct inode *inode, struct file *filp)
 	return drm_release(inode, filp);
 }
 
+static unsigned long stel_get_unmapped_area(struct file *filp, unsigned long addr,
+					    unsigned long len, unsigned long pgoff,
+					    unsigned long flags)
+{
+	/* Align by the object's start, not by its fake offset. */
+	return thp_get_unmapped_area(filp, addr, len, 0, flags);
+}
+
 static const struct file_operations stel_fops = {
 	.owner = THIS_MODULE,
 	.open = drm_open,
@@ -1045,6 +1075,7 @@ static const struct file_operations stel_fops = {
 	.read = drm_read,
 	.llseek = noop_llseek,
 	.mmap = drm_gem_mmap,
+	.get_unmapped_area = stel_get_unmapped_area,
 	.fop_flags = FOP_UNSIGNED_OFFSET,
 };
 
