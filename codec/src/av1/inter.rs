@@ -742,12 +742,13 @@ fn resolve_divisor(d: i64) -> (u32, i64) {
     let e = abs_d - (1u64 << n);
     let f = if n > DIV_LUT_BITS {
         let shift = n - DIV_LUT_BITS;
-        ((e + (1u64 << (shift - 1))) >> shift) as usize
+        ((e + (1u64 << (shift - 1))) >> shift) as i64
     } else {
-        (e << (DIV_LUT_BITS - n)) as usize
+        (e << (DIV_LUT_BITS - n)) as i64
     };
     let div_shift = n + DIV_LUT_PREC_BITS;
-    let mag = i64::from(tables_defs::DIV_LUT[f]);
+    let divisor = (1i64 << DIV_LUT_BITS) + f;
+    let mag = ((1i64 << (DIV_LUT_BITS + DIV_LUT_PREC_BITS)) + (divisor >> 1)) / divisor;
     let div_factor = if d < 0 { -mag } else { mag };
     (div_shift, div_factor)
 }

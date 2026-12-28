@@ -18,6 +18,7 @@ use super::motion::{
     BlockContext, INTRA_FRAME, MvStack, NONE, WarpSamples, find_mv_stack, find_warp_samples,
     has_overlappable_candidates, is_mv_valid, motion_field_estimation,
 };
+use super::scan::get_scan;
 use super::symbol::{CdfState, SymbolDecoder};
 use super::syntax_defs::{
     self, CodedFrameHeader, PRIMARY_REF_NONE, RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER,
@@ -124,14 +125,12 @@ const CFL_SIGN_NEG: usize = 1;
 pub(super) const TX_4X4: usize = 0;
 pub(super) const TX_16X16: usize = 2;
 pub(super) const TX_32X32: usize = 3;
-pub(super) const TX_64X64: usize = 4;
 pub(super) const TX_16X32: usize = 9;
 pub(super) const TX_32X16: usize = 10;
 pub(super) const TX_16X64: usize = 17;
 pub(super) const TX_64X16: usize = 18;
 
 pub(super) const DCT_DCT: u8 = 0;
-pub(super) const IDTX: u8 = 9;
 pub(super) const V_DCT: u8 = 10;
 pub(super) const H_DCT: u8 = 11;
 pub(super) const V_ADST: u8 = 12;
@@ -3111,8 +3110,10 @@ impl TileDecoder<'_, '_> {
             if row == 0 && col == 0 {
                 return 0;
             }
+            let shape = tables_defs::TX_WIDTH[tx_sz].cmp(&tables_defs::TX_HEIGHT[tx_sz]);
+            let shape = (shape as i8 + 1) as usize;
             return ctx
-                + tables_defs::COEFF_BASE_CTX_OFFSET[tx_sz][(row as usize).min(4)]
+                + tables_defs::COEFF_BASE_CTX_OFFSET[shape][(row as usize).min(4)]
                     [(col as usize).min(4)];
         }
         let idx = if tx_class == TX_CLASS_VERT { row } else { col } as usize;
@@ -3853,76 +3854,6 @@ fn check_backward(ref_frame: i8) -> bool {
 /// 8.3.2 (`is_samedir_ref_pair`)
 fn is_samedir_ref_pair(r0: i8, r1: i8) -> bool {
     (r0 >= BWDREF_FRAME as i8) == (r1 >= BWDREF_FRAME as i8)
-}
-
-/// 5.11.41 (`get_scan`)
-fn get_scan(tx_sz: usize, plane_tx_type: u8) -> &'static [u16] {
-    if tx_sz == TX_16X64 {
-        return &tables_defs::DEFAULT_SCAN_16X32;
-    }
-    if tx_sz == TX_64X16 {
-        return &tables_defs::DEFAULT_SCAN_32X16;
-    }
-    if tables_defs::TX_SIZE_SQR_UP[tx_sz] == TX_64X64 {
-        return &tables_defs::DEFAULT_SCAN_32X32;
-    }
-    if plane_tx_type == IDTX {
-        return get_default_scan(tx_sz);
-    }
-    if matches!(plane_tx_type, V_DCT | V_ADST | V_FLIPADST) {
-        return get_mrow_scan(tx_sz);
-    }
-    if matches!(plane_tx_type, H_DCT | H_ADST | H_FLIPADST) {
-        return get_mcol_scan(tx_sz);
-    }
-    get_default_scan(tx_sz)
-}
-
-fn get_mrow_scan(tx_sz: usize) -> &'static [u16] {
-    match tx_sz {
-        0 => &tables_defs::MROW_SCAN_4X4,
-        5 => &tables_defs::MROW_SCAN_4X8,
-        6 => &tables_defs::MROW_SCAN_8X4,
-        1 => &tables_defs::MROW_SCAN_8X8,
-        7 => &tables_defs::MROW_SCAN_8X16,
-        8 => &tables_defs::MROW_SCAN_16X8,
-        2 => &tables_defs::MROW_SCAN_16X16,
-        13 => &tables_defs::MROW_SCAN_4X16,
-        _ => &tables_defs::MROW_SCAN_16X4,
-    }
-}
-
-fn get_mcol_scan(tx_sz: usize) -> &'static [u16] {
-    match tx_sz {
-        0 => &tables_defs::MCOL_SCAN_4X4,
-        5 => &tables_defs::MCOL_SCAN_4X8,
-        6 => &tables_defs::MCOL_SCAN_8X4,
-        1 => &tables_defs::MCOL_SCAN_8X8,
-        7 => &tables_defs::MCOL_SCAN_8X16,
-        8 => &tables_defs::MCOL_SCAN_16X8,
-        2 => &tables_defs::MCOL_SCAN_16X16,
-        13 => &tables_defs::MCOL_SCAN_4X16,
-        _ => &tables_defs::MCOL_SCAN_16X4,
-    }
-}
-
-fn get_default_scan(tx_sz: usize) -> &'static [u16] {
-    match tx_sz {
-        0 => &tables_defs::DEFAULT_SCAN_4X4,
-        5 => &tables_defs::DEFAULT_SCAN_4X8,
-        6 => &tables_defs::DEFAULT_SCAN_8X4,
-        1 => &tables_defs::DEFAULT_SCAN_8X8,
-        7 => &tables_defs::DEFAULT_SCAN_8X16,
-        8 => &tables_defs::DEFAULT_SCAN_16X8,
-        2 => &tables_defs::DEFAULT_SCAN_16X16,
-        9 => &tables_defs::DEFAULT_SCAN_16X32,
-        10 => &tables_defs::DEFAULT_SCAN_32X16,
-        13 => &tables_defs::DEFAULT_SCAN_4X16,
-        14 => &tables_defs::DEFAULT_SCAN_16X4,
-        15 => &tables_defs::DEFAULT_SCAN_8X32,
-        16 => &tables_defs::DEFAULT_SCAN_32X8,
-        _ => &tables_defs::DEFAULT_SCAN_32X32,
-    }
 }
 
 /// 5.11.44

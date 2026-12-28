@@ -58,6 +58,26 @@ pub(super) fn ac_q(b: i32, bit_depth: i32) -> i32 {
     tables_defs::AC_QLOOKUP[(bit_depth as usize - 8) >> 1][b.clamp(0, 255) as usize]
 }
 
+fn quantizer_matrix(
+    level: usize,
+    plane: usize,
+    (w, h): (usize, usize),
+    (x, y): (usize, usize),
+) -> u8 {
+    if w > h {
+        return quantizer_matrix(level, plane, (h, w), (y, x));
+    }
+    let of = |at: usize, ratio: usize| ratio * at + ratio.div_ceil(2) - 1;
+    let y = of(y, 32 / h);
+    if w < h {
+        let x = of(x, 16 / w);
+        return tables_defs::QUANTIZER_MATRIX_16X32[level][plane][16 * y + x];
+    }
+    let x = of(x, 32 / w);
+    let (near, far) = (x.min(y), x.max(y));
+    tables_defs::QUANTIZER_MATRIX_32X32[level][plane][far * (far + 1) / 2 + near]
+}
+
 /// 7.12.3
 pub(super) fn reconstruct(
     buf: &mut [u16],
@@ -88,7 +108,6 @@ pub(super) fn reconstruct(
     let dq_lim = 1i64 << (7 + p.bit_depth);
     let mut dequant = [[0i32; 32]; 32];
     let qm = p.qm_level.filter(|&lvl| lvl < 15 && p.plane_tx_type < IDTX);
-    let qm_offset = tables_defs::QM_OFFSET[p.tx_sz];
     let qm_plane = usize::from(p.plane > 0);
     for (i, dq_row) in dequant.iter_mut().enumerate().take(th) {
         for (j, dq_cell) in dq_row.iter_mut().enumerate().take(tw) {
@@ -99,10 +118,7 @@ pub(super) fn reconstruct(
             };
             let q2 = match qm {
                 Some(lvl) => {
-                    let m = i32::from(
-                        tables_defs::QUANTIZER_MATRIX[usize::from(lvl)][qm_plane]
-                            [qm_offset + i * tw + j],
-                    );
+                    let m = i32::from(quantizer_matrix(lvl.into(), qm_plane, (tw, th), (j, i)));
                     round2(q * m, 5)
                 }
                 None => q,
@@ -704,5 +720,26 @@ fn inverse_identity(t: &mut [i32; 64], n: usize) {
                 *v *= 4;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{quantizer_matrix, tables_defs};
+
+    #[test]
+    fn quantizer_matrices_are_the_printed_ones() {
+        let sizes = tables_defs::TX_WIDTH.iter().zip(&tables_defs::TX_HEIGHT);
+        let sizes: alloc::vec::Vec<_> = sizes.filter(|(w, h)| **w.max(h) < 64).collect();
+        let mut fnv = 0xcbf2_9ce4_8422_2325_u64;
+        for (level, plane) in (0..15).flat_map(|level| [(level, 0), (level, 1)]) {
+            for &(&w, &h) in &sizes {
+                for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
+                    let entry = quantizer_matrix(level, plane, (w, h), (x, y));
+                    fnv = (fnv ^ u64::from(entry)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+        assert_eq!(fnv, tables_defs::QUANTIZER_MATRIX_FNV);
     }
 }

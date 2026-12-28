@@ -12,6 +12,7 @@ its target integer type.
 import argparse
 import ast
 import json
+import math
 import pathlib
 import re
 import subprocess
@@ -19,6 +20,7 @@ import sys
 import tomllib
 from collections import defaultdict
 
+import rules
 import syntax
 
 INT_BOUNDS = {
@@ -258,7 +260,18 @@ def extract_table(text, name, ty, constants):
     block = extract_brace_block(text, open_pos)
     data = parse_initializer(block, constants)
     verify_shape(name, data, dims, ty)
-    return dims, data
+    return data
+
+
+def declare(vis, name, ty, data):
+    """The Rust item for a table: a `static` where a copy at each use would be big."""
+    dims, node = [], data
+    while isinstance(node, list):
+        dims.append(len(node))
+        node = node[0]
+    size = {"u8": 1, "i8": 1, "u16": 2, "i16": 2, "u32": 4, "i32": 4, "u64": 8, "usize": 8}[ty]
+    kind = "static" if math.prod(dims) * size >= 4096 else "const"
+    return f"{vis} {kind} {name}: {rust_type(dims, ty)} = {format_array(data)};"
 
 
 def rust_type(dims, ty):
@@ -296,21 +309,17 @@ def header(pin, doc):
 
 
 def generate_file(text, pin, constants, entry):
+    def table(name, ty="i32"):
+        return extract_table(text, name, ty, constants)
+
+    vis = "pub" if entry.get("public") else "pub(super)"
     lines = header(pin, entry["doc"])
-    for tbl in entry["tables"]:
-        name = tbl["name"]
-        ty = tbl["type"]
-        dims, data = extract_table(text, name, ty, constants)
-        rust_name = tbl.get("rust_name", name.upper())
-        rty = rust_type(dims, ty)
-        body = format_array(data)
-        total = 1
-        for d in dims:
-            total *= d
-        elem_bytes = {"u8": 1, "i8": 1, "u16": 2, "i16": 2, "u32": 4, "i32": 4, "usize": 8}[ty]
-        kw = "static" if total * elem_bytes >= 4096 else "const"
-        vis = "pub" if entry.get("public") else "pub(super)"
-        lines.append(f"{vis} {kw} {rust_name}: {rty} = {body};")
+    for t in entry["tables"]:
+        lines.append(declare(vis, t["name"].upper(), t["type"], table(t["name"], t["type"])))
+    for rule in entry.get("rules", []):
+        for name, (ty, data) in getattr(rules, rule)(table).items():
+            lines += ["#[cfg(test)]"] if isinstance(data, int) else []
+            lines.append(declare(vis, name, ty, data))
     return rustfmt("\n".join(lines) + "\n")
 
 

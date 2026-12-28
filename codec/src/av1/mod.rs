@@ -16,6 +16,7 @@ mod metadata;
 mod motion;
 mod obu;
 mod restoration;
+mod scan;
 mod symbol;
 mod syntax_defs;
 mod tables_defs;
