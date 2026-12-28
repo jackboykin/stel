@@ -13,8 +13,8 @@ use super::depth::{DepthBias, DepthStencil, StencilFace};
 use super::descriptor::SetLayout;
 use super::device::Device;
 use super::draw::{DrawState, Multisample, Raster};
-use super::handle::{dispatchable, drop_handle, handle, new_handle, slice};
-use super::instance::find_in_chain;
+use super::handle::{Create, dispatchable, drop_handle, handle, new_handle, slice};
+use super::instance::chained;
 use super::memory::{Chunk, PAGE, write_words};
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
 use super::pipeline_cache::{PipelineCache, ShaderKey};
@@ -25,18 +25,13 @@ use super::vk_defs::{
     VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_ERROR_UNKNOWN, VK_LINE_RASTERIZATION_MODE_DEFAULT,
     VK_PIPELINE_COMPILE_REQUIRED, VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT,
     VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT,
-    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
-    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_SUCCESS, VkAllocationCallbacks,
-    VkComputePipelineCreateInfo, VkDevice, VkGraphicsPipelineCreateInfo, VkPipeline,
-    VkPipelineCache, VkPipelineLayout, VkPipelineLayoutCreateInfo,
-    VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationLineStateCreateInfo,
-    VkPipelineShaderStageCreateInfo, VkPipelineShaderStageRequiredSubgroupSizeCreateInfo,
-    VkPipelineVertexInputDivisorStateCreateInfo, VkResult, VkShaderModule,
-    VkShaderModuleCreateInfo, VkStencilOpState,
+    VK_SHADER_STAGE_VERTEX_BIT, VK_SUCCESS, VkAllocationCallbacks, VkComputePipelineCreateInfo,
+    VkDevice, VkGraphicsPipelineCreateInfo, VkPipeline, VkPipelineCache,
+    VkPipelineLayoutCreateInfo, VkPipelineRasterizationDepthClipStateCreateInfoEXT,
+    VkPipelineRasterizationLineStateCreateInfo, VkPipelineShaderStageCreateInfo,
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo,
+    VkPipelineVertexInputDivisorStateCreateInfo, VkResult, VkShaderModuleCreateInfo,
+    VkStencilOpState,
 };
 use super::{advert, dynamic};
 
@@ -185,19 +180,12 @@ pub(crate) enum Pipeline {
     Graphics(Box<GraphicsPipeline>),
 }
 
-pub(crate) unsafe extern "system" fn create_shader_module(
-    _h: VkDevice,
-    info: *const VkShaderModuleCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkShaderModule,
-) -> VkResult {
-    // SAFETY: valid info holding `codeSize` bytes of SPIR-V; valid out pointer.
-    unsafe {
-        let words = (*info).codeSize / 4;
-        let spirv = slice((*info).pCode, words).to_vec();
-        *out = new_handle(ShaderModule { spirv });
+impl Create<VkShaderModuleCreateInfo> for ShaderModule {
+    unsafe fn create(_h: VkDevice, info: &VkShaderModuleCreateInfo) -> Result<Self, VkResult> {
+        // SAFETY: a valid info holding `codeSize` bytes of SPIR-V.
+        let spirv = unsafe { slice(info.pCode, info.codeSize / 4) }.to_vec();
+        Ok(Self { spirv })
     }
-    VK_SUCCESS
 }
 
 /// The values a stage's specialization info gives its constants: where
@@ -233,16 +221,7 @@ unsafe fn stage_spirv(s: &VkPipelineShaderStageCreateInfo) -> &[u32] {
         if s.module != 0 {
             return &handle::<ShaderModule>(s.module).spirv;
         }
-        match super::instance::find_in_chain(
-            s.pNext as *mut _,
-            VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        ) {
-            Some(m) => {
-                let m = &*m.cast::<VkShaderModuleCreateInfo>();
-                slice(m.pCode, m.codeSize / 4)
-            }
-            None => &[],
-        }
+        chained::<VkShaderModuleCreateInfo>(s.pNext).map_or(&[], |m| slice(m.pCode, m.codeSize / 4))
     }
 }
 
@@ -259,63 +238,29 @@ fn wave_of(required: Option<u32>, waves: advert::Waves) -> Result<WaveSize, Erro
 
 unsafe fn required_subgroup_size(s: &VkPipelineShaderStageCreateInfo) -> Option<u32> {
     // SAFETY: per the contract above, the chain is of valid structures.
-    unsafe {
-        let chained = super::instance::find_in_chain(
-            s.pNext as *mut _,
-            VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
-        )?;
-        let info = &*chained.cast::<VkPipelineShaderStageRequiredSubgroupSizeCreateInfo>();
-        Some(info.requiredSubgroupSize)
+    unsafe { chained::<VkPipelineShaderStageRequiredSubgroupSizeCreateInfo>(s.pNext) }
+        .map(|info| info.requiredSubgroupSize)
+}
+
+impl Create<VkPipelineLayoutCreateInfo> for PipelineLayout {
+    unsafe fn create(_h: VkDevice, info: &VkPipelineLayoutCreateInfo) -> Result<Self, VkResult> {
+        // SAFETY: a valid info holding the ranges and layouts it counts.
+        let (ranges, layouts) = unsafe {
+            (
+                slice(info.pPushConstantRanges, info.pushConstantRangeCount),
+                slice(info.pSetLayouts, info.setLayoutCount),
+            )
+        };
+        let sets = layouts.iter().map(|&l| match l {
+            0 => Arc::new(SetLayout::new(Vec::new())),
+            // SAFETY: this driver's layout.
+            l => Arc::clone(unsafe { handle::<Arc<SetLayout>>(l) }),
+        });
+        Ok(Self {
+            sets: sets.collect(),
+            push_bytes: ranges.iter().map(|r| r.offset + r.size).max().unwrap_or(0),
+        })
     }
-}
-
-pub(crate) unsafe extern "system" fn destroy_shader_module(
-    _h: VkDevice,
-    m: VkShaderModule,
-    _alloc: *const VkAllocationCallbacks,
-) {
-    // SAFETY: this driver's module.
-    unsafe { drop_handle::<ShaderModule>(m) };
-}
-
-pub(crate) unsafe extern "system" fn create_pipeline_layout(
-    _h: VkDevice,
-    info: *const VkPipelineLayoutCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkPipelineLayout,
-) -> VkResult {
-    // SAFETY: valid info and out pointer.
-    unsafe {
-        let info = &*info;
-        let push_bytes = (0..info.pushConstantRangeCount as usize)
-            .map(|i| {
-                let r = &*info.pPushConstantRanges.add(i);
-                r.offset + r.size
-            })
-            .max()
-            .unwrap_or(0);
-        let sets = (0..info.setLayoutCount as usize)
-            .map(|i| {
-                let l = *info.pSetLayouts.add(i);
-                if l == 0 {
-                    Arc::new(SetLayout::new(Vec::new()))
-                } else {
-                    Arc::clone(handle::<Arc<SetLayout>>(l))
-                }
-            })
-            .collect();
-        *out = new_handle(PipelineLayout { sets, push_bytes });
-    }
-    VK_SUCCESS
-}
-
-pub(crate) unsafe extern "system" fn destroy_pipeline_layout(
-    _h: VkDevice,
-    l: VkPipelineLayout,
-    _alloc: *const VkAllocationCallbacks,
-) {
-    // SAFETY: this driver's layout.
-    unsafe { drop_handle::<PipelineLayout>(l) };
 }
 
 fn cached_shader<T: Clone>(
@@ -641,14 +586,10 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
 
             let vertex_input = match info.pVertexInputState.as_ref() {
                 Some(vi) => {
-                    let divisors = find_in_chain(
-                        vi.pNext.cast_mut(),
-                        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
-                    )
-                    .map(|s| &*s.cast::<VkPipelineVertexInputDivisorStateCreateInfo>())
-                    .map_or(&[][..], |d| {
-                        slice(d.pVertexBindingDivisors, d.vertexBindingDivisorCount)
-                    });
+                    let divisors = chained::<VkPipelineVertexInputDivisorStateCreateInfo>(vi.pNext)
+                        .map_or(&[][..], |d| {
+                            slice(d.pVertexBindingDivisors, d.vertexBindingDivisorCount)
+                        });
                     VertexInput::new(
                         slice(
                             vi.pVertexBindingDescriptions,
@@ -674,18 +615,11 @@ pub(crate) unsafe extern "system" fn create_graphics_pipelines(
                 raster.depth_clamp = rs.depthClampEnable != 0;
                 // Depth is clipped unless it is clamped, where the pipeline
                 // does not say which (`VK_EXT_depth_clip_enable`).
-                let said = find_in_chain(
-                    rs.pNext.cast_mut(),
-                    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT,
-                )
-                .map(|s| &*s.cast::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>());
+                let said = chained::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>(rs.pNext);
                 raster.depth_clip = said.map_or(!raster.depth_clamp, |s| s.depthClipEnable != 0);
-                raster.line_mode = find_in_chain(
-                    rs.pNext.cast_mut(),
-                    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO,
-                )
-                .map_or(VK_LINE_RASTERIZATION_MODE_DEFAULT, |s| {
-                    (*s.cast::<VkPipelineRasterizationLineStateCreateInfo>()).lineRasterizationMode
+                let line = chained::<VkPipelineRasterizationLineStateCreateInfo>(rs.pNext);
+                raster.line_mode = line.map_or(VK_LINE_RASTERIZATION_MODE_DEFAULT, |l| {
+                    l.lineRasterizationMode
                 });
                 raster.discard = rs.rasterizerDiscardEnable != 0;
                 raster.polygon_mode = rs.polygonMode;
@@ -843,7 +777,10 @@ pub(crate) unsafe extern "system" fn destroy_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vk_defs::zeroed;
+    use crate::vk_defs::{
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, zeroed,
+    };
 
     #[test]
     fn a_stage_runs_in_the_wave_it_requires_or_the_usual_one() {

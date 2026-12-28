@@ -10,20 +10,17 @@ use stel_core::iface::Memory;
 use super::device::Device;
 use super::format::format;
 use super::gfx12::view::{border_of, image_view, sampler};
-use super::handle::{dispatchable, drop_handle, handle, new_handle};
-use super::instance::find_in_chain;
+use super::handle::{Create, dispatchable, drop_handle, handle};
+use super::instance::chained;
 use super::memory::write_words;
 use super::resource::{Buffer, Image};
 use super::vk_defs::{
     VK_BORDER_COLOR_FLOAT_CUSTOM_EXT, VK_BORDER_COLOR_INT_CUSTOM_EXT, VK_ERROR_FEATURE_NOT_PRESENT,
     VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_TOO_MANY_OBJECTS,
-    VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
-    VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
-    VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO, VK_SUCCESS, VK_WHOLE_SIZE,
-    VkAllocationCallbacks, VkBufferView, VkBufferViewCreateInfo, VkDevice, VkFormat, VkImage,
-    VkImageView, VkImageViewCreateInfo, VkResult, VkSampler, VkSamplerCreateInfo,
-    VkSamplerCustomBorderColorCreateInfoEXT, VkSamplerReductionModeCreateInfo,
-    VkSamplerYcbcrConversion, VkSamplerYcbcrConversionCreateInfo,
+    VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE, VK_WHOLE_SIZE, VkAllocationCallbacks,
+    VkBufferViewCreateInfo, VkDevice, VkFormat, VkImage, VkImageViewCreateInfo, VkResult,
+    VkSampler, VkSamplerCreateInfo, VkSamplerCustomBorderColorCreateInfoEXT,
+    VkSamplerReductionModeCreateInfo, VkSamplerYcbcrConversion, VkSamplerYcbcrConversionCreateInfo,
 };
 
 pub(crate) struct ImageView {
@@ -106,88 +103,44 @@ impl Borders {
     }
 }
 
-pub(crate) unsafe extern "system" fn create_image_view(
-    _h: VkDevice,
-    info: *const VkImageViewCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkImageView,
-) -> VkResult {
-    // SAFETY: valid info naming this driver's bound image; valid out pointer.
-    unsafe {
-        let info = &*info;
-        match image_view(handle::<Image>(info.image), info) {
-            Ok(v) => *out = new_handle(v),
-            Err(why) => {
-                eprintln!("[stel-vk] vkCreateImageView: {why}");
-                return VK_ERROR_FORMAT_NOT_SUPPORTED;
-            }
-        }
+impl Create<VkImageViewCreateInfo> for ImageView {
+    unsafe fn create(_h: VkDevice, info: &VkImageViewCreateInfo) -> Result<Self, VkResult> {
+        // SAFETY: a valid info naming this driver's bound image.
+        image_view(unsafe { handle::<Image>(info.image) }, info).map_err(|why| {
+            eprintln!("[stel-vk] vkCreateImageView: {why}");
+            VK_ERROR_FORMAT_NOT_SUPPORTED
+        })
     }
-    VK_SUCCESS
 }
 
-pub(crate) unsafe extern "system" fn destroy_image_view(
-    _h: VkDevice,
-    v: VkImageView,
-    _alloc: *const VkAllocationCallbacks,
-) {
-    // SAFETY: this driver's view.
-    unsafe { drop_handle::<ImageView>(v) };
-}
-
-pub(crate) unsafe extern "system" fn create_buffer_view(
-    _h: VkDevice,
-    info: *const VkBufferViewCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkBufferView,
-) -> VkResult {
-    // SAFETY: valid info naming this driver's bound buffer; valid out pointer.
-    unsafe {
-        let info = &*info;
-        let Some(f) = format(info.format).filter(|f| f.block == (1, 1)) else {
-            return VK_ERROR_FORMAT_NOT_SUPPORTED;
-        };
-        let buf = handle::<Buffer>(info.buffer);
+impl Create<VkBufferViewCreateInfo> for BufferView {
+    unsafe fn create(_h: VkDevice, info: &VkBufferViewCreateInfo) -> Result<Self, VkResult> {
+        let f = format(info.format).filter(|f| f.block == (1, 1));
+        let f = f.ok_or(VK_ERROR_FORMAT_NOT_SUPPORTED)?;
+        // SAFETY: a valid info naming this driver's bound buffer.
+        let buf = unsafe { handle::<Buffer>(info.buffer) };
         let range = if info.range == VK_WHOLE_SIZE {
             (buf.size - info.offset) / f.bytes as u64 * f.bytes as u64
         } else {
             info.range
         };
-        let Ok(range) = u32::try_from(range) else {
-            return VK_ERROR_FORMAT_NOT_SUPPORTED;
-        };
+        let range = u32::try_from(range).map_err(|_| VK_ERROR_FORMAT_NOT_SUPPORTED)?;
         let desc = rsrc::texel_buffer(buf.va + info.offset, range, f.bytes, f.img, f.swizzle);
-        *out = new_handle(BufferView { desc });
+        Ok(Self { desc })
     }
-    VK_SUCCESS
 }
 
-pub(crate) unsafe extern "system" fn destroy_buffer_view(
-    _h: VkDevice,
-    v: VkBufferView,
-    _alloc: *const VkAllocationCallbacks,
-) {
-    // SAFETY: this driver's view.
-    unsafe { drop_handle::<BufferView>(v) };
-}
-
-pub(crate) unsafe extern "system" fn create_sampler(
-    h: VkDevice,
-    info: *const VkSamplerCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkSampler,
-) -> VkResult {
-    // SAFETY: this driver's device; valid info, chain and out pointer.
-    unsafe {
-        let info = &*info;
-        let reduction = find_in_chain(
-            info.pNext as *mut _,
-            VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO,
-        )
-        .map_or(VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE, |c| {
-            (*c.cast::<VkSamplerReductionModeCreateInfo>()).reductionMode
+impl Create<VkSamplerCreateInfo> for Sampler {
+    unsafe fn create(h: VkDevice, info: &VkSamplerCreateInfo) -> Result<Self, VkResult> {
+        // SAFETY: this driver's device.
+        let dev = unsafe { dispatchable::<Device>(h) };
+        // SAFETY: a valid info, with its chain.
+        let mode = unsafe { chained::<VkSamplerReductionModeCreateInfo>(info.pNext) };
+        // SAFETY: as above.
+        let own = unsafe { chained::<VkSamplerCustomBorderColorCreateInfoEXT>(info.pNext) };
+        let reduction = mode.map_or(VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE, |m| {
+            m.reductionMode
         });
-        let dev = dispatchable::<Device>(h);
         let conformant = dev.shared.props.gc.conformant_trunc_coord;
         // A colour of the sampler's own takes a slot of the table, the
         // four words as they are given, floats and integers alike.
@@ -195,27 +148,18 @@ pub(crate) unsafe extern "system" fn create_sampler(
             border_of(info),
             VK_BORDER_COLOR_FLOAT_CUSTOM_EXT | VK_BORDER_COLOR_INT_CUSTOM_EXT
         );
-        let colour = find_in_chain(
-            info.pNext as *mut _,
-            VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
-        )
-        .filter(|_| custom)
-        .map(|c| {
-            (*c.cast::<VkSamplerCustomBorderColorCreateInfoEXT>())
-                .customBorderColor
-                .uint32
-        });
-        let border = match colour {
-            Some(colour) => match dev.shared.borders().take(colour) {
-                Some(slot) => Some(slot),
-                None => return VK_ERROR_TOO_MANY_OBJECTS,
-            },
-            None => None,
-        };
+        let mut border = None;
+        if let Some(own) = own.filter(|_| custom) {
+            // SAFETY: each member of the union is its four words.
+            let slot = dev
+                .shared
+                .borders()
+                .take(unsafe { own.customBorderColor.uint32 });
+            border = Some(slot.ok_or(VK_ERROR_TOO_MANY_OBJECTS)?);
+        }
         let desc = rsrc::sampler(&sampler(info, reduction, conformant, border));
-        *out = new_handle(Sampler { desc, border });
+        Ok(Self { desc, border })
     }
-    VK_SUCCESS
 }
 
 pub(crate) unsafe extern "system" fn destroy_sampler(

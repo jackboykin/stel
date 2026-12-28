@@ -4,9 +4,8 @@ use std::sync::{Arc, Mutex};
 use super::handle::{dispatchable, drop_dispatchable, enumerate, new_dispatchable};
 use super::physical::PhysicalDevice;
 use super::vk_defs::{
-    VK_ERROR_INITIALIZATION_FAILED, VK_SUCCESS, VkAllocationCallbacks, VkBaseOutStructure,
+    Chained, VK_ERROR_INITIALIZATION_FAILED, VK_SUCCESS, VkAllocationCallbacks, VkBaseOutStructure,
     VkExtensionProperties, VkInstance, VkInstanceCreateInfo, VkPhysicalDevice, VkResult,
-    VkStructureType,
 };
 use super::{Shared, report};
 
@@ -90,21 +89,30 @@ pub(crate) unsafe extern "system" fn enumerate_instance_version(version: *mut u3
     VK_SUCCESS
 }
 
-/// Walk an output chain for the structure of type `ty`.
+/// The `T` in a chain a command is handed.
 ///
 /// # Safety
 /// `next` is a valid Vulkan pNext chain.
-pub(crate) unsafe fn find_in_chain(
-    mut next: *mut c_void,
-    ty: VkStructureType,
-) -> Option<*mut c_void> {
+pub(crate) unsafe fn chained<'a, T: Chained>(next: *const c_void) -> Option<&'a T> {
+    // SAFETY: per the contract above.
+    unsafe { chained_mut(next.cast_mut()).map(|t| &*t) }
+}
+
+/// The `T` in a chain a command is to fill.
+///
+/// # Safety
+/// `next` is a valid Vulkan pNext chain, the caller's to write.
+pub(crate) unsafe fn chained_mut<'a, T: Chained>(mut next: *mut c_void) -> Option<&'a mut T> {
     while !next.is_null() {
-        // SAFETY: every chained structure starts like VkBaseOutStructure.
-        let base = unsafe { &*next.cast::<VkBaseOutStructure>() };
-        if base.sType == ty {
-            return Some(next);
+        // SAFETY: every chained structure starts like VkBaseOutStructure,
+        // and one of a type is that type's structure.
+        unsafe {
+            let base = next.cast::<VkBaseOutStructure>();
+            if (*base).sType == T::TYPE {
+                return Some(&mut *next.cast());
+            }
+            next = (*base).pNext.cast();
         }
-        next = base.pNext.cast();
     }
     None
 }

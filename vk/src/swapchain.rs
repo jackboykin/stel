@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use super::device::{self, Device, Queue};
 use super::handle::{
-    dispatchable, drop_handle, enumerate, handle, handle_mut, new_handle, shared, slice,
+    Create, dispatchable, drop_handle, enumerate, handle, handle_mut, new_handle, shared, slice,
 };
+use super::instance::chained;
 use super::resource::{self, Image};
 use super::surface::{self, FORMATS, Surface};
 use super::sync::{self, Fence, Semaphore};
@@ -15,11 +16,9 @@ use super::vk_defs::{
     VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_TILING_LINEAR,
     VK_IMAGE_TYPE_2D, VK_NOT_READY, VK_PRESENT_MODE_FIFO_KHR, VK_SAMPLE_COUNT_1_BIT,
     VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, VK_SUCCESS, VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
-    VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VK_TIMEOUT, VkAcquireNextImageInfoKHR,
-    VkAllocationCallbacks, VkDevice, VkDeviceMemory, VkExportMemoryAllocateInfo, VkExtent2D,
+    VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, VK_SUCCESS,
+    VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, VK_TIMEOUT,
+    VkAcquireNextImageInfoKHR, VkDevice, VkDeviceMemory, VkExportMemoryAllocateInfo, VkExtent2D,
     VkExtent3D, VkFence, VkImage, VkImageCreateInfo, VkImageFormatListCreateInfo,
     VkImageSubresource, VkImageSwapchainCreateInfoKHR, VkMemoryAllocateInfo, VkMemoryGetFdInfoKHR,
     VkMemoryRequirements, VkPresentInfoKHR, VkQueue, VkResult, VkSemaphore, VkSubresourceLayout,
@@ -65,7 +64,7 @@ impl Drop for Swapchain {
             // SAFETY: the device's own image and memory; the application has
             // finished with them, as destroying a swapchain requires.
             unsafe {
-                resource::destroy_image(self.dev, p.image, core::ptr::null());
+                drop_handle::<Image>(p.image);
                 device::free_memory(self.dev, p.memory, core::ptr::null());
             }
         }
@@ -136,13 +135,11 @@ unsafe fn presentable(
     // format the application drew them in.
     // SAFETY: the info's chain is valid; a structure of the type found.
     let list = unsafe {
-        super::instance::find_in_chain(
-            info.pNext as *mut c_void,
-            VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
-        )
-        .map(|s| VkImageFormatListCreateInfo {
-            pNext: core::ptr::null(),
-            ..*s.cast()
+        chained::<VkImageFormatListCreateInfo>(info.pNext).map(|&list| {
+            VkImageFormatListCreateInfo {
+                pNext: core::ptr::null(),
+                ..list
+            }
         })
     };
     if info.flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR != 0 {
@@ -154,11 +151,7 @@ unsafe fn presentable(
     // SAFETY: the calls an application makes for an exported image, on
     // the device's own objects; each made is owned by `chain` at once.
     unsafe {
-        let mut image = 0;
-        let r = resource::create_image(dev, &ci, core::ptr::null(), &mut image);
-        if r != VK_SUCCESS {
-            return Err(r);
-        }
+        let image = new_handle(Image::create(dev, &ci)?);
         let p = chain.images.push_mut(Presentable {
             image,
             memory: 0,
@@ -221,38 +214,27 @@ unsafe fn presentable(
     Ok(())
 }
 
-pub(crate) unsafe extern "system" fn create_swapchain(
-    h: VkDevice,
-    info: *const VkSwapchainCreateInfoKHR,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkSwapchainKHR,
-) -> VkResult {
-    // SAFETY: this driver's device; a valid info naming its surface and
-    // old swapchain; a valid out pointer.
-    unsafe {
-        let info = &*info;
-        let surface = handle::<Surface>(info.surface);
-        let offered = match surface.conn() {
-            Ok(conn) => surface::formats(&conn),
-            Err(r) => return r,
-        };
+impl Create<VkSwapchainCreateInfoKHR> for Swapchain {
+    unsafe fn create(h: VkDevice, info: &VkSwapchainCreateInfoKHR) -> Result<Self, VkResult> {
+        // SAFETY: a valid info naming its surface.
+        let surface = unsafe { handle::<Surface>(info.surface) };
+        let offered = surface::formats(&*surface.conn()?);
         if let Some(why) = refusal(info, &offered) {
             let asked = (info.imageFormat, info.imageColorSpace);
             let offered: Vec<_> = offered.iter().map(|f| (f.format, f.colorSpace)).collect();
             eprintln!(
                 "[stel-vk] vkCreateSwapchainKHR: {why} (asked {asked:?}, offered {offered:?})"
             );
-            return VK_ERROR_INITIALIZATION_FAILED;
+            return Err(VK_ERROR_INITIALIZATION_FAILED);
         }
-        let Some(shown) = FORMATS.iter().find(|s| s.format == info.imageFormat) else {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        };
+        let shown = FORMATS.iter().find(|s| s.format == info.imageFormat);
+        let shown = shown.ok_or(VK_ERROR_INITIALIZATION_FAILED)?;
         let fourcc = if info.compositeAlpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR {
             shown.opaque
         } else {
             shown.alpha
         };
-        let mut chain = Swapchain {
+        let mut chain = Self {
             dev: h,
             surface,
             fifo: info.presentMode == VK_PRESENT_MODE_FIFO_KHR,
@@ -260,26 +242,18 @@ pub(crate) unsafe extern "system" fn create_swapchain(
             frame: Frame::default(),
             retired: false,
         };
-        for _ in 0..info.minImageCount.max(surface::MIN_IMAGES) {
-            if let Err(r) = presentable(&mut chain, info, fourcc) {
-                return r;
+        // SAFETY: this driver's device; a valid info, whose old swapchain,
+        // if any, is this driver's.
+        unsafe {
+            for _ in 0..info.minImageCount.max(surface::MIN_IMAGES) {
+                presentable(&mut chain, info, fourcc)?;
+            }
+            if info.oldSwapchain != 0 {
+                handle_mut::<Self>(info.oldSwapchain).retired = true;
             }
         }
-        if info.oldSwapchain != 0 {
-            handle_mut::<Swapchain>(info.oldSwapchain).retired = true;
-        }
-        *out = new_handle(chain);
+        Ok(chain)
     }
-    VK_SUCCESS
-}
-
-pub(crate) unsafe extern "system" fn destroy_swapchain(
-    _h: VkDevice,
-    s: VkSwapchainKHR,
-    _alloc: *const VkAllocationCallbacks,
-) {
-    // SAFETY: this driver's swapchain, its images out of use.
-    unsafe { drop_handle::<Swapchain>(s) };
 }
 
 pub(crate) unsafe extern "system" fn get_swapchain_images(
@@ -445,10 +419,6 @@ pub(crate) unsafe extern "system" fn queue_present(
 /// # Safety
 /// `next` is a valid create info chain.
 pub(crate) unsafe fn aliased(next: *const c_void) -> bool {
-    let ty = VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR;
-    // SAFETY: per the contract above; a structure of the type found.
-    unsafe {
-        super::instance::find_in_chain(next as *mut c_void, ty)
-            .is_some_and(|s| (*s.cast::<VkImageSwapchainCreateInfoKHR>()).swapchain != 0)
-    }
+    // SAFETY: per the contract above.
+    unsafe { chained::<VkImageSwapchainCreateInfoKHR>(next) }.is_some_and(|s| s.swapchain != 0)
 }

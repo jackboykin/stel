@@ -7,7 +7,7 @@
 //! the smallest device allocation, a page; events are few.
 
 use super::device::Device;
-use super::handle::{dispatchable, drop_handle, handle, new_handle};
+use super::handle::{Create, dispatchable, drop_handle, handle};
 use super::memory::{Chunk, PAGE};
 use super::vk_defs::{
     VK_EVENT_RESET, VK_EVENT_SET, VK_SUCCESS, VkAllocationCallbacks, VkDevice, VkEvent,
@@ -39,23 +39,15 @@ impl Event {
     }
 }
 
-pub(crate) unsafe extern "system" fn create_event(
-    h: VkDevice,
-    _info: *const VkEventCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkEvent,
-) -> VkResult {
-    // SAFETY: this driver's device.
-    let dev = unsafe { dispatchable::<Device>(h) };
-    match dev.alloc_uncached(8, PAGE) {
-        Ok(word) => {
-            let e = Event { word };
-            e.write(dev, 0);
-            // SAFETY: valid out pointer.
-            unsafe { *out = new_handle(e) };
-            VK_SUCCESS
-        }
-        Err(r) => r,
+impl Create<VkEventCreateInfo> for Event {
+    unsafe fn create(h: VkDevice, _info: &VkEventCreateInfo) -> Result<Self, VkResult> {
+        // SAFETY: this driver's device.
+        let dev = unsafe { dispatchable::<Device>(h) };
+        let e = Self {
+            word: dev.alloc_uncached(8, PAGE)?,
+        };
+        e.write(dev, 0);
+        Ok(e)
     }
 }
 

@@ -17,7 +17,7 @@ use super::handle::{
     dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, handle, new_dispatchable,
     new_handle, own, slice,
 };
-use super::instance::find_in_chain;
+use super::instance::chained;
 use super::internal::COPIES;
 use super::memory::{Chunk, Heap, Kind, PAGE, write_words};
 use super::physical::{
@@ -31,10 +31,8 @@ use super::vk_defs::{
     VK_ERROR_MEMORY_MAP_FAILED, VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_TOO_MANY_OBJECTS,
     VK_ERROR_UNKNOWN, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
     VK_PEER_MEMORY_FEATURE_COPY_DST_BIT, VK_PEER_MEMORY_FEATURE_COPY_SRC_BIT,
-    VK_PEER_MEMORY_FEATURE_GENERIC_DST_BIT, VK_PEER_MEMORY_FEATURE_GENERIC_SRC_BIT,
-    VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
-    VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, VK_SUCCESS, VkAllocationCallbacks,
-    VkCommandBuffer, VkDevice, VkDeviceCreateInfo, VkDeviceMemory,
+    VK_PEER_MEMORY_FEATURE_GENERIC_DST_BIT, VK_PEER_MEMORY_FEATURE_GENERIC_SRC_BIT, VK_SUCCESS,
+    VkAllocationCallbacks, VkCommandBuffer, VkDevice, VkDeviceCreateInfo, VkDeviceMemory,
     VkDeviceMemoryOpaqueCaptureAddressInfo, VkDeviceQueueInfo2, VkDeviceSize,
     VkExportMemoryAllocateInfo, VkExternalMemoryHandleTypeFlagBits, VkFence,
     VkImportMemoryFdInfoKHR, VkMappedMemoryRange, VkMemoryAllocateInfo, VkMemoryFdPropertiesKHR,
@@ -805,12 +803,10 @@ pub(crate) unsafe extern "system" fn allocate_memory(
     // SAFETY: this driver's device; valid info chain and out pointer.
     unsafe {
         let dev = dispatchable::<Device>(h);
-        let next = (*info).pNext as *mut c_void;
-        let import = find_in_chain(next, VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR)
-            .map(|i| &*i.cast::<VkImportMemoryFdInfoKHR>())
-            .filter(|i| i.handleType != 0);
-        let export = find_in_chain(next, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO)
-            .is_some_and(|e| (*e.cast::<VkExportMemoryAllocateInfo>()).handleTypes != 0);
+        let import = chained::<VkImportMemoryFdInfoKHR>((*info).pNext);
+        let import = import.filter(|i| i.handleType != 0);
+        let export = chained::<VkExportMemoryAllocateInfo>((*info).pNext);
+        let export = export.is_some_and(|e| e.handleTypes != 0);
         let chunk = match import {
             Some(i) if i.handleType & !SHARE_HANDLES != 0 => Err(VK_ERROR_INVALID_EXTERNAL_HANDLE),
             Some(i) => dev.accept(i.fd),
@@ -1008,11 +1004,7 @@ pub(crate) unsafe extern "system" fn queue_submit(
     let batches = submits.iter().map(|s| {
         // SAFETY: `s` is a valid submit info naming this driver's objects.
         unsafe {
-            let timeline = find_in_chain(
-                s.pNext as *mut c_void,
-                VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-            )
-            .map(|t| &*t.cast::<VkTimelineSemaphoreSubmitInfo>());
+            let timeline = chained::<VkTimelineSemaphoreSubmitInfo>(s.pNext);
             let waited = timeline.map_or(&[][..], |t| {
                 slice(t.pWaitSemaphoreValues, t.waitSemaphoreValueCount)
             });
@@ -1094,6 +1086,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::cmd;
+    use crate::handle::create;
     use crate::vk_defs::{
         VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_LEVEL_SECONDARY,
         VkCommandBufferAllocateInfo, VkCommandBufferLevel, VkCommandPool, VkCommandPoolCreateInfo,
@@ -1289,7 +1282,7 @@ pub(crate) mod tests {
             unsafe {
                 assert_eq!(create_device(phys, &dci, null(), &mut dev), VK_SUCCESS);
                 get_device_queue(dev, COMPUTE_FAMILY, 0, &mut queue);
-                cmd::create_command_pool(dev, &pci, null(), &mut pool);
+                create::<_, cmd::CommandPool>(dev, &pci, null(), &mut pool);
             }
             Self {
                 probe,

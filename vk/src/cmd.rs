@@ -15,10 +15,10 @@ use super::gfx12::dispatch::{DispatchShader, Grid, Groups, ScratchRing, emit_dis
 use super::gfx12::draw::{Known, Made};
 use super::gfx12::regs::Regs;
 use super::handle::{
-    dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, firsts, handle, handle_mut,
-    new_dispatchable, new_handle, slice, slice_mut,
+    Create, dispatchable, dispatchable_mut, drop_dispatchable, drop_handle, firsts, handle,
+    handle_mut, new_dispatchable, slice, slice_mut,
 };
-use super::instance::find_in_chain;
+use super::instance::chained;
 use super::internal::{ClearSpec, clear_attachments};
 use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
@@ -42,10 +42,7 @@ use super::vk_defs::{
     VK_ERROR_UNKNOWN, VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
     VK_PIPELINE_STAGE_2_BLIT_BIT, VK_PIPELINE_STAGE_2_CLEAR_BIT,
     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
-    VK_PIPELINE_STAGE_2_HOST_BIT, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
-    VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR,
-    VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR,
-    VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR, VK_SUCCESS,
+    VK_PIPELINE_STAGE_2_HOST_BIT, VK_PIPELINE_STAGE_2_RESOLVE_BIT, VK_SUCCESS,
     VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR, VK_WHOLE_SIZE, VkAccessFlags2, VkAllocationCallbacks,
     VkBuffer, VkBufferCopy, VkBufferMemoryBarrier, VkClearRect, VkCommandBuffer,
     VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandBufferResetFlags,
@@ -586,21 +583,15 @@ pub(crate) unsafe fn cb<'a>(h: VkCommandBuffer) -> &'a mut CommandBuffer {
     unsafe { dispatchable_mut::<CommandBuffer>(h) }
 }
 
-pub(crate) unsafe extern "system" fn create_command_pool(
-    h: VkDevice,
-    info: *const VkCommandPoolCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkCommandPool,
-) -> VkResult {
-    // SAFETY: this driver's device; valid info and out pointer.
-    unsafe {
-        *out = new_handle(CommandPool {
-            device: dispatchable::<Device>(h),
-            kind: CmdKind::from_family((*info).queueFamilyIndex),
+impl Create<VkCommandPoolCreateInfo> for CommandPool {
+    unsafe fn create(h: VkDevice, info: &VkCommandPoolCreateInfo) -> Result<Self, VkResult> {
+        Ok(Self {
+            // SAFETY: this driver's device.
+            device: unsafe { dispatchable::<Device>(h) },
+            kind: CmdKind::from_family(info.queueFamilyIndex),
             buffers: Vec::new(),
         })
-    };
-    VK_SUCCESS
+    }
 }
 
 pub(crate) unsafe extern "system" fn destroy_command_pool(
@@ -1360,27 +1351,22 @@ unsafe fn decode_video(c: &mut CommandBuffer, coding: Coding, i: &VkVideoDecodeI
         };
         let coded = match codec {
             Codec::H264 => {
-                let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR;
-                let Some(h264) = find_in_chain(i.pNext as *mut c_void, ty) else {
+                let Some(h264) = chained::<VkVideoDecodeH264PictureInfoKHR>(i.pNext) else {
                     return c.fail(VK_ERROR_UNKNOWN, "a decode without its H.264 picture info");
                 };
-                let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR;
                 let info = |s: &VkVideoReferenceSlotInfoKHR| {
-                    let dpb = find_in_chain(s.pNext as *mut c_void, ty)?;
-                    Some(*(*dpb.cast::<VkVideoDecodeH264DpbSlotInfoKHR>()).pStdReferenceInfo)
+                    chained::<VkVideoDecodeH264DpbSlotInfoKHR>(s.pNext)
+                        .map(|d| *d.pStdReferenceInfo)
                 };
                 let Some(infos) = slots.iter().map(info).collect() else {
                     return c.fail(VK_ERROR_UNKNOWN, "a reference without its H.264 info");
                 };
-                let h264 = &*h264.cast::<VkVideoDecodeH264PictureInfoKHR>();
                 Coded::H264(&*h264.pStdPictureInfo, infos)
             }
             Codec::Av1 => {
-                let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR;
-                let Some(av1) = find_in_chain(i.pNext as *mut c_void, ty) else {
+                let Some(av1) = chained::<VkVideoDecodeAV1PictureInfoKHR>(i.pNext) else {
                     return c.fail(VK_ERROR_UNKNOWN, "a decode without its AV1 picture info");
                 };
-                let av1 = &*av1.cast::<VkVideoDecodeAV1PictureInfoKHR>();
                 let std = &*av1.pStdPictureInfo;
                 let tile_info = &*std.pTileInfo;
                 Coded::Av1 {

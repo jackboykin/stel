@@ -12,7 +12,7 @@ use stel_core::vm::VA_WINDOW_BYTES;
 use super::format::{Format, format};
 use super::format_caps_defs::caps;
 use super::handle::{dispatchable, enumerate, enumerate_into, slice};
-use super::instance::{find_in_chain, put_chained as put};
+use super::instance::{chained, chained_mut, put_chained as put};
 use super::internal::{buffer_copies, unorm_of_srgb};
 use super::modifier_defs::{AMD_FMT_MOD_GFX12_64K_2D, DRM_FORMAT_MOD_LINEAR};
 use super::resource::{depth_plane, planes_of};
@@ -23,7 +23,7 @@ use super::sync::SYNC_FD;
 use super::video::Codec;
 use super::view::Borders;
 use super::vk_defs::{
-    Feature, VK_COMPONENT_SWIZZLE_IDENTITY, VK_DRIVER_ID_AMD_OPEN_SOURCE,
+    Chained, Feature, VK_COMPONENT_SWIZZLE_IDENTITY, VK_DRIVER_ID_AMD_OPEN_SOURCE,
     VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR,
     VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
     VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
@@ -51,78 +51,34 @@ use super::vk_defs::{
     VK_QUEUE_TRANSFER_BIT, VK_QUEUE_VIDEO_DECODE_BIT_KHR, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
     VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT,
     VK_SCOPE_SUBGROUP_KHR, VK_SEMAPHORE_TYPE_TIMELINE, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
-    VK_SHADER_STAGE_COMPUTE_BIT, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT,
-    VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
-    VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3,
-    VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
-    VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
-    VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR,
-    VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR,
-    VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_CAPABILITIES_KHR,
-    VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR,
-    VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR,
-    VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR,
-    VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
-    VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR, VK_SUCCESS,
-    VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR,
-    VkBaseOutStructure, VkComponentMapping, VkComponentTypeKHR, VkCooperativeMatrixPropertiesKHR,
-    VkDrmFormatModifierProperties2EXT, VkDrmFormatModifierPropertiesEXT,
-    VkDrmFormatModifierPropertiesList2EXT, VkDrmFormatModifierPropertiesListEXT,
-    VkExtensionProperties, VkExtent3D, VkExternalBufferProperties, VkExternalFenceProperties,
-    VkExternalImageFormatProperties, VkExternalMemoryHandleTypeFlagBits,
-    VkExternalMemoryHandleTypeFlags, VkExternalMemoryProperties, VkExternalSemaphoreProperties,
-    VkFormat, VkFormatFeatureFlags, VkFormatProperties, VkFormatProperties2, VkFormatProperties3,
-    VkImageCreateFlags, VkImageDrmFormatModifierExplicitCreateInfoEXT,
-    VkImageDrmFormatModifierListCreateInfoEXT, VkImageFormatProperties, VkImageFormatProperties2,
-    VkImageTiling, VkImageType, VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType,
-    VkOffset2D, VkPhysicalDevice, VkPhysicalDeviceCooperativeMatrixPropertiesKHR,
-    VkPhysicalDeviceCustomBorderColorPropertiesEXT, VkPhysicalDeviceDepthStencilResolveProperties,
-    VkPhysicalDeviceDescriptorIndexingProperties, VkPhysicalDeviceDriverProperties,
-    VkPhysicalDeviceDrmPropertiesEXT, VkPhysicalDeviceExternalBufferInfo,
-    VkPhysicalDeviceExternalFenceInfo, VkPhysicalDeviceExternalImageFormatInfo,
-    VkPhysicalDeviceExternalSemaphoreInfo, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
-    VkPhysicalDeviceFloatControlsProperties, VkPhysicalDeviceGroupProperties,
-    VkPhysicalDeviceIDProperties, VkPhysicalDeviceImageDrmFormatModifierInfoEXT,
-    VkPhysicalDeviceImageFormatInfo2, VkPhysicalDeviceInlineUniformBlockProperties,
-    VkPhysicalDeviceLimits, VkPhysicalDeviceLineRasterizationProperties,
-    VkPhysicalDeviceMaintenance3Properties, VkPhysicalDeviceMaintenance4Properties,
-    VkPhysicalDeviceMaintenance5Properties, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceMemoryProperties2, VkPhysicalDeviceMultiviewProperties,
-    VkPhysicalDevicePointClippingProperties, VkPhysicalDeviceProperties,
-    VkPhysicalDeviceProperties2, VkPhysicalDeviceProtectedMemoryProperties,
-    VkPhysicalDeviceRobustness2PropertiesKHR, VkPhysicalDeviceSamplerFilterMinmaxProperties,
+    VK_SHADER_STAGE_COMPUTE_BIT, VK_SUCCESS, VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR,
+    VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR, VkBaseOutStructure, VkComponentMapping,
+    VkComponentTypeKHR, VkCooperativeMatrixPropertiesKHR, VkDrmFormatModifierProperties2EXT,
+    VkDrmFormatModifierPropertiesEXT, VkDrmFormatModifierPropertiesList2EXT,
+    VkDrmFormatModifierPropertiesListEXT, VkExtensionProperties, VkExtent3D,
+    VkExternalBufferProperties, VkExternalFenceProperties, VkExternalImageFormatProperties,
+    VkExternalMemoryHandleTypeFlagBits, VkExternalMemoryHandleTypeFlags,
+    VkExternalMemoryProperties, VkExternalSemaphoreProperties, VkFormat, VkFormatFeatureFlags,
+    VkFormatProperties, VkFormatProperties2, VkFormatProperties3, VkImageCreateFlags,
+    VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierListCreateInfoEXT,
+    VkImageFormatProperties, VkImageFormatProperties2, VkImageTiling, VkImageType,
+    VkImageUsageFlags, VkInstance, VkMemoryHeap, VkMemoryType, VkOffset2D, VkPhysicalDevice,
+    VkPhysicalDeviceCooperativeMatrixPropertiesKHR, VkPhysicalDeviceCustomBorderColorPropertiesEXT,
+    VkPhysicalDeviceDepthStencilResolveProperties, VkPhysicalDeviceDescriptorIndexingProperties,
+    VkPhysicalDeviceDriverProperties, VkPhysicalDeviceDrmPropertiesEXT,
+    VkPhysicalDeviceExternalBufferInfo, VkPhysicalDeviceExternalFenceInfo,
+    VkPhysicalDeviceExternalImageFormatInfo, VkPhysicalDeviceExternalSemaphoreInfo,
+    VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceFloatControlsProperties,
+    VkPhysicalDeviceGroupProperties, VkPhysicalDeviceIDProperties,
+    VkPhysicalDeviceImageDrmFormatModifierInfoEXT, VkPhysicalDeviceImageFormatInfo2,
+    VkPhysicalDeviceInlineUniformBlockProperties, VkPhysicalDeviceLimits,
+    VkPhysicalDeviceLineRasterizationProperties, VkPhysicalDeviceMaintenance3Properties,
+    VkPhysicalDeviceMaintenance4Properties, VkPhysicalDeviceMaintenance5Properties,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMemoryProperties2,
+    VkPhysicalDeviceMultiviewProperties, VkPhysicalDevicePointClippingProperties,
+    VkPhysicalDeviceProperties, VkPhysicalDeviceProperties2,
+    VkPhysicalDeviceProtectedMemoryProperties, VkPhysicalDeviceRobustness2PropertiesKHR,
+    VkPhysicalDeviceSamplerFilterMinmaxProperties,
     VkPhysicalDeviceShaderIntegerDotProductProperties, VkPhysicalDeviceSparseImageFormatInfo2,
     VkPhysicalDeviceSubgroupProperties, VkPhysicalDeviceSubgroupSizeControlProperties,
     VkPhysicalDeviceTexelBufferAlignmentProperties, VkPhysicalDeviceTimelineSemaphoreProperties,
@@ -134,9 +90,8 @@ use super::vk_defs::{
     VkQueueFamilyQueryResultStatusPropertiesKHR, VkQueueFamilyVideoPropertiesKHR, VkResult,
     VkSampleCountFlagBits, VkSemaphoreTypeCreateInfo, VkSparseImageFormatProperties,
     VkSparseImageFormatProperties2, VkStructureType, VkVideoCapabilitiesKHR,
-    VkVideoCodecOperationFlagsKHR, VkVideoDecodeAV1CapabilitiesKHR, VkVideoDecodeAV1ProfileInfoKHR,
-    VkVideoDecodeCapabilitiesKHR, VkVideoDecodeH264CapabilitiesKHR,
-    VkVideoDecodeH264ProfileInfoKHR, VkVideoFormatPropertiesKHR, VkVideoProfileInfoKHR,
+    VkVideoCodecOperationFlagsKHR, VkVideoDecodeAV1CapabilitiesKHR, VkVideoDecodeCapabilitiesKHR,
+    VkVideoDecodeH264CapabilitiesKHR, VkVideoFormatPropertiesKHR, VkVideoProfileInfoKHR,
     VkVideoProfileListInfoKHR,
 };
 use super::{Shared, advert, decode};
@@ -326,6 +281,7 @@ fn vulkan_1_1_props(p: &stel_core::props::DeviceProps) -> VkPhysicalDeviceVulkan
         v.maxMultiviewViewCount = 32;
         v.maxMultiviewInstanceIndex = i32::MAX as u32;
     }
+    // A set's slots are 32 bytes, addressed by 32-bit offsets.
     v.maxPerSetDescriptors = u32::MAX / 32;
     v.maxMemoryAllocationSize = VA_WINDOW_BYTES;
     v
@@ -377,234 +333,129 @@ fn vulkan_1_3_props() -> VkPhysicalDeviceVulkan13Properties {
     v
 }
 
-/// Fill the property structure `s` of type `ty` in a `VkPhysicalDeviceProperties2`
-/// chain, keeping its `sType` and `pNext`; others are left as they are.
-///
+macro_rules! properties {
+    (($ty:ident, $s:ident) $($of:ident $members:tt $(in $from:ident)?;)*) => {
+        $(if $ty == $of::TYPE {
+            let mut v: $of = super::vk_defs::zeroed();
+            properties!(@ v $members $($from)?);
+            return put($s, v);
+        })*
+    };
+    (@ $v:ident {}) => { let _ = &mut $v; };
+    (@ $v:ident { $($member:ident),* } $from:ident) => { $($v.$member = $from.$member;)* };
+    (@ $v:ident { $($member:ident: $value:expr),* }) => { $($v.$member = $value;)* };
+}
+
 /// # Safety
 /// `s` points at a structure of type `ty`.
 unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_void) {
     let p = &shared.props;
-    // SAFETY: plain data, filled below; `s` per the contract above.
+    let (v11, v12) = (vulkan_1_1_props(p), vulkan_1_2_props(p));
+    let v13 = vulkan_1_3_props();
+    let nodes = shared.card().drm().unwrap_or_default();
+    let number = |n: Option<u32>| i64::from(n.unwrap_or(0));
+    let borders = match advert::offers(Feature::customBorderColors) {
+        true => Borders::SLOTS.into(),
+        false => 0,
+    };
+    // SAFETY: per the contract above.
     unsafe {
+        properties! { (ty, s)
+            VkPhysicalDeviceIDProperties { deviceUUID, driverUUID } in v11;
+            VkPhysicalDevicePointClippingProperties { pointClippingBehavior } in v11;
+            VkPhysicalDeviceMultiviewProperties {
+                maxMultiviewViewCount, maxMultiviewInstanceIndex
+            } in v11;
+            VkPhysicalDeviceMaintenance3Properties {
+                maxPerSetDescriptors, maxMemoryAllocationSize
+            } in v11;
+            VkPhysicalDeviceSubgroupProperties {
+                subgroupSize: v11.subgroupSize,
+                supportedStages: v11.subgroupSupportedStages,
+                supportedOperations: v11.subgroupSupportedOperations
+            };
+            VkPhysicalDeviceDriverProperties {
+                driverID, driverName, driverInfo, conformanceVersion
+            } in v12;
+            VkPhysicalDeviceFloatControlsProperties {
+                denormBehaviorIndependence, roundingModeIndependence
+            } in v12;
+            VkPhysicalDeviceDepthStencilResolveProperties {
+                supportedDepthResolveModes, supportedStencilResolveModes
+            } in v12;
+            VkPhysicalDeviceTimelineSemaphoreProperties {
+                maxTimelineSemaphoreValueDifference
+            } in v12;
+            VkPhysicalDeviceMaintenance4Properties { maxBufferSize } in v13;
+            VkPhysicalDeviceSubgroupSizeControlProperties {
+                minSubgroupSize, maxSubgroupSize, maxComputeWorkgroupSubgroups,
+                requiredSubgroupSizeStages
+            } in v13;
+            VkPhysicalDeviceInlineUniformBlockProperties {
+                maxInlineUniformBlockSize, maxPerStageDescriptorInlineUniformBlocks,
+                maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks,
+                maxDescriptorSetInlineUniformBlocks,
+                maxDescriptorSetUpdateAfterBindInlineUniformBlocks
+            } in v13;
+            VkPhysicalDeviceTexelBufferAlignmentProperties {
+                storageTexelBufferOffsetAlignmentBytes,
+                storageTexelBufferOffsetSingleTexelAlignment,
+                uniformTexelBufferOffsetAlignmentBytes,
+                uniformTexelBufferOffsetSingleTexelAlignment
+            } in v13;
+            VkPhysicalDeviceShaderIntegerDotProductProperties {
+                integerDotProduct4x8BitPackedUnsignedAccelerated,
+                integerDotProduct4x8BitPackedSignedAccelerated,
+                integerDotProduct4x8BitPackedMixedSignednessAccelerated
+            } in v13;
+            VkPhysicalDeviceDrmPropertiesEXT {
+                hasPrimary: nodes.primary.is_some().into(),
+                primaryMajor: number(nodes.primary.map(|n| n.0)),
+                primaryMinor: number(nodes.primary.map(|n| n.1)),
+                hasRender: nodes.render.is_some().into(),
+                renderMajor: number(nodes.render.map(|n| n.0)),
+                renderMinor: number(nodes.render.map(|n| n.1))
+            };
+            VkPhysicalDeviceLineRasterizationProperties { lineSubPixelPrecisionBits: 4 };
+            // Claims run past a full buffer's end before they are given back,
+            // so the size is half the 32-bit range.
+            VkPhysicalDeviceTransformFeedbackPropertiesEXT {
+                maxTransformFeedbackStreams: 1,
+                maxTransformFeedbackBuffers: XFB_BUFFERS as u32,
+                maxTransformFeedbackBufferSize: 1 << 31,
+                maxTransformFeedbackStreamDataSize: 512,
+                maxTransformFeedbackBufferDataSize: 512,
+                maxTransformFeedbackBufferDataStride: 512,
+                transformFeedbackDraw: 1
+            };
+            VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT {
+                maxVertexAttribDivisor: u32::MAX
+            };
+            VkPhysicalDeviceVertexAttributeDivisorProperties {
+                maxVertexAttribDivisor: u32::MAX,
+                supportsNonZeroFirstInstance: 1
+            };
+            // Every slot of the border colour table.
+            VkPhysicalDeviceCustomBorderColorPropertiesEXT {
+                maxCustomBorderColorSamplers: borders
+            };
+            // Buffer descriptors bound ranges in 4-byte units.
+            VkPhysicalDeviceRobustness2PropertiesKHR {
+                robustStorageBufferAccessSizeAlignment: 4,
+                robustUniformBufferAccessSizeAlignment: 4
+            };
+            VkPhysicalDeviceCooperativeMatrixPropertiesKHR {
+                cooperativeMatrixSupportedStages: VK_SHADER_STAGE_COMPUTE_BIT
+            };
+            VkPhysicalDeviceProtectedMemoryProperties {};
+            VkPhysicalDeviceMaintenance5Properties {};
+            VkPhysicalDeviceDescriptorIndexingProperties {};
+            VkPhysicalDeviceSamplerFilterMinmaxProperties {};
+        }
         match ty {
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES => {
-                let mut v: VkPhysicalDeviceIDProperties = super::vk_defs::zeroed();
-                v.deviceUUID[..4].copy_from_slice(&[0x02, 0x10, 0x50, 0x75]);
-                v.deviceUUID[4..6].copy_from_slice(&p.vendor_id.to_le_bytes());
-                v.deviceUUID[6..8].copy_from_slice(&p.device_id.to_le_bytes());
-                v.driverUUID[..4].copy_from_slice(b"stel");
-                v.driverUUID[4..6].copy_from_slice(&[p.isa.gfx_major, p.isa.gfx_minor]);
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT => {
-                let mut v: VkPhysicalDeviceDrmPropertiesEXT = super::vk_defs::zeroed();
-                let nodes = shared.card().drm().unwrap_or_default();
-                if let Some((major, minor)) = nodes.primary {
-                    v.hasPrimary = 1;
-                    v.primaryMajor = major as i64;
-                    v.primaryMinor = minor as i64;
-                }
-                if let Some((major, minor)) = nodes.render {
-                    v.hasRender = 1;
-                    v.renderMajor = major as i64;
-                    v.renderMinor = minor as i64;
-                }
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES => {
-                let mut v: VkPhysicalDeviceSubgroupProperties = super::vk_defs::zeroed();
-                v.subgroupSize = advert::waves().usual.lanes();
-                v.supportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
-                v.supportedOperations = advert::subgroup_operations();
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_POINT_CLIPPING_PROPERTIES => {
-                let mut v: VkPhysicalDevicePointClippingProperties = super::vk_defs::zeroed();
-                v.pointClippingBehavior = VK_POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES => {
-                let mut v: VkPhysicalDeviceMaintenance3Properties = super::vk_defs::zeroed();
-                // A set's slots are 32 bytes, addressed by 32-bit offsets.
-                v.maxPerSetDescriptors = u32::MAX / 32;
-                // An allocation is one mapping; how much the card holds is
-                // the heap's to say.
-                v.maxMemoryAllocationSize = VA_WINDOW_BYTES;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES => {
-                // No image has more than one sample, so no resolve is ever
-                // asked; the mode every driver must offer is offered.
-                let mut v: VkPhysicalDeviceDepthStencilResolveProperties = super::vk_defs::zeroed();
-                v.supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
-                v.supportedStencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_PROPERTIES => {
-                // What radv reports of the same rasterizer, and the least
-                // Vulkan allows.
-                let mut v: VkPhysicalDeviceLineRasterizationProperties = super::vk_defs::zeroed();
-                v.lineSubPixelPrecisionBits = 4;
-                put(s, v);
-            }
-            // Any divisor: the vertex shader divides by a multiply, and
-            // counts from the first instance, which may be any.
-            // One stream, four buffers; a vertex's captured data is held in
-            // the subgroup's lds. Draws by a byte count use the opaque draw
-            // registers; stream queries are not yet built.
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT => {
-                let mut v: VkPhysicalDeviceTransformFeedbackPropertiesEXT =
-                    super::vk_defs::zeroed();
-                v.maxTransformFeedbackStreams = 1;
-                v.maxTransformFeedbackBuffers = XFB_BUFFERS as u32;
-                // Claims run past a full buffer's end before they are given
-                // back; half the 32-bit range leaves them room.
-                v.maxTransformFeedbackBufferSize = 1 << 31;
-                v.maxTransformFeedbackStreamDataSize = 512;
-                v.maxTransformFeedbackBufferDataSize = 512;
-                v.maxTransformFeedbackBufferDataStride = 512;
-                v.transformFeedbackDraw = 1;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES_EXT => {
-                let mut v: VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT =
-                    super::vk_defs::zeroed();
-                v.maxVertexAttribDivisor = u32::MAX;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES => {
-                let mut v: VkPhysicalDeviceVertexAttributeDivisorProperties =
-                    super::vk_defs::zeroed();
-                v.maxVertexAttribDivisor = u32::MAX;
-                v.supportsNonZeroFirstInstance = 1;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT => {
-                // Every slot of the border colour table.
-                let mut v: VkPhysicalDeviceCustomBorderColorPropertiesEXT =
-                    super::vk_defs::zeroed();
-                if advert::offers(Feature::customBorderColors) {
-                    v.maxCustomBorderColorSamplers = Borders::SLOTS.into();
-                }
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_KHR => {
-                // Buffer descriptors bound ranges in 4-byte units.
-                let mut v: VkPhysicalDeviceRobustness2PropertiesKHR = super::vk_defs::zeroed();
-                v.robustStorageBufferAccessSizeAlignment = 4;
-                v.robustUniformBufferAccessSizeAlignment = 4;
-                put(s, v);
-            }
-            // A view is a replay into a layer: any of the view mask's 32
-            // bits, and the instance index untouched (read signed in shaders).
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES => {
-                let mut v: VkPhysicalDeviceMultiviewProperties = super::vk_defs::zeroed();
-                if advert::offers(Feature::multiview) {
-                    v.maxMultiviewViewCount = 32;
-                    v.maxMultiviewInstanceIndex = i32::MAX as u32;
-                }
-                put(s, v);
-            }
-            // A semaphore's value and a wait's are compared as they are
-            // given, however far apart.
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES => {
-                let mut v: VkPhysicalDeviceTimelineSemaphoreProperties = super::vk_defs::zeroed();
-                v.maxTimelineSemaphoreValueDifference = u64::MAX;
-                put(s, v);
-            }
-            // Protected memory and maintenance5's guarantees: none offered,
-            // which their zeroed limits say.
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROTECTED_MEMORY_PROPERTIES => put(
-                s,
-                super::vk_defs::zeroed::<VkPhysicalDeviceProtectedMemoryProperties>(),
-            ),
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_PROPERTIES => put(
-                s,
-                super::vk_defs::zeroed::<VkPhysicalDeviceMaintenance5Properties>(),
-            ),
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES => {
-                put(s, vulkan_1_1_props(p));
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES => {
-                put(s, vulkan_1_2_props(p));
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES => {
-                let p12 = vulkan_1_2_props(p);
-                let mut v: VkPhysicalDeviceDriverProperties = super::vk_defs::zeroed();
-                v.driverID = p12.driverID;
-                v.driverName = p12.driverName;
-                v.driverInfo = p12.driverInfo;
-                v.conformanceVersion = p12.conformanceVersion;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES => {
-                let p12 = vulkan_1_2_props(p);
-                let mut v: VkPhysicalDeviceFloatControlsProperties = super::vk_defs::zeroed();
-                v.denormBehaviorIndependence = p12.denormBehaviorIndependence;
-                v.roundingModeIndependence = p12.roundingModeIndependence;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES => put(
-                s,
-                super::vk_defs::zeroed::<VkPhysicalDeviceDescriptorIndexingProperties>(),
-            ),
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES => put(
-                s,
-                super::vk_defs::zeroed::<VkPhysicalDeviceSamplerFilterMinmaxProperties>(),
-            ),
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES => {
-                put(s, vulkan_1_3_props());
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES => {
-                let mut v: VkPhysicalDeviceMaintenance4Properties = super::vk_defs::zeroed();
-                v.maxBufferSize = VA_WINDOW_BYTES;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES => {
-                let mut v: VkPhysicalDeviceSubgroupSizeControlProperties = super::vk_defs::zeroed();
-                let sizes = subgroup_sizes(advert::waves().widest);
-                v.minSubgroupSize = sizes.min;
-                v.maxSubgroupSize = sizes.max;
-                v.maxComputeWorkgroupSubgroups = sizes.per_workgroup;
-                v.requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR => {
-                let mut v: VkPhysicalDeviceCooperativeMatrixPropertiesKHR =
-                    super::vk_defs::zeroed();
-                v.cooperativeMatrixSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_PROPERTIES => {
-                let mut v: VkPhysicalDeviceInlineUniformBlockProperties = super::vk_defs::zeroed();
-                v.maxInlineUniformBlockSize = 256;
-                v.maxPerStageDescriptorInlineUniformBlocks = 4;
-                v.maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks = 4;
-                v.maxDescriptorSetInlineUniformBlocks = 4;
-                v.maxDescriptorSetUpdateAfterBindInlineUniformBlocks = 4;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES => {
-                let mut v: VkPhysicalDeviceTexelBufferAlignmentProperties =
-                    super::vk_defs::zeroed();
-                v.storageTexelBufferOffsetAlignmentBytes = 4;
-                v.storageTexelBufferOffsetSingleTexelAlignment = 1;
-                v.uniformTexelBufferOffsetAlignmentBytes = 4;
-                v.uniformTexelBufferOffsetSingleTexelAlignment = 1;
-                put(s, v);
-            }
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES => {
-                let p = vulkan_1_3_props();
-                let mut v: VkPhysicalDeviceShaderIntegerDotProductProperties =
-                    super::vk_defs::zeroed();
-                v.integerDotProduct4x8BitPackedUnsignedAccelerated =
-                    p.integerDotProduct4x8BitPackedUnsignedAccelerated;
-                v.integerDotProduct4x8BitPackedSignedAccelerated =
-                    p.integerDotProduct4x8BitPackedSignedAccelerated;
-                v.integerDotProduct4x8BitPackedMixedSignednessAccelerated =
-                    p.integerDotProduct4x8BitPackedMixedSignednessAccelerated;
-                put(s, v);
-            }
+            VkPhysicalDeviceVulkan11Properties::TYPE => put(s, v11),
+            VkPhysicalDeviceVulkan12Properties::TYPE => put(s, v12),
+            VkPhysicalDeviceVulkan13Properties::TYPE => put(s, v13),
             _ => {}
         }
     }
@@ -793,14 +644,11 @@ pub(crate) unsafe extern "system" fn get_queue_family_properties2(
         enumerate_into(n, count, out, |i, to| {
             let (family, operations) = families[i];
             to.queueFamilyProperties = family;
-            let ty = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR;
-            if let Some(v) = find_in_chain(to.pNext, ty) {
-                (*v.cast::<VkQueueFamilyVideoPropertiesKHR>()).videoCodecOperations = operations;
+            if let Some(v) = chained_mut::<VkQueueFamilyVideoPropertiesKHR>(to.pNext) {
+                v.videoCodecOperations = operations;
             }
-            let ty = VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR;
-            if let Some(q) = find_in_chain(to.pNext, ty) {
-                (*q.cast::<VkQueueFamilyQueryResultStatusPropertiesKHR>())
-                    .queryResultStatusSupport = 0;
+            if let Some(q) = chained_mut::<VkQueueFamilyQueryResultStatusPropertiesKHR>(to.pNext) {
+                q.queryResultStatusSupport = 0;
             }
         });
     }
@@ -1196,8 +1044,7 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
         let f = format_features(format);
         (*out).formatProperties = f;
         let next = (*out).pNext;
-        if let Some(p) = find_in_chain(next, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3) {
-            let p = &mut *p.cast::<VkFormatProperties3>();
+        if let Some(p) = chained_mut::<VkFormatProperties3>(next) {
             let extra = |raw: u64, base: VkFormatFeatureFlags| {
                 let cmp = if base & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT != 0 {
                     raw & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT
@@ -1218,18 +1065,14 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
             drmFormatModifierTilingFeatures: features,
         });
         let offered: Vec<_> = offered.collect();
-        let list = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT;
-        if let Some(l) = find_in_chain(next, list) {
-            let l = &mut *l.cast::<VkDrmFormatModifierPropertiesListEXT>();
+        if let Some(l) = chained_mut::<VkDrmFormatModifierPropertiesListEXT>(next) {
             enumerate(
                 &offered,
                 &mut l.drmFormatModifierCount,
                 l.pDrmFormatModifierProperties,
             );
         }
-        let list = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT;
-        if let Some(l) = find_in_chain(next, list) {
-            let l = &mut *l.cast::<VkDrmFormatModifierPropertiesList2EXT>();
+        if let Some(l) = chained_mut::<VkDrmFormatModifierPropertiesList2EXT>(next) {
             let wide = offered.iter().map(|m| VkDrmFormatModifierProperties2EXT {
                 drmFormatModifier: m.drmFormatModifier,
                 drmFormatModifierPlaneCount: m.drmFormatModifierPlaneCount,
@@ -1283,23 +1126,13 @@ pub(crate) unsafe fn tiling_of(
     if tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT {
         return Some(tiling);
     }
-    let next = next as *mut c_void;
-    // SAFETY: per the contract above.
-    let named = |ty| unsafe { find_in_chain(next, ty) };
-    // SAFETY: each structure found is of the type asked, its list as long
-    // as it says.
-    let asked: &[u64] = unsafe {
-        let info = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT;
-        let list = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT;
-        let explicit = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
-        if let Some(i) = named(info) {
-            let i = &*i.cast::<VkPhysicalDeviceImageDrmFormatModifierInfoEXT>();
+    // SAFETY: per the contract above; a list is as long as it says.
+    let asked = unsafe {
+        if let Some(i) = chained::<VkPhysicalDeviceImageDrmFormatModifierInfoEXT>(next) {
             core::slice::from_ref(&i.drmFormatModifier)
-        } else if let Some(l) = named(list) {
-            let l = &*l.cast::<VkImageDrmFormatModifierListCreateInfoEXT>();
+        } else if let Some(l) = chained::<VkImageDrmFormatModifierListCreateInfoEXT>(next) {
             slice(l.pDrmFormatModifiers, l.drmFormatModifierCount)
-        } else if let Some(e) = named(explicit) {
-            let e = &*e.cast::<VkImageDrmFormatModifierExplicitCreateInfoEXT>();
+        } else if let Some(e) = chained::<VkImageDrmFormatModifierExplicitCreateInfoEXT>(next) {
             core::slice::from_ref(&e.drmFormatModifier)
         } else {
             &[]
@@ -1321,28 +1154,14 @@ pub(crate) unsafe extern "system" fn get_image_format_properties2(
     // SAFETY: valid info and out pointers, their chains valid.
     unsafe {
         let i = &*info;
-        let ty = find_in_chain(
-            i.pNext as *mut c_void,
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
-        )
-        .map_or(0, |e| {
-            (*e.cast::<VkPhysicalDeviceExternalImageFormatInfo>()).handleType
-        });
+        let ty =
+            chained::<VkPhysicalDeviceExternalImageFormatInfo>(i.pNext).map_or(0, |e| e.handleType);
         let memory = external_memory(ty);
         if ty != 0 && memory.externalMemoryFeatures == 0 {
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
-        if let Some(p) = find_in_chain(
-            (*out).pNext,
-            VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
-        ) {
-            put(
-                p,
-                VkExternalImageFormatProperties {
-                    externalMemoryProperties: memory,
-                    ..super::vk_defs::zeroed()
-                },
-            );
+        if let Some(p) = chained_mut::<VkExternalImageFormatProperties>((*out).pNext) {
+            p.externalMemoryProperties = memory;
         }
         let Some(tiling) = tiling_of(i.format, i.tiling, i.pNext, i.type_, i.usage) else {
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -1364,11 +1183,7 @@ pub(crate) unsafe extern "system" fn get_image_format_properties2(
 pub(crate) unsafe fn video_profile(p: *const VkVideoProfileInfoKHR) -> Result<Codec, VkResult> {
     // SAFETY: per the contract above; a structure of the type found.
     unsafe {
-        let next = (*p).pNext as *mut c_void;
-        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR;
-        let h264 = find_in_chain(next, ty).map(|h| &*h.cast::<VkVideoDecodeH264ProfileInfoKHR>());
-        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR;
-        let av1 = find_in_chain(next, ty).map(|a| &*a.cast::<VkVideoDecodeAV1ProfileInfoKHR>());
+        let (h264, av1) = (chained((*p).pNext), chained((*p).pNext));
         decode::profile(&*p, h264, av1)
     }
 }
@@ -1376,14 +1191,12 @@ pub(crate) unsafe fn video_profile(p: *const VkVideoProfileInfoKHR) -> Result<Co
 /// # Safety
 /// `next` is a valid input chain.
 pub(crate) unsafe fn listed_profiles(next: *const c_void) -> Result<(), VkResult> {
-    let ty = VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR;
-    // SAFETY: per the contract above; a structure of the type found, whose
-    // profiles hold their count, each valid.
+    // SAFETY: per the contract above; the profiles hold their count, each
+    // valid.
     unsafe {
-        let Some(list) = find_in_chain(next as *mut c_void, ty) else {
+        let Some(list) = chained::<VkVideoProfileListInfoKHR>(next) else {
             return Ok(());
         };
-        let list = &*list.cast::<VkVideoProfileListInfoKHR>();
         let profiles = slice(list.pProfiles, list.profileCount);
         profiles.iter().try_for_each(|p| video_profile(p).map(drop))
     }
@@ -1409,19 +1222,15 @@ pub(crate) unsafe extern "system" fn get_video_capabilities(
         c.maxDpbSlots = codec.slots();
         c.maxActiveReferencePictures = decode::max_active_references(codec);
         c.stdHeaderVersion = decode::std_header(codec);
-        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR;
-        if let Some(d) = find_in_chain(c.pNext, ty) {
-            (*d.cast::<VkVideoDecodeCapabilitiesKHR>()).flags = decode::DECODE_CAPABILITIES;
+        if let Some(d) = chained_mut::<VkVideoDecodeCapabilitiesKHR>(c.pNext) {
+            d.flags = decode::DECODE_CAPABILITIES;
         }
-        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR;
-        if let Some(h) = find_in_chain(c.pNext, ty) {
-            let h = &mut *h.cast::<VkVideoDecodeH264CapabilitiesKHR>();
+        if let Some(h) = chained_mut::<VkVideoDecodeH264CapabilitiesKHR>(c.pNext) {
             h.maxLevelIdc = decode::MAX_LEVEL;
             h.fieldOffsetGranularity = VkOffset2D { x: 0, y: 0 };
         }
-        let ty = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_CAPABILITIES_KHR;
-        if let Some(a) = find_in_chain(c.pNext, ty) {
-            (*a.cast::<VkVideoDecodeAV1CapabilitiesKHR>()).maxLevel = decode::MAX_AV1_LEVEL;
+        if let Some(a) = chained_mut::<VkVideoDecodeAV1CapabilitiesKHR>(c.pNext) {
+            a.maxLevel = decode::MAX_AV1_LEVEL;
         }
     }
     VK_SUCCESS
@@ -1558,13 +1367,8 @@ pub(crate) unsafe extern "system" fn get_external_semaphore_properties(
     // SAFETY: valid info chain and out pointer.
     unsafe {
         let i = &*info;
-        let timeline = find_in_chain(
-            i.pNext as *mut c_void,
-            VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-        )
-        .is_some_and(|t| {
-            (*t.cast::<VkSemaphoreTypeCreateInfo>()).semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE
-        });
+        let timeline = chained::<VkSemaphoreTypeCreateInfo>(i.pNext)
+            .is_some_and(|t| t.semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE);
         let types = if i.handleType == SYNC_FD && !timeline {
             SYNC_FD
         } else {
@@ -1591,6 +1395,7 @@ mod tests {
         Compression, FORMATS, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM,
         VK_FORMAT_D16_UNORM, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT, VK_FORMAT_R8_UNORM,
         VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_S8_UINT,
+        VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
     };
 
     #[test]

@@ -11,8 +11,10 @@ use core::ffi::c_void;
 use std::sync::Arc;
 
 use super::vk_defs::{
-    VkBaseOutStructure, VkBufferCopy, VkBufferCopy2, VkBufferImageCopy, VkBufferImageCopy2,
-    VkImageBlit, VkImageBlit2, VkImageCopy, VkImageCopy2, VkImageResolve, VkImageResolve2,
+    VK_INCOMPLETE, VK_SUCCESS, VkAllocationCallbacks, VkAttachmentDescription,
+    VkAttachmentDescription2, VkAttachmentReference, VkAttachmentReference2, VkBaseOutStructure,
+    VkBufferCopy, VkBufferCopy2, VkBufferImageCopy, VkBufferImageCopy2, VkDevice, VkImageBlit,
+    VkImageBlit2, VkImageCopy, VkImageCopy2, VkImageResolve, VkImageResolve2, VkResult,
 };
 
 /// What a dispatchable object's first word must hold when created
@@ -71,10 +73,10 @@ pub(crate) unsafe fn slice<'a, T>(p: *const T, n: impl Count) -> &'a [T] {
 
 /// The structure a command hands an array of: one of the first version of
 /// the command, or the second's, which is the first's behind a type and a
-/// chain.
+/// chain. One second version says more after that.
 ///
 /// # Safety
-/// `First` begins `HEAD` bytes in, and nothing follows it.
+/// `First` begins `HEAD` bytes in.
 pub(crate) unsafe trait Versioned {
     type First;
     const HEAD: usize = size_of::<VkBaseOutStructure>();
@@ -96,6 +98,8 @@ macro_rules! versioned {
 }
 
 versioned! {
+    VkAttachmentDescription, VkAttachmentDescription2;
+    VkAttachmentReference, VkAttachmentReference2;
     VkBufferCopy, VkBufferCopy2;
     VkBufferImageCopy, VkBufferImageCopy2;
     VkImageBlit, VkImageBlit2;
@@ -111,11 +115,7 @@ pub(crate) unsafe fn firsts<'a, T: Versioned + 'a>(
     p: *const T,
     n: u32,
 ) -> impl Iterator<Item = &'a T::First> {
-    const {
-        assert!(
-            (T::HEAD + size_of::<T::First>()).next_multiple_of(align_of::<T>()) == size_of::<T>()
-        )
-    };
+    const { assert!(T::HEAD + size_of::<T::First>() <= size_of::<T>()) };
     // SAFETY: per the contract above, and `Versioned`'s.
     unsafe { slice(p, n) }
         .iter()
@@ -159,6 +159,41 @@ pub(crate) unsafe fn drop_dispatchable<T>(h: *mut c_void) {
 
 pub(crate) fn new_handle<T>(obj: T) -> u64 {
     Box::into_raw(Box::new(obj)) as u64
+}
+
+pub(crate) trait Create<Info>: Sized {
+    /// # Safety
+    /// `h` is this driver's device; `info` and its chain are valid, name
+    /// this driver's objects, and hold the arrays they count.
+    unsafe fn create(h: VkDevice, info: &Info) -> Result<Self, VkResult>;
+}
+
+pub(crate) unsafe extern "system" fn create<Info, T: Create<Info>>(
+    h: VkDevice,
+    info: *const Info,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut u64,
+) -> VkResult {
+    // SAFETY: the command's own terms, which are `Create`'s; a valid out
+    // pointer.
+    unsafe {
+        match T::create(h, &*info) {
+            Ok(made) => {
+                *out = new_handle(made);
+                VK_SUCCESS
+            }
+            Err(r) => r,
+        }
+    }
+}
+
+pub(crate) unsafe extern "system" fn destroy<T>(
+    _h: VkDevice,
+    object: u64,
+    _alloc: *const VkAllocationCallbacks,
+) {
+    // SAFETY: this driver's object, no longer in use.
+    unsafe { drop_handle::<T>(object) };
 }
 
 /// # Safety
@@ -237,7 +272,6 @@ pub(crate) unsafe fn enumerate_into<T>(
     out: *mut T,
     mut fill: impl FnMut(usize, &mut T),
 ) -> i32 {
-    use super::vk_defs::{VK_INCOMPLETE, VK_SUCCESS};
     // SAFETY: per the contract above.
     unsafe {
         if out.is_null() {

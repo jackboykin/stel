@@ -643,14 +643,13 @@ pub(crate) unsafe extern "system" fn cmd_draw_indirect_byte_count(
 
 #[cfg(test)]
 mod tests {
+    use super::super::handle::{create, destroy};
     use super::super::physical::color_encoding;
-    use super::super::resource::{create_image, destroy_image};
-    use super::super::view::{create_image_view, destroy_image_view};
     use super::super::vk_defs::{
-        VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
-        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_SAMPLE_COUNT_1_BIT,
-        VK_SUCCESS, VkExtent3D, VkImageCreateInfo, VkImageViewCreateInfo,
+        VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+        VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        VK_IMAGE_VIEW_TYPE_2D, VK_SAMPLE_COUNT_1_BIT, VK_SUCCESS, VkExtent3D, VkImageCreateInfo,
+        VkImageViewCreateInfo,
     };
     use super::*;
 
@@ -699,7 +698,10 @@ mod tests {
         let (mut image, mut view) = (0, 0);
         // SAFETY: valid create infos; the device is not read.
         unsafe {
-            assert_eq!(create_image(0 as _, &ici, null(), &mut image), VK_SUCCESS);
+            assert_eq!(
+                create::<_, Image>(0 as _, &ici, null(), &mut image),
+                VK_SUCCESS
+            );
             vci.image = image;
             vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
             vci.format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -707,7 +709,7 @@ mod tests {
             vci.subresourceRange.levelCount = 1;
             vci.subresourceRange.layerCount = 1;
             assert_eq!(
-                create_image_view(0 as _, &vci, null(), &mut view),
+                create::<_, ImageView>(0 as _, &vci, null(), &mut view),
                 VK_SUCCESS
             );
         }
@@ -726,8 +728,8 @@ mod tests {
         );
         // SAFETY: made above, used no more.
         unsafe {
-            destroy_image_view(0 as _, view, null());
-            destroy_image(0 as _, image, null());
+            destroy::<ImageView>(0 as _, view, null());
+            destroy::<Image>(0 as _, image, null());
         }
     }
 }

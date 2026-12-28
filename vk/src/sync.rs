@@ -24,18 +24,16 @@ use std::time::{Duration, Instant};
 use stel_core::error::ErrorKind;
 
 use super::device::{Device, Queue};
-use super::handle::{
-    dispatchable, drop_handle, drop_shared, handle, new_handle, new_shared, own, shared, slice,
-};
-use super::instance::find_in_chain;
+use super::handle::{Create, dispatchable, drop_shared, handle, new_shared, own, shared, slice};
+use super::instance::chained;
 use super::vk_defs::{
     VK_ERROR_DEVICE_LOST, VK_ERROR_INVALID_EXTERNAL_HANDLE, VK_ERROR_UNKNOWN,
     VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, VK_FENCE_CREATE_SIGNALED_BIT, VK_NOT_READY,
     VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, VK_SEMAPHORE_TYPE_TIMELINE, VK_SEMAPHORE_WAIT_ANY_BIT,
-    VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_SUCCESS, VK_TIMEOUT, VkAllocationCallbacks,
-    VkBool32, VkDevice, VkExternalSemaphoreHandleTypeFlagBits, VkFence, VkFenceCreateInfo,
-    VkImportSemaphoreFdInfoKHR, VkObjectType, VkPrivateDataSlot, VkPrivateDataSlotCreateInfo,
-    VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreGetFdInfoKHR, VkSemaphoreSignalInfo,
+    VK_SUCCESS, VK_TIMEOUT, VkAllocationCallbacks, VkBool32, VkDevice,
+    VkExternalSemaphoreHandleTypeFlagBits, VkFence, VkFenceCreateInfo, VkImportSemaphoreFdInfoKHR,
+    VkObjectType, VkPrivateDataSlot, VkPrivateDataSlotCreateInfo, VkResult, VkSemaphore,
+    VkSemaphoreCreateInfo, VkSemaphoreGetFdInfoKHR, VkSemaphoreSignalInfo,
     VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo,
 };
 
@@ -418,11 +416,7 @@ pub(crate) unsafe extern "system" fn create_semaphore(
 ) -> VkResult {
     // SAFETY: valid info chain and out pointer.
     unsafe {
-        let ty = find_in_chain(
-            (*info).pNext as *mut _,
-            VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-        )
-        .map(|t| &*t.cast::<VkSemaphoreTypeCreateInfo>());
+        let ty = chained::<VkSemaphoreTypeCreateInfo>((*info).pNext);
         let timeline = ty.is_some_and(|t| t.semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE);
         *out = new_shared(Semaphore {
             timeline,
@@ -599,32 +593,16 @@ pub(crate) unsafe extern "system" fn signal_semaphore(
     dev.signalled().err().unwrap_or(VK_SUCCESS)
 }
 
-struct PrivateDataSlot {
+pub(crate) struct PrivateDataSlot {
     entries: Mutex<BTreeMap<(VkObjectType, u64), u64>>,
 }
 
-pub(crate) unsafe extern "system" fn create_private_data_slot(
-    _h: VkDevice,
-    _info: *const VkPrivateDataSlotCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkPrivateDataSlot,
-) -> VkResult {
-    // SAFETY: valid out pointer.
-    unsafe {
-        *out = new_handle(PrivateDataSlot {
+impl Create<VkPrivateDataSlotCreateInfo> for PrivateDataSlot {
+    unsafe fn create(_h: VkDevice, _info: &VkPrivateDataSlotCreateInfo) -> Result<Self, VkResult> {
+        Ok(Self {
             entries: Mutex::new(BTreeMap::new()),
-        });
+        })
     }
-    VK_SUCCESS
-}
-
-pub(crate) unsafe extern "system" fn destroy_private_data_slot(
-    _h: VkDevice,
-    slot: VkPrivateDataSlot,
-    _alloc: *const VkAllocationCallbacks,
-) {
-    // SAFETY: this driver's slot.
-    unsafe { drop_handle::<PrivateDataSlot>(slot) };
 }
 
 pub(crate) unsafe extern "system" fn set_private_data(

@@ -9,7 +9,7 @@ use stel_core::pm4_fields::PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_O
 use super::cmd::{CommandBuffer, InRendering, cb};
 use super::device::Device;
 use super::gfx12::emit_occlusion_counting;
-use super::handle::{dispatchable, drop_handle, handle, new_handle};
+use super::handle::{Create, dispatchable, drop_handle, handle};
 use super::internal::dispatch_query_copy;
 use super::memory::{Chunk, PAGE};
 use super::resource::Buffer;
@@ -147,37 +147,28 @@ pub(crate) fn set_occlusion_counting(c: &mut CommandBuffer, enable: bool) {
     c.emit_from_state(|w, _, _| emit_occlusion_counting(w, enable));
 }
 
-pub(crate) unsafe extern "system" fn create_query_pool(
-    h: VkDevice,
-    info: *const VkQueryPoolCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkQueryPool,
-) -> VkResult {
-    // SAFETY: this driver's device and valid create info.
-    let (dev, info) = unsafe { (dispatchable::<Device>(h), &*info) };
-    let rbs = dev.shared.props.gc.num_rb_pipes.max(1);
-    let stride = match info.queryType {
-        VK_QUERY_TYPE_TIMESTAMP => 8u64,
-        VK_QUERY_TYPE_OCCLUSION => 16 * u64::from(rbs),
-        _ => return VK_ERROR_FEATURE_NOT_PRESENT,
-    };
-    let bytes = (stride * u64::from(info.queryCount)).max(8);
-    let mem = match dev.alloc_uncached(bytes, PAGE) {
-        Ok(m) => m,
-        Err(r) => return r,
-    };
-    let pool = QueryPool {
-        kind: info.queryType,
-        count: info.queryCount,
-        stride,
-        rbs,
-        mem,
-        track: Arc::new(QueryTrack::default()),
-    };
-    pool.host_reset(dev, 0, pool.count);
-    // SAFETY: valid out pointer.
-    unsafe { *out = new_handle(pool) };
-    VK_SUCCESS
+impl Create<VkQueryPoolCreateInfo> for QueryPool {
+    unsafe fn create(h: VkDevice, info: &VkQueryPoolCreateInfo) -> Result<Self, VkResult> {
+        // SAFETY: this driver's device.
+        let dev = unsafe { dispatchable::<Device>(h) };
+        let rbs = dev.shared.props.gc.num_rb_pipes.max(1);
+        let stride = match info.queryType {
+            VK_QUERY_TYPE_TIMESTAMP => 8u64,
+            VK_QUERY_TYPE_OCCLUSION => 16 * u64::from(rbs),
+            _ => return Err(VK_ERROR_FEATURE_NOT_PRESENT),
+        };
+        let bytes = (stride * u64::from(info.queryCount)).max(8);
+        let pool = Self {
+            kind: info.queryType,
+            count: info.queryCount,
+            stride,
+            rbs,
+            mem: dev.alloc_uncached(bytes, PAGE)?,
+            track: Arc::new(QueryTrack::default()),
+        };
+        pool.host_reset(dev, 0, pool.count);
+        Ok(pool)
+    }
 }
 
 pub(crate) unsafe extern "system" fn destroy_query_pool(
@@ -537,12 +528,12 @@ mod tests {
 
     use super::*;
     use crate::cmd::{
-        allocate_command_buffers, begin_command_buffer, cmd_execute_commands, create_command_pool,
+        CommandPool, allocate_command_buffers, begin_command_buffer, cmd_execute_commands,
         destroy_command_pool, end_command_buffer, ended,
     };
     use crate::device::{Device, tests};
     use crate::draw::Rendering;
-    use crate::handle::{drop_dispatchable, new_dispatchable};
+    use crate::handle::{create, drop_dispatchable, new_dispatchable};
     use crate::vk_defs::{
         VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_LEVEL_SECONDARY,
         VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT, VkCommandBufferAllocateInfo,
@@ -565,9 +556,12 @@ mod tests {
         let mut secondary: VkCommandBuffer = null_mut();
         // SAFETY: valid Vulkan objects owned by this test.
         unsafe {
-            assert_eq!(create_query_pool(dev, &qci, null(), &mut qpool), VK_SUCCESS);
             assert_eq!(
-                create_command_pool(dev, &cpci, null(), &mut cpool),
+                create::<_, QueryPool>(dev, &qci, null(), &mut qpool),
+                VK_SUCCESS
+            );
+            assert_eq!(
+                create::<_, CommandPool>(dev, &cpci, null(), &mut cpool),
                 VK_SUCCESS
             );
             let mut ai: VkCommandBufferAllocateInfo = zeroed();

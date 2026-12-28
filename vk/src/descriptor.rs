@@ -6,8 +6,8 @@ use stel_core::gc::v12_0_rsrc::{
 };
 
 use super::device::Device;
-use super::handle::{dispatchable, drop_handle, handle, handle_mut, new_handle, slice};
-use super::instance::find_in_chain;
+use super::handle::{Create, dispatchable, drop_handle, handle, handle_mut, slice};
+use super::instance::chained;
 use super::memory::{Chunk, PAGE, free_run, mark};
 use super::resource::Buffer;
 use super::view::{BufferView, ImageView, Sampler};
@@ -19,15 +19,13 @@ use super::vk_defs::{
     VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
     VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET, VK_ERROR_FEATURE_NOT_PRESENT,
-    VK_ERROR_FRAGMENTED_POOL, VK_ERROR_OUT_OF_POOL_MEMORY,
-    VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO,
-    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    VK_ERROR_FRAGMENTED_POOL, VK_ERROR_OUT_OF_POOL_MEMORY, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
     VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK, VK_SUCCESS, VK_WHOLE_SIZE,
     VkAllocationCallbacks, VkCopyDescriptorSet, VkDescriptorBufferInfo, VkDescriptorImageInfo,
     VkDescriptorPool, VkDescriptorPoolCreateInfo, VkDescriptorPoolInlineUniformBlockCreateInfo,
-    VkDescriptorPoolResetFlags, VkDescriptorSet, VkDescriptorSetAllocateInfo,
-    VkDescriptorSetLayout, VkDescriptorSetLayoutCreateInfo, VkDescriptorSetLayoutSupport,
-    VkDescriptorType, VkDescriptorUpdateTemplate, VkDescriptorUpdateTemplateCreateInfo,
+    VkDescriptorPoolResetFlags, VkDescriptorPoolSize, VkDescriptorSet, VkDescriptorSetAllocateInfo,
+    VkDescriptorSetLayoutCreateInfo, VkDescriptorSetLayoutSupport, VkDescriptorType,
+    VkDescriptorUpdateTemplate, VkDescriptorUpdateTemplateCreateInfo,
     VkDescriptorUpdateTemplateEntry, VkDevice, VkResult, VkSampler, VkWriteDescriptorSet,
     VkWriteDescriptorSetInlineUniformBlock,
 };
@@ -381,91 +379,55 @@ impl Pool {
     }
 }
 
-pub(crate) unsafe extern "system" fn create_set_layout(
-    _h: VkDevice,
-    info: *const VkDescriptorSetLayoutCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkDescriptorSetLayout,
-) -> VkResult {
-    // SAFETY: valid info holding `bindingCount` bindings; valid out pointer.
-    unsafe {
-        let info = &*info;
-        let list = (0..info.bindingCount as usize)
-            .map(|i| {
-                let b = &*info.pBindings.add(i);
+impl Create<VkDescriptorSetLayoutCreateInfo> for Arc<SetLayout> {
+    unsafe fn create(
+        _h: VkDevice,
+        info: &VkDescriptorSetLayoutCreateInfo,
+    ) -> Result<Self, VkResult> {
+        // SAFETY: a valid info holding the bindings it counts, each with the
+        // samplers it does.
+        unsafe {
+            let bindings = slice(info.pBindings, info.bindingCount).iter();
+            let bindings = bindings.map(|b| {
                 let fixed = matches!(
                     b.descriptorType,
                     VK_DESCRIPTOR_TYPE_SAMPLER | VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-                ) && !b.pImmutableSamplers.is_null();
-                let immutable = (0..b.descriptorCount as usize)
-                    .filter(|_| fixed)
-                    .map(|k| handle::<Sampler>(*b.pImmutableSamplers.add(k)).desc)
-                    .collect();
+                );
+                let n = if fixed { b.descriptorCount } else { 0 };
+                let immutable = slice(b.pImmutableSamplers, n).iter();
                 LayoutBinding {
                     binding: b.binding,
                     ty: b.descriptorType,
                     count: b.descriptorCount,
-                    immutable,
+                    immutable: immutable.map(|&s| handle::<Sampler>(s).desc).collect(),
                 }
-            })
-            .collect();
-        *out = new_handle(Arc::new(SetLayout::new(list)));
+            });
+            Ok(Arc::new(SetLayout::new(bindings.collect())))
+        }
     }
-    VK_SUCCESS
 }
 
-pub(crate) unsafe extern "system" fn destroy_set_layout(
-    _h: VkDevice,
-    l: VkDescriptorSetLayout,
-    _alloc: *const VkAllocationCallbacks,
-) {
-    // SAFETY: this driver's layout.
-    unsafe { drop_handle::<Arc<SetLayout>>(l) };
-}
-
-pub(crate) unsafe extern "system" fn create_pool(
-    h: VkDevice,
-    info: *const VkDescriptorPoolCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkDescriptorPool,
-) -> VkResult {
-    // SAFETY: this driver's device; valid info and out pointer.
-    unsafe {
-        let info = &*info;
-        let inline_bindings = find_in_chain(
-            info.pNext as *mut _,
-            VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_INLINE_UNIFORM_BLOCK_CREATE_INFO,
-        )
-        .map_or(0u64, |p| {
-            u64::from(
-                (*p.cast::<VkDescriptorPoolInlineUniformBlockCreateInfo>())
-                    .maxInlineUniformBlockBindings,
-            )
-        });
-        let mut bytes: u64 = (0..info.poolSizeCount as usize)
-            .map(|i| {
-                let s = &*info.pPoolSizes.add(i);
-                if s.type_ == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK {
-                    u64::from(s.descriptorCount).div_ceil(SLOT) * SLOT
-                } else {
-                    u64::from(s.descriptorCount) * stride(s.type_)
-                }
-            })
-            .sum();
+impl Create<VkDescriptorPoolCreateInfo> for Pool {
+    unsafe fn create(h: VkDevice, info: &VkDescriptorPoolCreateInfo) -> Result<Self, VkResult> {
+        // SAFETY: this driver's device.
+        let dev = unsafe { dispatchable::<Device>(h) };
+        // SAFETY: a valid info holding the sizes it counts.
+        let sizes = unsafe { slice(info.pPoolSizes, info.poolSizeCount) };
+        // SAFETY: as above, with its chain.
+        let inline = unsafe { chained::<VkDescriptorPoolInlineUniformBlockCreateInfo>(info.pNext) };
+        let bytes = |s: &VkDescriptorPoolSize| match s.type_ {
+            VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK => {
+                u64::from(s.descriptorCount).next_multiple_of(SLOT)
+            }
+            ty => u64::from(s.descriptorCount) * stride(ty),
+        };
         // Each inline uniform block binding takes one descriptor slot plus up to
         // one rounding slot when its payload is not a multiple of `SLOT`.
-        bytes += inline_bindings * 2 * SLOT;
-        let dev = dispatchable::<Device>(h);
-        let mem = if bytes == 0 {
-            None
-        } else {
-            match dev.alloc(bytes, PAGE) {
-                Ok(c) => Some(c),
-                Err(r) => return r,
-            }
-        };
+        let blocks = inline.map_or(0, |i| u64::from(i.maxInlineUniformBlockBindings));
+        let bytes = sizes.iter().map(bytes).sum::<u64>() + blocks * 2 * SLOT;
+        let mem = (bytes != 0).then(|| dev.alloc(bytes, PAGE)).transpose()?;
         let slots = (bytes / SLOT) as usize;
-        let mut pool = Pool {
+        let mut pool = Self {
             device: dev,
             mem,
             mirror: vec![0; slots * SLOT_DWORDS].into_boxed_slice(),
@@ -474,9 +436,8 @@ pub(crate) unsafe extern "system" fn create_pool(
             free: Vec::new(),
         };
         pool.reset();
-        *out = new_handle(pool);
+        Ok(pool)
     }
-    VK_SUCCESS
 }
 
 pub(crate) unsafe extern "system" fn destroy_pool(
@@ -643,12 +604,8 @@ unsafe fn write(w: &VkWriteDescriptorSet) -> Result<(), &'static str> {
                 .inline_offset
                 .filter(|_| b.ty == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
                 .ok_or("write's type differs from its binding's")?;
-            let p = find_in_chain(
-                w.pNext as *mut _,
-                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK,
-            )
-            .ok_or("inline uniform block write missing data")?;
-            let inline = &*p.cast::<VkWriteDescriptorSetInlineUniformBlock>();
+            let inline = chained::<VkWriteDescriptorSetInlineUniformBlock>(w.pNext)
+                .ok_or("inline uniform block write missing data")?;
             if u64::from(w.dstArrayElement) + u64::from(inline.dataSize) > u64::from(b.count) {
                 return Err("inline uniform block write past its binding");
             }
@@ -746,34 +703,20 @@ pub(crate) struct Template {
     entries: Vec<VkDescriptorUpdateTemplateEntry>,
 }
 
-pub(crate) unsafe extern "system" fn create_update_template(
-    _h: VkDevice,
-    info: *const VkDescriptorUpdateTemplateCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkDescriptorUpdateTemplate,
-) -> VkResult {
-    // SAFETY: valid info holding its entries; valid out pointer.
-    unsafe {
-        let info = &*info;
+impl Create<VkDescriptorUpdateTemplateCreateInfo> for Template {
+    unsafe fn create(
+        _h: VkDevice,
+        info: &VkDescriptorUpdateTemplateCreateInfo,
+    ) -> Result<Self, VkResult> {
         // Push descriptors are not offered, so a template updates a set.
         if info.templateType != VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_DESCRIPTOR_SET {
-            return VK_ERROR_FEATURE_NOT_PRESENT;
+            return Err(VK_ERROR_FEATURE_NOT_PRESENT);
         }
-        let entries = (0..info.descriptorUpdateEntryCount as usize)
-            .map(|i| *info.pDescriptorUpdateEntries.add(i))
-            .collect();
-        *out = new_handle(Template { entries });
+        let n = info.descriptorUpdateEntryCount;
+        // SAFETY: a valid info holding its entries.
+        let entries = unsafe { slice(info.pDescriptorUpdateEntries, n) }.to_vec();
+        Ok(Self { entries })
     }
-    VK_SUCCESS
-}
-
-pub(crate) unsafe extern "system" fn destroy_update_template(
-    _h: VkDevice,
-    t: VkDescriptorUpdateTemplate,
-    _alloc: *const VkAllocationCallbacks,
-) {
-    // SAFETY: this driver's template.
-    unsafe { drop_handle::<Template>(t) };
 }
 
 pub(crate) unsafe extern "system" fn update_set_with_template(
@@ -835,6 +778,7 @@ pub(crate) unsafe extern "system" fn update_set_with_template(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handle::new_handle;
 
     fn lb(binding: u32, ty: VkDescriptorType, count: u32) -> LayoutBinding {
         LayoutBinding {

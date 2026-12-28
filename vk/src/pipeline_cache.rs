@@ -7,12 +7,11 @@ use stel_compiler::{
 };
 
 use super::device::Device;
-use super::handle::{dispatchable, drop_handle, handle, new_handle, slice};
+use super::handle::{Create, dispatchable, handle, slice};
 use super::physical::properties;
 use super::vk_defs::{
-    VK_INCOMPLETE, VK_PIPELINE_CACHE_HEADER_VERSION_ONE, VK_SUCCESS, VkAllocationCallbacks,
-    VkDevice, VkPipelineCache, VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne,
-    VkResult,
+    VK_INCOMPLETE, VK_PIPELINE_CACHE_HEADER_VERSION_ONE, VK_SUCCESS, VkDevice, VkPipelineCache,
+    VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne, VkResult,
 };
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -114,38 +113,21 @@ impl PipelineCache {
     }
 }
 
-pub(crate) unsafe extern "system" fn create_pipeline_cache(
-    h: VkDevice,
-    _info: *const VkPipelineCacheCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkPipelineCache,
-) -> VkResult {
-    // SAFETY: this driver's device.
-    let p = properties(&unsafe { dispatchable::<Device>(h) }.shared);
-    let header = VkPipelineCacheHeaderVersionOne {
-        headerSize: size_of::<VkPipelineCacheHeaderVersionOne>() as u32,
-        headerVersion: VK_PIPELINE_CACHE_HEADER_VERSION_ONE,
-        vendorID: p.vendorID,
-        deviceID: p.deviceID,
-        pipelineCacheUUID: p.pipelineCacheUUID,
-    };
-    // SAFETY: valid out pointer.
-    unsafe {
-        *out = new_handle(PipelineCache {
-            header,
+impl Create<VkPipelineCacheCreateInfo> for PipelineCache {
+    unsafe fn create(h: VkDevice, _info: &VkPipelineCacheCreateInfo) -> Result<Self, VkResult> {
+        // SAFETY: this driver's device.
+        let p = properties(&unsafe { dispatchable::<Device>(h) }.shared);
+        Ok(Self {
+            header: VkPipelineCacheHeaderVersionOne {
+                headerSize: size_of::<VkPipelineCacheHeaderVersionOne>() as u32,
+                headerVersion: VK_PIPELINE_CACHE_HEADER_VERSION_ONE,
+                vendorID: p.vendorID,
+                deviceID: p.deviceID,
+                pipelineCacheUUID: p.pipelineCacheUUID,
+            },
             entries: Mutex::new(Entries::default()),
         })
-    };
-    VK_SUCCESS
-}
-
-pub(crate) unsafe extern "system" fn destroy_pipeline_cache(
-    _h: VkDevice,
-    c: VkPipelineCache,
-    _alloc: *const VkAllocationCallbacks,
-) {
-    // SAFETY: this driver's cache, or null.
-    unsafe { drop_handle::<PipelineCache>(c) };
+    }
 }
 
 pub(crate) unsafe extern "system" fn get_pipeline_cache_data(

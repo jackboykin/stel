@@ -2,7 +2,7 @@ use core::ffi::c_void;
 use std::sync::{Mutex, MutexGuard};
 
 use super::advert;
-use super::handle::{drop_handle, enumerate, handle, new_handle};
+use super::handle::{Create, drop_handle, enumerate, handle};
 use super::physical::{GRAPHICS_FAMILY, image_format_properties, max_extent};
 use super::vk_defs::{
     VK_COLOR_SPACE_PASS_THROUGH_EXT, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
@@ -177,23 +177,15 @@ fn capabilities() -> VkSurfaceCapabilitiesKHR {
     }
 }
 
-pub(crate) unsafe extern "system" fn create_wayland_surface(
-    _i: VkInstance,
-    info: *const VkWaylandSurfaceCreateInfoKHR,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkSurfaceKHR,
-) -> VkResult {
-    // SAFETY: a valid info naming the application's display and surface;
-    // a valid out pointer.
-    unsafe {
-        let info = &*info;
-        let conn = Connection::new(info.display, info.surface).map(Mutex::new);
+impl Create<VkWaylandSurfaceCreateInfoKHR> for Surface {
+    unsafe fn create(_i: VkDevice, info: &VkWaylandSurfaceCreateInfoKHR) -> Result<Self, VkResult> {
+        // SAFETY: a valid info naming the application's display and surface.
+        let conn = unsafe { Connection::new(info.display, info.surface) }.map(Mutex::new);
         if let Err(why) = &conn {
             eprintln!("[stel-vk] a wayland surface cannot be presented to: {why}");
         }
-        *out = new_handle(Surface { conn });
+        Ok(Self { conn })
     }
-    VK_SUCCESS
 }
 
 pub(crate) unsafe extern "system" fn destroy_surface(
