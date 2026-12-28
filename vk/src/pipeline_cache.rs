@@ -9,6 +9,7 @@ use stel_compiler::{
 use super::device::Device;
 use super::handle::{Create, dispatchable, handle, slice};
 use super::physical::properties;
+use super::shader::Shader;
 use super::vk_defs::{
     VK_INCOMPLETE, VK_PIPELINE_CACHE_HEADER_VERSION_ONE, VK_SUCCESS, VkDevice, VkPipelineCache,
     VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne, VkResult,
@@ -48,10 +49,10 @@ impl ShaderKey {
 }
 
 #[derive(Clone, Default)]
-struct Entries {
-    compute: HashMap<ShaderKey, ComputeShader>,
-    vertex: HashMap<ShaderKey, VertexShader>,
-    pixel: HashMap<ShaderKey, PixelShader>,
+pub(crate) struct Entries {
+    pub(crate) compute: HashMap<ShaderKey, ComputeShader>,
+    pub(crate) vertex: HashMap<ShaderKey, VertexShader>,
+    pub(crate) pixel: HashMap<ShaderKey, PixelShader>,
 }
 
 pub(crate) struct PipelineCache {
@@ -77,28 +78,12 @@ impl PipelineCache {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn get_compute(&self, key: &ShaderKey) -> Option<ComputeShader> {
-        self.entries().compute.get(key).cloned()
+    pub(crate) fn get<S: Shader>(&self, key: &ShaderKey) -> Option<S> {
+        S::kept(&mut self.entries()).get(key).cloned()
     }
 
-    pub(crate) fn insert_compute(&self, key: ShaderKey, shader: ComputeShader) {
-        self.entries().compute.insert(key, shader);
-    }
-
-    pub(crate) fn get_vertex(&self, key: &ShaderKey) -> Option<VertexShader> {
-        self.entries().vertex.get(key).cloned()
-    }
-
-    pub(crate) fn insert_vertex(&self, key: ShaderKey, shader: VertexShader) {
-        self.entries().vertex.insert(key, shader);
-    }
-
-    pub(crate) fn get_pixel(&self, key: &ShaderKey) -> Option<PixelShader> {
-        self.entries().pixel.get(key).cloned()
-    }
-
-    pub(crate) fn insert_pixel(&self, key: ShaderKey, shader: PixelShader) {
-        self.entries().pixel.insert(key, shader);
+    pub(crate) fn insert<S: Shader>(&self, key: ShaderKey, shader: S) {
+        S::kept(&mut self.entries()).insert(key, shader);
     }
 
     fn merge_from(&self, other: &PipelineCache) {
@@ -117,16 +102,11 @@ impl Create<VkPipelineCacheCreateInfo> for PipelineCache {
     unsafe fn create(h: VkDevice, _info: &VkPipelineCacheCreateInfo) -> Result<Self, VkResult> {
         // SAFETY: this driver's device.
         let p = properties(&unsafe { dispatchable::<Device>(h) }.shared);
-        Ok(Self {
-            header: VkPipelineCacheHeaderVersionOne {
-                headerSize: size_of::<VkPipelineCacheHeaderVersionOne>() as u32,
-                headerVersion: VK_PIPELINE_CACHE_HEADER_VERSION_ONE,
-                vendorID: p.vendorID,
-                deviceID: p.deviceID,
-                pipelineCacheUUID: p.pipelineCacheUUID,
-            },
-            entries: Mutex::new(Entries::default()),
-        })
+        let mut cache = Self::empty();
+        cache.header.vendorID = p.vendorID;
+        cache.header.deviceID = p.deviceID;
+        cache.header.pipelineCacheUUID = p.pipelineCacheUUID;
+        Ok(cache)
     }
 }
 
@@ -194,8 +174,8 @@ mod tests {
         let Some(Ok(shader)) = raw::compute(&empty) else {
             panic!("a shader of no code is refused");
         };
-        cache.insert_compute(key(shader.wave), shader);
-        assert!(cache.get_compute(&key(WaveSize::W32)).is_some());
-        assert!(cache.get_compute(&key(WaveSize::W64)).is_none());
+        cache.insert(key(shader.wave), shader);
+        assert!(cache.get::<ComputeShader>(&key(WaveSize::W32)).is_some());
+        assert!(cache.get::<ComputeShader>(&key(WaveSize::W64)).is_none());
     }
 }

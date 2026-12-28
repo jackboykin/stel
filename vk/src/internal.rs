@@ -18,7 +18,7 @@ use super::gfx12::view::{image_view, sampler};
 use super::handle::{firsts, handle, slice};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image, Plane};
-use super::shader::{ComputePipeline, GraphicsPipeline, Held, upload_code};
+use super::shader::{ComputePipeline, GraphicsPipeline, Held, upload_code, upload_pair};
 use super::texel::texel;
 use super::view::ImageView;
 use super::vk_defs::{
@@ -93,14 +93,7 @@ fn clear_pipeline(dev: &Device) -> Result<Held<GraphicsPipeline>, VkResult> {
         eprintln!("[stel-vk] internal clear PS compile: {e}");
         VK_ERROR_UNKNOWN
     })?;
-    let vs_code = upload_code(dev, &vs.code)?;
-    let ps_code = match upload_code(dev, &ps.code) {
-        Ok(c) => c,
-        Err(r) => {
-            dev.free(vs_code);
-            return Err(r);
-        }
-    };
+    let [vs_code, ps_code] = upload_pair(dev, [&vs.code, &ps.code])?;
     let pipe = Box::new(GraphicsPipeline {
         vs,
         vs_code,

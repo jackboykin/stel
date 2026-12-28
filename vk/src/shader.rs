@@ -1,3 +1,5 @@
+use core::ffi::CStr;
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -13,11 +15,11 @@ use super::depth::{DepthBias, DepthStencil, StencilFace};
 use super::descriptor::SetLayout;
 use super::device::Device;
 use super::draw::{DrawState, Multisample, Raster};
-use super::handle::{Create, dispatchable, drop_handle, handle, new_handle, slice};
+use super::handle::{Create, dispatchable, drop_handle, handle, new_handle, slice, slice_mut};
 use super::instance::chained;
 use super::memory::{Chunk, PAGE, write_words};
 use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
-use super::pipeline_cache::{PipelineCache, ShaderKey};
+use super::pipeline_cache::{Entries, PipelineCache, ShaderKey};
 use super::vertex::VertexInput;
 use super::vk_defs::{
     VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE, VK_DYNAMIC_STATE_SCISSOR,
@@ -26,10 +28,10 @@ use super::vk_defs::{
     VK_PIPELINE_COMPILE_REQUIRED, VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT,
     VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
     VK_SHADER_STAGE_VERTEX_BIT, VK_SUCCESS, VkAllocationCallbacks, VkComputePipelineCreateInfo,
-    VkDevice, VkGraphicsPipelineCreateInfo, VkPipeline, VkPipelineCache,
-    VkPipelineLayoutCreateInfo, VkPipelineRasterizationDepthClipStateCreateInfoEXT,
-    VkPipelineRasterizationLineStateCreateInfo, VkPipelineShaderStageCreateInfo,
-    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo,
+    VkDevice, VkGraphicsPipelineCreateInfo, VkPipeline, VkPipelineCache, VkPipelineCreateFlags,
+    VkPipelineLayout, VkPipelineLayoutCreateInfo,
+    VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationLineStateCreateInfo,
+    VkPipelineShaderStageCreateInfo, VkPipelineShaderStageRequiredSubgroupSizeCreateInfo,
     VkPipelineVertexInputDivisorStateCreateInfo, VkResult, VkShaderModuleCreateInfo,
     VkStencilOpState,
 };
@@ -53,39 +55,60 @@ impl PipelineLayout {
     }
 }
 
-pub(crate) fn compile(
-    spirv: &[u32],
-    entry: &str,
-    spec: &Spec,
-    layout: &PipelineLayout,
-    wave: WaveSize,
-) -> Result<ComputeShader, Error> {
-    if layout.push_bytes > MAX_PUSH_CONSTANT_BYTES || layout.sets.len() > MAX_BOUND_SETS as usize {
-        return Err(ErrorKind::InvalidArgument.at(
-            "pipeline layout sets and push bytes",
-            layout.sets.len() as u32,
-            layout.push_bytes,
-        ));
+type Compiled<T> = Result<T, CompileError>;
+
+pub(crate) trait Shader: Clone {
+    const STAGE: &str;
+
+    fn kept(entries: &mut Entries) -> &mut HashMap<ShaderKey, Self>;
+    fn compile(stage: &Stage, spec: &Spec, layout: &PipelineLayoutDesc) -> Compiled<Self>;
+}
+
+impl Shader for ComputeShader {
+    const STAGE: &str = "compute";
+
+    fn kept(entries: &mut Entries) -> &mut HashMap<ShaderKey, Self> {
+        &mut entries.compute
     }
-    let desc = layout.to_compiler_desc();
-    dump_shader("compute", spirv, entry, spec, &desc);
-    let raw = || {
-        (raw::shape(spirv).is_some() && super::cmd::asked("STEL_RAW_CODE"))
-            .then(|| raw::compute(spirv))
-            .flatten()
-    };
-    let compiled = || raw().unwrap_or_else(|| compile_compute(spirv, entry, spec, &desc, wave));
-    refusing(compiled).map_err(|e| {
-        eprintln!("[stel-vk] compiler: {e}");
-        ErrorKind::Unsupported.at("compiling compute shader", 0u8, 0u8)
-    })
+
+    fn compile(stage: &Stage, spec: &Spec, layout: &PipelineLayoutDesc) -> Compiled<Self> {
+        if raw::shape(stage.spirv).is_some()
+            && super::cmd::asked("STEL_RAW_CODE")
+            && let Some(code) = raw::compute(stage.spirv)
+        {
+            return code;
+        }
+        compile_compute(stage.spirv, stage.entry, spec, layout, stage.wave)
+    }
+}
+
+impl Shader for VertexShader {
+    const STAGE: &str = "vertex";
+
+    fn kept(entries: &mut Entries) -> &mut HashMap<ShaderKey, Self> {
+        &mut entries.vertex
+    }
+
+    fn compile(stage: &Stage, spec: &Spec, layout: &PipelineLayoutDesc) -> Compiled<Self> {
+        compile_vertex(stage.spirv, stage.entry, spec, layout)
+    }
+}
+
+impl Shader for PixelShader {
+    const STAGE: &str = "pixel";
+
+    fn kept(entries: &mut Entries) -> &mut HashMap<ShaderKey, Self> {
+        &mut entries.pixel
+    }
+
+    fn compile(stage: &Stage, spec: &Spec, layout: &PipelineLayoutDesc) -> Compiled<Self> {
+        compile_pixel(stage.spirv, stage.entry, spec, layout)
+    }
 }
 
 /// The compiler, its panics refused as its errors are. It is pure, so a
 /// panic leaves nothing behind but the shader it did not make.
-pub(crate) fn refusing<T>(
-    compile: impl FnOnce() -> Result<T, CompileError>,
-) -> Result<T, CompileError> {
+pub(crate) fn refusing<T>(compile: impl FnOnce() -> Compiled<T>) -> Compiled<T> {
     let panicked = |_| Err(CompileError::new("the compiler panicked"));
     catch_unwind(AssertUnwindSafe(compile)).unwrap_or_else(panicked)
 }
@@ -126,6 +149,17 @@ pub(crate) fn upload_code(dev: &Device, code: &[u32]) -> Result<Chunk, VkResult>
     // SAFETY: `chunk` holds at least `code.len() * 4` bytes.
     unsafe { write_words(chunk.cpu, code) };
     Ok(chunk)
+}
+
+pub(crate) fn upload_pair(dev: &Device, codes: [&[u32]; 2]) -> Result<[Chunk; 2], VkResult> {
+    let first = upload_code(dev, codes[0])?;
+    match upload_code(dev, codes[1]) {
+        Ok(second) => Ok([first, second]),
+        Err(r) => {
+            dev.free(first);
+            Err(r)
+        }
+    }
 }
 
 pub(crate) struct ComputePipeline {
@@ -263,50 +297,213 @@ impl Create<VkPipelineLayoutCreateInfo> for PipelineLayout {
     }
 }
 
-fn cached_shader<T: Clone>(
-    dev: &Device,
-    explicit: Option<&PipelineCache>,
-    fail_on_compile: bool,
-    key: ShaderKey,
-    get: impl Fn(&PipelineCache, &ShaderKey) -> Option<T>,
-    insert: impl Fn(&PipelineCache, ShaderKey, T),
-    build: impl FnOnce() -> Option<T>,
-) -> Result<T, VkResult> {
-    if let Some(s) = explicit
-        .into_iter()
-        .chain((!fail_on_compile).then_some(&dev.shader_cache))
-        .find_map(|c| get(c, &key))
-    {
-        return Ok(s);
-    }
-    if fail_on_compile {
-        return Err(VK_PIPELINE_COMPILE_REQUIRED);
-    }
-    let s = build().ok_or(VK_ERROR_UNKNOWN)?;
-    if let Some(c) = explicit {
-        insert(c, key.clone(), s.clone());
-    }
-    insert(&dev.shader_cache, key, s.clone());
-    Ok(s)
+pub(crate) struct Stage<'a> {
+    spirv: &'a [u32],
+    entry: &'a str,
+    entries: Vec<SpecEntry>,
+    data: &'a [u8],
+    wave: WaveSize,
 }
 
-fn pipeline_step(
-    slot: &mut VkPipeline,
-    flags: u32,
-    status: &mut VkResult,
-    built: Result<Pipeline, VkResult>,
-) -> Option<VkResult> {
-    match built {
-        Ok(p) => {
-            *slot = new_handle(p);
-            None
+impl<'a> Stage<'a> {
+    const EMPTY_PIXEL: Self = Self {
+        spirv: DUMMY_PS_SPIRV,
+        entry: "main",
+        entries: Vec::new(),
+        data: &[],
+        wave: WaveSize::W32,
+    };
+
+    /// # Safety
+    /// `s` is a valid stage naming this driver's module or chaining one's info.
+    unsafe fn of(s: &'a VkPipelineShaderStageCreateInfo, wave: WaveSize) -> Self {
+        // SAFETY: per the contract above.
+        unsafe {
+            let (entries, data) = stage_spec(s);
+            Self {
+                spirv: stage_spirv(s),
+                entry: CStr::from_ptr(s.pName).to_str().unwrap_or("main"),
+                entries,
+                data,
+                wave,
+            }
         }
-        Err(VK_PIPELINE_COMPILE_REQUIRED) => {
-            *status = VK_PIPELINE_COMPILE_REQUIRED;
-            (flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0).then_some(*status)
-        }
-        Err(r) => Some(r),
     }
+}
+
+struct Maker<'a> {
+    dev: &'a Device,
+    cache: Option<&'a PipelineCache>,
+}
+
+impl Maker<'_> {
+    /// # Safety
+    /// This driver's device, and its cache or none.
+    unsafe fn of(h: VkDevice, cache: VkPipelineCache) -> Self {
+        // SAFETY: per the contract above.
+        unsafe {
+            Self {
+                dev: dispatchable(h),
+                cache: (cache != 0).then(|| handle(cache)),
+            }
+        }
+    }
+
+    fn shader<S: Shader>(
+        &self,
+        stage: &Stage,
+        layout: &PipelineLayoutDesc,
+        primitive_id: bool,
+        cached: bool,
+    ) -> Result<S, VkResult> {
+        let spec = Spec {
+            entries: &stage.entries,
+            data: stage.data,
+            regs: regs_asked(),
+            primitive_id,
+        };
+        let key = ShaderKey::new(stage.spirv, stage.entry, &spec, layout, stage.wave);
+        let own = (!cached).then_some(&self.dev.shader_cache);
+        let mut caches = self.cache.into_iter().chain(own);
+        if let Some(shader) = caches.find_map(|c| c.get(&key)) {
+            return Ok(shader);
+        }
+        if cached {
+            return Err(VK_PIPELINE_COMPILE_REQUIRED);
+        }
+        if !core::ptr::eq(stage.spirv, DUMMY_PS_SPIRV) {
+            dump_shader(S::STAGE, stage.spirv, stage.entry, &spec, layout);
+        }
+        let shader = refusing(|| S::compile(stage, &spec, layout)).map_err(|e| {
+            eprintln!("[stel-vk] compiler ({}): {e}", S::STAGE);
+            VK_ERROR_UNKNOWN
+        })?;
+        for cache in self.cache.into_iter().chain([&self.dev.shader_cache]) {
+            cache.insert(key.clone(), shader.clone());
+        }
+        Ok(shader)
+    }
+
+    /// # Safety
+    /// `info` is valid, and its handles this driver's.
+    unsafe fn compute(
+        &self,
+        info: &VkComputePipelineCreateInfo,
+        cached: bool,
+    ) -> Result<Pipeline, VkResult> {
+        // SAFETY: per the contract above.
+        let (stage, layout) = unsafe {
+            let wave = wave_of(required_subgroup_size(&info.stage), advert::waves());
+            let wave = wave.map_err(|e| {
+                super::report("creating a compute pipeline", &e);
+                VK_ERROR_UNKNOWN
+            })?;
+            (Stage::of(&info.stage, wave), bounded(info.layout)?)
+        };
+        let shader: ComputeShader = self.shader(&stage, &layout, false, cached)?;
+        let code = upload_code(self.dev, &shader.code)?;
+        Ok(Pipeline::Compute(ComputePipeline { shader, code }))
+    }
+
+    /// # Safety
+    /// `info` is valid, and its handles this driver's.
+    unsafe fn graphics(
+        &self,
+        info: &VkGraphicsPipelineCreateInfo,
+        cached: bool,
+    ) -> Result<Pipeline, VkResult> {
+        // SAFETY: per the contract above.
+        let (layout, stages) =
+            unsafe { (bounded(info.layout)?, slice(info.pStages, info.stageCount)) };
+        let (mut vertex, mut pixel) = (None, None);
+        for s in stages {
+            // SAFETY: as above.
+            let stage = unsafe { Stage::of(s, WaveSize::W32) };
+            match s.stage {
+                VK_SHADER_STAGE_VERTEX_BIT => vertex = Some(stage),
+                VK_SHADER_STAGE_FRAGMENT_BIT => pixel = Some(stage),
+                other => {
+                    eprintln!("[stel-vk] unsupported graphics shader stage 0x{other:x}");
+                    return Err(VK_ERROR_UNKNOWN);
+                }
+            }
+        }
+        let Some(vertex) = vertex else {
+            eprintln!("[stel-vk] graphics pipeline missing vertex stage");
+            return Err(VK_ERROR_UNKNOWN);
+        };
+        let ps: PixelShader = match pixel {
+            Some(stage) => self.shader(&stage, &layout, false, cached),
+            None => self.shader(&Stage::EMPTY_PIXEL, &Default::default(), false, cached),
+        }?;
+        let vs: VertexShader = self.shader(&vertex, &layout, ps.primitive_id(), cached)?;
+        // SAFETY: as above.
+        let (mut draw, dynamic) = unsafe { draw_state(info) }?;
+        // A shader that names its sample shades every one of them.
+        if ps.per_sample {
+            draw.multisample.min_sample_shading = 1.0;
+        }
+        let [vs_code, ps_code] = upload_pair(self.dev, [&vs.code, &ps.code])?;
+        Ok(Pipeline::Graphics(Box::new(GraphicsPipeline {
+            vs,
+            vs_code,
+            ps,
+            ps_code,
+            draw,
+            dynamic,
+        })))
+    }
+
+    /// Fills in `out`, a pipeline an info, or null where one was not made.
+    ///
+    /// # Safety
+    /// `infos` and `out` hold `n` entries.
+    unsafe fn all<T>(
+        &self,
+        n: u32,
+        infos: *const T,
+        out: *mut VkPipeline,
+        flags: fn(&T) -> VkPipelineCreateFlags,
+        make: impl Fn(&T, bool) -> Result<Pipeline, VkResult>,
+    ) -> VkResult {
+        // SAFETY: per the contract above.
+        let (infos, out) = unsafe {
+            out.write_bytes(0, n as usize);
+            (slice(infos, n), slice_mut(out, n))
+        };
+        let mut status = VK_SUCCESS;
+        for (info, out) in infos.iter().zip(out) {
+            let flags = flags(info);
+            let cached = flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT != 0;
+            match make(info, cached) {
+                Ok(p) => *out = new_handle(p),
+                Err(VK_PIPELINE_COMPILE_REQUIRED) => {
+                    status = VK_PIPELINE_COMPILE_REQUIRED;
+                    if flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
+                        break;
+                    }
+                }
+                Err(r) => return r,
+            }
+        }
+        status
+    }
+}
+
+/// A pipeline's layout, refused past what the driver binds.
+///
+/// # Safety
+/// `layout` is this driver's.
+unsafe fn bounded(layout: VkPipelineLayout) -> Result<PipelineLayoutDesc, VkResult> {
+    // SAFETY: per the contract above.
+    let layout = unsafe { handle::<PipelineLayout>(layout) };
+    let sets = layout.sets.len();
+    if layout.push_bytes > MAX_PUSH_CONSTANT_BYTES || sets > MAX_BOUND_SETS as usize {
+        let bytes = layout.push_bytes;
+        eprintln!("[stel-vk] a pipeline layout of {sets} sets and {bytes} push bytes");
+        return Err(VK_ERROR_UNKNOWN);
+    }
+    Ok(layout.to_compiler_desc())
 }
 
 pub(crate) unsafe extern "system" fn create_compute_pipelines(
@@ -317,64 +514,39 @@ pub(crate) unsafe extern "system" fn create_compute_pipelines(
     _alloc: *const VkAllocationCallbacks,
     out: *mut VkPipeline,
 ) -> VkResult {
-    // SAFETY: this driver's device; `infos` and `out` hold `n` entries.
+    // SAFETY: this driver's device and cache; `infos` and `out` hold `n`
+    // entries.
     unsafe {
-        let dev = dispatchable::<Device>(h);
-        let explicit = (cache != 0).then(|| handle::<PipelineCache>(cache));
-        for i in 0..n as usize {
-            *out.add(i) = 0;
-        }
-        let mut status = VK_SUCCESS;
-        for i in 0..n as usize {
-            let info = &*infos.add(i);
-            let fail_on_compile =
-                info.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT != 0;
-            let layout = &*(info.layout as *const PipelineLayout);
-            let entry = core::ffi::CStr::from_ptr(info.stage.pName)
-                .to_str()
-                .unwrap_or("main");
-            let (entries, data) = stage_spec(&info.stage);
-            let spec = Spec {
-                entries: &entries,
-                data,
-                regs: regs_asked(),
-                primitive_id: false,
-            };
-            let spirv = stage_spirv(&info.stage);
-            let layout_desc = layout.to_compiler_desc();
-            let required = required_subgroup_size(&info.stage);
-            let wave = match wave_of(required, advert::waves()) {
-                Ok(w) => w,
-                Err(e) => {
-                    super::report("creating a compute pipeline", &e);
-                    return VK_ERROR_UNKNOWN;
-                }
-            };
-            let key = ShaderKey::new(spirv, entry, &spec, &layout_desc, wave);
-            let built = (|| -> Result<Pipeline, VkResult> {
-                let shader = cached_shader(
-                    dev,
-                    explicit,
-                    fail_on_compile,
-                    key,
-                    PipelineCache::get_compute,
-                    PipelineCache::insert_compute,
-                    || match compile(spirv, entry, &spec, layout, wave) {
-                        Ok(s) => Some(s),
-                        Err(e) => {
-                            super::report("creating a compute pipeline", &e);
-                            None
-                        }
-                    },
-                )?;
-                let code = upload_code(dev, &shader.code)?;
-                Ok(Pipeline::Compute(ComputePipeline { shader, code }))
-            })();
-            if let Some(r) = pipeline_step(&mut *out.add(i), info.flags, &mut status, built) {
-                return r;
-            }
-        }
-        status
+        let make = Maker::of(h, cache);
+        make.all(
+            n,
+            infos,
+            out,
+            |i| i.flags,
+            |i, cached| make.compute(i, cached),
+        )
+    }
+}
+
+pub(crate) unsafe extern "system" fn create_graphics_pipelines(
+    h: VkDevice,
+    cache: VkPipelineCache,
+    n: u32,
+    infos: *const VkGraphicsPipelineCreateInfo,
+    _alloc: *const VkAllocationCallbacks,
+    out: *mut VkPipeline,
+) -> VkResult {
+    // SAFETY: this driver's device and cache; `infos` and `out` hold `n`
+    // entries.
+    unsafe {
+        let make = Maker::of(h, cache);
+        make.all(
+            n,
+            infos,
+            out,
+            |i| i.flags,
+            |i, cached| make.graphics(i, cached),
+        )
     }
 }
 
@@ -426,331 +598,169 @@ const DUMMY_PS_SPIRV: &[u32] = &[
     (1 << 16) | 56,
 ];
 
-pub(crate) unsafe extern "system" fn create_graphics_pipelines(
-    h: VkDevice,
-    cache: VkPipelineCache,
-    n: u32,
-    infos: *const VkGraphicsPipelineCreateInfo,
-    _alloc: *const VkAllocationCallbacks,
-    out: *mut VkPipeline,
-) -> VkResult {
-    // SAFETY: this driver's device; `infos` and `out` hold `n` entries.
+/// What a graphics pipeline sets ahead of time, and the mask of what it
+/// leaves to commands.
+///
+/// # Safety
+/// `info` is valid.
+unsafe fn draw_state(info: &VkGraphicsPipelineCreateInfo) -> Result<(DrawState, u32), VkResult> {
+    // SAFETY: per the contract above.
     unsafe {
-        let dev = dispatchable::<Device>(h);
-        let explicit = (cache != 0).then(|| handle::<PipelineCache>(cache));
-        for i in 0..n as usize {
-            *out.add(i) = 0;
+        let vertex_input = match info.pVertexInputState.as_ref() {
+            Some(vi) => {
+                let divisors = chained::<VkPipelineVertexInputDivisorStateCreateInfo>(vi.pNext)
+                    .map_or(&[][..], |d| {
+                        slice(d.pVertexBindingDivisors, d.vertexBindingDivisorCount)
+                    });
+                VertexInput::new(
+                    slice(
+                        vi.pVertexBindingDescriptions,
+                        vi.vertexBindingDescriptionCount,
+                    ),
+                    slice(
+                        vi.pVertexAttributeDescriptions,
+                        vi.vertexAttributeDescriptionCount,
+                    ),
+                    divisors,
+                )
+            }
+            None => VertexInput::default(),
+        };
+
+        let mut raster = Raster::default();
+        if let Some(ia) = info.pInputAssemblyState.as_ref() {
+            raster.topology = ia.topology;
+            raster.primitive_restart = ia.primitiveRestartEnable != 0;
         }
-        let mut status = VK_SUCCESS;
-        for i in 0..n as usize {
-            let info = &*infos.add(i);
-            let fail_on_compile =
-                info.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT != 0;
-            let layout = &*(info.layout as *const PipelineLayout);
-            if layout.push_bytes > MAX_PUSH_CONSTANT_BYTES
-                || layout.sets.len() > MAX_BOUND_SETS as usize
+        let mut bias = DepthBias::default();
+        if let Some(rs) = info.pRasterizationState.as_ref() {
+            raster.depth_clamp = rs.depthClampEnable != 0;
+            // Depth is clipped unless it is clamped, where the pipeline
+            // does not say which (`VK_EXT_depth_clip_enable`).
+            let said = chained::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>(rs.pNext);
+            raster.depth_clip = said.map_or(!raster.depth_clamp, |s| s.depthClipEnable != 0);
+            let line = chained::<VkPipelineRasterizationLineStateCreateInfo>(rs.pNext);
+            raster.line_mode = line.map_or(VK_LINE_RASTERIZATION_MODE_DEFAULT, |l| {
+                l.lineRasterizationMode
+            });
+            raster.discard = rs.rasterizerDiscardEnable != 0;
+            raster.polygon_mode = rs.polygonMode;
+            raster.cull = rs.cullMode;
+            raster.front_face = rs.frontFace;
+            raster.depth_bias = rs.depthBiasEnable != 0;
+            raster.line_width = rs.lineWidth;
+            bias = DepthBias {
+                constant: rs.depthBiasConstantFactor,
+                clamp: rs.depthBiasClamp,
+                slope: rs.depthBiasSlopeFactor,
+            };
+        }
+
+        let states = match info.pDynamicState.as_ref() {
+            Some(ds) => slice(ds.pDynamicStates, ds.dynamicStateCount),
+            None => &[],
+        };
+        let dynamic = match dynamic::mask(states) {
+            Ok(m) => m,
+            Err(s) => {
+                eprintln!("[stel-vk] dynamic state {s} is not kept");
+                return Err(VK_ERROR_UNKNOWN);
+            }
+        };
+        let leaves = |s| dynamic::is_dynamic(dynamic, s);
+
+        // What a pipeline that rasterizes nothing says of rasterizing is
+        // not there to be read: its pointers may be anything.
+        let drawn = !raster.discard || leaves(VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE);
+        let mut viewport = None;
+        let mut scissor = None;
+        if drawn && let Some(vp) = info.pViewportState.as_ref() {
+            let counted = leaves(VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT);
+            if !leaves(VK_DYNAMIC_STATE_VIEWPORT)
+                && !counted
+                && vp.viewportCount >= 1
+                && !vp.pViewports.is_null()
             {
-                eprintln!("[stel-vk] graphics pipeline layout exceeds driver limits");
-                return VK_ERROR_UNKNOWN;
+                viewport = Some(*vp.pViewports);
             }
-            let layout_desc = layout.to_compiler_desc();
-            let stages = slice(info.pStages, info.stageCount);
-            let mut vs_stage: Option<&VkPipelineShaderStageCreateInfo> = None;
-            let mut ps_stage: Option<&VkPipelineShaderStageCreateInfo> = None;
-            for s in stages {
-                match s.stage {
-                    VK_SHADER_STAGE_VERTEX_BIT => vs_stage = Some(s),
-                    VK_SHADER_STAGE_FRAGMENT_BIT => ps_stage = Some(s),
-                    other => {
-                        eprintln!("[stel-vk] unsupported graphics shader stage 0x{other:x}");
-                        return VK_ERROR_UNKNOWN;
-                    }
-                }
+            let counted = leaves(VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT);
+            if !leaves(VK_DYNAMIC_STATE_SCISSOR)
+                && !counted
+                && vp.scissorCount >= 1
+                && !vp.pScissors.is_null()
+            {
+                scissor = Some(*vp.pScissors);
             }
-            let Some(vs_stage) = vs_stage else {
-                eprintln!("[stel-vk] graphics pipeline missing vertex stage");
-                return VK_ERROR_UNKNOWN;
-            };
-            struct StageInput<'a> {
-                spirv: &'a [u32],
-                entry: &'a str,
-                entries: Vec<SpecEntry>,
-                data: &'a [u8],
-                layout: &'a PipelineLayoutDesc,
-            }
-            let empty = PipelineLayoutDesc::default();
-            let ps_in = match ps_stage {
-                Some(s) => {
-                    let entry = core::ffi::CStr::from_ptr(s.pName)
-                        .to_str()
-                        .unwrap_or("main");
-                    let (entries, data) = stage_spec(s);
-                    StageInput {
-                        spirv: stage_spirv(s),
-                        entry,
-                        entries,
-                        data,
-                        layout: &layout_desc,
-                    }
-                }
-                None => StageInput {
-                    spirv: DUMMY_PS_SPIRV,
-                    entry: "main",
-                    entries: Vec::new(),
-                    data: &[],
-                    layout: &empty,
-                },
-            };
-            let ps_spec = Spec {
-                entries: &ps_in.entries,
-                data: ps_in.data,
-                regs: regs_asked(),
-                primitive_id: false,
-            };
-            let ps_key = ShaderKey::new(
-                ps_in.spirv,
-                ps_in.entry,
-                &ps_spec,
-                ps_in.layout,
-                WaveSize::W32,
-            );
-            let built = (|| -> Result<(VertexShader, PixelShader), VkResult> {
-                let ps = cached_shader(
-                    dev,
-                    explicit,
-                    fail_on_compile,
-                    ps_key,
-                    PipelineCache::get_pixel,
-                    PipelineCache::insert_pixel,
-                    || {
-                        if ps_stage.is_some() {
-                            dump_shader("pixel", ps_in.spirv, ps_in.entry, &ps_spec, ps_in.layout);
-                        }
-                        refusing(|| compile_pixel(ps_in.spirv, ps_in.entry, &ps_spec, ps_in.layout))
-                            .inspect_err(|e| eprintln!("[stel-vk] compiler (pixel): {e}"))
-                            .ok()
-                    },
-                )?;
-                let vs_entry = core::ffi::CStr::from_ptr(vs_stage.pName)
-                    .to_str()
-                    .unwrap_or("main");
-                let (vs_entries, vs_data) = stage_spec(vs_stage);
-                let vs_spirv = stage_spirv(vs_stage);
-                let vs_spec = Spec {
-                    entries: &vs_entries,
-                    data: vs_data,
-                    regs: regs_asked(),
-                    primitive_id: ps.primitive_id(),
-                };
-                let vs_key =
-                    ShaderKey::new(vs_spirv, vs_entry, &vs_spec, &layout_desc, WaveSize::W32);
-                let vs = cached_shader(
-                    dev,
-                    explicit,
-                    fail_on_compile,
-                    vs_key,
-                    PipelineCache::get_vertex,
-                    PipelineCache::insert_vertex,
-                    || {
-                        dump_shader("vertex", vs_spirv, vs_entry, &vs_spec, &layout_desc);
-                        refusing(|| compile_vertex(vs_spirv, vs_entry, &vs_spec, &layout_desc))
-                            .inspect_err(|e| eprintln!("[stel-vk] compiler (vertex): {e}"))
-                            .ok()
-                    },
-                )?;
-                Ok((vs, ps))
-            })();
-            let (vs, ps) = match built {
-                Ok(pair) => pair,
-                Err(VK_PIPELINE_COMPILE_REQUIRED) => {
-                    status = VK_PIPELINE_COMPILE_REQUIRED;
-                    if info.flags & VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT != 0 {
-                        return status;
-                    }
-                    continue;
-                }
-                Err(r) => return r,
-            };
-
-            let vs_code = match upload_code(dev, &vs.code) {
-                Ok(c) => c,
-                Err(r) => return r,
-            };
-            let ps_code = match upload_code(dev, &ps.code) {
-                Ok(c) => c,
-                Err(r) => {
-                    dev.free(vs_code);
-                    return r;
-                }
-            };
-
-            let vertex_input = match info.pVertexInputState.as_ref() {
-                Some(vi) => {
-                    let divisors = chained::<VkPipelineVertexInputDivisorStateCreateInfo>(vi.pNext)
-                        .map_or(&[][..], |d| {
-                            slice(d.pVertexBindingDivisors, d.vertexBindingDivisorCount)
-                        });
-                    VertexInput::new(
-                        slice(
-                            vi.pVertexBindingDescriptions,
-                            vi.vertexBindingDescriptionCount,
-                        ),
-                        slice(
-                            vi.pVertexAttributeDescriptions,
-                            vi.vertexAttributeDescriptionCount,
-                        ),
-                        divisors,
-                    )
-                }
-                None => VertexInput::default(),
-            };
-
-            let mut raster = Raster::default();
-            if let Some(ia) = info.pInputAssemblyState.as_ref() {
-                raster.topology = ia.topology;
-                raster.primitive_restart = ia.primitiveRestartEnable != 0;
-            }
-            let mut bias = DepthBias::default();
-            if let Some(rs) = info.pRasterizationState.as_ref() {
-                raster.depth_clamp = rs.depthClampEnable != 0;
-                // Depth is clipped unless it is clamped, where the pipeline
-                // does not say which (`VK_EXT_depth_clip_enable`).
-                let said = chained::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>(rs.pNext);
-                raster.depth_clip = said.map_or(!raster.depth_clamp, |s| s.depthClipEnable != 0);
-                let line = chained::<VkPipelineRasterizationLineStateCreateInfo>(rs.pNext);
-                raster.line_mode = line.map_or(VK_LINE_RASTERIZATION_MODE_DEFAULT, |l| {
-                    l.lineRasterizationMode
-                });
-                raster.discard = rs.rasterizerDiscardEnable != 0;
-                raster.polygon_mode = rs.polygonMode;
-                raster.cull = rs.cullMode;
-                raster.front_face = rs.frontFace;
-                raster.depth_bias = rs.depthBiasEnable != 0;
-                raster.line_width = rs.lineWidth;
-                bias = DepthBias {
-                    constant: rs.depthBiasConstantFactor,
-                    clamp: rs.depthBiasClamp,
-                    slope: rs.depthBiasSlopeFactor,
-                };
-            }
-
-            let states = match info.pDynamicState.as_ref() {
-                Some(ds) => slice(ds.pDynamicStates, ds.dynamicStateCount),
-                None => &[],
-            };
-            let dynamic = match dynamic::mask(states) {
-                Ok(m) => m,
-                Err(s) => {
-                    eprintln!("[stel-vk] dynamic state {s} is not kept");
-                    return VK_ERROR_UNKNOWN;
-                }
-            };
-            let leaves = |s| dynamic::is_dynamic(dynamic, s);
-
-            // What a pipeline that rasterizes nothing says of rasterizing is
-            // not there to be read: its pointers may be anything.
-            let drawn = !raster.discard || leaves(VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE);
-            let mut viewport = None;
-            let mut scissor = None;
-            if drawn && let Some(vp) = info.pViewportState.as_ref() {
-                let counted = leaves(VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT);
-                if !leaves(VK_DYNAMIC_STATE_VIEWPORT)
-                    && !counted
-                    && vp.viewportCount >= 1
-                    && !vp.pViewports.is_null()
-                {
-                    viewport = Some(*vp.pViewports);
-                }
-                let counted = leaves(VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT);
-                if !leaves(VK_DYNAMIC_STATE_SCISSOR)
-                    && !counted
-                    && vp.scissorCount >= 1
-                    && !vp.pScissors.is_null()
-                {
-                    scissor = Some(*vp.pScissors);
-                }
-            }
-
-            let mut multisample = Multisample::default();
-            if drawn && let Some(ms) = info.pMultisampleState.as_ref() {
-                multisample.samples = ms.rasterizationSamples.max(1);
-                if !ms.pSampleMask.is_null() {
-                    multisample.mask = *ms.pSampleMask;
-                }
-                multisample.alpha_to_coverage = ms.alphaToCoverageEnable != 0;
-                if ms.sampleShadingEnable != 0 {
-                    multisample.min_sample_shading = ms.minSampleShading;
-                }
-            }
-            // A shader that names its sample shades every one of them.
-            if ps.per_sample {
-                multisample.min_sample_shading = 1.0;
-            }
-
-            let mut depth = DepthStencil::default();
-            if drawn && let Some(ds) = info.pDepthStencilState.as_ref() {
-                let face = |s: VkStencilOpState| StencilFace {
-                    fail: s.failOp,
-                    pass: s.passOp,
-                    depth_fail: s.depthFailOp,
-                    compare: s.compareOp,
-                    compare_mask: s.compareMask,
-                    write_mask: s.writeMask,
-                    reference: s.reference,
-                };
-                depth = DepthStencil {
-                    depth_test: ds.depthTestEnable != 0,
-                    depth_write: ds.depthWriteEnable != 0,
-                    compare: ds.depthCompareOp,
-                    bounds_test: ds.depthBoundsTestEnable != 0,
-                    bounds: [ds.minDepthBounds, ds.maxDepthBounds],
-                    stencil_test: ds.stencilTestEnable != 0,
-                    front: face(ds.front),
-                    back: face(ds.back),
-                };
-            }
-
-            let mut blend = Blend::default();
-            if drawn && let Some(cb) = info.pColorBlendState.as_ref() {
-                blend.logic_op = (cb.logicOpEnable != 0).then_some(cb.logicOp);
-                blend.constants = cb.blendConstants;
-                for (slot, a) in blend
-                    .attachments
-                    .iter_mut()
-                    .zip(slice(cb.pAttachments, cb.attachmentCount))
-                {
-                    *slot = Attachment {
-                        enable: a.blendEnable != 0,
-                        src_color: a.srcColorBlendFactor,
-                        dst_color: a.dstColorBlendFactor,
-                        color_op: a.colorBlendOp,
-                        src_alpha: a.srcAlphaBlendFactor,
-                        dst_alpha: a.dstAlphaBlendFactor,
-                        alpha_op: a.alphaBlendOp,
-                        write_mask: a.colorWriteMask,
-                    };
-                }
-            }
-
-            *out.add(i) = new_handle(Pipeline::Graphics(Box::new(GraphicsPipeline {
-                vs,
-                vs_code,
-                ps,
-                ps_code,
-                draw: DrawState {
-                    viewport,
-                    scissor,
-                    raster,
-                    multisample,
-                    depth,
-                    bias,
-                    blend,
-                    vertex_input,
-                },
-                dynamic,
-            })));
         }
-        status
+
+        let mut multisample = Multisample::default();
+        if drawn && let Some(ms) = info.pMultisampleState.as_ref() {
+            multisample.samples = ms.rasterizationSamples.max(1);
+            if !ms.pSampleMask.is_null() {
+                multisample.mask = *ms.pSampleMask;
+            }
+            multisample.alpha_to_coverage = ms.alphaToCoverageEnable != 0;
+            if ms.sampleShadingEnable != 0 {
+                multisample.min_sample_shading = ms.minSampleShading;
+            }
+        }
+
+        let mut depth = DepthStencil::default();
+        if drawn && let Some(ds) = info.pDepthStencilState.as_ref() {
+            let face = |s: VkStencilOpState| StencilFace {
+                fail: s.failOp,
+                pass: s.passOp,
+                depth_fail: s.depthFailOp,
+                compare: s.compareOp,
+                compare_mask: s.compareMask,
+                write_mask: s.writeMask,
+                reference: s.reference,
+            };
+            depth = DepthStencil {
+                depth_test: ds.depthTestEnable != 0,
+                depth_write: ds.depthWriteEnable != 0,
+                compare: ds.depthCompareOp,
+                bounds_test: ds.depthBoundsTestEnable != 0,
+                bounds: [ds.minDepthBounds, ds.maxDepthBounds],
+                stencil_test: ds.stencilTestEnable != 0,
+                front: face(ds.front),
+                back: face(ds.back),
+            };
+        }
+
+        let mut blend = Blend::default();
+        if drawn && let Some(cb) = info.pColorBlendState.as_ref() {
+            blend.logic_op = (cb.logicOpEnable != 0).then_some(cb.logicOp);
+            blend.constants = cb.blendConstants;
+            for (slot, a) in blend
+                .attachments
+                .iter_mut()
+                .zip(slice(cb.pAttachments, cb.attachmentCount))
+            {
+                *slot = Attachment {
+                    enable: a.blendEnable != 0,
+                    src_color: a.srcColorBlendFactor,
+                    dst_color: a.dstColorBlendFactor,
+                    color_op: a.colorBlendOp,
+                    src_alpha: a.srcAlphaBlendFactor,
+                    dst_alpha: a.dstAlphaBlendFactor,
+                    alpha_op: a.alphaBlendOp,
+                    write_mask: a.colorWriteMask,
+                };
+            }
+        }
+
+        let state = DrawState {
+            viewport,
+            scissor,
+            raster,
+            multisample,
+            depth,
+            bias,
+            blend,
+            vertex_input,
+        };
+        Ok((state, dynamic))
     }
 }
 
