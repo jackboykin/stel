@@ -39,11 +39,12 @@ pub enum Src {
     Vgpr(u8),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sdst {
     Sgpr(u8),
     VccLo,
     VccHi,
+    #[default]
     Null,
     M0,
     ExecLo,
@@ -151,7 +152,7 @@ pub struct Vop3Mods {
 /// of the 4 sgprs of the `SQ_BUF_RSRC` descriptor (4-aligned), `soffset` an
 /// sgpr or `Sdst::Null` (gfx12 uses `null`, never inline `0`), `offset` an
 /// unsigned 24-bit byte offset.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct VBuffer {
     pub op: u32,
     pub vdata: u8,
@@ -168,7 +169,7 @@ pub struct VBuffer {
 /// `saddr` (even) plus 32-bit `vaddr`, or `Sdst::Null` with a 64-bit VGPR
 /// pair in `vaddr..vaddr+2`, plus signed 24-bit `offset`. `vdst` is written
 /// only by a load or an atomic that returns.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct VGlobal {
     pub op: u32,
     pub vdst: u8,
@@ -179,7 +180,7 @@ pub struct VGlobal {
     pub cpol: Cpol,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct VScratch {
     pub op: u32,
     pub vdst: u8,
@@ -388,8 +389,7 @@ pub struct Asm {
     /// The first operand rule an instruction broke. `finish` returns it, so
     /// no caller checks each instruction and no input can panic the encoder.
     broken: Option<&'static str>,
-    /// Index of the most recent `s_wait_*` emitted with no label bound after it.
-    last_wait: Option<usize>,
+    drains: Vec<usize>,
 }
 
 impl Asm {
@@ -455,7 +455,6 @@ impl Asm {
     pub fn bind(&mut self, label: Label) {
         self.need(self.labels[label.0].is_none(), "label bound twice");
         self.labels[label.0] = Some(self.code.len());
-        self.last_wait = None;
     }
 
     fn emit_lit(&mut self, srcs: &[Src]) {
@@ -511,23 +510,8 @@ impl Asm {
         self.code.push(sopp(op, imm16));
     }
 
-    /// Emit a counter wait, coalescing into the immediately preceding wait
-    /// when no label or other instruction sits between them.
-    pub(super) fn wait_sopp(&mut self, op: u32, imm16: u16) {
-        if let Some(at) = self.last_wait
-            && at + 1 == self.code.len()
-        {
-            let prev = self.code[at];
-            let prev_op = (prev >> 16) & 0x7f;
-            let prev_imm = (prev & 0xffff) as u16;
-            if let Some(merged) = merge_wait(prev_op, prev_imm, op, imm16) {
-                self.code[at] = merged;
-                return;
-            }
-        }
-        let at = self.code.len();
-        self.sopp(op, imm16);
-        self.last_wait = Some(at);
+    pub(super) fn drain(&mut self) {
+        self.drains.push(self.code.len());
     }
 
     pub fn sopp_branch(&mut self, op: u32, target: Label) {
@@ -754,26 +738,11 @@ impl Asm {
         self.code.push(dw2);
     }
 
-    pub fn ds_load(&mut self, op: u32, vdst: u8, vaddr: u8, offset: u16) {
-        let dw0 = (0b110110u32 << 26) | ((op & 0xff) << 18) | (offset as u32);
-        let dw1 = ((vdst as u32) << 24) | (vaddr as u32);
-        self.code.push(dw0);
-        self.code.push(dw1);
-    }
-
-    pub fn ds_store(&mut self, op: u32, vaddr: u8, vdata: u8, offset: u16) {
-        let dw0 = (0b110110u32 << 26) | ((op & 0xff) << 18) | (offset as u32);
-        let dw1 = ((vdata as u32) << 8) | (vaddr as u32);
-        self.code.push(dw0);
-        self.code.push(dw1);
-    }
-
-    pub fn ds_atomic(&mut self, op: u32, vdst: u8, vaddr: u8, vdata: [u8; 2], offset: u16) {
-        let dw0 = (0b110110u32 << 26) | ((op & 0xff) << 18) | (offset as u32);
-        let [vdata0, vdata1] = vdata.map(u32::from);
-        self.code.push(dw0);
+    pub fn ds(&mut self, op: u32, vdst: u8, vaddr: u8, vdata: [u8; 2], offset: u16) {
         self.code
-            .push(((vdst as u32) << 24) | (vdata1 << 16) | (vdata0 << 8) | (vaddr as u32));
+            .push((0b110110u32 << 26) | ((op & 0xff) << 18) | (offset as u32));
+        self.code
+            .push(u32::from_le_bytes([vaddr, vdata[0], vdata[1], vdst]));
     }
 
     /// Emit a GFX12 `exp` instruction (2 dwords).
@@ -991,16 +960,27 @@ impl Asm {
             *from = pc_map[*from];
         }
         self.code = code;
-        self.last_wait = None;
         Ok(())
     }
 
-    /// Inserts `s_delay_alu` hints from `delay::plan`, preserving label targets.
+    pub(super) fn settle(&mut self, wave: WaveSize) -> Result<(), AsmError> {
+        let target = |pc: usize, _| {
+            let at = self.fixups.binary_search_by_key(&pc, |f| f.0).ok()?;
+            self.labels[self.fixups[at].1.0]
+        };
+        let plan = super::settle::plan(&self.code, target, &self.drains, wave);
+        self.insert(&plan.map_err(|e| AsmError(e.0))?);
+        Ok(())
+    }
+
     pub fn delay_alu(&mut self, wave: WaveSize) -> Result<(), AsmError> {
         let plan = super::delay::plan(&self.code, wave).map_err(|e| AsmError(e.0))?;
-        if plan.is_empty() {
-            return Ok(());
-        }
+        let hint = |(at, imm)| (at, sopp(d::OP_S_DELAY_ALU, imm));
+        self.insert(&plan.into_iter().map(hint).collect::<Vec<_>>());
+        Ok(())
+    }
+
+    fn insert(&mut self, plan: &[(usize, u32)]) {
         let before = |p: usize| plan.partition_point(|&(at, _)| at < p);
         let through = |p: usize| plan.partition_point(|&(at, _)| at <= p);
         for l in self.labels.iter_mut().flatten() {
@@ -1016,14 +996,12 @@ impl Asm {
         let mut code = Vec::with_capacity(self.code.len() + plan.len());
         let mut next = plan.iter().peekable();
         for (at, &w) in self.code.iter().enumerate() {
-            if let Some(&&(_, imm)) = next.peek().filter(|p| p.0 == at) {
-                code.push(sopp(d::OP_S_DELAY_ALU, imm));
-                next.next();
+            while let Some(&(_, word)) = next.next_if(|p| p.0 == at) {
+                code.push(word);
             }
             code.push(w);
         }
         self.code = code;
-        Ok(())
     }
 
     /// Resolve all symbolic branches, append `s_code_end` markers and GFX12
@@ -1060,24 +1038,8 @@ impl Asm {
     }
 }
 
-const fn sopp(op: u32, imm16: u16) -> u32 {
+pub(super) const fn sopp(op: u32, imm16: u16) -> u32 {
     (0b101111111 << 23) | ((op & 0x7f) << 16) | imm16 as u32
-}
-
-fn merge_wait(a_op: u32, a_imm: u16, b_op: u32, b_imm: u16) -> Option<u32> {
-    use d::{OP_S_WAIT_DSCNT as DS, OP_S_WAIT_LOADCNT as LOAD, OP_S_WAIT_LOADCNT_DSCNT as BOTH};
-    if a_op == b_op && !matches!(a_op, BOTH | d::OP_S_WAIT_ALU) {
-        return Some(sopp(a_op, a_imm.min(b_imm)));
-    }
-    let limits = |op, imm: u16| match op {
-        LOAD => Some((imm, u16::MAX)),
-        DS => Some((u16::MAX, imm)),
-        BOTH => Some((imm >> 8, imm & 0xff)),
-        _ => None,
-    };
-    let (al, ad) = limits(a_op, a_imm)?;
-    let (bl, bd) = limits(b_op, b_imm)?;
-    Some(sopp(BOTH, (al.min(bl) << 8) | ad.min(bd)))
 }
 
 pub const EXP_MRT0: u8 = 0;
@@ -1308,8 +1270,8 @@ mod tests {
             cpol: Cpol::DEFAULT,
         });
         a.sopp(d::OP_S_WAIT_STORECNT, 0);
-        a.ds_load(d::OP_DS_LOAD_B32, 4, 2, 16);
-        a.ds_store(d::OP_DS_STORE_B32, 2, 4, 16);
+        a.ds(d::OP_DS_LOAD_B32, 4, 2, [0; 2], 16);
+        a.ds(d::OP_DS_STORE_B32, 0, 2, [4, 0], 16);
         a.vglobal(VGlobal {
             op: d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
             vdst: 2,
@@ -1715,29 +1677,5 @@ mod tests {
         a.sop1(d::OP_S_MOV_B32, Sdst::Sgpr(106), Src::Vgpr(0));
         a.sopp(d::OP_S_ENDPGM, 0);
         assert!(a.finish().is_err());
-    }
-
-    #[test]
-    fn adjacent_waits_coalesce_unless_separated_by_label_or_code() {
-        let mut a = Asm::new();
-        a.wait_sopp(d::OP_S_WAIT_LOADCNT, 5);
-        a.wait_sopp(d::OP_S_WAIT_LOADCNT, 4);
-        assert_eq!(a.dwords(), [sopp(d::OP_S_WAIT_LOADCNT, 4)]);
-
-        a.wait_sopp(d::OP_S_WAIT_DSCNT, 2);
-        assert_eq!(a.dwords(), [sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (4 << 8) | 2)]);
-
-        a.wait_sopp(d::OP_S_WAIT_LOADCNT, 1);
-        assert_eq!(a.dwords(), [sopp(d::OP_S_WAIT_LOADCNT_DSCNT, (1 << 8) | 2)]);
-
-        let l = a.new_label();
-        a.bind(l);
-        a.wait_sopp(d::OP_S_WAIT_LOADCNT, 0);
-        assert_eq!(a.dwords().len(), 2);
-
-        a.vop1(d::OP_V_MOV_B32, 0, Src::Lit(sopp(d::OP_S_WAIT_LOADCNT, 3)));
-        let before = a.dwords().len();
-        a.wait_sopp(d::OP_S_WAIT_LOADCNT, 1);
-        assert_eq!(a.dwords().len(), before + 1);
     }
 }

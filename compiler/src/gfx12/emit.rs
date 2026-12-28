@@ -2,12 +2,9 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use super::decode::{self, Unit};
-use super::hazard::HazardState;
 use super::rsrc::{
     ComputeRsrcConfig, compute_pgm_rsrc, compute_resource_limits, gs_pgm_rsrc, ps_pgm_rsrc,
 };
-use super::wait::WaitState;
 use crate::WaveSize;
 use crate::gfx12::encode::{
     Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Cpol, Label, MAX_SGPRS, MAX_VGPRS, Sdst,
@@ -21,6 +18,16 @@ use crate::ir::{
 use crate::lower::{LoweredCompute, LoweredPixel, LoweredVertex};
 use crate::record::{CompileError, ComputeShader, PixelShader, VertexShader};
 use crate::regalloc::{self, EdgeCopy, PhysLoc, RegAlloc};
+
+fn read(at: PhysLoc) -> Result<Src, CompileError> {
+    match at {
+        PhysLoc::Sgpr(r) => Ok(Src::Sgpr(r)),
+        PhysLoc::Vgpr(r) => Ok(Src::Vgpr(r)),
+        PhysLoc::Scc => Err(CompileError::new(
+            "gfx12 emit: cannot read Scc directly as Src",
+        )),
+    }
+}
 
 /// The operands `op`'s instruction reads from a register and can never take
 /// inline.
@@ -190,27 +197,12 @@ struct EmittedCode {
 }
 
 fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<EmittedCode, CompileError> {
-    let n = func.blocks.len();
-    let mut seed_wait = vec![WaitState::default(); n];
-    let mut seed_reads: Option<Vec<u64>> = None;
-    let mut e = loop {
-        let mut e = Emitter::new(func, ra, seed_reads.clone(), seed_wait.clone());
-        e.emit_function()?;
-        let mut changed = false;
-        for (target, out) in &e.edge_wait {
-            changed |= seed_wait[target.0].join(out);
-        }
-        if let Some(reads) = back_edge_valu_reads(func, &e.block_entry_reads, &e.block_gen_reads) {
-            seed_reads = Some(reads);
-            changed = true;
-        }
-        if !changed {
-            break e;
-        }
-    };
+    let mut e = Emitter::new(func, ra);
+    e.emit_function()?;
     let used_scratch_vgpr = e.used_scratch_vgpr;
     let used_scratch_sgpr = e.used_scratch_sgpr;
     let assembled = |err| CompileError::new(format!("gfx12 assembly failed: {err}"));
+    e.asm.settle(func.wave).map_err(assembled)?;
     e.asm.pair_vopd(func.wave).map_err(assembled)?;
     e.asm.delay_alu(func.wave).map_err(assembled)?;
     let (code, exec_size) = e.asm.finish().map_err(assembled)?;
@@ -285,59 +277,15 @@ struct Emitter<'a> {
     ra: &'a RegAlloc,
     asm: Asm,
     labels: Vec<Label>,
-    wait: WaitState,
-    haz: HazardState,
-    wmma_from: usize,
-    wmma_wrote: Option<u8>,
     used_scratch_sgpr: bool,
     used_scratch_vgpr: bool,
     inline_consts: Vec<Option<u32>>,
     materialized_consts: Vec<bool>,
-    seed_valu_reads: Option<Vec<u64>>,
-    seed_wait: Vec<WaitState>,
-    edge_wait: Vec<(BlockId, WaitState)>,
-    block_entry_reads: Vec<u64>,
-    block_gen_reads: Vec<u64>,
     cur_locs: BTreeMap<Val, PhysLoc>,
 }
 
-/// Propagate per-block VALU SGPR-pair reads across the CFG (including loop
-/// back-edges). Returns `Some(in_reads)` only if at least one block can see a
-/// VALU-read SGPR pair on entry that was not yet known during the linear pass.
-fn back_edge_valu_reads(
-    func: &Function,
-    entry_seen: &[u64],
-    block_gen: &[u64],
-) -> Option<Vec<u64>> {
-    let n = func.blocks.len();
-    let mut in_reads = vec![0u64; n];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (bi, blk) in func.blocks.iter().enumerate() {
-            let out = in_reads[bi] | block_gen[bi];
-            for succ in blk.term.succs() {
-                if (in_reads[succ.0] | out) != in_reads[succ.0] {
-                    in_reads[succ.0] |= out;
-                    changed = true;
-                }
-            }
-        }
-    }
-    let needs_reemit = in_reads
-        .iter()
-        .zip(entry_seen)
-        .any(|(&need, &seen)| (need & !seen) != 0);
-    needs_reemit.then_some(in_reads)
-}
-
 impl<'a> Emitter<'a> {
-    fn new(
-        func: &'a Function,
-        ra: &'a RegAlloc,
-        seed_valu_reads: Option<Vec<u64>>,
-        seed_wait: Vec<WaitState>,
-    ) -> Self {
+    fn new(func: &'a Function, ra: &'a RegAlloc) -> Self {
         let mut asm = Asm::new();
         asm.set_data(func.data.clone());
         let labels = (0..func.blocks.len()).map(|_| asm.new_label()).collect();
@@ -367,25 +315,15 @@ impl<'a> Emitter<'a> {
                 each_register_operand(&inst.op, &mut materialize);
             }
         }
-        let nblks = func.blocks.len();
         Self {
             func,
             ra,
             asm,
             labels,
-            wait: WaitState::default(),
-            haz: HazardState::default(),
-            wmma_from: 0,
-            wmma_wrote: None,
             used_scratch_sgpr: false,
             used_scratch_vgpr: false,
             inline_consts,
             materialized_consts,
-            seed_valu_reads,
-            seed_wait,
-            edge_wait: Vec::new(),
-            block_entry_reads: vec![0; nblks],
-            block_gen_reads: vec![0; nblks],
             cur_locs: BTreeMap::new(),
         }
     }
@@ -401,34 +339,18 @@ impl<'a> Emitter<'a> {
         self.ra.get(v)
     }
 
-    fn src_of(&mut self, v: Val) -> Result<Src, CompileError> {
+    fn src_of(&self, v: Val) -> Result<Src, CompileError> {
         if let Some(c) = self.inline_consts[v.0 as usize] {
             return Ok(Src::imm_u32(c));
         }
-        self.read(self.loc_of(v)?, self.func.info(v).width)
-    }
-
-    fn read(&mut self, at: PhysLoc, w: u8) -> Result<Src, CompileError> {
-        match at {
-            PhysLoc::Sgpr(r) => {
-                self.wait.wait_sgpr(&mut self.asm, r, w);
-                Ok(Src::Sgpr(r))
-            }
-            PhysLoc::Vgpr(r) => {
-                self.wait.wait_vgpr_read(&mut self.asm, r, w);
-                Ok(Src::Vgpr(r))
-            }
-            PhysLoc::Scc => Err(CompileError::new(
-                "gfx12 emit: cannot read Scc directly as Src",
-            )),
-        }
+        read(self.loc_of(v)?)
     }
 
     fn rests(&self, v: Val, at: PhysLoc) -> Result<bool, CompileError> {
         Ok(self.inline_consts[v.0 as usize].is_none() && self.loc_of(v)? == at)
     }
 
-    fn lane_src(&mut self, lane: Lane) -> Result<Src, CompileError> {
+    fn lane_src(&self, lane: Lane) -> Result<Src, CompileError> {
         match lane {
             Lane::Imm(l) => {
                 if u32::from(l) >= self.func.wave.lanes() {
@@ -445,73 +367,61 @@ impl<'a> Emitter<'a> {
 
     fn read_lane(&mut self, v: u8, l: Src, dst: Option<Val>) -> Result<(), CompileError> {
         let v = Src::Vgpr(v);
-        let sd = self.sdst_of(Self::need_dst(dst, "a lane read")?)?;
-        self.haz.before_alu(&mut self.asm, true, &[v, l]);
+        let sd = self.sdst(dst, "a lane read")?;
         let (op, unread) = (d::OP_V_READLANE_B32, Src::Sgpr(0));
         self.asm
             .vop3(op, sd.enc() as u8, v, l, unread, Vop3Mods::default());
-        self.haz.after_valu_sdst(sd, 1);
         Ok(())
     }
 
-    fn sdst_of(&mut self, v: Val) -> Result<Sdst, CompileError> {
-        Ok(Sdst::Sgpr(self.sgpr_num(v)?))
-    }
-
-    fn vdst_of(&mut self, v: Val) -> Result<u8, CompileError> {
-        let w = self.func.info(v).width;
+    fn sgpr(&self, v: Val) -> Result<u8, CompileError> {
         match self.loc_of(v)? {
-            PhysLoc::Vgpr(r) => {
-                self.wait.wait_vgpr_write(&mut self.asm, r, w);
-                Ok(r)
-            }
-            other => Err(CompileError::new(format!(
-                "gfx12 emit: expected Vgpr dst for {v:?}, got {other:?}"
-            ))),
-        }
-    }
-
-    fn saddr(&mut self, base: Option<Val>) -> Result<Sdst, CompileError> {
-        base.map_or(Ok(Sdst::Null), |b| Ok(Sdst::Sgpr(self.sgpr_num(b)?)))
-    }
-
-    fn sgpr_num(&mut self, v: Val) -> Result<u8, CompileError> {
-        let w = self.func.info(v).width;
-        match self.loc_of(v)? {
-            PhysLoc::Sgpr(r) => {
-                self.wait.wait_sgpr(&mut self.asm, r, w);
-                Ok(r)
-            }
+            PhysLoc::Sgpr(r) => Ok(r),
             other => Err(CompileError::new(format!(
                 "gfx12 emit: expected Sgpr for {v:?}, got {other:?}"
             ))),
         }
     }
 
-    fn vgpr_num(&mut self, v: Val) -> Result<u8, CompileError> {
-        let w = self.func.info(v).width;
+    fn vgpr(&self, v: Val) -> Result<u8, CompileError> {
         match self.loc_of(v)? {
-            PhysLoc::Vgpr(r) => {
-                self.wait.wait_vgpr_read(&mut self.asm, r, w);
-                Ok(r)
-            }
+            PhysLoc::Vgpr(r) => Ok(r),
             other => Err(CompileError::new(format!(
                 "gfx12 emit: expected Vgpr for {v:?}, got {other:?}"
             ))),
         }
     }
 
+    fn sdst(&self, dst: Option<Val>, what: &str) -> Result<Sdst, CompileError> {
+        Ok(Sdst::Sgpr(self.sgpr(Self::need_dst(dst, what)?)?))
+    }
+
+    fn vdst(&self, dst: Option<Val>, what: &str) -> Result<u8, CompileError> {
+        self.vgpr(Self::need_dst(dst, what)?)
+    }
+
+    fn base(&self, base: Option<Val>) -> Result<Sdst, CompileError> {
+        base.map_or(Ok(Sdst::Null), |b| Ok(Sdst::Sgpr(self.sgpr(b)?)))
+    }
+
+    fn coords<const N: usize>(&self, coords: &[Val]) -> Result<[u8; N], CompileError> {
+        let mut at = [0; N];
+        for (at, &c) in at.iter_mut().zip(coords) {
+            *at = self.vgpr(c)?;
+        }
+        Ok(at)
+    }
+
     fn emit_move_into(&mut self, d: Val, src: Src) -> Result<(), CompileError> {
         match self.loc_of(d)? {
             PhysLoc::Sgpr(r) => {
                 let w = self.func.info(d).width;
-                self.wait.wait_sgpr(&mut self.asm, r, w);
                 if src != Src::Sgpr(r) {
-                    self.emit_sop1(over(&SOP1, d::OP_S_MOV_B32, w)?, Sdst::Sgpr(r), src);
+                    self.asm
+                        .sop1(over(&SOP1, d::OP_S_MOV_B32, w)?, Sdst::Sgpr(r), src);
                 }
             }
             PhysLoc::Vgpr(r) => {
-                self.wait.wait_vgpr_write(&mut self.asm, r, 1);
                 if src != Src::Vgpr(r) {
                     self.emit_v_mov(r, src);
                 }
@@ -529,20 +439,15 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_v_mov(&mut self, vdst: u8, src: Src) {
-        self.haz.before_alu(&mut self.asm, true, &[src]);
         self.asm.vop1(d::OP_V_MOV_B32, vdst, src);
     }
 
     fn emit_s_mov(&mut self, dst: Sdst, src: Src) {
-        self.emit_sop1(d::OP_S_MOV_B32, dst, src);
+        self.asm.sop1(d::OP_S_MOV_B32, dst, src);
     }
 
     fn on_lanes(&self, twins: &[Twin], op: u32) -> Result<u32, CompileError> {
         over(twins, op, self.func.wave.mask_dwords())
-    }
-
-    fn lanes_at(&self, m: Src) -> [Src; 2] {
-        pair(m, self.func.wave.mask_dwords())
     }
 
     /// A scalar instruction takes one literal: a second, distinct one goes
@@ -559,39 +464,22 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn emit_sop1(&mut self, op: u32, dst: Sdst, a: Src) {
-        let (wd, [wa, _]) = spans(&SOP1, op);
-        self.haz.before_alu(&mut self.asm, false, &pair(a, wa));
-        self.asm.sop1(op, dst, a);
-        self.haz.after_salu(Some(dst), wd);
-    }
-
     fn emit_sop2(&mut self, op: u32, dst: Sdst, a: Src, b: Src) {
         let b = self.one_literal(a, b);
-        let (wd, [wa, wb]) = spans(&SOP2, op);
-        let ([a0, a1], [b0, b1]) = (pair(a, wa), pair(b, wb));
-        self.haz.before_alu(&mut self.asm, false, &[a0, a1, b0, b1]);
         self.asm.sop2(op, dst, a, b);
-        self.haz.after_salu(Some(dst), wd);
     }
 
     fn emit_sopc(&mut self, op: u32, a: Src, b: Src) {
         let b = self.one_literal(a, b);
-        let (_, [wa, wb]) = spans(&SOPC, op);
-        let ([a0, a1], [b0, b1]) = (pair(a, wa), pair(b, wb));
-        self.haz.before_alu(&mut self.asm, false, &[a0, a1, b0, b1]);
         self.asm.sopc(op, a, b);
-        self.haz.after_salu(None, 0);
     }
 
     /// Emit a binary VALU op whose VOP2 opcode is `vop2_op` (and VOP3 opcode is
     /// `vop2_op + d::VOP3_FROM_VOP2`). Uses VOP2 when `b` is a VGPR, else promotes to VOP3.
     fn emit_valu_bin(&mut self, vop2_op: u32, vdst: u8, a: Src, b: Src, commutative: bool) {
         if let Some(vb) = b.vgpr_index() {
-            self.haz.before_alu(&mut self.asm, true, &[a]);
             self.asm.vop2(vop2_op, vdst, a, vb);
         } else if commutative && let Some(va) = a.vgpr_index() {
-            self.haz.before_alu(&mut self.asm, true, &[b]);
             self.asm.vop2(vop2_op, vdst, b, va);
         } else {
             self.emit_vop3(
@@ -612,11 +500,11 @@ impl<'a> Emitter<'a> {
     /// The third operand may be a lane mask (`v_cndmask_b32`), which must stay
     /// scalar, so it takes its place on the bus first.
     fn emit_vop3(&mut self, vop3_op: u32, dst: u8, a: Src, b: Src, c: Src, mods: Vop3Mods) {
-        let [a, b, c] = self.valu_sources([a, b, c], false);
+        let [a, b, c] = self.valu_sources([a, b, c]);
         self.asm.vop3(vop3_op, dst, a, b, c, mods);
     }
 
-    fn valu_sources(&mut self, [mut a, mut b, mut c]: [Src; 3], lanes: bool) -> [Src; 3] {
+    fn valu_sources(&mut self, [mut a, mut b, mut c]: [Src; 3]) -> [Src; 3] {
         let is_const_bus = |s: Src| {
             matches!(
                 s,
@@ -642,8 +530,6 @@ impl<'a> Emitter<'a> {
             }
             bus_count += is_const_bus(*s) as u32;
         }
-        let above = if lanes { self.lanes_at(c)[1] } else { c };
-        self.haz.before_alu(&mut self.asm, true, &[a, b, c, above]);
         [a, b, c]
     }
 
@@ -676,12 +562,9 @@ impl<'a> Emitter<'a> {
         )?;
         self.emit_copy_list(&ordered)?;
         for (dst_v, c) in const_moves {
-            self.wait.wait_vgpr_write(&mut self.asm, dst_v, 1);
             self.emit_v_mov(dst_v, Src::imm_u32(c));
         }
-        self.wait.drain_all_for_barrier(&mut self.asm);
-        self.haz.resolve_at_branch(&mut self.asm);
-        let pc_sgpr = self.sgpr_num(pc)?;
+        let pc_sgpr = self.sgpr(pc)?;
         self.asm
             .sop1(d::OP_S_SETPC_B64, Sdst::Sgpr(0), Src::Sgpr(pc_sgpr));
         Ok(())
@@ -691,15 +574,6 @@ impl<'a> Emitter<'a> {
         let order = layout(self.func);
         for (at, &bi) in order.iter().enumerate() {
             self.asm.bind(self.labels[bi]);
-            self.wait = self.seed_wait[bi].clone();
-            self.haz.clear_all();
-            (self.wmma_from, self.wmma_wrote) = (self.asm.dwords().len(), None);
-            if let Some(seed) = &self.seed_valu_reads {
-                self.haz.add_read_pairs(seed[bi]);
-            }
-            self.block_entry_reads[bi] = self.haz.read_pairs_mask();
-            let _ = self.haz.take_block_reads();
-
             let blk = &self.func.blocks[bi];
             let cur = BlockId(bi);
             self.cur_locs = self.ra.block_entry(cur);
@@ -719,16 +593,12 @@ impl<'a> Emitter<'a> {
 
             match &blk.term {
                 Term::EndPgm => {
-                    self.wait.forget_exp();
-                    self.wait.drain_all_for_barrier(&mut self.asm);
                     self.asm.sopp(d::OP_S_ENDPGM, 0);
                 }
                 Term::TailJump { pc, outputs } => self.emit_tail_jump(*pc, outputs)?,
                 Term::Branch(target) => {
                     let target = *target;
                     self.emit_edge_copies(cur, target)?;
-                    self.edge_wait.push((target, self.wait.clone()));
-                    self.haz.resolve_at_branch(&mut self.asm);
                     if next_fallthrough != Some(target) {
                         self.asm.sopp_branch(d::OP_S_BRANCH, self.labels[target.0]);
                     }
@@ -751,7 +621,6 @@ impl<'a> Emitter<'a> {
                     (d::OP_S_CBRANCH_EXECNZ, *if_nonzero),
                 )?,
             }
-            self.block_gen_reads[bi] = self.haz.take_block_reads();
         }
         Ok(())
     }
@@ -770,11 +639,8 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), CompileError> {
         let copies_a = self.ra.edge_copies.get(&(cur, a.1)).cloned();
         let copies_b = self.ra.edge_copies.get(&(cur, b.1)).cloned();
-        self.haz.resolve_at_branch(&mut self.asm);
         let (label_a, label_b) = (self.labels[a.1.0], self.labels[b.1.0]);
         if copies_a.is_none() && copies_b.is_none() {
-            self.edge_wait.push((a.1, self.wait.clone()));
-            self.edge_wait.push((b.1, self.wait.clone()));
             if next == Some(b.1) {
                 self.asm.sopp_branch(a.0, label_a);
             } else if next == Some(a.1) {
@@ -785,22 +651,16 @@ impl<'a> Emitter<'a> {
             }
             return Ok(());
         }
-        let at_branch = self.wait.clone();
         let on_b = self.asm.new_label();
         self.asm.sopp_branch(b.0, on_b);
         if let Some(cs) = copies_a {
             self.emit_copy_list(&cs)?;
-            self.haz.resolve_at_branch(&mut self.asm);
         }
-        self.edge_wait.push((a.1, self.wait.clone()));
         self.asm.sopp_branch(d::OP_S_BRANCH, label_a);
         self.asm.bind(on_b);
-        self.wait = at_branch;
         if let Some(cs) = copies_b {
             self.emit_copy_list(&cs)?;
-            self.haz.resolve_at_branch(&mut self.asm);
         }
-        self.edge_wait.push((b.1, self.wait.clone()));
         if next != Some(b.1) {
             self.asm.sopp_branch(d::OP_S_BRANCH, label_b);
         }
@@ -837,18 +697,12 @@ impl<'a> Emitter<'a> {
             for k in 0..c.width {
                 match (c.dst, c.src) {
                     (PhysLoc::Sgpr(d), PhysLoc::Sgpr(s)) => {
-                        self.wait.wait_sgpr(&mut self.asm, s + k, 1);
-                        self.wait.wait_sgpr(&mut self.asm, d + k, 1);
                         self.emit_s_mov(Sdst::Sgpr(d + k), Src::Sgpr(s + k));
                     }
                     (PhysLoc::Vgpr(d), PhysLoc::Vgpr(s)) => {
-                        self.wait.wait_vgpr_read(&mut self.asm, s + k, 1);
-                        self.wait.wait_vgpr_write(&mut self.asm, d + k, 1);
                         self.emit_v_mov(d + k, Src::Vgpr(s + k));
                     }
                     (PhysLoc::Vgpr(d), PhysLoc::Sgpr(s)) => {
-                        self.wait.wait_sgpr(&mut self.asm, s + k, 1);
-                        self.wait.wait_vgpr_write(&mut self.asm, d + k, 1);
                         self.emit_v_mov(d + k, Src::Sgpr(s + k));
                     }
                     other => {
@@ -870,7 +724,7 @@ impl<'a> Emitter<'a> {
             | Op::LocalIdPacked
             | Op::Undef => {}
             Op::LaneId => {
-                let vd = self.vdst_of(Self::need_dst(dst, "LaneId")?)?;
+                let vd = self.vdst(dst, "LaneId")?;
                 let (all, zero) = (Src::imm_u32(!0), Src::imm_u32(0));
                 let mods = Vop3Mods::default();
                 self.emit_vop3(d::OP_V_MBCNT_LO_U32_B32, vd, all, zero, zero, mods);
@@ -887,7 +741,6 @@ impl<'a> Emitter<'a> {
                 match self.loc_of(d)? {
                     PhysLoc::Sgpr(r) => {
                         let w = self.func.info(d).width;
-                        self.wait.wait_sgpr(&mut self.asm, r, w);
                         self.emit_s_mov(Sdst::Sgpr(r), Src::imm_u32(c));
                         if w == 2 {
                             let sign = Src::imm_u32((c as i32 >> 31) as u32);
@@ -895,7 +748,6 @@ impl<'a> Emitter<'a> {
                         }
                     }
                     PhysLoc::Vgpr(r) => {
-                        self.wait.wait_vgpr_write(&mut self.asm, r, 1);
                         self.emit_v_mov(r, Src::imm_u32(c));
                     }
                     PhysLoc::Scc => {}
@@ -907,15 +759,10 @@ impl<'a> Emitter<'a> {
                     return Err(CompileError::new("DataAddr outside scalar registers"));
                 };
                 // s_getpc_b64 gives 48 bits, which GFX12 leaves unextended.
-                self.wait.wait_sgpr(&mut self.asm, r, 2);
-                self.haz.before_alu(&mut self.asm, false, &[]);
                 let from = self.asm.getpc(r);
-                self.haz.after_salu(Some(Sdst::Sgpr(r)), 2);
                 let hi = Src::Sgpr(r + 1);
-                self.emit_sop1(d::OP_S_SEXT_I32_I16, Sdst::Sgpr(r + 1), hi);
-                self.haz.before_alu(&mut self.asm, false, &[Src::Sgpr(r)]);
+                self.asm.sop1(d::OP_S_SEXT_I32_I16, Sdst::Sgpr(r + 1), hi);
                 self.asm.add_data_offset(r, from);
-                self.haz.after_salu(Some(Sdst::Sgpr(r)), 1);
                 self.emit_sop2(
                     d::OP_S_ADD_CO_CI_U32,
                     Sdst::Sgpr(r + 1),
@@ -926,7 +773,7 @@ impl<'a> Emitter<'a> {
             Op::WorkgroupId(axis) => {
                 // GFX12: workgroup IDs arrive in read-only trap-temp registers:
                 // X = ttmp9[31:0], Y = ttmp7[15:0], Z = ttmp7[31:16].
-                let sd = self.sdst_of(Self::need_dst(dst, "WorkgroupId")?)?;
+                let sd = self.sdst(dst, "WorkgroupId")?;
                 match axis {
                     0 => self.emit_s_mov(sd, Src::Ttmp(9)),
                     1 => self.emit_sop2(d::OP_S_BFE_U32, sd, Src::Ttmp(7), Src::Lit(0x0010_0000)),
@@ -946,13 +793,12 @@ impl<'a> Emitter<'a> {
                 }
             }
             Op::ReadFirstLane(s) => {
-                let v = self.vgpr_num(s)?;
-                let sd = self.sdst_of(Self::need_dst(dst, "ReadFirstLane")?)?;
+                let v = self.vgpr(s)?;
+                let sd = self.sdst(dst, "ReadFirstLane")?;
                 self.asm.v_readfirstlane(sd, v);
-                self.haz.after_valu_sdst(sd, 1);
             }
             Op::ReadLane { src, lane } => {
-                let (v, l) = (self.vgpr_num(src)?, self.src_of(lane)?);
+                let (v, l) = (self.vgpr(src)?, self.src_of(lane)?);
                 self.read_lane(v, l, dst)?;
             }
             Op::RowLoad { row, lane } => {
@@ -961,7 +807,6 @@ impl<'a> Emitter<'a> {
             }
             Op::RowStore { row, lane, data } => {
                 let (x, l) = (self.src_of(data)?, self.lane_src(lane)?);
-                self.haz.before_alu(&mut self.asm, true, &[x, l]);
                 let (op, unread) = (d::OP_V_WRITELANE_B32, Src::Sgpr(0));
                 let mods = Vop3Mods::default();
                 self.asm.vop3(op, self.ra.row_vgpr(row), x, l, unread, mods);
@@ -989,11 +834,6 @@ impl<'a> Emitter<'a> {
                 for (r, &ev) in (base..).zip(elems) {
                     if self.rests(ev, at(r))? {
                         continue;
-                    }
-                    if vector {
-                        self.wait.wait_vgpr_write(&mut self.asm, r, 1);
-                    } else {
-                        self.wait.wait_sgpr(&mut self.asm, r, 1);
                     }
                     moves.push(regalloc::ParallelMove {
                         dst: reg(r),
@@ -1025,7 +865,7 @@ impl<'a> Emitter<'a> {
                 let d = Self::need_dst(dst, "Extract")?;
                 let part = self.loc_of(tup)?.above(idx);
                 if self.loc_of(d)? != part {
-                    let src = self.read(part, 1)?;
+                    let src = read(part)?;
                     self.emit_move_into(d, src)?;
                 }
             }
@@ -1034,7 +874,7 @@ impl<'a> Emitter<'a> {
                 let sa = self.src_of(a)?;
                 let d = Self::need_dst(dst, "Un")?;
                 if self.func.info(d).bank == Bank::Vgpr {
-                    let vd = self.vdst_of(d)?;
+                    let vd = self.vgpr(d)?;
                     let zero = Src::imm_u32(0);
                     let vop1 = match op {
                         _ if self.func.info(d).width == 2 => match op {
@@ -1152,10 +992,9 @@ impl<'a> Emitter<'a> {
                             return Err(no_form("single", op));
                         }
                     };
-                    self.haz.before_alu(&mut self.asm, true, &[sa]);
                     self.asm.vop1(vop1, vd, sa);
                 } else {
-                    let sd = self.sdst_of(d)?;
+                    let sd = Sdst::Sgpr(self.sgpr(d)?);
                     let sop1 = match op {
                         UnOp::Not => d::OP_S_NOT_B32,
                         UnOp::Ctz => d::OP_S_CTZ_I32_B32,
@@ -1168,14 +1007,15 @@ impl<'a> Emitter<'a> {
                         }
                         _ => return Err(no_form("scalar", op)),
                     };
-                    self.emit_sop1(over(&SOP1, sop1, self.func.info(a).width)?, sd, sa);
+                    self.asm
+                        .sop1(over(&SOP1, sop1, self.func.info(a).width)?, sd, sa);
                 }
             }
             Op::Bin(op, a, b) => {
                 let (sa, sb) = (self.src_of(a)?, self.src_of(b)?);
                 let d = Self::need_dst(dst, "Bin")?;
                 if self.func.info(d).bank == Bank::Vgpr {
-                    let vd = self.vdst_of(d)?;
+                    let vd = self.vgpr(d)?;
                     let zero = Src::imm_u32(0);
                     let mods = Vop3Mods::default();
                     match op {
@@ -1228,7 +1068,7 @@ impl<'a> Emitter<'a> {
                         BinOp::AndN2 => return Err(no_form("vector", op)),
                     }
                 } else {
-                    let sd = self.sdst_of(d)?;
+                    let sd = Sdst::Sgpr(self.sgpr(d)?);
                     let sop2 = match op {
                         BinOp::Add => d::OP_S_ADD_CO_U32,
                         BinOp::Sub => d::OP_S_SUB_CO_U32,
@@ -1258,31 +1098,26 @@ impl<'a> Emitter<'a> {
                 let h = self.src_of(a[1])?;
                 let g = self.src_of(b[1])?;
                 if self.func.info(d).bank == Bank::Vgpr {
-                    let vd = self.vdst_of(d)?;
+                    let vd = self.vgpr(d)?;
                     // The high add reads its sources after the low sum lands.
                     let clash = [h, g].contains(&Src::Vgpr(vd));
                     let lo = if clash { self.scratch_vgpr() } else { vd };
-                    let carry = self.func.wave.mask_dwords();
-                    let low = self.valu_sources([x, y, Src::imm_u32(0)], false);
+                    let low = self.valu_sources([x, y, Src::imm_u32(0)]);
                     self.asm.vop3_sdst(d::OP_V_ADD_CO_U32, lo, Sdst::VccLo, low);
-                    self.haz.after_valu_sdst(Sdst::VccLo, carry);
                     let ci = d::OP_V_ADD_CO_CI_U32;
                     let in_vgpr = |a: Src, b: Src| Some((a, b.vgpr_index()?));
                     if let Some((s0, v1)) = in_vgpr(h, g).or(in_vgpr(g, h)) {
-                        let [c0, c1] = self.lanes_at(Src::VccLo);
-                        self.haz.before_alu(&mut self.asm, true, &[s0, c0, c1]);
                         self.asm.vop2(ci, vd + 1, s0, v1);
                     } else {
-                        let srcs = self.valu_sources([h, g, Src::VccLo], true);
+                        let srcs = self.valu_sources([h, g, Src::VccLo]);
                         let ci = ci + d::VOP3_FROM_VOP2;
                         self.asm.vop3_sdst(ci, vd + 1, Sdst::VccLo, srcs);
                     }
-                    self.haz.after_valu_sdst(Sdst::VccLo, carry);
                     if clash {
                         self.emit_v_mov(vd, Src::Vgpr(lo));
                     }
                 } else {
-                    let sd = self.sgpr_num(d)?;
+                    let sd = self.sgpr(d)?;
                     let clash = [h, g].contains(&Src::Sgpr(sd));
                     let lo = if clash { self.ra.scratch_sgpr } else { sd };
                     self.used_scratch_sgpr |= clash;
@@ -1298,7 +1133,7 @@ impl<'a> Emitter<'a> {
                 let sa = self.src_of(src)?;
                 let d = Self::need_dst(dst, "Bfe")?;
                 if self.func.info(d).bank == Bank::Vgpr {
-                    let vd = self.vdst_of(d)?;
+                    let vd = self.vgpr(d)?;
                     let vop3 = if signed {
                         d::OP_V_BFE_I32
                     } else {
@@ -1307,7 +1142,7 @@ impl<'a> Emitter<'a> {
                     let (off, len) = (Src::imm_u32(offset as u32), Src::imm_u32(width as u32));
                     self.emit_vop3(vop3, vd, sa, off, len, Vop3Mods::default());
                 } else {
-                    let sd = self.sdst_of(d)?;
+                    let sd = Sdst::Sgpr(self.sgpr(d)?);
                     let sop2 = if signed {
                         d::OP_S_BFE_I32
                     } else {
@@ -1319,7 +1154,7 @@ impl<'a> Emitter<'a> {
             }
             Op::VLshlAddU32 { a, shift, b } => {
                 let (sa, sb) = (self.src_of(a)?, self.src_of(b)?);
-                let vd = self.vdst_of(Self::need_dst(dst, "VLshlAddU32")?)?;
+                let vd = self.vdst(dst, "VLshlAddU32")?;
                 self.emit_vop3(
                     d::OP_V_LSHL_ADD_U32,
                     vd,
@@ -1333,7 +1168,7 @@ impl<'a> Emitter<'a> {
                 let sa = self.src_of(a)?;
                 let sb = self.src_of(b)?;
                 let sc = self.src_of(c)?;
-                let vd = self.vdst_of(Self::need_dst(dst, "VTern")?)?;
+                let vd = self.vdst(dst, "VTern")?;
                 let hw = match op {
                     crate::ir::TernOp::Add3 => d::OP_V_ADD3_U32,
                     crate::ir::TernOp::Or3 => d::OP_V_OR3_B32,
@@ -1346,8 +1181,8 @@ impl<'a> Emitter<'a> {
             }
             Op::Dot4 { a, b, acc, signed } => {
                 let src = [self.src_of(a)?, self.src_of(b)?, self.src_of(acc)?];
-                let vd = self.vdst_of(Self::need_dst(dst, "Dot4")?)?;
-                let src = self.valu_sources(src, false);
+                let vd = self.vdst(dst, "Dot4")?;
+                let src = self.valu_sources(src);
                 let mods = Vop3pMods {
                     neg_lo: [signed[0], signed[1], false],
                     ..Vop3pMods::default()
@@ -1355,11 +1190,10 @@ impl<'a> Emitter<'a> {
                 self.asm.vop3p(d::OP_V_DOT4_I32_IU8, vd, src, mods);
             }
             Op::Wmma { a, b, acc, of } => {
-                let va = self.vgpr_num(a)?;
-                let vb = self.vgpr_num(b)?;
-                let vc = self.vgpr_num(acc)?;
-                let vd = self.vdst_of(Self::need_dst(dst, "Wmma")?)?;
-                self.settle_wmma([va, vb], of.dwords(self.func.wave));
+                let va = self.vgpr(a)?;
+                let vb = self.vgpr(b)?;
+                let vc = self.vgpr(acc)?;
+                let vd = self.vdst(dst, "Wmma")?;
                 let src = [va, vb, vc].map(Src::Vgpr);
                 let (op, neg_lo) = match of {
                     Factors::Halves => (d::OP_V_WMMA_F32_16X16X16_F16, [false; 3]),
@@ -1384,14 +1218,13 @@ impl<'a> Emitter<'a> {
                     ..Vop3pMods::default()
                 };
                 self.asm.vop3p(op, vd, src, mods);
-                (self.wmma_from, self.wmma_wrote) = (self.asm.dwords().len(), Some(vd));
             }
             Op::VFma(a, b, c) => {
                 let sa = self.src_of(a)?;
                 let sb = self.src_of(b)?;
                 let sc = self.src_of(c)?;
                 let d = Self::need_dst(dst, "VFma")?;
-                let vd = self.vdst_of(d)?;
+                let vd = self.vgpr(d)?;
                 if self.func.info(d).width == 2 {
                     self.emit_vop3(d::OP_V_FMA_F64, vd, sa, sb, sc, Vop3Mods::default());
                 } else if sc.vgpr_index() == Some(vd)
@@ -1408,8 +1241,8 @@ impl<'a> Emitter<'a> {
                     self.src_of(src[1])?,
                     self.src_of(src[2])?,
                 ];
-                let vd = self.vdst_of(Self::need_dst(dst, "VFmaMix")?)?;
-                let srcs = self.valu_sources(srcs, false);
+                let vd = self.vdst(dst, "VFmaMix")?;
+                let srcs = self.valu_sources(srcs);
                 let bit = |m: u8, k: u8| m >> k & 1 != 0;
                 let mods = Vop3pMods {
                     op_sel: [bit(hi, 0), bit(hi, 1), bit(hi, 2)],
@@ -1440,7 +1273,7 @@ impl<'a> Emitter<'a> {
                     self.emit_sopc(over(&SOPC, sopc_op, self.func.info(a).width)?, sa, sb);
                     return Ok(());
                 }
-                let sd = self.sdst_of(d)?;
+                let sd = Sdst::Sgpr(self.sgpr(d)?);
                 let vopc_op = match cmp {
                     _ if self.func.info(a).width == 2 => match cmp {
                         CmpOp::EqF | CmpOp::UnordEqF => d::OP_V_CMP_EQ_F64,
@@ -1486,7 +1319,6 @@ impl<'a> Emitter<'a> {
                     Src::imm_u32(0),
                     Vop3Mods::default(),
                 );
-                self.haz.after_valu_sdst(sd, self.func.info(d).width);
             }
             Op::Select {
                 cond,
@@ -1498,13 +1330,13 @@ impl<'a> Emitter<'a> {
                     let sc = self.src_of(cond)?;
                     let sf = self.src_of(if_false)?;
                     let st = self.src_of(if_true)?;
-                    let vd = self.vdst_of(d)?;
-                    let [sf, st, sc] = self.valu_sources([sf, st, sc], true);
+                    let vd = self.vgpr(d)?;
+                    let [sf, st, sc] = self.valu_sources([sf, st, sc]);
                     let op = d::OP_V_CNDMASK_B32 + d::VOP3_FROM_VOP2;
                     self.asm.vop3(op, vd, sf, st, sc, Vop3Mods::default());
                 } else {
                     let (st, sf) = (self.src_of(if_true)?, self.src_of(if_false)?);
-                    let sd = self.sdst_of(d)?;
+                    let sd = Sdst::Sgpr(self.sgpr(d)?);
                     let op = over(&SOP2, d::OP_S_CSELECT_B32, self.func.info(d).width)?;
                     self.emit_sop2(op, sd, st, sf);
                 }
@@ -1518,13 +1350,13 @@ impl<'a> Emitter<'a> {
                 part,
                 coherent,
             } => {
-                let sbase = self.sgpr_num(base)?;
+                let sbase = self.sgpr(base)?;
                 let buffer = self.func.info(base).width == 4;
                 let soff = match soffset {
-                    Some(s) => Sdst::Sgpr(self.sgpr_num(s)?),
+                    Some(s) => Sdst::Sgpr(self.sgpr(s)?),
                     None => Sdst::Null,
                 };
-                let sdst = self.sgpr_num(Self::need_dst(dst, "SLoad")?)?;
+                let sdst = self.sgpr(Self::need_dst(dst, "SLoad")?)?;
                 let smem_op = match (buffer, part, width) {
                     (false, Part::Dwords, 8) => d::OP_S_LOAD_B256,
                     (false, Part::Dwords, 16) => d::OP_S_LOAD_B512,
@@ -1535,7 +1367,6 @@ impl<'a> Emitter<'a> {
                 };
                 let cpol = cpol(coherent);
                 self.asm.smem_load(smem_op, sdst, sbase, offset, soff, cpol);
-                self.wait.km.issue(sdst..sdst + width);
             }
             Op::BufferLoad {
                 rsrc,
@@ -1545,26 +1376,10 @@ impl<'a> Emitter<'a> {
                 part,
                 coherent,
             } => {
-                let srsrc = self.sgpr_num(rsrc)?;
-                let (vaddr, offen) = match voff {
-                    Some(v) => (self.vgpr_num(v)?, true),
-                    None => (0, false),
-                };
-                let vdst = self.vdst_of(Self::need_dst(dst, "BufferLoad")?)?;
-                let buf_op = moving(part, width, "buffer load", BUFFER_LOAD)?;
-                let cpol = cpol(coherent);
-                self.asm.vbuffer(VBuffer {
-                    op: buf_op,
-                    vdata: vdst,
-                    vaddr,
-                    srsrc,
-                    soffset: Sdst::Null,
-                    offset,
-                    offen,
-                    idxen: false,
-                    cpol,
-                });
-                self.wait.load.issue(vdst..vdst + width);
+                let op = moving(part, width, "buffer load", BUFFER_LOAD)?;
+                let (vdata, cpol) = (self.vdst(dst, "BufferLoad")?, cpol(coherent));
+                let vaddr = voff.map(|v| self.vgpr(v)).transpose()?;
+                self.raw_buffer(op, vdata, vaddr, rsrc, offset, cpol)?;
             }
             Op::BufferStore {
                 rsrc,
@@ -1575,27 +1390,9 @@ impl<'a> Emitter<'a> {
                 part,
                 coherent,
             } => {
-                let srsrc = self.sgpr_num(rsrc)?;
-                let (vaddr, offen) = match voff {
-                    Some(v) => (self.vgpr_num(v)?, true),
-                    None => (0, false),
-                };
-                let vdata = self.vgpr_num(data)?;
-                let buf_op = moving(part, width, "buffer store", BUFFER_STORE)?;
-                let cpol = cpol(coherent);
-                self.asm.vbuffer(VBuffer {
-                    op: buf_op,
-                    vdata,
-                    vaddr,
-                    srsrc,
-                    soffset: Sdst::Null,
-                    offset,
-                    offen,
-                    idxen: false,
-                    cpol,
-                });
-                let read = (vdata..vdata + width).chain(offen.then_some(vaddr));
-                self.wait.store.issue(read);
+                let op = moving(part, width, "buffer store", BUFFER_STORE)?;
+                let vaddr = voff.map(|v| self.vgpr(v)).transpose()?;
+                self.raw_buffer(op, self.vgpr(data)?, vaddr, rsrc, offset, cpol(coherent))?;
             }
             Op::BufferAtomic {
                 op,
@@ -1604,61 +1401,20 @@ impl<'a> Emitter<'a> {
                 data,
                 offset,
             } => {
-                let srsrc = self.sgpr_num(rsrc)?;
-                let (mut vaddr, offen) = match voff {
-                    Some(v) => (self.vgpr_num(v)?, true),
-                    None => (0, false),
-                };
-                let vdata_in = self.vgpr_num(data)?;
+                let mut vaddr = voff.map(|v| self.vgpr(v)).transpose()?;
+                let from = self.vgpr(data)?;
                 let w = op.dwords();
-                let buf_op = match op {
-                    BufAtomic::Swap => d::OP_BUFFER_ATOMIC_SWAP_B32,
-                    BufAtomic::Cmpswap => d::OP_BUFFER_ATOMIC_CMPSWAP_B32,
-                    BufAtomic::AddU32 => d::OP_BUFFER_ATOMIC_ADD_U32,
-                    BufAtomic::SubU32 => d::OP_BUFFER_ATOMIC_SUB_U32,
-                    BufAtomic::MinI32 => d::OP_BUFFER_ATOMIC_MIN_I32,
-                    BufAtomic::MaxI32 => d::OP_BUFFER_ATOMIC_MAX_I32,
-                    BufAtomic::MinU32 => d::OP_BUFFER_ATOMIC_MIN_U32,
-                    BufAtomic::MaxU32 => d::OP_BUFFER_ATOMIC_MAX_U32,
-                    BufAtomic::And => d::OP_BUFFER_ATOMIC_AND_B32,
-                    BufAtomic::Or => d::OP_BUFFER_ATOMIC_OR_B32,
-                    BufAtomic::Xor => d::OP_BUFFER_ATOMIC_XOR_B32,
-                };
-                if let Some(d) = dst {
-                    let vdst = self.vdst_of(d)?;
-                    if offen && (vdst..vdst + w).contains(&vaddr) {
-                        let sv = self.scratch_vgpr();
-                        self.emit_v_mov(sv, Src::Vgpr(vaddr));
-                        vaddr = sv;
-                    }
-                    self.copy_vgpr_range(vdst, vdata_in, w);
-                    self.asm.vbuffer(VBuffer {
-                        op: buf_op,
-                        vdata: vdst,
-                        vaddr,
-                        srsrc,
-                        soffset: Sdst::Null,
-                        offset,
-                        offen,
-                        idxen: false,
-                        cpol: Cpol { scope: 2, th: 1 },
-                    });
-                    self.wait.load.issue(vdst..vdst + w);
-                } else {
-                    self.asm.vbuffer(VBuffer {
-                        op: buf_op,
-                        vdata: vdata_in,
-                        vaddr,
-                        srsrc,
-                        soffset: Sdst::Null,
-                        offset,
-                        offen,
-                        idxen: false,
-                        cpol: Cpol::DEVICE_COHERENT,
-                    });
-                    let read = (vdata_in..vdata_in + w).chain(offen.then_some(vaddr));
-                    self.wait.store.issue(read);
+                let (vdata, cpol) = self.exchanged(dst, from)?;
+                if let Some(v) = vaddr
+                    && dst.is_some()
+                    && (vdata..vdata + w).contains(&v)
+                {
+                    let sv = self.scratch_vgpr();
+                    self.emit_v_mov(sv, Src::Vgpr(v));
+                    vaddr = Some(sv);
                 }
+                self.copy_vgpr_range(vdata, from, w);
+                self.raw_buffer(buffer_atomic(op), vdata, vaddr, rsrc, offset, cpol)?;
             }
             Op::BufferLoadFormat {
                 rsrc,
@@ -1666,22 +1422,16 @@ impl<'a> Emitter<'a> {
                 offset,
                 width,
             } => {
-                let srsrc = self.sgpr_num(rsrc)?;
-                let vidx = self.vgpr_num(vindex)?;
-                let vdst = self.vdst_of(Self::need_dst(dst, "BufferLoadFormat")?)?;
-                let buf_op = sized(width, "buffer format load", &BUFFER_LOAD_FORMAT)?;
-                self.asm.vbuffer(VBuffer {
-                    op: buf_op,
-                    vdata: vdst,
-                    vaddr: vidx,
-                    srsrc,
-                    soffset: Sdst::Null,
+                let i = VBuffer {
+                    op: sized(width, "buffer format load", &BUFFER_LOAD_FORMAT)?,
+                    vdata: self.vdst(dst, "BufferLoadFormat")?,
+                    vaddr: self.vgpr(vindex)?,
+                    srsrc: self.sgpr(rsrc)?,
                     offset,
-                    offen: false,
                     idxen: true,
-                    cpol: Cpol::DEFAULT,
-                });
-                self.wait.load.issue(vdst..vdst + width);
+                    ..VBuffer::default()
+                };
+                self.asm.vbuffer(i);
             }
             Op::BufferStoreFormat {
                 rsrc,
@@ -1691,23 +1441,18 @@ impl<'a> Emitter<'a> {
                 offset,
                 coherent,
             } => {
-                let srsrc = self.sgpr_num(rsrc)?;
-                let soff = self.sgpr_num(soffset)?;
-                let vidx = self.vgpr_num(vindex)?;
-                let vdata = self.vgpr_num(data)?;
-                let cpol = cpol(coherent);
-                self.asm.vbuffer(VBuffer {
+                let i = VBuffer {
                     op: d::OP_BUFFER_STORE_FORMAT_XYZW,
-                    vdata,
-                    vaddr: vidx,
-                    srsrc,
-                    soffset: Sdst::Sgpr(soff),
+                    vdata: self.vgpr(data)?,
+                    vaddr: self.vgpr(vindex)?,
+                    srsrc: self.sgpr(rsrc)?,
+                    soffset: Sdst::Sgpr(self.sgpr(soffset)?),
                     offset,
                     offen: false,
                     idxen: true,
-                    cpol,
-                });
-                self.wait.store.issue((vdata..vdata + 4).chain([vidx]));
+                    cpol: cpol(coherent),
+                };
+                self.asm.vbuffer(i);
             }
             Op::ImageLoad {
                 op,
@@ -1717,67 +1462,16 @@ impl<'a> Emitter<'a> {
                 dmask,
                 coherent,
             } => {
-                let srsrc = self.sgpr_num(rsrc)?;
-                let mut vaddrs = [0u8; 5];
-                for (i, &c) in coords.iter().take(5).enumerate() {
-                    vaddrs[i] = self.vgpr_num(c)?;
-                }
-                let vdst = self.vdst_of(Self::need_dst(dst, "ImageLoad")?)?;
-                let cpol = cpol(coherent);
-                self.asm.vimage(VImage {
+                let i = VImage {
                     op,
-                    vdata: vdst,
-                    vaddrs,
-                    srsrc,
+                    vdata: self.vdst(dst, "ImageLoad")?,
+                    vaddrs: self.coords(coords)?,
+                    srsrc: self.sgpr(rsrc)?,
                     dmask,
                     dim,
-                    cpol,
-                });
-                self.wait.load.issue(vdst..vdst + dmask.count_ones() as u8);
-            }
-            Op::ImageSample {
-                op,
-                rsrc,
-                samp,
-                ref coords,
-                dim,
-                dmask,
-            } => {
-                let srsrc = self.sgpr_num(rsrc)?;
-                let ssamp = self.sgpr_num(samp)?;
-                if coords.len() > 4 {
-                    return Err(CompileError::new("a sample takes at most 4 addresses"));
-                }
-                let mut vaddrs = [0u8; 4];
-                for (i, &c) in coords.iter().enumerate() {
-                    vaddrs[i] = self.vgpr_num(c)?;
-                }
-                let vdst = self.vdst_of(Self::need_dst(dst, "ImageSample")?)?;
-                self.asm.vsample(VSample {
-                    op,
-                    vdata: vdst,
-                    vaddrs,
-                    srsrc,
-                    ssamp,
-                    dmask,
-                    dim,
-                });
-                let sample = decode::sample_op(op)
-                    .ok_or_else(|| CompileError::new("internal: a sample of no instruction"))?;
-                let comps = decode::image_results(sample, dmask) as u8;
-                self.wait.sample.issue(vdst..vdst + comps);
-            }
-            Op::Derivative { src, sub, spread } => {
-                let s = self.vgpr_num(src)?;
-                let vd = self.vdst_of(Self::need_dst(dst, "Derivative")?)?;
-                self.haz.before_alu(&mut self.asm, true, &[Src::Vgpr(s)]);
-                self.asm.vop2_dpp(d::OP_V_SUBREV_F32, vd, s, s, sub);
-                self.haz.before_alu(&mut self.asm, true, &[Src::Vgpr(vd)]);
-                self.asm.vop1_dpp(d::OP_V_MOV_B32, vd, vd, spread);
-            }
-            Op::ExecWqm => {
-                self.wait.drain_exp(&mut self.asm);
-                self.asm.sop1(d::OP_S_WQM_B32, Sdst::ExecLo, Src::ExecLo);
+                    cpol: cpol(coherent),
+                };
+                self.asm.vimage(i);
             }
             Op::ImageStore {
                 rsrc,
@@ -1787,25 +1481,16 @@ impl<'a> Emitter<'a> {
                 dmask,
                 coherent,
             } => {
-                let srsrc = self.sgpr_num(rsrc)?;
-                let mut vaddrs = [0u8; 5];
-                for (i, &c) in coords.iter().take(5).enumerate() {
-                    vaddrs[i] = self.vgpr_num(c)?;
-                }
-                let vdata = self.vgpr_num(data)?;
-                let cpol = cpol(coherent);
-                self.asm.vimage(VImage {
+                let i = VImage {
                     op: d::OP_IMAGE_STORE,
-                    vdata,
-                    vaddrs,
-                    srsrc,
+                    vdata: self.vgpr(data)?,
+                    vaddrs: self.coords(coords)?,
+                    srsrc: self.sgpr(rsrc)?,
                     dmask,
                     dim,
-                    cpol,
-                });
-                let coords = vaddrs.iter().take(coords.len()).copied();
-                let read = (vdata..vdata + dmask.count_ones() as u8).chain(coords);
-                self.wait.store.issue(read);
+                    cpol: cpol(coherent),
+                };
+                self.asm.vimage(i);
             }
             Op::ImageAtomic {
                 op,
@@ -1814,67 +1499,76 @@ impl<'a> Emitter<'a> {
                 data,
                 dim,
             } => {
-                let srsrc = self.sgpr_num(rsrc)?;
-                let mut vaddrs = [0u8; 5];
-                for (i, &c) in coords.iter().take(5).enumerate() {
-                    vaddrs[i] = self.vgpr_num(c)?;
-                }
-                let vdata_in = self.vgpr_num(data)?;
-                let w = op.dwords();
-                let (vdata, cpol) = match dst {
-                    Some(d) => (self.vdst_of(d)?, Cpol { scope: 2, th: 1 }),
-                    None => (vdata_in, Cpol::DEVICE_COHERENT),
-                };
-                self.copy_vgpr_range(vdata, vdata_in, w);
-                self.asm.vimage(VImage {
+                let from = self.vgpr(data)?;
+                let (vdata, cpol) = self.exchanged(dst, from)?;
+                let i = VImage {
                     op: image_atomic(op),
                     vdata,
-                    vaddrs,
-                    srsrc,
-                    dmask: (1 << w) - 1,
+                    vaddrs: self.coords(coords)?,
+                    srsrc: self.sgpr(rsrc)?,
+                    dmask: (1 << op.dwords()) - 1,
                     dim,
                     cpol,
-                });
-                if dst.is_some() {
-                    self.wait.load.issue(vdata..vdata + w);
-                } else {
-                    let coords = vaddrs.iter().take(coords.len()).copied();
-                    self.wait.store.issue((vdata..vdata + w).chain(coords));
-                }
+                };
+                self.copy_vgpr_range(vdata, from, op.dwords());
+                self.asm.vimage(i);
             }
+            Op::ImageSample {
+                op,
+                rsrc,
+                samp,
+                ref coords,
+                dim,
+                dmask,
+            } => {
+                if coords.len() > 4 {
+                    return Err(CompileError::new("a sample takes at most 4 addresses"));
+                }
+                let i = VSample {
+                    op,
+                    vdata: self.vdst(dst, "ImageSample")?,
+                    vaddrs: self.coords(coords)?,
+                    srsrc: self.sgpr(rsrc)?,
+                    ssamp: self.sgpr(samp)?,
+                    dmask,
+                    dim,
+                };
+                self.asm.vsample(i);
+            }
+            Op::Derivative { src, sub, spread } => {
+                let s = self.vgpr(src)?;
+                let vd = self.vdst(dst, "Derivative")?;
+                self.asm.vop2_dpp(d::OP_V_SUBREV_F32, vd, s, s, sub);
+                self.asm.vop1_dpp(d::OP_V_MOV_B32, vd, vd, spread);
+            }
+            Op::ExecWqm => self.asm.sop1(d::OP_S_WQM_B32, Sdst::ExecLo, Src::ExecLo),
             Op::SetM0(s) => {
                 let ss = self.src_of(s)?;
                 self.emit_s_mov(Sdst::M0, ss);
             }
             Op::LdsParamLoad { attr, chan } => {
-                let vd = self.vdst_of(Self::need_dst(dst, "LdsParamLoad")?)?;
+                let vd = self.vdst(dst, "LdsParamLoad")?;
                 self.asm.lds_param_load(vd, attr, chan, 0, false);
-                self.asm.sopp(d::OP_S_WAIT_EXPCNT, 0);
-                self.wait.forget_exp();
-                self.haz.before_alu(&mut self.asm, true, &[Src::Vgpr(vd)]);
                 self.asm.vop1_dpp(d::OP_V_MOV_B32, vd, vd, 0x00);
             }
             Op::LdsParamRaw { attr, chan } => {
-                let vd = self.vdst_of(Self::need_dst(dst, "LdsParamRaw")?)?;
+                let vd = self.vdst(dst, "LdsParamRaw")?;
                 self.asm.lds_param_load(vd, attr, chan, 0, false);
-                self.wait.note_exp_load(vd);
             }
             Op::VInterpP10 { p, i } => {
                 // `v_interp_inreg` encodes `wait_exp: 0`, draining `expcnt` before operands.
-                self.wait.forget_exp();
-                let vp = self.vgpr_num(p)?;
-                let vi = self.vgpr_num(i)?;
-                let vd = self.vdst_of(Self::need_dst(dst, "VInterpP10")?)?;
+                let vp = self.vgpr(p)?;
+                let vi = self.vgpr(i)?;
+                let vd = self.vdst(dst, "VInterpP10")?;
                 self.asm
                     .v_interp_inreg(d::OP_V_INTERP_P10_F32, vd, vp, vi, vp);
             }
             Op::VInterpP2 { p, j, acc } => {
                 // `v_interp_inreg` encodes `wait_exp: 0`, draining `expcnt` before operands.
-                self.wait.forget_exp();
-                let vp = self.vgpr_num(p)?;
-                let vj = self.vgpr_num(j)?;
-                let vacc = self.vgpr_num(acc)?;
-                let vd = self.vdst_of(Self::need_dst(dst, "VInterpP2")?)?;
+                let vp = self.vgpr(p)?;
+                let vj = self.vgpr(j)?;
+                let vacc = self.vgpr(acc)?;
+                let vd = self.vdst(dst, "VInterpP2")?;
                 self.asm
                     .v_interp_inreg(d::OP_V_INTERP_P2_F32, vd, vp, vj, vacc);
             }
@@ -1887,12 +1581,10 @@ impl<'a> Emitter<'a> {
                 let mut vsrcs = [0u8; 4];
                 for (i, s) in srcs.iter().enumerate() {
                     if let Some(v) = *s {
-                        vsrcs[i] = self.vgpr_num(v)?;
+                        vsrcs[i] = self.vgpr(v)?;
                     }
                 }
                 self.asm.exp(dest, vsrcs, enabled_mask, done, false);
-                let read = (0..4).filter(|i| enabled_mask >> i & 1 != 0);
-                self.wait.note_export(read.map(|i| vsrcs[i]));
             }
             Op::GlobalAtomic {
                 op,
@@ -1901,45 +1593,20 @@ impl<'a> Emitter<'a> {
                 data,
                 offset,
             } => {
-                let saddr = self.saddr(base)?;
-                let vaddr = self.vgpr_num(addr)?;
-                let vsrc = self.vgpr_num(data)?;
                 let (vdst, cpol) = match dst {
-                    Some(d) => (self.vdst_of(d)?, Cpol::ATOMIC_RETURN),
+                    Some(d) => (self.vgpr(d)?, Cpol::ATOMIC_RETURN),
                     None => (0, Cpol::DEFAULT),
                 };
-                self.asm.vglobal(VGlobal {
-                    op: match op {
-                        Atomic::Dword(BufAtomic::Swap) => d::OP_GLOBAL_ATOMIC_SWAP_B32,
-                        Atomic::Dword(BufAtomic::Cmpswap) => d::OP_GLOBAL_ATOMIC_CMPSWAP_B32,
-                        Atomic::Dword(BufAtomic::AddU32) => d::OP_GLOBAL_ATOMIC_ADD_U32,
-                        Atomic::Dword(BufAtomic::SubU32) => d::OP_GLOBAL_ATOMIC_SUB_U32,
-                        Atomic::Dword(BufAtomic::MinI32) => d::OP_GLOBAL_ATOMIC_MIN_I32,
-                        Atomic::Dword(BufAtomic::MaxI32) => d::OP_GLOBAL_ATOMIC_MAX_I32,
-                        Atomic::Dword(BufAtomic::MinU32) => d::OP_GLOBAL_ATOMIC_MIN_U32,
-                        Atomic::Dword(BufAtomic::MaxU32) => d::OP_GLOBAL_ATOMIC_MAX_U32,
-                        Atomic::Dword(BufAtomic::And) => d::OP_GLOBAL_ATOMIC_AND_B32,
-                        Atomic::Dword(BufAtomic::Or) => d::OP_GLOBAL_ATOMIC_OR_B32,
-                        Atomic::Dword(BufAtomic::Xor) => d::OP_GLOBAL_ATOMIC_XOR_B32,
-                        Atomic::OrderedAddB64 => d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
-                    },
+                let i = VGlobal {
+                    op: global_atomic(op),
                     vdst,
-                    vaddr,
-                    vsrc,
-                    saddr,
+                    vaddr: self.vgpr(addr)?,
+                    vsrc: self.vgpr(data)?,
+                    saddr: self.base(base)?,
                     offset,
                     cpol,
-                });
-                // One that returns is counted as a load, one that does not
-                // as a store.
-                if dst.is_some() {
-                    self.wait.load.issue(vdst..vdst + op.returned());
-                } else {
-                    let addr = vaddr..=vaddr + u8::from(base.is_none());
-                    self.wait
-                        .store
-                        .issue((vsrc..vsrc + op.dwords()).chain(addr));
-                }
+                };
+                self.asm.vglobal(i);
             }
             Op::GlobalLoad {
                 base,
@@ -1949,20 +1616,16 @@ impl<'a> Emitter<'a> {
                 part,
                 coherent,
             } => {
-                let saddr = self.saddr(base)?;
-                let vaddr = self.vgpr_num(addr)?;
-                let vdst = self.vdst_of(Self::need_dst(dst, "GlobalLoad")?)?;
-                let op = moving(part, width, "global load", GLOBAL_LOAD)?;
-                self.asm.vglobal(VGlobal {
-                    op,
-                    vdst,
-                    vaddr,
+                let i = VGlobal {
+                    op: moving(part, width, "global load", GLOBAL_LOAD)?,
+                    vdst: self.vdst(dst, "GlobalLoad")?,
+                    vaddr: self.vgpr(addr)?,
                     vsrc: 0,
-                    saddr,
+                    saddr: self.base(base)?,
                     offset,
                     cpol: cpol(coherent),
-                });
-                self.wait.load.issue(vdst..vdst + width);
+                };
+                self.asm.vglobal(i);
             }
             Op::GlobalStore {
                 base,
@@ -1973,21 +1636,16 @@ impl<'a> Emitter<'a> {
                 part,
                 coherent,
             } => {
-                let saddr = self.saddr(base)?;
-                let vaddr = self.vgpr_num(addr)?;
-                let vsrc = self.vgpr_num(data)?;
-                let op = moving(part, width, "global store", GLOBAL_STORE)?;
-                self.asm.vglobal(VGlobal {
-                    op,
+                let i = VGlobal {
+                    op: moving(part, width, "global store", GLOBAL_STORE)?,
                     vdst: 0,
-                    vaddr,
-                    vsrc,
-                    saddr,
+                    vaddr: self.vgpr(addr)?,
+                    vsrc: self.vgpr(data)?,
+                    saddr: self.base(base)?,
                     offset,
                     cpol: cpol(coherent),
-                });
-                let addr = vaddr..=vaddr + u8::from(base.is_none());
-                self.wait.store.issue((vsrc..vsrc + width).chain(addr));
+                };
+                self.asm.vglobal(i);
             }
             Op::ScratchLoad {
                 voff,
@@ -1995,19 +1653,14 @@ impl<'a> Emitter<'a> {
                 width,
                 part,
             } => {
-                let vaddr = voff.map(|v| self.vgpr_num(v)).transpose()?;
-                let vdst = self.vdst_of(Self::need_dst(dst, "ScratchLoad")?)?;
-                let op = moving(part, width, "scratch load", SCRATCH_LOAD)?;
-                self.asm.vscratch(VScratch {
-                    op,
-                    vdst,
-                    vaddr,
-                    vsrc: 0,
-                    saddr: Sdst::Null,
+                let i = VScratch {
+                    op: moving(part, width, "scratch load", SCRATCH_LOAD)?,
+                    vdst: self.vdst(dst, "ScratchLoad")?,
+                    vaddr: voff.map(|v| self.vgpr(v)).transpose()?,
                     offset,
-                    cpol: Cpol::DEFAULT,
-                });
-                self.wait.load.issue(vdst..vdst + width);
+                    ..VScratch::default()
+                };
+                self.asm.vscratch(i);
             }
             Op::ScratchStore {
                 voff,
@@ -2016,19 +1669,14 @@ impl<'a> Emitter<'a> {
                 width,
                 part,
             } => {
-                let vaddr = voff.map(|v| self.vgpr_num(v)).transpose()?;
-                let vsrc = self.vgpr_num(data)?;
-                let op = moving(part, width, "scratch store", SCRATCH_STORE)?;
-                self.asm.vscratch(VScratch {
-                    op,
-                    vdst: 0,
-                    vaddr,
-                    vsrc,
-                    saddr: Sdst::Null,
+                let i = VScratch {
+                    op: moving(part, width, "scratch store", SCRATCH_STORE)?,
+                    vaddr: voff.map(|v| self.vgpr(v)).transpose()?,
+                    vsrc: self.vgpr(data)?,
                     offset,
-                    cpol: Cpol::DEFAULT,
-                });
-                self.wait.store.issue((vsrc..vsrc + width).chain(vaddr));
+                    ..VScratch::default()
+                };
+                self.asm.vscratch(i);
             }
             Op::DsLoad {
                 vaddr,
@@ -2036,19 +1684,14 @@ impl<'a> Emitter<'a> {
                 width,
                 part,
             } => {
-                let va = self.vgpr_num(vaddr)?;
-                let vd = self.vdst_of(Self::need_dst(dst, "DsLoad")?)?;
-                let ds_op = moving(part, width, "LDS load", DS_LOAD)?;
-                self.asm.ds_load(ds_op, vd, va, offset);
-                self.wait.ds.issue(vd..vd + width);
+                let op = moving(part, width, "LDS load", DS_LOAD)?;
+                let (vd, va) = (self.vdst(dst, "DsLoad")?, self.vgpr(vaddr)?);
+                self.asm.ds(op, vd, va, [0; 2], offset);
             }
             Op::Bpermute { addr, data } => {
-                let va = self.vgpr_num(addr)?;
-                let vdata = self.vgpr_num(data)?;
-                let vd = self.vdst_of(Self::need_dst(dst, "Bpermute")?)?;
-                self.asm
-                    .ds_atomic(d::OP_DS_BPERMUTE_B32, vd, va, [vdata, 0], 0);
-                self.wait.ds.issue([vd, va, vdata]);
+                let (vd, va) = (self.vdst(dst, "Bpermute")?, self.vgpr(addr)?);
+                let data = [self.vgpr(data)?, 0];
+                self.asm.ds(d::OP_DS_BPERMUTE_B32, vd, va, data, 0);
             }
             Op::DsStore {
                 vaddr,
@@ -2057,49 +1700,28 @@ impl<'a> Emitter<'a> {
                 width,
                 part,
             } => {
-                let va = self.vgpr_num(vaddr)?;
-                let vdata = self.vgpr_num(data)?;
-                let ds_op = moving(part, width, "LDS store", DS_STORE)?;
-                self.asm.ds_store(ds_op, va, vdata, offset);
-                self.wait.ds.issue((vdata..vdata + width).chain([va]));
+                let op = moving(part, width, "LDS store", DS_STORE)?;
+                let (va, data) = (self.vgpr(vaddr)?, [self.vgpr(data)?, 0]);
+                self.asm.ds(op, 0, va, data, offset);
             }
-
             Op::DsAtomic {
                 op,
                 vaddr,
                 data,
                 offset,
             } => {
-                let va = self.vgpr_num(vaddr)?;
-                let vdata = self.vgpr_num(data)?;
-                let vd = self.vdst_of(Self::need_dst(dst, "DsAtomic")?)?;
-                let ds_op = match op {
-                    BufAtomic::Swap => d::OP_DS_STOREXCHG_RTN_B32,
-                    BufAtomic::Cmpswap => d::OP_DS_CMPSTORE_RTN_B32,
-                    BufAtomic::AddU32 => d::OP_DS_ADD_RTN_U32,
-                    BufAtomic::SubU32 => d::OP_DS_SUB_RTN_U32,
-                    BufAtomic::MinI32 => d::OP_DS_MIN_RTN_I32,
-                    BufAtomic::MaxI32 => d::OP_DS_MAX_RTN_I32,
-                    BufAtomic::MinU32 => d::OP_DS_MIN_RTN_U32,
-                    BufAtomic::MaxU32 => d::OP_DS_MAX_RTN_U32,
-                    BufAtomic::And => d::OP_DS_AND_RTN_B32,
-                    BufAtomic::Or => d::OP_DS_OR_RTN_B32,
-                    BufAtomic::Xor => d::OP_DS_XOR_RTN_B32,
-                };
+                let (vd, va) = (self.vdst(dst, "DsAtomic")?, self.vgpr(vaddr)?);
+                let from = self.vgpr(data)?;
                 // Only compare-and-swap reads a second data register; llvm rejects non-zero on the rest.
-                let second = (op.dwords() > 1).then_some(vdata + 1);
-                let data = [vdata, second.unwrap_or(0)];
-                self.asm.ds_atomic(ds_op, vd, va, data, offset);
-                self.wait
-                    .ds
-                    .issue([vd, va, vdata].into_iter().chain(second));
+                let second = if op.dwords() > 1 { from + 1 } else { 0 };
+                self.asm.ds(ds_atomic(op), vd, va, [from, second], offset);
             }
 
             // aco waits the same counters out at a memory barrier
             // (`aco_insert_waitcnt.cpp`, `setup_barrier`), per storage class;
             // this waits for all of them.
             Op::Barrier { meet } => {
-                self.wait.drain_all_for_barrier(&mut self.asm);
+                self.asm.drain();
                 if meet {
                     self.asm
                         .sop1(d::OP_S_BARRIER_SIGNAL, Sdst::Sgpr(0), BARRIER_WORKGROUP_SRC);
@@ -2108,53 +1730,62 @@ impl<'a> Emitter<'a> {
             }
             Op::ExecSaveAnd(mask) => {
                 let sm = self.src_of(mask)?;
-                self.wait.drain_exp(&mut self.asm);
-                let sd = self.sdst_of(Self::need_dst(dst, "ExecSaveAnd")?)?;
+                let sd = self.sdst(dst, "ExecSaveAnd")?;
                 let op = self.on_lanes(&SOP1, d::OP_S_AND_SAVEEXEC_B32)?;
-                self.emit_sop1(op, sd, sm);
+                self.asm.sop1(op, sd, sm);
             }
             Op::ExecSet(mask) => {
                 let ss = self.src_of(mask)?;
-                self.wait.drain_exp(&mut self.asm);
                 let op = self.on_lanes(&SOP1, d::OP_S_MOV_B32)?;
-                self.emit_sop1(op, Sdst::ExecLo, ss);
+                self.asm.sop1(op, Sdst::ExecLo, ss);
             }
             Op::ExecOr(mask) => {
                 let ss = self.src_of(mask)?;
-                self.wait.drain_exp(&mut self.asm);
                 let op = self.on_lanes(&SOP2, d::OP_S_OR_B32)?;
                 self.emit_sop2(op, Sdst::ExecLo, Src::ExecLo, ss);
             }
             Op::ExecMaskOff(mask) => {
                 let sm = self.src_of(mask)?;
-                self.wait.drain_exp(&mut self.asm);
                 let op = self.on_lanes(&SOP2, d::OP_S_AND_NOT1_B32)?;
                 self.emit_sop2(op, Sdst::ExecLo, Src::ExecLo, sm);
             }
             Op::ExecRead => {
-                let sd = self.sdst_of(Self::need_dst(dst, "ExecRead")?)?;
+                let sd = self.sdst(dst, "ExecRead")?;
                 let op = self.on_lanes(&SOP1, d::OP_S_MOV_B32)?;
-                self.emit_sop1(op, sd, Src::ExecLo);
+                self.asm.sop1(op, sd, Src::ExecLo);
             }
         }
         Ok(())
     }
 
-    /// WMMAHazard (`aco_insert_NOPs.cpp:1743`): a `v_wmma` must not read as a
-    /// matrix what the `v_wmma` before it wrote, unless a VALU ran between.
-    fn settle_wmma(&mut self, read: [u8; 2], width: u8) {
-        let since = &self.asm.dwords()[self.wmma_from..];
-        let valu = |(_, i): (usize, decode::Inst)| i.unit == Unit::Valu;
-        let settled = decode::insts(since).map_while(Result::ok).any(valu);
-        let (from, to) = (|r: u8| u16::from(r), |r: u8, n: u16| u16::from(r) + n);
-        let whole = self.func.wave.matrix_elems() as u16;
-        let read = |d: u8| {
-            read.iter()
-                .any(|&r| from(r) < to(d, whole) && from(d) < to(r, width.into()))
-        };
-        if !settled && self.wmma_wrote.is_none_or(read) {
-            self.asm.vop1(d::OP_V_NOP, 0, Src::Sgpr(0));
-        }
+    fn raw_buffer(
+        &mut self,
+        op: u32,
+        vdata: u8,
+        vaddr: Option<u8>,
+        rsrc: Val,
+        offset: u32,
+        cpol: Cpol,
+    ) -> Result<(), CompileError> {
+        let srsrc = self.sgpr(rsrc)?;
+        self.asm.vbuffer(VBuffer {
+            op,
+            vdata,
+            vaddr: vaddr.unwrap_or(0),
+            srsrc,
+            offset,
+            offen: vaddr.is_some(),
+            cpol,
+            ..VBuffer::default()
+        });
+        Ok(())
+    }
+
+    fn exchanged(&self, dst: Option<Val>, from: u8) -> Result<(u8, Cpol), CompileError> {
+        Ok(match dst {
+            Some(d) => (self.vgpr(d)?, Cpol { scope: 2, th: 1 }),
+            None => (from, Cpol::DEVICE_COHERENT),
+        })
     }
 
     fn copy_vgpr_range(&mut self, dst: u8, src: u8, width: u8) {
@@ -2176,10 +1807,8 @@ impl<'a> Emitter<'a> {
     /// `a` in one it is `v_subrev`, which computes its second operand minus its first.
     fn emit_v_sub(&mut self, sub: u32, subrev: u32, vd: u8, a: Src, b: Src) {
         if let Some(vb) = b.vgpr_index() {
-            self.haz.before_alu(&mut self.asm, true, &[a]);
             self.asm.vop2(sub, vd, a, vb);
         } else if let Some(va) = a.vgpr_index() {
-            self.haz.before_alu(&mut self.asm, true, &[b]);
             self.asm.vop2(subrev, vd, b, va);
         } else {
             let zero = Src::imm_u32(0);
@@ -2292,6 +1921,55 @@ fn sized(width: u8, what: &str, ops: &[u32]) -> Result<u32, CompileError> {
         .ok_or_else(|| CompileError::new(format!("unsupported {what} width {width}")))
 }
 
+fn buffer_atomic(op: BufAtomic) -> u32 {
+    match op {
+        BufAtomic::Swap => d::OP_BUFFER_ATOMIC_SWAP_B32,
+        BufAtomic::Cmpswap => d::OP_BUFFER_ATOMIC_CMPSWAP_B32,
+        BufAtomic::AddU32 => d::OP_BUFFER_ATOMIC_ADD_U32,
+        BufAtomic::SubU32 => d::OP_BUFFER_ATOMIC_SUB_U32,
+        BufAtomic::MinI32 => d::OP_BUFFER_ATOMIC_MIN_I32,
+        BufAtomic::MaxI32 => d::OP_BUFFER_ATOMIC_MAX_I32,
+        BufAtomic::MinU32 => d::OP_BUFFER_ATOMIC_MIN_U32,
+        BufAtomic::MaxU32 => d::OP_BUFFER_ATOMIC_MAX_U32,
+        BufAtomic::And => d::OP_BUFFER_ATOMIC_AND_B32,
+        BufAtomic::Or => d::OP_BUFFER_ATOMIC_OR_B32,
+        BufAtomic::Xor => d::OP_BUFFER_ATOMIC_XOR_B32,
+    }
+}
+
+fn global_atomic(op: Atomic) -> u32 {
+    match op {
+        Atomic::Dword(BufAtomic::Swap) => d::OP_GLOBAL_ATOMIC_SWAP_B32,
+        Atomic::Dword(BufAtomic::Cmpswap) => d::OP_GLOBAL_ATOMIC_CMPSWAP_B32,
+        Atomic::Dword(BufAtomic::AddU32) => d::OP_GLOBAL_ATOMIC_ADD_U32,
+        Atomic::Dword(BufAtomic::SubU32) => d::OP_GLOBAL_ATOMIC_SUB_U32,
+        Atomic::Dword(BufAtomic::MinI32) => d::OP_GLOBAL_ATOMIC_MIN_I32,
+        Atomic::Dword(BufAtomic::MaxI32) => d::OP_GLOBAL_ATOMIC_MAX_I32,
+        Atomic::Dword(BufAtomic::MinU32) => d::OP_GLOBAL_ATOMIC_MIN_U32,
+        Atomic::Dword(BufAtomic::MaxU32) => d::OP_GLOBAL_ATOMIC_MAX_U32,
+        Atomic::Dword(BufAtomic::And) => d::OP_GLOBAL_ATOMIC_AND_B32,
+        Atomic::Dword(BufAtomic::Or) => d::OP_GLOBAL_ATOMIC_OR_B32,
+        Atomic::Dword(BufAtomic::Xor) => d::OP_GLOBAL_ATOMIC_XOR_B32,
+        Atomic::OrderedAddB64 => d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
+    }
+}
+
+fn ds_atomic(op: BufAtomic) -> u32 {
+    match op {
+        BufAtomic::Swap => d::OP_DS_STOREXCHG_RTN_B32,
+        BufAtomic::Cmpswap => d::OP_DS_CMPSTORE_RTN_B32,
+        BufAtomic::AddU32 => d::OP_DS_ADD_RTN_U32,
+        BufAtomic::SubU32 => d::OP_DS_SUB_RTN_U32,
+        BufAtomic::MinI32 => d::OP_DS_MIN_RTN_I32,
+        BufAtomic::MaxI32 => d::OP_DS_MAX_RTN_I32,
+        BufAtomic::MinU32 => d::OP_DS_MIN_RTN_U32,
+        BufAtomic::MaxU32 => d::OP_DS_MAX_RTN_U32,
+        BufAtomic::And => d::OP_DS_AND_RTN_B32,
+        BufAtomic::Or => d::OP_DS_OR_RTN_B32,
+        BufAtomic::Xor => d::OP_DS_XOR_RTN_B32,
+    }
+}
+
 fn image_atomic(op: BufAtomic) -> u32 {
     match op {
         BufAtomic::Swap => d::OP_IMAGE_ATOMIC_SWAP,
@@ -2316,68 +1994,40 @@ fn cpol(coherent: bool) -> Cpol {
     }
 }
 
-fn pair(s: Src, dwords: u8) -> [Src; 2] {
-    [s, if dwords == 2 { s.above() } else { s }]
-}
-
-struct Twin {
-    narrow: u32,
-    wide: u32,
-    dst: u8,
-    src: [u8; 2],
-}
-
-const fn twin(narrow: u32, wide: u32, dst: u8, src: [u8; 2]) -> Twin {
-    Twin {
-        narrow,
-        wide,
-        dst,
-        src,
-    }
-}
+type Twin = (u32, u32);
 
 const SOP1: [Twin; 6] = [
-    twin(d::OP_S_MOV_B32, d::OP_S_MOV_B64, 2, [2, 2]),
-    twin(d::OP_S_NOT_B32, d::OP_S_NOT_B64, 2, [2, 2]),
-    twin(
-        d::OP_S_AND_SAVEEXEC_B32,
-        d::OP_S_AND_SAVEEXEC_B64,
-        2,
-        [2, 2],
-    ),
-    twin(d::OP_S_CTZ_I32_B32, d::OP_S_CTZ_I32_B64, 1, [2, 2]),
-    twin(d::OP_S_CLZ_I32_U32, d::OP_S_CLZ_I32_U64, 1, [2, 2]),
-    twin(d::OP_S_BCNT1_I32_B32, d::OP_S_BCNT1_I32_B64, 1, [2, 2]),
+    (d::OP_S_MOV_B32, d::OP_S_MOV_B64),
+    (d::OP_S_NOT_B32, d::OP_S_NOT_B64),
+    (d::OP_S_AND_SAVEEXEC_B32, d::OP_S_AND_SAVEEXEC_B64),
+    (d::OP_S_CTZ_I32_B32, d::OP_S_CTZ_I32_B64),
+    (d::OP_S_CLZ_I32_U32, d::OP_S_CLZ_I32_U64),
+    (d::OP_S_BCNT1_I32_B32, d::OP_S_BCNT1_I32_B64),
 ];
 
 const SOP2: [Twin; 7] = [
-    twin(d::OP_S_AND_B32, d::OP_S_AND_B64, 2, [2, 2]),
-    twin(d::OP_S_OR_B32, d::OP_S_OR_B64, 2, [2, 2]),
-    twin(d::OP_S_XOR_B32, d::OP_S_XOR_B64, 2, [2, 2]),
-    twin(d::OP_S_AND_NOT1_B32, d::OP_S_AND_NOT1_B64, 2, [2, 2]),
-    twin(d::OP_S_CSELECT_B32, d::OP_S_CSELECT_B64, 2, [2, 2]),
-    twin(d::OP_S_LSHL_B32, d::OP_S_LSHL_B64, 2, [2, 1]),
-    twin(d::OP_S_LSHR_B32, d::OP_S_LSHR_B64, 2, [2, 1]),
+    (d::OP_S_AND_B32, d::OP_S_AND_B64),
+    (d::OP_S_OR_B32, d::OP_S_OR_B64),
+    (d::OP_S_XOR_B32, d::OP_S_XOR_B64),
+    (d::OP_S_AND_NOT1_B32, d::OP_S_AND_NOT1_B64),
+    (d::OP_S_CSELECT_B32, d::OP_S_CSELECT_B64),
+    (d::OP_S_LSHL_B32, d::OP_S_LSHL_B64),
+    (d::OP_S_LSHR_B32, d::OP_S_LSHR_B64),
 ];
 
 const SOPC: [Twin; 2] = [
-    twin(d::OP_S_CMP_EQ_U32, d::OP_S_CMP_EQ_U64, 0, [2, 2]),
-    twin(d::OP_S_CMP_LG_U32, d::OP_S_CMP_LG_U64, 0, [2, 2]),
+    (d::OP_S_CMP_EQ_U32, d::OP_S_CMP_EQ_U64),
+    (d::OP_S_CMP_LG_U32, d::OP_S_CMP_LG_U64),
 ];
 
 fn over(twins: &[Twin], op: u32, dwords: u8) -> Result<u32, CompileError> {
-    match (dwords, twins.iter().find(|t| t.narrow == op)) {
+    match (dwords, twins.iter().find(|t| t.0 == op)) {
         (1, _) => Ok(op),
-        (2, Some(t)) => Ok(t.wide),
+        (2, Some(t)) => Ok(t.1),
         _ => Err(CompileError::new(format!(
             "gfx12 emit: no scalar form of opcode {op} over {dwords} registers"
         ))),
     }
-}
-
-fn spans(twins: &[Twin], op: u32) -> (u8, [u8; 2]) {
-    let wide = twins.iter().find(|t| t.wide == op);
-    wide.map_or((1, [1, 1]), |t| (t.dst, t.src))
 }
 
 fn no_form(bank: &str, op: impl core::fmt::Debug) -> CompileError {

@@ -9,6 +9,7 @@ pub mod hazardcheck;
 mod isa;
 pub mod raw;
 mod rsrc;
+mod settle;
 pub mod tail;
 mod vopd;
 mod wait;
@@ -24,31 +25,31 @@ use alloc::{format, vec};
 use crate::CompileError;
 use crate::ir::{Bank, BinOp, Op, UnOp};
 
-pub(super) fn check_cfg<S: Clone + Default>(
-    pass: &str,
-    code: &[u32],
+fn flow<S: Clone + Default, E>(
+    cfg: &decode::MachineCfg,
     mut join: impl FnMut(&mut S, &S) -> bool,
-    mut step: impl FnMut(&decode::MachineCfg, usize, &mut S, bool) -> Result<(), CompileError>,
-) -> Result<(), CompileError> {
-    let cfg =
-        decode::build_cfg(code).map_err(|e| CompileError::new(format!("{pass} decode: {e}")))?;
+    mut step: impl FnMut(usize, &mut S, bool) -> Result<(), E>,
+) -> Result<(), E> {
     let mut in_states: Vec<Option<S>> = vec![None; cfg.blocks.len()];
     in_states[0] = Some(S::default());
 
-    let mut changed = true;
-    while changed {
-        changed = false;
+    let mut stale = vec![false; cfg.blocks.len()];
+    stale[0] = true;
+    while stale.contains(&true) {
         for &b in &cfg.rpo {
+            if !core::mem::take(&mut stale[b]) || cfg.blocks[b].succs.is_empty() {
+                continue;
+            }
             let Some(mut state) = in_states[b].clone() else {
                 continue;
             };
-            step(&cfg, b, &mut state, false)?;
+            step(b, &mut state, false)?;
             for &succ in &cfg.blocks[b].succs {
                 match &mut in_states[succ] {
-                    Some(cur) => changed |= join(cur, &state),
+                    Some(cur) => stale[succ] |= join(cur, &state),
                     None => {
                         in_states[succ] = Some(state.clone());
-                        changed = true;
+                        stale[succ] = true;
                     }
                 }
             }
@@ -56,11 +57,22 @@ pub(super) fn check_cfg<S: Clone + Default>(
     }
 
     for &b in &cfg.rpo {
-        if let Some(mut state) = in_states[b].clone() {
-            step(&cfg, b, &mut state, true)?;
+        if let Some(mut state) = in_states[b].take() {
+            step(b, &mut state, true)?;
         }
     }
     Ok(())
+}
+
+fn check_cfg<S: Clone + Default>(
+    pass: &str,
+    code: &[u32],
+    join: impl FnMut(&mut S, &S) -> bool,
+    mut step: impl FnMut(&decode::MachineCfg, usize, &mut S, bool) -> Result<(), CompileError>,
+) -> Result<(), CompileError> {
+    let cfg = decode::build_cfg(code, decode::branch_target)
+        .map_err(|e| CompileError::new(format!("{pass} decode: {e}")))?;
+    flow(&cfg, join, |b, state, verify| step(&cfg, b, state, verify))
 }
 
 /// Whether lowering `op` onto GFX12 implicitly overwrites `scc` (besides an

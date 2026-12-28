@@ -1,146 +1,120 @@
-use crate::gfx12::encode::{
-    Asm, Sdst, Src, WAIT_ALU_SA_SDST_0, WAIT_ALU_VA_SDST_0, WAIT_ALU_VA_VCC_0,
-};
-use crate::gfx12::isa_defs as d;
+use alloc::vec::Vec;
 
-/// GFX12 `VALUReadSGPRHazard` tracker (`aco_insert_NOPs.cpp:1603-1682`).
-pub(super) struct HazardState {
-    sgpr_pair_read_by_valu: [bool; 64],
-    /// SGPR pairs read by VALU instructions since the last `take_block_reads`.
-    block_valu_reads: u64,
-    /// Number of intervening SALU ops since SALU wrote `s` after VALU read `s/2`.
-    /// `None` means no pending hazard.
-    salu_wr_age: [Option<u8>; 124],
-    valu_wr_pending: [bool; 124],
+use super::decode::{Dst, NULL, Src, Unit, VCC_LO};
+use super::effects::VGPR_BASE;
+use super::encode::{WAIT_ALU_SA_SDST_0, WAIT_ALU_VA_SDST_0, WAIT_ALU_VA_VCC_0, sopp};
+use super::isa_defs as d;
+use super::settle::At;
+
+const SGPRS: usize = NULL as usize;
+/// SALU instructions after which a scalar result is safe to read without a
+/// wait.
+const SAFE: u8 = 11;
+const SAFE_FOR_SALU: u8 = 10;
+const VCC: u128 = 0b11 << VCC_LO;
+const NOP: u32 = 0b011_1111 << 25 | d::OP_V_NOP << 9;
+
+/// `VALUReadSGPRHazard` and `WMMAHazard` (`aco_insert_NOPs.cpp:1603-1743`).
+#[derive(Clone)]
+pub(super) struct State {
+    read: u64,
+    salu: [u8; SGPRS],
+    valu: u128,
+    matrix: [u128; 2],
 }
 
-impl Default for HazardState {
+impl Default for State {
     fn default() -> Self {
         Self {
-            sgpr_pair_read_by_valu: [false; 64],
-            block_valu_reads: 0,
-            salu_wr_age: [None; 124],
-            valu_wr_pending: [false; 124],
+            read: 0,
+            salu: [SAFE; SGPRS],
+            valu: 0,
+            matrix: [0; 2],
         }
     }
 }
 
-impl HazardState {
-    pub(super) fn clear_all(&mut self) {
-        self.salu_wr_age.fill(None);
-        self.valu_wr_pending.fill(false);
+impl State {
+    pub(super) fn join(&mut self, other: &Self) -> bool {
+        let mut changed = other.read & !self.read != 0 || other.valu & !self.valu != 0;
+        self.read |= other.read;
+        self.valu |= other.valu;
+        for (a, &b) in self.salu.iter_mut().zip(&other.salu) {
+            changed |= b < *a;
+            *a = b.min(*a);
+        }
+        for (a, &b) in self.matrix.iter_mut().zip(&other.matrix) {
+            changed |= b & !*a != 0;
+            *a |= b;
+        }
+        changed
     }
 
-    pub(super) fn read_pairs_mask(&self) -> u64 {
-        let mut mask = 0u64;
-        for (i, &b) in self.sgpr_pair_read_by_valu.iter().enumerate() {
-            if b {
-                mask |= 1u64 << i;
-            }
+    pub(super) fn step(&mut self, at: &At<'_>, out: &mut Vec<u32>) {
+        let valu = at.inst.unit == Unit::Valu;
+        if !valu && !matches!(at.inst.unit, Unit::Salu | Unit::Sopp) {
+            return;
         }
-        mask
-    }
-
-    pub(super) fn add_read_pairs(&mut self, mask: u64) {
-        for (i, slot) in self.sgpr_pair_read_by_valu.iter_mut().enumerate() {
-            if (mask >> i) & 1 != 0 {
-                *slot = true;
-            }
+        let scalar = |r: &&u16| **r < NULL.into();
+        let safe = if valu { SAFE } else { SAFE_FOR_SALU };
+        let (mut late, mut read) = (false, 0u128);
+        for &r in at.reads.iter().filter(scalar) {
+            late |= self.salu[usize::from(r)] < safe;
+            read |= 1 << r;
+            self.read |= u64::from(valu) << (r / 2);
         }
-    }
-
-    pub(super) fn take_block_reads(&mut self) -> u64 {
-        core::mem::take(&mut self.block_valu_reads)
-    }
-
-    pub(super) fn before_alu(&mut self, asm: &mut Asm, is_valu: bool, srcs: &[Src]) {
-        let expiry = if is_valu { 11 } else { 10 };
-        let mut need_sa_sdst = false;
-        let mut need_va_vcc = false;
-        let mut need_va_sdst = false;
-
-        for &s in srcs {
-            let enc = s.enc();
-            if enc >= 124 {
-                continue;
-            }
-            let r = enc as usize;
-            if let Some(age) = self.salu_wr_age[r]
-                && age < expiry
-            {
-                need_sa_sdst = true;
-            }
-            if is_valu {
-                self.sgpr_pair_read_by_valu[r / 2] = true;
-                self.block_valu_reads |= 1u64 << (r / 2);
-            }
-            if self.valu_wr_pending[r] {
-                if r == 0x6a || r == 0x6b {
-                    need_va_vcc = true;
-                } else {
-                    need_va_sdst = true;
-                }
-            }
+        let unmade = self.valu & read;
+        let mut imm = u16::MAX;
+        if late {
+            imm &= WAIT_ALU_SA_SDST_0;
+            self.salu = [SAFE; SGPRS];
+        }
+        if unmade & VCC != 0 {
+            imm &= WAIT_ALU_VA_VCC_0;
+            self.valu &= !VCC;
+        }
+        if unmade & !VCC != 0 {
+            imm &= WAIT_ALU_VA_SDST_0;
+            self.valu &= VCC;
+        }
+        if imm != u16::MAX {
+            out.push(sopp(d::OP_S_WAIT_ALU, imm));
         }
 
-        if need_sa_sdst {
-            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_SA_SDST_0);
-            self.salu_wr_age.fill(None);
-        }
-        if need_va_vcc {
-            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_VA_VCC_0);
-            self.valu_wr_pending[0x6a] = false;
-            self.valu_wr_pending[0x6b] = false;
-        }
-        if need_va_sdst {
-            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_VA_SDST_0);
-            for (i, slot) in self.valu_wr_pending.iter_mut().enumerate() {
-                if i != 0x6a && i != 0x6b {
-                    *slot = false;
-                }
-            }
+        let was_read = |r: &&u16| **r < NULL.into() && self.read >> (**r / 2) & 1 != 0;
+        let again = at.writes.iter().filter(was_read);
+        if valu {
+            self.valu |= again.fold(0, |all, r| all | 1 << r);
+            self.multiply(at, out);
+        } else if at.inst.unit == Unit::Salu {
+            self.salu
+                .iter_mut()
+                .for_each(|age| *age = (*age + 1).min(SAFE));
+            again.for_each(|&r| self.salu[usize::from(r)] = 0);
         }
     }
 
-    pub(super) fn after_salu(&mut self, dst: Option<Sdst>, width: u8) {
-        for age in self.salu_wr_age.iter_mut().flatten() {
-            *age = age.saturating_add(1);
+    /// A `v_wmma` must not read as a matrix what the `v_wmma` before it wrote,
+    /// unless a VALU instruction ran between.
+    fn multiply(&mut self, at: &At<'_>, out: &mut Vec<u32>) {
+        let wrote = core::mem::take(&mut self.matrix);
+        if !at.inst.op.is(d::MATRIX) {
+            return;
         }
-        if let Some(sd) = dst {
-            let base = sd.enc() as usize;
-            if base < 124 {
-                for k in 0..width as usize {
-                    let r = base + k;
-                    if r < 124 && self.sgpr_pair_read_by_valu[r / 2] {
-                        self.salu_wr_age[r] = Some(0);
-                    }
-                }
+        let (_, dwords) = at.inst.op.dwords_in(at.wave);
+        let reads = |(s, n): (&Src, u8)| match *s {
+            Src::Vgpr(r) => {
+                (r..r.saturating_add(n)).any(|r| wrote[usize::from(r >> 7)] >> (r & 127) & 1 != 0)
             }
+            _ => false,
+        };
+        if at.inst.src.iter().zip(dwords).take(2).any(reads) {
+            out.push(NOP);
         }
-    }
-
-    pub(super) fn after_valu_sdst(&mut self, sdst: Sdst, width: u8) {
-        let base = sdst.enc() as usize;
-        for r in base..base + width as usize {
-            if r < 124 && self.sgpr_pair_read_by_valu[r / 2] {
-                self.valu_wr_pending[r] = true;
+        if let Dst::Vgpr(_) = at.inst.dst {
+            for r in at.writes.iter().map(|r| r - VGPR_BASE) {
+                self.matrix[usize::from(r >> 7)] |= 1 << (r & 127);
             }
-        }
-    }
-
-    pub(super) fn resolve_at_branch(&mut self, asm: &mut Asm) {
-        if self.salu_wr_age.iter().any(|a| a.is_some()) {
-            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_SA_SDST_0);
-            self.salu_wr_age.fill(None);
-        }
-        if self.valu_wr_pending[0x6a] || self.valu_wr_pending[0x6b] {
-            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_VA_VCC_0);
-            self.valu_wr_pending[0x6a] = false;
-            self.valu_wr_pending[0x6b] = false;
-        }
-        if self.valu_wr_pending.iter().any(|&b| b) {
-            asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_VA_SDST_0);
-            self.valu_wr_pending.fill(false);
         }
     }
 }

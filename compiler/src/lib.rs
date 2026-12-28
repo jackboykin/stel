@@ -2390,54 +2390,6 @@ OpFunctionEnd
 
     #[test]
     fn conditional_branch_edge_copies_resolve_valu_sgpr_hazard() {
-        let spv = words(include_bytes!("../../vk/shaders/blit.spv"));
-        let layout = PipelineLayoutDesc {
-            sets: vec![SetLayoutDesc {
-                bindings: vec![
-                    BindingDesc {
-                        binding: 0,
-                        kind: BindingKind::CombinedImageSampler,
-                        count: 1,
-                    },
-                    BindingDesc {
-                        binding: 1,
-                        kind: BindingKind::SingleSlot,
-                        count: 1,
-                    },
-                ],
-            }],
-            push_bytes: 60,
-        };
-        let sh = compile_compute(&spv, "main", &Spec::default(), &layout, WaveSize::W32).unwrap();
-        let check_dis = |dis: &str| -> bool {
-            let lines: Vec<&str> = dis
-                .lines()
-                .map(|l| l.split("//").next().unwrap_or("").trim())
-                .filter(|l| !l.is_empty())
-                .collect();
-            let mut saw_resolved = false;
-            for win in lines.windows(3) {
-                if win[2].starts_with("s_branch ") && win[0].starts_with("s_mov_b32 s") {
-                    assert!(
-                        win[1].contains("depctr_sa_sdst(0)"),
-                        "edge copy `{}` branches without resolving VALUReadSGPRHazard:\n{dis}",
-                        win[0]
-                    );
-                    saw_resolved = true;
-                }
-            }
-            for pair in lines.windows(2) {
-                if pair[1].starts_with("s_branch ") && pair[0].starts_with("s_mov_b32 s") {
-                    panic!(
-                        "edge copy `{}` branches directly without s_wait_alu:\n{dis}",
-                        pair[0]
-                    );
-                }
-            }
-            saw_resolved
-        };
-        let _ = check_dis(&disassemble_gfx12(&sh.code[..sh.exec_size / 4]));
-
         let mut func = ir::Function::new(0, 0, 1);
         let b0 = func.new_block();
         let b1 = func.new_block();
@@ -2470,12 +2422,14 @@ OpFunctionEnd
             func,
             user_data: ComputeUserData::default(),
         };
-        let sh2 = gfx12::emit::emit_compute(&lc, &ra).unwrap();
-        let dis2 = disassemble_gfx12(&sh2.code[..sh2.exec_size / 4]);
-        assert!(
-            check_dis(&dis2),
-            "expected resolved edge copy before s_branch:\n{dis2}"
-        );
+        let sh = gfx12::emit::emit_compute(&lc, &ra).unwrap();
+        let code = &sh.code[..sh.exec_size / 4];
+        let check = |code: &[u32]| gfx12::hazardcheck::check(code, WaveSize::W32);
+        assert_eq!(check(code), Ok(()));
+        let nop = 0xbf80_0000;
+        let bare = replace_first_op(code, gfx12::decode::Op::SWaitAlu, nop);
+        let refused = check(&bare).unwrap_err().msg;
+        assert!(refused.contains("written by SALU"), "{refused}");
     }
 
     #[test]

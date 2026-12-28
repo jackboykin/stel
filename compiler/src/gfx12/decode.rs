@@ -847,16 +847,17 @@ pub(crate) struct MachineCfg {
     pub rpo: Vec<usize>,
 }
 
-fn branch_target_pc(pc: usize, imm: u16) -> Option<usize> {
+pub(super) fn branch_target(pc: usize, imm: u16) -> Option<usize> {
     let target = (pc as isize)
         .checked_add(1)?
         .checked_add(isize::from(imm as i16))?;
     usize::try_from(target).ok()
 }
 
-/// Decode all executable GFX12 words and reconstruct the machine CFG and RPO
-/// traversal order of reachable blocks from word 0.
-pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
+pub(super) fn build_cfg(
+    code: &[u32],
+    target: impl Fn(usize, u16) -> Option<usize>,
+) -> Result<MachineCfg, DecodeError> {
     if code.is_empty() {
         return Err(DecodeError("empty shader code".into()));
     }
@@ -873,7 +874,7 @@ pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
     for (idx, di) in insts.iter().enumerate() {
         let op = di.inst.op;
         if op == Op::SBranch || op.is(CONDITIONAL) {
-            let target_pc = branch_target_pc(di.pc, di.inst.imm).ok_or_else(|| {
+            let target_pc = target(di.pc, di.inst.imm).ok_or_else(|| {
                 DecodeError(format!(
                     "branch at word {} (byte {:#x}) has out-of-range target",
                     di.pc,
@@ -934,11 +935,11 @@ pub(crate) fn build_cfg(code: &[u32]) -> Result<MachineCfg, DecodeError> {
         let last = insts[blk.end - 1];
         let op = last.inst.op;
         if op == Op::SBranch {
-            let target_pc = branch_target_pc(last.pc, last.inst.imm).unwrap_or(0);
+            let target_pc = target(last.pc, last.inst.imm).unwrap_or(0);
             let target_idx = word_to_idx[target_pc].unwrap_or(0);
             blk.succs.push(idx_to_block[target_idx]);
         } else if op.is(CONDITIONAL) {
-            let target_pc = branch_target_pc(last.pc, last.inst.imm).unwrap_or(0);
+            let target_pc = target(last.pc, last.inst.imm).unwrap_or(0);
             let target_idx = word_to_idx[target_pc].unwrap_or(0);
             let tb = idx_to_block[target_idx];
             blk.succs.push(tb);
