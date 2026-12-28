@@ -2232,11 +2232,11 @@ fn a_video_drain_waiter_overtaken_by_another_submit_does_not_hang_the_ring() {
     p.hold_queues();
     let card = Card::<Solo>::boxed();
     block(&p, card.bring_up(&p, &mut Token::root(), |_, _| {})).unwrap();
-    let mut open_slot = Box::new(core::mem::MaybeUninit::<Open<(), Solo>>::uninit());
+    let mut open_slot = Box::new(core::mem::MaybeUninit::<Open<Solo>>::uninit());
     block(&p, async {
         let mut free = Token::root();
         // SAFETY: `open_slot` lives for the test and is never moved.
-        unsafe { card.open(&p, &mut free, open_slot.as_mut_ptr(), ()) }.await
+        unsafe { card.open(&p, &mut free, open_slot.as_mut_ptr()) }.await
     })
     .unwrap();
     // SAFETY: initialized by `card.open`.

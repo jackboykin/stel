@@ -161,7 +161,7 @@ struct FenceBo(*mut c_void);
 unsafe impl Send for FenceBo {}
 
 pub(crate) struct Open {
-    core: card::Open<(), KLock>,
+    core: card::Open<KLock>,
     /// Each queue's fence block, by the queue's id: there from before the
     /// id names a queue until after it no longer does.
     fences: Lock<level::Part, [FenceBo; MAX_QUEUES], KLock>,
@@ -753,7 +753,7 @@ extern "C" fn stel_open_new(p: *mut Card) -> *mut Open {
         // holds it by pointer.
         unsafe {
             Lock::make(&raw mut (*at).fences).write([FenceBo(core::ptr::null_mut()); MAX_QUEUES]);
-            c.core.open(kp, free, &raw mut (*at).core, ()).await
+            c.core.open(kp, free, &raw mut (*at).core).await
         }
     });
     match made {

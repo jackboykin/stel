@@ -123,7 +123,7 @@ struct Pending {
 }
 
 struct Client {
-    open: Rc<Open<()>>,
+    open: Rc<Open>,
     root: u64,
     pasid: u16,
     video: Option<u32>,
@@ -264,12 +264,12 @@ impl World {
         self.p.choose(What::Program(site, about), n)
     }
 
-    fn open_of(&self, c: usize) -> Rc<Open<()>> {
+    fn open_of(&self, c: usize) -> Rc<Open> {
         self.book.borrow().client(c).open.clone()
     }
 
     async fn open(&self, c: usize, step: u64) {
-        let result = self.card.open_boxed(&self.p, &mut Token::root(), ()).await;
+        let result = self.card.open_boxed(&self.p, &mut Token::root()).await;
         let b = &mut *self.book.borrow_mut();
         match result {
             Ok(mut open) => {

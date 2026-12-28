@@ -33,8 +33,8 @@ fn card(p: &MockPlatform) -> Box<Card<Solo>> {
     card
 }
 
-async fn open(p: &MockPlatform, card: &Card<Solo>) -> Result<Box<Open<()>>, Error> {
-    card.open_boxed(p, &mut Token::root(), ()).await
+async fn open(p: &MockPlatform, card: &Card<Solo>) -> Result<Box<Open>, Error> {
+    card.open_boxed(p, &mut Token::root()).await
 }
 
 async fn block_of(p: &MockPlatform, card: &Card<Solo>) -> Result<VramBlock, Error> {
@@ -77,7 +77,7 @@ pub(super) async fn give_back(
 pub(super) async fn queue(
     p: &MockPlatform,
     card: &Card<Solo>,
-    open: &Open<()>,
+    open: &Open,
     engine: Engine,
 ) -> Result<(u32, VramBlock), Error> {
     let block = block_of(p, card).await?;
@@ -112,7 +112,7 @@ pub(super) fn play(
     });
 }
 
-async fn reached(p: &MockPlatform, card: &Card<Solo>, open: &Open<()>, id: u32, seq: u64) {
+async fn reached(p: &MockPlatform, card: &Card<Solo>, open: &Open, id: u32, seq: u64) {
     let at = card.queue(&mut Token::root(), open, id).expect("queue");
     for _ in 0..100_000 {
         if p.vram_read64(at.fence) >= seq {
@@ -325,7 +325,7 @@ fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
     };
     let (va, root) = block(&p, map()).unwrap();
     let queues = [(&*mine, id), (&*beside, other)];
-    let done = |open: &Open<()>, queue| {
+    let done = |open: &Open, queue| {
         let at = card.queue(&mut Token::root(), open, queue).unwrap();
         p.vram_read64(at.fence)
     };

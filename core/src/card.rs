@@ -308,21 +308,19 @@ struct Cx<'a, R: RawLock> {
 }
 
 /// One open of the card: an address space and the names of its queues.
-/// `X` is what its host keeps with the space, under the same turn.
-pub struct Open<X, R: RawLock = super::sync::Solo> {
+pub struct Open<R: RawLock = super::sync::Solo> {
     epoch: u64,
     pasid: u16,
     names: [AtomicU64; MAX_QUEUES],
-    room: Turn<level::Space, Room<X>, R>,
+    room: Turn<level::Space, Room, R>,
 }
 
-pub struct Room<X> {
+pub struct Room {
     live: bool,
     pub space: AddressSpace,
-    pub kept: X,
 }
 
-impl<X, R: RawLock> Open<X, R> {
+impl<R: RawLock> Open<R> {
     /// The number of the card this was opened on.
     pub const fn epoch(&self) -> u64 {
         self.epoch
@@ -421,12 +419,12 @@ impl<R: RawLock> Card<R> {
         self.phase.mark_lost()
     }
 
-    pub fn check_open<X>(&self, open: &Open<X, R>) -> Result<(), Error> {
+    pub fn check_open(&self, open: &Open<R>) -> Result<(), Error> {
         self.live_open(open).map(|_| ())
     }
 
     /// Prove that `open` belongs to the card's current, live epoch.
-    fn live_open<X>(&self, open: &Open<X, R>) -> Result<LiveOpen, Error> {
+    fn live_open(&self, open: &Open<R>) -> Result<LiveOpen, Error> {
         let (epoch, lost) = self.phase.load();
         if lost {
             return Err(unhealthy());
@@ -501,13 +499,13 @@ impl<R: RawLock> Card<R> {
 
     /// As `see_live`, for an open, which must be of this card: its space's
     /// turn first, then the whole.
-    async fn see_for<P: Platform, X, T>(
+    async fn see_for<P: Platform, T>(
         &self,
         p: &P,
         free: &mut Token<Free>,
         op: Op,
-        open: &Open<X, R>,
-        f: impl AsyncFnOnce(&mut Cx<'_, R>, &mut Room<X>) -> Result<T, Error>,
+        open: &Open<R>,
+        f: impl AsyncFnOnce(&mut Cx<'_, R>, &mut Room) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut room = open.room.take(p, free).await;
         let (room, held) = room.parts();
@@ -539,17 +537,17 @@ impl<R: RawLock> Card<R> {
     }
 
     /// Ask the live card on behalf of `open`, whose space `f` has too.
-    pub async fn enter<P: Platform, X, T>(
+    pub async fn enter<P: Platform, T>(
         &self,
         p: &P,
         free: &mut Token<Free>,
         op: Op,
-        open: &Open<X, R>,
+        open: &Open<R>,
         f: impl AsyncFnOnce(
             &Whole<R>,
             &Parts<'_, R>,
             &mut Token<level::Whole>,
-            &mut Room<X>,
+            &mut Room,
         ) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.see_for(p, free, op, open, async |cx, room| {
@@ -590,22 +588,6 @@ impl<R: RawLock> Card<R> {
             f(body.whole().filter(|_| up).map(|whole| (whole, held))).await
         })
         .await
-    }
-
-    /// What an open's host keeps with its space, with no word to the
-    /// card, whatever has become of it.
-    pub async fn kept<P: Platform, X, T>(
-        &self,
-        p: &P,
-        free: &mut Token<Free>,
-        open: &Open<X, R>,
-        f: impl FnOnce(&mut X) -> T,
-    ) -> Result<T, Error> {
-        let mut room = open.room.take(p, free).await;
-        if !room.live {
-            return Err(ErrorKind::InvalidArgument.at("open address space live", 0u8, 0u8));
-        }
-        Ok(f(&mut room.kept))
     }
 
     pub async fn bring_up<P: Platform>(
@@ -792,17 +774,16 @@ impl<R: RawLock> Card<R> {
         .await
     }
 
-    /// Open the card at `at`, with `kept` beside its space.
+    /// Open the card at `at`.
     ///
     /// # Safety
     /// `at` is valid for writes. It holds an open once this gives `Ok`,
     /// and nothing to drop otherwise.
-    pub async unsafe fn open<P: Platform, X>(
+    pub async unsafe fn open<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        at: *mut Open<X, R>,
-        kept: X,
+        at: *mut Open<R>,
     ) -> Result<(), Error> {
         self.see_live(p, free, Op::Open, async |cx| {
             // SAFETY: the caller's. The space is made in its place, as it
@@ -814,7 +795,6 @@ impl<R: RawLock> Card<R> {
                 cx.whole
                     .create_address_space_in_place(p, cx.held, &mut *space)?;
                 (&raw mut (*room).live).write(true);
-                (&raw mut (*room).kept).write(kept);
                 (&raw mut (*at).epoch).write(cx.epoch);
                 (&raw mut (*at).pasid).write((*room).space.pasid);
                 let names = (&raw mut (*at).names).cast::<AtomicU64>();
@@ -829,11 +809,7 @@ impl<R: RawLock> Card<R> {
                     names: _,
                     room: _,
                 } = &*at;
-                let Room {
-                    live: _,
-                    space: _,
-                    kept: _,
-                } = &*room;
+                let Room { live: _, space: _ } = &*room;
             }
             Ok(())
         })
@@ -843,11 +819,11 @@ impl<R: RawLock> Card<R> {
     /// Make a queue for `open` on `engine`, its ring and fence in
     /// `block`, which the caller holds: the queue's id in the open, which
     /// `named` is told before any other task can use it.
-    pub async fn create_queue<P: Platform, X>(
+    pub async fn create_queue<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X, R>,
+        open: &Open<R>,
         engine: Engine,
         block: VramBlock,
         named: impl FnOnce(u32, &mut Token<level::Whole>),
@@ -880,11 +856,11 @@ impl<R: RawLock> Card<R> {
         self.serial.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
     }
 
-    async fn create_ring<P: Platform, X>(
+    async fn create_ring<P: Platform>(
         &self,
         p: &P,
         cx: &mut Cx<'_, R>,
-        room: &mut Room<X>,
+        room: &mut Room,
         kind: QueueKind,
         block: VramBlock,
     ) -> Result<Name, Error> {
@@ -918,11 +894,11 @@ impl<R: RawLock> Card<R> {
         })
     }
 
-    async fn create_video<P: Platform, X>(
+    async fn create_video<P: Platform>(
         &self,
         p: &P,
         cx: &mut Cx<'_, R>,
-        room: &mut Room<X>,
+        room: &mut Room,
         block: VramBlock,
     ) -> Result<Name, Error> {
         let work = (cx.whole)
@@ -967,11 +943,11 @@ impl<R: RawLock> Card<R> {
         work.ok_or(gone(name))
     }
 
-    async fn end_work<P: Platform, X>(
+    async fn end_work<P: Platform>(
         &self,
         p: &P,
         cx: &mut Cx<'_, R>,
-        room: &mut Room<X>,
+        room: &mut Room,
         work: Work,
     ) -> Result<(), Error> {
         let Cx {
@@ -997,11 +973,11 @@ impl<R: RawLock> Card<R> {
     /// Destroy `open`'s queue `id`. `forgot` is called once the open no
     /// longer has the queue, whatever taking it off the card then comes
     /// to.
-    pub async fn destroy_queue<P: Platform, X>(
+    pub async fn destroy_queue<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X, R>,
+        open: &Open<R>,
         id: u32,
         forgot: impl FnOnce(&mut Token<level::Whole>),
     ) -> Result<(), Error> {
@@ -1024,11 +1000,11 @@ impl<R: RawLock> Card<R> {
     /// give it up ends the card. A video queue whose job the block hung
     /// on is destroyed and told of likewise: the block was powered down
     /// when it was found.
-    pub async fn watch<P: Platform, X>(
+    pub async fn watch<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X, R>,
+        open: &Open<R>,
         elapsed_ms: u32,
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) -> Result<bool, Error> {
@@ -1088,11 +1064,11 @@ impl<R: RawLock> Card<R> {
     /// Destroy every queue `open` has, telling `forgot` each id. On a
     /// card that is not the open's any more, or not live, the names are
     /// forgotten and the card is asked nothing.
-    pub async fn quiesce<P: Platform, X>(
+    pub async fn quiesce<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X, R>,
+        open: &Open<R>,
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) {
         let ended = self
@@ -1106,12 +1082,12 @@ impl<R: RawLock> Card<R> {
         }
     }
 
-    async fn end_queues<P: Platform, X>(
+    async fn end_queues<P: Platform>(
         &self,
         p: &P,
         cx: &mut Cx<'_, R>,
-        room: &mut Room<X>,
-        open: &Open<X, R>,
+        room: &mut Room,
+        open: &Open<R>,
         forgot: &mut impl FnMut(u32, &mut Token<level::Whole>),
     ) {
         for id in 0..MAX_QUEUES as u32 {
@@ -1130,11 +1106,11 @@ impl<R: RawLock> Card<R> {
     }
 
     /// Forget the names of an open the card is asked nothing for.
-    async fn forget<P: Platform, K: Before<level::Whole>, X>(
+    async fn forget<P: Platform, K: Before<level::Whole>>(
         &self,
         p: &P,
         held: &mut Token<K>,
-        open: &Open<X, R>,
+        open: &Open<R>,
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) {
         let mut body = self.body.see(p, held).await;
@@ -1148,11 +1124,11 @@ impl<R: RawLock> Card<R> {
 
     /// As `quiesce`, and then give the open's space back to the card. The
     /// open is good for nothing after.
-    pub async fn close<P: Platform, X>(
+    pub async fn close<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X, R>,
+        open: &Open<R>,
         mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
     ) {
         let closed = self
@@ -1176,11 +1152,11 @@ impl<R: RawLock> Card<R> {
 
     /// Submit `ibs` on `open`'s queue `id`: the submission's number.
     /// Takes the lock of the queue's ring and nothing else.
-    pub fn submit<P: Platform, X>(
+    pub fn submit<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X, R>,
+        open: &Open<R>,
         id: u32,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
@@ -1206,12 +1182,7 @@ impl<R: RawLock> Card<R> {
         seq
     }
 
-    pub fn queue<X>(
-        &self,
-        free: &mut Token<Free>,
-        open: &Open<X, R>,
-        id: u32,
-    ) -> Result<QueueAt, Error> {
+    pub fn queue(&self, free: &mut Token<Free>, open: &Open<R>, id: u32) -> Result<QueueAt, Error> {
         self.queue_at(free, open.name(id)?)
     }
 
@@ -1245,11 +1216,11 @@ impl<R: RawLock> Card<R> {
         found.ok_or(gone(name))
     }
 
-    pub fn queue_states<P: Platform, X>(
+    pub fn queue_states<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X, R>,
+        open: &Open<R>,
         mut show: impl FnMut(QueueState),
     ) {
         for (_, name) in open.names() {
@@ -1293,11 +1264,11 @@ impl<R: RawLock> Card<R> {
 
     /// Flush the host data path on behalf of `open`, which must belong to
     /// the current live card.
-    pub fn flush_open_hdp<P: Platform, X>(
+    pub fn flush_open_hdp<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        open: &Open<X, R>,
+        open: &Open<R>,
     ) -> Result<(), Error> {
         let _live = self.live_open(open)?;
         self.flush_hdp_now(p, free)
@@ -1365,7 +1336,7 @@ impl Card<super::sync::Solo> {
     pub(super) fn graphics<T>(
         &self,
         free: &mut Token<Free>,
-        open: &Open<()>,
+        open: &Open,
         id: u32,
         read: impl FnOnce(&Ring) -> T,
     ) -> Option<T> {
@@ -1396,16 +1367,15 @@ impl Card<super::sync::Solo> {
         }
     }
 
-    pub async fn open_boxed<P: Platform, X>(
+    pub async fn open_boxed<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
-        kept: X,
-    ) -> Result<std::boxed::Box<Open<X>>, Error> {
-        let mut at = std::boxed::Box::<Open<X>>::new_uninit();
+    ) -> Result<std::boxed::Box<Open>, Error> {
+        let mut at = std::boxed::Box::<Open>::new_uninit();
         // SAFETY: the box is writable, and holds an open once this is `Ok`.
         unsafe {
-            self.open(p, free, at.as_mut_ptr(), kept).await?;
+            self.open(p, free, at.as_mut_ptr()).await?;
             Ok(at.assume_init())
         }
     }
