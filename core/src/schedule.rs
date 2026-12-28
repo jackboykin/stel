@@ -26,11 +26,13 @@ use super::iface::{Engine, IndirectBuffer, MAX_QUEUES};
 use super::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler, PlatformIrqIo};
 use super::ih::v7_0_regs::{IH_RB_CNTL, IH_RB_CNTL_WPTR_OVERFLOW_CLEAR};
 use super::ledger::Op;
-use super::mem::{BLOCK_SIZE, PAGE_SIZE, PAGES_PER_BLOCK, VramAt, VramBlock};
+use super::mem::{BLOCK_SIZE, PAGE_SIZE, PAGES_PER_BLOCK, VramBlock};
 use super::mock::{Choice, MockPlatform, Reach, Target, Walker, What, Which, draw, vram_at};
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
-use super::platform::{DmaBuf, Platform, block, field_set, ring_doorbell, rreg32, wreg32};
-use super::pm4::{HANG_MS, OFF_FENCE, Pm4Builder, RING_UNITS};
+use super::platform::{
+    DmaBuf, FenceWord, Platform, block, field_set, ring_doorbell, rreg32, wreg32,
+};
+use super::pm4::{HANG_MS, Pm4Builder, RING_UNITS};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
 use super::sync::{Solo, Token};
 use super::vcn::messages::{WRITE_MEMORY_WORDS, write_memory};
@@ -92,6 +94,7 @@ impl HostMem {
 }
 
 struct Graphics {
+    block: VramBlock,
     ring: u64,
     wptr: u64,
     fence: u64,
@@ -99,7 +102,7 @@ struct Graphics {
 
 struct Queue {
     id: u32,
-    block: VramBlock,
+    fence: FenceWord,
     graphics: Option<Graphics>,
     submitted: u64,
     lane: u32,
@@ -138,13 +141,9 @@ struct Client {
     cut: bool,
 }
 
-impl Queue {
-    fn fence(&self) -> VramAt {
-        self.block.at(OFF_FENCE)
-    }
-    fn completed(&self, p: &MockPlatform) -> u64 {
-        p.vram_read64(self.fence())
-    }
+fn lane_of(va: u64) -> Option<u32> {
+    let at = (va % BLOCK_SIZE).checked_sub(MESSAGES_AT)?;
+    u32::try_from(at / MESSAGE_BYTES / MESSAGES).ok()
 }
 
 impl Client {
@@ -192,8 +191,9 @@ struct Book {
     /// The card reported a fault, which a sound card does when a client
     /// touches what it does not hold.
     faulted: bool,
-    /// Video queue blocks whose client freed memory while a job of theirs
-    /// stood behind another's that hung: that job alone may read garbage.
+    /// Lanes of the video queues whose client freed memory while a job of
+    /// theirs stood behind another's that hung: that job alone may read
+    /// garbage.
     touched_video: BTreeSet<u32>,
     /// The queues run only when the gpu does, however much time passes.
     queues_held: bool,
@@ -426,11 +426,10 @@ impl World {
     }
 
     async fn queue(&self, c: usize, step: u64, engine: Engine) {
-        let made = shared::queue(&self.p, &self.card, &self.open_of(c), engine).await;
+        let made = self.make_queue(&self.open_of(c), engine).await;
         let b = &mut *self.book.borrow_mut();
         match made {
-            Ok((id, block)) => {
-                b.touched_video.remove(&block.0);
+            Ok((id, fence)) => {
                 let client = b.client_mut(c);
                 client.refresh();
                 let graphics = self
@@ -438,6 +437,7 @@ impl World {
                     .graphics(&mut Token::root(), &client.open, id, |ring| {
                         let q = ring.queue();
                         Graphics {
+                            block: q.mem_block,
                             ring: q.ring_va(),
                             wptr: q.wptr_va(),
                             fence: q.fence_va(),
@@ -448,9 +448,11 @@ impl World {
                     client.stale.remove(&(gfx.ring & !(BLOCK_SIZE - 1)));
                 }
                 let lane = (c * MAX_QUEUES) as u32 + id;
+                b.touched_video.remove(&lane);
+                let client = b.client_mut(c);
                 client.queues.push(Queue {
                     id,
-                    block,
+                    fence,
                     graphics,
                     submitted: 0,
                     lane,
@@ -467,28 +469,54 @@ impl World {
         }
     }
 
+    async fn make_queue(&self, open: &Open, engine: Engine) -> Result<(u32, FenceWord), Error> {
+        let fence = FenceWord::alloc(&self.p).await?;
+        let page = fence.page();
+        (self.book.borrow_mut().held_dma).insert(page.device_addr, (page, 1));
+        let free = &mut Token::root();
+        let made = (self
+            .card
+            .create_queue(&self.p, free, open, engine, fence, |_, _| ()))
+        .await;
+        if made.is_err() {
+            self.let_go(fence, self.card.check_open(open).is_ok());
+        }
+        Ok((made?, fence))
+    }
+
+    fn let_go(&self, fence: FenceWord, off: bool) {
+        if off {
+            let page = fence.page();
+            self.book.borrow_mut().held_dma.remove(&page.device_addr);
+            self.p.dma_free(page);
+        }
+    }
+
     async fn unqueue(&self, c: usize, step: u64, q: usize) {
         let id = {
             let mut b = self.book.borrow_mut();
             b.settle();
             b.client(c).queues[q].id
         };
-        let mut forgotten = false;
+        let mut forgotten = None;
         let result = self
             .card
-            .destroy_queue(&self.p, &mut Token::root(), &self.open_of(c), id, |_| {
-                forgotten = true
-            })
+            .destroy_queue(
+                &self.p,
+                &mut Token::root(),
+                &self.open_of(c),
+                id,
+                |off, _| forgotten = Some(off),
+            )
             .await;
-        if !forgotten {
-            self.book.borrow_mut().refused(Some(c), result.unwrap_err());
-            return;
+        match forgotten {
+            Some(off) => self.retire(c, step, id, off, result),
+            None => _ = (self.book.borrow_mut()).refused(Some(c), result.unwrap_err()),
         }
-        self.retire(c, step, id, result).await;
     }
 
-    async fn retire(&self, c: usize, step: u64, id: u32, result: Result<(), Error>) {
-        let block = {
+    fn retire(&self, c: usize, step: u64, id: u32, off: bool, result: Result<(), Error>) {
+        let fence = {
             let b = &mut *self.book.borrow_mut();
             let client = b.client_mut(c);
             let q = client.queues.iter().position(|q| q.id == id).unwrap();
@@ -511,14 +539,12 @@ impl World {
             if let Err(e) = result {
                 b.refused(Some(c), e);
                 b.log += &format!("{step}: unqueue {c} lane {lane}: {:?}\n", e.kind);
-                return;
+            } else {
+                b.log += &format!("{step}: unqueue {c} lane {lane}\n");
             }
-            b.log += &format!("{step}: unqueue {c} lane {lane}\n");
-            queue.block
+            queue.fence
         };
-        if let Err(e) = shared::give_back(&self.p, &self.card, block).await {
-            self.book.borrow_mut().refused(Some(c), e);
-        }
+        self.let_go(fence, off);
     }
 
     async fn free(&self, c: usize, step: u64, m: usize, together: bool) {
@@ -550,10 +576,10 @@ impl World {
                         whole.pump_video(&self.p, held, v).await?;
                         self.p.run_gpu();
                     }
+                    whole.pump_video(&self.p, held, v).await?;
                     {
                         let b = &mut *self.book.borrow_mut();
                         b.settle();
-                        let p = &self.p;
                         let mut touched = Vec::new();
                         for queue in b
                             .client_mut(c)
@@ -561,10 +587,10 @@ impl World {
                             .iter_mut()
                             .filter(|queue| queue.graphics.is_none())
                         {
-                            let left = p.aside(|| queue.completed(p)) < queue.submitted;
+                            let left = queue.fence.read() < queue.submitted;
                             if left {
                                 queue.touched = true;
-                                touched.push(queue.block.0);
+                                touched.push(queue.lane);
                             }
                         }
                         b.touched_video.extend(touched);
@@ -770,7 +796,7 @@ impl World {
             }
         }
         self.card
-            .close(&self.p, &mut Token::root(), &self.open_of(c), |_, _| {
+            .close(&self.p, &mut Token::root(), &self.open_of(c), |_, _, _| {
                 panic!("queue left")
             })
             .await;
@@ -804,10 +830,7 @@ impl World {
             .card
             .queue(free, &client.open, queue.id)
             .expect("live queue");
-        if at.submitted != queue.submitted
-            || at.fence != queue.fence()
-            || at.video != queue.graphics.is_none()
-        {
+        if at.submitted != queue.submitted || at.video != queue.graphics.is_none() {
             b.broken.get_or_insert(format!(
                 "client {c}'s queue {q} no longer matches what was submitted"
             ));
@@ -942,8 +965,8 @@ impl World {
             b.log += &format!("{step}: video pumped: {:?}\n", e.kind);
         }
     }
-    fn hung_video(&self) -> Vec<VramBlock> {
-        (self.card).on_video_ring(&mut Token::root(), |ring| ring.hung_queues().to_vec())
+    fn hung_video(&self) -> Vec<FenceWord> {
+        (self.card).on_video_ring(&mut Token::root(), |ring| ring.hung_queues())
     }
 
     fn video_budget(&self) -> usize {
@@ -1001,7 +1024,7 @@ impl World {
                 let mut b = self.book.borrow_mut();
                 b.settle();
                 for queue in &mut b.client_mut(c).queues {
-                    let done = self.p.aside(|| queue.completed(&self.p));
+                    let done = queue.fence.read();
                     let outstanding = done < queue.submitted;
                     if queue.graphics.is_none() {
                         continue;
@@ -1013,7 +1036,7 @@ impl World {
                     };
                 }
             }
-            let mut removed = Vec::new();
+            let mut removed = BTreeMap::new();
             let watched = self
                 .card
                 .watch(
@@ -1021,7 +1044,7 @@ impl World {
                     &mut Token::root(),
                     &self.open_of(c),
                     ms,
-                    |id, _| removed.push(id),
+                    |id, off, _| _ = removed.insert(id, off),
                 )
                 .await;
             {
@@ -1033,11 +1056,11 @@ impl World {
                     }
                     let stood = q.standing.1;
                     let what = format!("client {c}'s queue on lane {}", q.lane);
-                    if removed.contains(&q.id) && stood < u64::from(HANG_MS) {
+                    if removed.contains_key(&q.id) && stood < u64::from(HANG_MS) {
                         broken = Some(format!("{what} was judged hung after {stood} ms"));
                     }
                     if watched.is_ok()
-                        && !removed.contains(&q.id)
+                        && !removed.contains_key(&q.id)
                         && stood >= u64::from(3 * HANG_MS)
                     {
                         broken = Some(format!("{what} stood {stood} ms with work outstanding"));
@@ -1047,8 +1070,8 @@ impl World {
                     b.broken.get_or_insert(why);
                 }
             }
-            for id in removed {
-                self.retire(c, step, id, watched.map(drop)).await;
+            for (id, off) in removed {
+                self.retire(c, step, id, off, watched.map(drop));
             }
             if let Err(e) = watched {
                 self.book.borrow_mut().refused(Some(c), e);
@@ -1073,7 +1096,7 @@ impl World {
         for c in b.live() {
             let queues = b.client_mut(c).queues.iter_mut();
             for queue in queues.filter(|queue| queue.graphics.is_none()) {
-                let done = self.p.aside(|| queue.completed(&self.p));
+                let done = queue.fence.read();
                 video_moved |= done != queue.standing.0;
                 video_outstanding |= done < queue.submitted;
                 queue.standing = (done, 0);
@@ -1576,7 +1599,7 @@ impl Book {
                 }
                 // A well-behaved client's fence never goes back and never passes what was submitted.
                 if let Some(seen) = queue.seen {
-                    let now = queue.completed(p);
+                    let now = queue.fence.read();
                     if now < seen || now > queue.submitted {
                         return Err(format!(
                             "client {c}'s fence went from {seen} to {now} with {} submitted",
@@ -1603,9 +1626,8 @@ impl Book {
             ));
         }
         if let Some(refused) = p.take_refused_detail()
-            && !refused
-                .video_queue
-                .is_some_and(|block| self.touched_video.contains(&block.0))
+            && !(refused.video_message.and_then(lane_of))
+                .is_some_and(|lane| self.touched_video.contains(&lane))
         {
             return Err(format!(
                 "the card refused what it was handed: {}",
@@ -1650,13 +1672,18 @@ impl Book {
                     }) || client.queues.iter().any(|q| {
                         q.graphics
                             .as_ref()
-                            .is_some_and(|g| within(block_of(g.ring), q.block.offset()))
+                            .is_some_and(|g| within(block_of(g.ring), g.block.offset()))
                     })
                 }
-                Target::Bus(bus) => client
-                    .host_mems
-                    .iter()
-                    .any(|h| h.holds(reach.va, bus, reach.len) && reach.write == h.writable),
+                Target::Bus(bus) => {
+                    (client.host_mems.iter())
+                        .any(|h| h.holds(reach.va, bus, reach.len) && reach.write == h.writable)
+                        || client.queues.iter().any(|q| {
+                            let at = q.graphics.as_ref().map(|g| g.fence);
+                            (at, q.fence.page().device_addr) == (Some(reach.va), bus)
+                                && reach.len == PAGE_SIZE
+                        })
+                }
             };
             if !held && !client.cut {
                 return Err(format!(
@@ -1686,12 +1713,14 @@ impl Book {
     }
 
     /// What one submission wrote, no other step changed: the words written
-    /// at the offsets `within` takes.
+    /// at the offsets `within` takes. One not yet known done may have
+    /// written all the same, as a video job has until the ring is pumped.
     fn written_holds(&self, within: impl Fn(u64) -> bool) -> Result<(), String> {
         let p = &self.p;
         for (&at, &value) in self.written.iter().filter(|&(&at, _)| within(at)) {
             let now = p.client_read32(at);
-            if now != value {
+            let landed = |by: &Pending| (by.at, by.value) == (at, now);
+            if now != value && !self.pending.iter().any(landed) {
                 return Err(format!(
                     "the word at {at:x} was written {value:x} and reads {now:x}"
                 ));
@@ -1713,7 +1742,7 @@ impl Book {
             .filter(|queue| queue.seen.is_some());
         let fences: BTreeMap<u32, u64> = p.aside(|| {
             honest
-                .map(|queue| (queue.lane, queue.completed(p)))
+                .map(|queue| (queue.lane, queue.fence.read()))
                 .collect()
         });
         for pending in core::mem::take(&mut self.pending) {
@@ -1727,18 +1756,17 @@ impl Book {
         }
     }
 
-    fn finished(&self, hung: &[VramBlock]) -> Result<(), String> {
+    fn finished(&self, hung: &[FenceWord]) -> Result<(), String> {
         if !self.dead {
-            let p = &self.p;
             for (c, client) in self.clients.iter().enumerate() {
                 let Some(client) = client.as_ref().filter(|client| !client.cut) else {
                     continue;
                 };
                 let speaks = |queue: &&Queue| {
-                    queue.seen.is_some() && !queue.touched && !hung.contains(&queue.block)
+                    queue.seen.is_some() && !queue.touched && !hung.contains(&queue.fence)
                 };
                 for queue in client.queues.iter().filter(speaks) {
-                    let done = p.aside(|| queue.completed(p));
+                    let done = queue.fence.read();
                     if done != queue.submitted {
                         return Err(format!(
                             "client {c}'s queue on lane {} finished {done} of {} once the gpu ran",
@@ -1980,10 +2008,13 @@ impl World {
     fn watch(&self, ms: u32) {
         block(
             &self.p,
-            self.card
-                .watch(&self.p, &mut Token::root(), &self.open_of(0), ms, |_, _| {
-                    panic!("not hung")
-                }),
+            self.card.watch(
+                &self.p,
+                &mut Token::root(),
+                &self.open_of(0),
+                ms,
+                |_, _, _| panic!("not hung"),
+            ),
         )
         .unwrap();
     }
@@ -2126,8 +2157,8 @@ fn each_invariant_refuses_what_it_forbids() {
 
     let mut world = with_queue(Engine::Video);
     block(&world.p, world.queue(0, 10, Engine::Video));
-    let touched = world.book.get_mut().client(0).queues[0].block;
-    world.book.get_mut().touched_video.insert(touched.0);
+    let touched = world.book.get_mut().client(0).queues[0].lane;
+    world.book.get_mut().touched_video.insert(touched);
     world.book.get_mut().client_mut(0).queues[0].touched = true;
     let nothing = IndirectBuffer {
         va: world.book.get_mut().client(0).mems[0].va + BLOCK_SIZE,
@@ -2154,8 +2185,8 @@ fn each_invariant_refuses_what_it_forbids() {
     let mut world = small_world();
     world.write(0, 4, 0, 0, 0x0000_0009_0bad_f00d, 1);
     let queue = &world.book.get_mut().client(0).queues[0];
-    let (fence, submitted) = (queue.fence(), queue.submitted);
-    world.p.vram_write64(fence, submitted);
+    let (fence, submitted) = (queue.fence, queue.submitted);
+    fence.write(submitted);
     broken(&mut world, "was written");
 
     // An interrupt taken and its entries left in the ring.
@@ -2218,10 +2249,10 @@ fn each_invariant_refuses_what_it_forbids() {
 
     // A fence past what was submitted, and one that went back.
     let mut world = small_world();
-    let fence = world.book.get_mut().client(0).queues[0].fence();
-    world.p.vram_write64(fence, 9);
+    let fence = world.book.get_mut().client(0).queues[0].fence;
+    fence.write(9);
     broken(&mut world, "fence went from");
-    world.p.vram_write64(fence, 0);
+    fence.write(0);
     broken(&mut world, "fence went from");
 
     // A queue judged hung sooner than its work had stood, as a core that
@@ -2237,11 +2268,11 @@ fn each_invariant_refuses_what_it_forbids() {
     let mut world = held_world();
     for step in 5..8 {
         block(&world.p, world.time(step, 2 * HANG_MS));
-        let fence = world.book.get_mut().client(0).queues[0].fence();
-        let done = world.p.vram_read64(fence);
-        world.p.vram_write64(fence, done + 1);
+        let fence = world.book.get_mut().client(0).queues[0].fence;
+        let done = fence.read();
+        fence.write(done + 1);
         world.watch(1);
-        world.p.vram_write64(fence, done);
+        fence.write(done);
     }
     broken(&mut world, "with work outstanding");
 

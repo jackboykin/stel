@@ -36,9 +36,9 @@ use super::stel::error::{Error, ErrorKind};
 use super::stel::iface::{Engine, MAX_QUEUES};
 use super::stel::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler};
 use super::stel::ledger::{Event, Ledger, Op};
-use super::stel::mem::{BLOCK_SIZE, VramBlock};
-use super::stel::platform::{Bar, Platform, block};
-use super::stel::pm4::{IndirectBuffer, OFF_FENCE};
+use super::stel::mem::{BLOCK_SIZE, PAGE_SIZE, VramBlock};
+use super::stel::platform::{Bar, DmaBuf, FenceWord, block};
+use super::stel::pm4::IndirectBuffer;
 use super::stel::props::{Axis, DeviceProps, FORMATS, Pixels, Scanout, Timing};
 use super::stel::smu::v14_0_2::{ENERGY_TICK_S, counts_energy};
 use super::stel::step::Resume;
@@ -72,16 +72,25 @@ unsafe extern "C" {
     pub(crate) fn stel_glue_changed(dev: *mut DrmDevice, key: usize);
     pub(crate) fn stel_glue_changes(dev: *mut DrmDevice) -> u64;
     pub(crate) fn stel_glue_rest(dev: *mut DrmDevice, key: usize, seen: u64);
-    fn stel_glue_fence_bo_create(
-        file: *mut DrmFile,
-        block_out: *mut u32,
-        map_offset: *mut u64,
-        bo_out: *mut *mut c_void,
-    ) -> c_int;
-    fn stel_glue_fence_bo_release(file: *mut DrmFile, bo_ptr: *mut c_void);
-    fn stel_glue_fence_bo_get(bo_ptr: *mut c_void);
-    fn stel_glue_fence_bo_put(bo_ptr: *mut c_void);
+    fn stel_glue_queue_create(file: *mut DrmFile, epoch: u64, out: *mut CQueuePage) -> c_int;
+    fn stel_glue_queue_release(file: *mut DrmFile, queue: *mut CQueue, off: bool);
+    fn stel_glue_queue_get(queue: *mut CQueue);
+    fn stel_glue_queue_put(queue: *mut CQueue);
     fn stel_glue_seq_write(m: *mut c_void, s: *const u8, len: usize);
+}
+
+#[repr(C)]
+pub(crate) struct CQueue {
+    _opaque: [u8; 0],
+}
+
+/// Mirrors `struct stel_queue_page` in `stel.h`.
+#[repr(C)]
+struct CQueuePage {
+    queue: *mut CQueue,
+    word: *mut u64,
+    bus_addr: u64,
+    map_offset: u64,
 }
 
 /// Mirrors `struct stel_bars` in `stel.h`.
@@ -147,13 +156,8 @@ pub(crate) struct CSensed {
     fan_rpm: i64,
     gfx_mv: i64,
     gfx_busy_percent: i64,
-}
-
-/// Mirrors `struct stel_vram` in `stel.h`.
-#[repr(C)]
-pub(crate) struct CVram {
-    total: i64,
-    used: i64,
+    vram_total: i64,
+    vram_used: i64,
 }
 
 #[unsafe(export_name = "stel_energy_tick_s")]
@@ -162,8 +166,6 @@ static STEL_ENERGY_TICK_S: u32 = ENERGY_TICK_S;
 static STEL_BLOCK_BYTES: u64 = BLOCK_SIZE;
 #[unsafe(export_name = "stel_va_window_bytes")]
 static STEL_VA_WINDOW_BYTES: u64 = VA_WINDOW_BYTES;
-#[unsafe(export_name = "stel_off_fence")]
-static STEL_OFF_FENCE: u64 = OFF_FENCE;
 #[unsafe(export_name = "stel_blanks")]
 static STEL_BLANKS: u32 = Scan::BLANKS;
 #[unsafe(export_name = "stel_formats")]
@@ -208,49 +210,43 @@ struct Ear {
     plugs: Plugs,
 }
 
-/// A queue's fence block, with the reference its queue holds on it.
 #[derive(Clone, Copy)]
-struct FenceBo(*mut c_void);
+struct Held(*mut CQueue);
 
 // SAFETY: a counted reference to a gem object, which any thread may hold.
-unsafe impl Send for FenceBo {}
+unsafe impl Send for Held {}
+
+impl Held {
+    const NONE: Self = Self(core::ptr::null_mut());
+}
 
 pub(crate) struct Open {
     core: card::Open<KLock>,
-    /// Each queue's fence block, by the queue's id: there from before the
-    /// id names a queue until after it no longer does.
-    fences: Lock<level::Part, [FenceBo; MAX_QUEUES], KLock>,
+    queues: Lock<level::Part, [Held; MAX_QUEUES], KLock>,
 }
 
-impl Open {
-    fn take_fence<K: Before<level::Part>>(&self, id: u32, held: &mut Token<K>) -> FenceBo {
-        self.fences.with(held, |fences, _| {
-            let none = FenceBo(core::ptr::null_mut());
-            fences.get_mut(id as usize).map_or(none, |at| core::mem::replace(at, none))
-        })
-    }
-}
-
-/// The fence blocks a call took out of an open, released once it holds
-/// nothing of the card.
-struct Released([FenceBo; MAX_QUEUES]);
+/// Each queue a call took out of an open, and whether the card is off it: a
+/// page it may still write is kept.
+struct Released([(Held, bool); MAX_QUEUES]);
 
 impl Released {
     const fn new() -> Self {
-        Self([FenceBo(core::ptr::null_mut()); MAX_QUEUES])
+        Self([(Held::NONE, false); MAX_QUEUES])
     }
 
-    fn note(&mut self, id: u32, bo: FenceBo) {
-        if let Some(at) = self.0.get_mut(id as usize) {
-            *at = bo;
-        }
+    fn take<K: Before<level::Part>>(&mut self, o: &Open, id: u32, off: bool, held: &mut Token<K>) {
+        o.queues.with(held, |queues, _| {
+            if let (Some(queue), Some(at)) = (queues.get_mut(id as usize), self.0.get_mut(id as usize)) {
+                *at = (core::mem::replace(queue, Held::NONE), off);
+            }
+        });
     }
 
     fn release(self, file: *mut DrmFile) {
-        for bo in self.0 {
-            if !bo.0.is_null() {
-                // SAFETY: `bo` came from `stel_glue_fence_bo_create` on `file`.
-                unsafe { stel_glue_fence_bo_release(file, bo.0) };
+        for (queue, off) in self.0 {
+            if !queue.0.is_null() {
+                // SAFETY: `queue` came from `stel_glue_queue_create` on `file`.
+                unsafe { stel_glue_queue_release(file, queue.0, off) };
             }
         }
     }
@@ -561,11 +557,10 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
             seen |= match scan.and_then(|scan| scan.take(&card.bars, ev)) {
                 Some(Seen::Blank) => STEL_IRQ_BLANK,
                 Some(Seen::Flip) => STEL_IRQ_FLIP,
+                // The pump says how far a video queue has come.
+                None if ev.is_video_trap() => STEL_IRQ_VIDEO,
                 None => STEL_IRQ_FENCE,
             };
-            if ev.is_video_trap() {
-                seen |= STEL_IRQ_VIDEO;
-            }
             if ev.is_gfx_vm_fault() {
                 _ = card.ledger.befell(Event::Fault);
                 if card.core.fault() {
@@ -805,7 +800,7 @@ extern "C" fn stel_open_new(p: *mut Card) -> *mut Open {
         // space is too large for a kernel stack, and it stays there: C
         // holds it by pointer.
         unsafe {
-            Lock::make(&raw mut (*at).fences).write([FenceBo(core::ptr::null_mut()); MAX_QUEUES]);
+            Lock::make(&raw mut (*at).queues).write([Held::NONE; MAX_QUEUES]);
             c.core.open(kp, free, &raw mut (*at).core).await
         }
     });
@@ -831,7 +826,7 @@ extern "C" fn stel_open_watch(
     let (c, o) = (card(p), open(o));
     let mut hung = Released::new();
     let watched = c.run(async |kp, free| {
-        let forgot = |id, held: &mut Token<level::Whole>| hung.note(id, o.take_fence(id, held));
+        let forgot = |id, off, held: &mut Token<level::Whole>| hung.take(o, id, off, held);
         c.core.watch(kp, free, &o.core, elapsed_ms, forgot).await
     });
     hung.release(file);
@@ -863,7 +858,7 @@ extern "C" fn stel_open_quiesce(p: *mut Card, o: *mut Open, file: *mut DrmFile) 
     let (c, o) = (card(p), open(o));
     let mut gone = Released::new();
     c.run(async |kp, free| {
-        let forgot = |id, held: &mut Token<level::Whole>| gone.note(id, o.take_fence(id, held));
+        let forgot = |id, off, held: &mut Token<level::Whole>| gone.take(o, id, off, held);
         c.core.quiesce(kp, free, &o.core, forgot).await;
     });
     gone.release(file);
@@ -877,7 +872,7 @@ extern "C" fn stel_open_free(p: *mut Card, o: *mut Open, file: *mut DrmFile) {
     {
         let o = open(o);
         c.run(async |kp, free| {
-            let forgot = |id, held: &mut Token<level::Whole>| gone.note(id, o.take_fence(id, held));
+            let forgot = |id, off, held: &mut Token<level::Whole>| gone.take(o, id, off, held);
             c.core.close(kp, free, &o.core, forgot).await;
         });
     }
@@ -1050,32 +1045,44 @@ pub(crate) fn queue_create(
     file: *mut DrmFile,
     engine: Engine,
 ) -> Result<(u32, u64), Error> {
-    let mut block = 0u32;
-    let mut map_offset = 0u64;
-    let mut bo_ptr = core::ptr::null_mut();
-    // SAFETY: `file` is the ioctl's open file; outputs are writable.
-    let ret = unsafe { stel_glue_fence_bo_create(file, &mut block, &mut map_offset, &mut bo_ptr) };
+    let mut page = MaybeUninit::uninit();
+    // SAFETY: `file` is the ioctl's open file, and `page` is writable.
+    let ret = unsafe { stel_glue_queue_create(file, o.core.epoch(), page.as_mut_ptr()) };
     if ret != 0 {
-        return Err(from_errno("queue backing block", ret));
+        return Err(from_errno("queue fence page", ret));
     }
-    let bo = FenceBo(bo_ptr);
+    // SAFETY: the glue filled it in as it gave 0.
+    let page: CQueuePage = unsafe { page.assume_init() };
+    let queue = Held(page.queue);
+    // SAFETY: the glue keeps the page until it is told the card is off it,
+    // or the card is reset.
+    let fence = unsafe {
+        FenceWord::new(DmaBuf {
+            cpu_ptr: page.word.cast(),
+            device_addr: page.bus_addr,
+            size: PAGE_SIZE as usize,
+        })
+    };
     let made = c.run(async |kp, free| {
         let named = |id: u32, held: &mut Token<level::Whole>| {
-            o.fences.with(held, |fences, _| {
-                if let Some(at) = fences.get_mut(id as usize) {
-                    *at = bo;
+            o.queues.with(held, |queues, _| {
+                if let Some(at) = queues.get_mut(id as usize) {
+                    *at = queue;
                 }
             });
         };
-        (c.core).create_queue(kp, free, &o.core, engine, VramBlock(block), named).await
+        c.core.create_queue(kp, free, &o.core, engine, fence, named).await
     });
     // The video block is powered down by a watch that finds it idle.
     c.watch_soon();
     match made {
-        Ok(id) => Ok((id, map_offset)),
+        Ok(id) => Ok((id, page.map_offset)),
         Err(e) => {
-            // SAFETY: `bo_ptr` came from `stel_glue_fence_bo_create` on `file`.
-            unsafe { stel_glue_fence_bo_release(file, bo_ptr) };
+            // One refused was never shown to the card: past that it fails
+            // only as the card ends, and `o` is of no live card then.
+            let off = check_open(c, o).is_ok();
+            // SAFETY: `queue` came from `stel_glue_queue_create` on `file`.
+            unsafe { stel_glue_queue_release(file, queue.0, off) };
             Err(e)
         }
     }
@@ -1089,7 +1096,7 @@ pub(crate) fn queue_destroy(
 ) -> Result<(), Error> {
     let mut gone = Released::new();
     let destroyed = c.run(async |kp, free| {
-        let forgot = |held: &mut Token<level::Whole>| gone.note(id, o.take_fence(id, held));
+        let forgot = |off, held: &mut Token<level::Whole>| gone.take(o, id, off, held);
         c.core.destroy_queue(kp, free, &o.core, id, forgot).await
     });
     gone.release(file);
@@ -1107,10 +1114,9 @@ pub(crate) fn queue_try_submit(
         Ok(seq) => Ok(SubmitTry::Submitted(seq)),
         Err(err) if err.kind == ErrorKind::QueueFull => {
             let fence = queue_fence(c, o, id)?;
-            let done = c.kp().vram_read64(fence.at);
             Ok(SubmitTry::Full {
+                want_seq: fence.done.saturating_add(1),
                 fence,
-                want_seq: done.saturating_add(1),
                 err,
             })
         }
@@ -1118,18 +1124,16 @@ pub(crate) fn queue_try_submit(
     }
 }
 
-/// A queue's fence word, with a reference on the block that holds it: the
-/// block stays this open's while anyone sleeps on it, even if the queue goes.
 pub(crate) struct Fence {
-    pub(crate) bo: *mut c_void,
+    pub(crate) queue: *mut CQueue,
     pub(crate) submitted: u64,
-    at: super::stel::mem::VramAt,
+    done: u64,
 }
 
 impl Drop for Fence {
     fn drop(&mut self) {
         // SAFETY: `queue_fence` took this reference.
-        unsafe { stel_glue_fence_bo_put(self.bo) };
+        unsafe { stel_glue_queue_put(self.queue) };
     }
 }
 
@@ -1138,22 +1142,21 @@ pub(crate) fn queue_fence(c: &Card, o: &Open, id: u32) -> Result<Fence, Error> {
 }
 
 fn fence_of(c: &Card, o: &Open, id: u32, free: &mut Token<Free>) -> Result<Fence, Error> {
-    let bo = o.fences.with(free, |fences, _| {
-        let bo = fences.get(id as usize).filter(|bo| !bo.0.is_null())?.0;
-        // SAFETY: the queue holds a reference while its block is here, and
-        // gives it up only after taking the block out under this lock.
-        unsafe { stel_glue_fence_bo_get(bo) };
-        Some(bo)
+    let queue = o.queues.with(free, |queues, _| {
+        let queue = queues.get(id as usize).filter(|queue| !queue.0.is_null())?.0;
+        // SAFETY: the queue's own reference is there while this is, and is
+        // given up only after this is taken out under this lock.
+        unsafe { stel_glue_queue_get(queue) };
+        Some(queue)
     });
-    let bo = bo.ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
+    let queue = queue.ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
     let mut fence = Fence {
-        bo,
+        queue,
         submitted: 0,
-        at: VramBlock(0).at(0),
+        done: 0,
     };
     let at = c.core.queue(free, &o.core, id)?;
-    fence.submitted = at.submitted;
-    fence.at = at.fence;
+    (fence.submitted, fence.done) = (at.submitted, at.done);
     Ok(fence)
 }
 
@@ -1235,7 +1238,7 @@ extern "C" fn stel_open_note_end(p: *mut Card, o: *mut Open) {
     let (c, o) = (card(p), open(o));
     c.run(async |kp, free| {
         let mut noted = KVec::<u8>::new();
-        c.core.queue_states(kp, free, &o.core, |q| {
+        c.core.queue_states(free, &o.core, |q| {
             if q.done < q.submitted {
                 pr_err!("reset: {}\n", Show(q));
             }
@@ -1271,8 +1274,8 @@ extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
 extern "C" fn stel_open_show(p: *mut Card, o: *mut Open, m: *mut c_void) {
     let (c, o) = (card(p), open(o));
     let mut out = Seq(m);
-    c.now(|kp, free| {
-        (c.core).queue_states(kp, free, &o.core, |q| _ = writeln!(out, "{q}"));
+    c.now(|_, free| {
+        (c.core).queue_states(free, &o.core, |q| _ = writeln!(out, "{q}"));
     });
 }
 

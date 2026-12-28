@@ -9,7 +9,7 @@ use kernel::drm::ioctl::{IOWR, RENDER_ALLOW};
 use kernel::prelude::*;
 use kernel::uaccess::{UserPtr, UserSlice};
 
-use super::card::{self, Card, DrmDevice, DrmFile, Open, SubmitTry, errno, from_errno};
+use super::card::{self, CQueue, Card, DrmDevice, DrmFile, Open, SubmitTry, errno, from_errno};
 use super::stel::error::{Error, ErrorKind};
 use super::stel::pm4::{IndirectBuffer, MAX_IBS};
 use super::stel::props::DeviceProps;
@@ -44,13 +44,13 @@ unsafe extern "C" {
     ) -> c_int;
     fn stel_glue_wait(
         dev: *mut DrmDevice,
-        fence_bo: *mut c_void,
+        queue: *mut CQueue,
         value: u64,
         timeout_ns: u64,
     ) -> i64;
     fn stel_glue_sync_file(
         dev: *mut DrmDevice,
-        fence_bo: *mut c_void,
+        queue: *mut CQueue,
         value: u64,
     ) -> c_int;
     fn stel_glue_watch(dev: *mut DrmDevice);
@@ -289,9 +289,9 @@ fn submit(
                 want_seq,
                 err,
             }) => {
-                // SAFETY: `dev` is the call's; `fence` holds its block.
+                // SAFETY: `dev` is the call's; `fence` holds its queue.
                 let ret = unsafe {
-                    stel_glue_wait(dev, fence.bo, want_seq, RING_FULL_WAIT_NS)
+                    stel_glue_wait(dev, fence.queue, want_seq, RING_FULL_WAIT_NS)
                 };
                 if ret < 0 {
                     let code = ret as c_int;
@@ -335,8 +335,8 @@ fn wait(
             .want(fence.submitted);
         return Err((Some(e), errno(&e)));
     }
-    // SAFETY: `dev` is the call's; `fence` holds its block.
-    let ret = unsafe { stel_glue_wait(dev, fence.bo, r.value, r.timeout_ns) };
+    // SAFETY: `dev` is the call's; `fence` holds its queue.
+    let ret = unsafe { stel_glue_wait(dev, fence.queue, r.value, r.timeout_ns) };
     if ret < 0 {
         let code = ret as c_int;
         let err = if code == ERESTARTSYS.to_errno() {
@@ -362,9 +362,9 @@ fn sync_file(
             .at("sync file seq submitted", 0u8, r.seq)
             .want(fence.submitted));
     }
-    // SAFETY: `dev` is the call's; `fence` holds its block until the
+    // SAFETY: `dev` is the call's; `fence` holds its queue until the
     // file's fence is listed.
-    let fd = unsafe { stel_glue_sync_file(dev, fence.bo, r.seq) };
+    let fd = unsafe { stel_glue_sync_file(dev, fence.queue, r.seq) };
     if fd < 0 {
         return Err(from_errno("sync file", fd));
     }

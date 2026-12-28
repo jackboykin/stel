@@ -425,7 +425,7 @@ fn handoff_adopts_live_card_keeps_display_lit_and_runs_pm4() {
         };
         let seq = dev.submit(&mut ring, &[ib]).expect("submit");
         dev.platform().run_gpu();
-        assert!(ring.completed(dev.platform()) >= seq, "round {round}");
+        assert!(ring.completed() >= seq, "round {round}");
         assert_eq!(dev.platform().vram_read32(block.at(0)), pattern[0]);
         assert_eq!(dev.platform().vram_read32(block.at(4)), pattern[1]);
 
@@ -658,7 +658,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     };
     let seq = dev.submit(&mut ring, &[ib]).unwrap();
     dev.platform().run_gpu();
-    assert!(ring.completed(dev.platform()) >= seq);
+    assert!(ring.completed() >= seq);
 
     for (i, &expected) in magic.iter().enumerate() {
         let got = dev.platform().vram_read32(target.at(64 + (i as u64) * 4));
@@ -1068,8 +1068,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1676, 0x2f33_02a7_2f4c_2172), "cold");
-    assert_eq!(run(true), (1300, 0x3b8e_a53f_0628_893f), "warm");
+    assert_eq!(run(false), (1676, 0xa580_c2a2_4d93_be86), "cold");
+    assert_eq!(run(true), (1300, 0x4e9e_f1b2_5853_9627), "warm");
 }
 
 #[test]
@@ -1443,10 +1443,11 @@ fn a_refused_call_leaves_nothing_behind() {
     refused(dev.map(&mut space, &rest[..1], MemType::Uc).map(drop));
     let written = dev.platform().trace();
     refused(dev.map(&mut space, &rest[..1], MemType::Uc).map(drop));
-    refused(
-        dev.create_gfx_queue_with_block(&mut space, 0, rest[0])
-            .map(drop),
-    );
+    refused(dev.create_gfx_queue(&mut space, 0).map(drop));
+    dev.free_blocks(&rest[..1]);
+    refused(dev.create_gfx_queue(&mut space, 0).map(drop));
+    assert_eq!(dev.free_vram_bytes(), BLOCK_SIZE);
+    dev.alloc_blocks(&mut rest[..1], false).unwrap();
     refused(
         dev.alloc_and_map(&mut space, 1, false, MemType::Uc)
             .map(drop),
@@ -1481,6 +1482,34 @@ fn a_refused_call_leaves_nothing_behind() {
     dev.shutdown().unwrap();
 }
 
+#[test]
+fn a_fence_page_no_table_can_name_is_refused() {
+    use super::platform::{DmaBuf, FenceWord};
+    use super::shared;
+    use super::sync::Token;
+
+    let p = MockPlatform::new(false, false);
+    let card = shared::card(&p);
+    let free = &mut Token::root();
+    let open = block(&p, card.open_boxed(&p, free)).unwrap();
+    let vram = shared::free_vram(&p, &card);
+    let page = block(&p, FenceWord::alloc(&p)).unwrap().page();
+    for device_addr in [0, page.device_addr + 8, 1 << 48] {
+        // SAFETY: the page is live and the test's own.
+        let word = unsafe {
+            FenceWord::new(DmaBuf {
+                device_addr,
+                ..page
+            })
+        };
+        let made = card.create_queue(&p, free, &open, Engine::Graphics, word, |_, _| ());
+        let refused = block(&p, made).map_err(|e| e.kind);
+        assert_eq!(refused, Err(ErrorKind::InvalidArgument));
+    }
+    assert_eq!(shared::free_vram(&p, &card), vram);
+    assert!(!card.lost());
+}
+
 /// Once the scheduler has failed the device has ended: nothing is handed
 /// out again, and nothing more is asked of the card.
 #[test]
@@ -1511,6 +1540,7 @@ fn an_ended_device_hands_nothing_out_and_asks_nothing_of_the_card() {
     refused(dev.unmap_and_free(&mut space, va, 1));
     refused(dev.create_gfx_queue(&mut space, 1).map(drop));
     refused(dev.destroy_gfx_queue(queue, &mut space));
+    assert_eq!(dev.platform().dma_freed_reachable(), None);
     refused(dev.alloc_blocks(&mut [VramBlock(0)], false));
     refused(dev.create_address_space().map(drop));
     dev.free_blocks(&blk);
@@ -1926,18 +1956,15 @@ fn two_video_creators_share_both_commands() {
     let mut b = dev.create_address_space().unwrap();
     let free = dev.free_vram_bytes();
     let before = psp_loads(&mock);
-    let mut blocks = [VramBlock(0); 2];
-    dev.alloc_blocks(&mut blocks, false).unwrap();
-    let [x, y] = blocks;
     mock.delay_psp_fences(5000);
     let began = mock.now_us();
-    let qa = dev.create_video_queue_with_block(&mut a, x).unwrap();
+    let qa = dev.create_video_queue(&mut a).unwrap();
     assert!(mock.now_us() >= began + 2 * 5000);
     assert_eq!(psp_loads(&mock), before + 2);
     assert!(a.has_video_queues() && !b.has_video_queues());
-    let qb = dev.create_video_queue_with_block(&mut b, y).unwrap();
+    let qb = dev.create_video_queue(&mut b).unwrap();
     assert!(a.has_video_queues() && b.has_video_queues());
-    assert_eq!(dev.free_vram_bytes(), free - 3 * BLOCK_SIZE);
+    assert_eq!(dev.free_vram_bytes(), free - BLOCK_SIZE);
     assert_eq!(psp_loads(&mock), before + 2);
     dev.destroy_video_queue(qa, &mut a).unwrap();
     assert!(!a.has_video_queues() && b.has_video_queues());
@@ -2269,9 +2296,7 @@ fn a_video_drain_waiter_overtaken_by_another_submit_does_not_hang_the_ring() {
     use std::boxed::Box;
 
     use super::card::{Card, Open};
-    use super::ledger::Op;
-    use super::platform::Driver;
-    use super::pm4::OFF_FENCE;
+    use super::platform::{Driver, FenceWord};
     use super::step;
     use super::sync::{Solo, Token};
 
@@ -2289,32 +2314,15 @@ fn a_video_drain_waiter_overtaken_by_another_submit_does_not_hang_the_ring() {
     // SAFETY: initialized by `card.open`.
     let open = unsafe { open_slot.assume_init_ref() };
 
-    let alloc_block = || {
-        let mut out = [VramBlock(0)];
-        block(
-            &p,
-            card.ask(&p, &mut Token::root(), Op::Alloc, async |w, _, h, _| {
-                w.alloc_blocks(h, &mut out, false)
-            }),
-        )
-        .unwrap();
-        out[0]
-    };
-    let b1 = alloc_block();
-    let b2 = alloc_block();
-    let q1 = block(
-        &p,
-        card.create_queue(&p, &mut Token::root(), open, Engine::Video, b1, |_, _| {}),
-    )
-    .unwrap();
-    let q2 = block(
-        &p,
-        card.create_queue(&p, &mut Token::root(), open, Engine::Video, b2, |_, _| {}),
-    )
-    .unwrap();
+    let [w1, w2] = [(); 2].map(|()| block(&p, FenceWord::alloc(&p)).unwrap());
+    let [q1, q2] = [w1, w2].map(|word| {
+        let free = &mut Token::root();
+        let made = card.create_queue(&p, free, open, Engine::Video, word, |_, _| {});
+        block(&p, made).unwrap()
+    });
 
     let s1 = card.submit(&p, &mut Token::root(), open, q1, &[]).unwrap();
-    p.vram_write64(b1.at(OFF_FENCE), s1);
+    p.video_done_early();
 
     let mut free = Token::root();
     let mut overtaken = false;
@@ -2330,18 +2338,18 @@ fn a_video_drain_waiter_overtaken_by_another_submit_does_not_hang_the_ring() {
     })
     .unwrap();
     assert!(overtaken);
-    assert_eq!(p.vram_read64(b2.at(OFF_FENCE)), s2);
+    assert_eq!((w1.read(), w2.read()), (s1, s2));
     assert!(!ran);
 
     let mut hung = Vec::new();
     let _ = block(
         &p,
-        card.watch(&p, &mut Token::root(), open, 0, |id, _| hung.push(id)),
+        card.watch(&p, &mut Token::root(), open, 0, |id, _, _| hung.push(id)),
     )
     .unwrap();
     assert!(hung.is_empty(), "innocent queue {hung:?} was marked hung");
 
-    block(&p, card.close(&p, &mut Token::root(), open, |_, _| {}));
+    block(&p, card.close(&p, &mut Token::root(), open, |_, _, _| {}));
     assert!(block(&p, card.shut_down(&p, &mut Token::root())));
     p.assert_never_violated();
 }
@@ -2357,16 +2365,19 @@ fn a_stale_video_hang_report_does_not_kill_a_later_job() {
     let mut q1 = dev.create_video_queue(&mut space).unwrap();
     let mut q2 = dev.create_video_queue(&mut space).unwrap();
 
-    dev.submit_video(&mut q1, &[]).unwrap();
-    dev.platform().run_gpu();
-    assert!(!dev.pump_video().unwrap());
-    dev.submit_video(&mut q2, &[]).unwrap();
-
     let stale = Hung {
         start: 1,
         handed: 1,
         why: ErrorKind::QueueTimeout.at("stale hang", 0u8, 0u8),
     };
+    dev.submit_video(&mut q1, &[]).unwrap();
+    dev.platform().run_gpu();
+    assert!(!dev.video_hung_report(stale).unwrap());
+    assert!(!dev.video_hung(&q1), "a job done was judged hung");
+    assert_eq!(q1.completed(), 1);
+    assert!(!dev.pump_video().unwrap());
+    dev.submit_video(&mut q2, &[]).unwrap();
+
     assert!(!dev.video_hung_report(stale).unwrap());
     assert!(!dev.video_hung(&q2), "stale hang report killed innocent q2");
 
@@ -2453,16 +2464,17 @@ fn video_jobs_wait_their_turn() {
         b: u64,
         traps: usize,
     }
-    let mut done = Vec::new();
-    while dev.pump_video().unwrap() {
+    let (mut done, mut runs) = (Vec::new(), true);
+    while runs {
         p.run_gpu();
         let traps = unread(&dev, &mut irq)
             .iter()
             .filter(|e| e.is_video_trap())
             .count();
+        runs = dev.pump_video().unwrap();
         done.push(VideoStep {
-            a: a.completed(&p),
-            b: b.completed(&p),
+            a: a.completed(),
+            b: b.completed(),
             traps,
         });
     }
@@ -2484,7 +2496,7 @@ fn video_jobs_wait_their_turn() {
     while dev.pump_video().unwrap() {
         p.run_gpu();
     }
-    assert_eq!(a.completed(&p), 4);
+    assert_eq!(a.completed(), 4);
     dev.destroy_video_queue(a, &mut space).unwrap();
     dev.destroy_address_space(space).unwrap();
     mock.assert_never_violated();
@@ -3368,7 +3380,7 @@ fn gpu_write_to_ring_or_wptr_is_refused() {
         )
         .unwrap();
     dev.platform().run_gpu();
-    assert!(ring.completed(dev.platform()) >= seq);
+    assert!(ring.completed() >= seq);
 
     assert_eq!(
         dev.platform().vram_read32(client_blk.at(64)),
@@ -3415,7 +3427,7 @@ fn compute_eop_requires_execute_permission() {
     let mut ring = Ring::new(queue);
     let seq1 = dev.submit(&mut ring, &[]).unwrap();
     dev.platform().run_gpu();
-    assert!(ring.completed(dev.platform()) >= seq1);
+    assert!(ring.completed() >= seq1);
     assert_ne!(
         dev.platform()
             .vram_read32(ring.queue().mem_block.at(0x1_0000)),
@@ -3440,7 +3452,7 @@ fn compute_eop_requires_execute_permission() {
     let _seq2 = dev.submit(&mut ring, &[]).unwrap();
     dev.platform().run_gpu();
     assert_eq!(
-        ring.completed(dev.platform()),
+        ring.completed(),
         seq1,
         "compute queue must stall on EOP permission fault"
     );
@@ -3475,7 +3487,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
     let s1 = dev.submit(&mut ring, &[]).unwrap();
     assert_eq!(s1, 2);
     dev.platform().run_gpu();
-    assert_eq!(ring.completed(dev.platform()), 2);
+    assert_eq!(ring.completed(), 2);
 
     for bad in [
         IndirectBuffer {
@@ -3526,12 +3538,11 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
         )
         .unwrap();
     assert_eq!(s2, 4);
-    dev.platform()
-        .vram_write64(ring.queue().fence_vram(), u64::MAX);
+    ring.queue().fence.write(u64::MAX);
     let s3 = dev.submit(&mut ring, &[]).unwrap();
     assert_eq!(s3, 6);
     dev.platform().run_gpu();
-    assert_eq!(ring.completed(dev.platform()), 6);
+    assert_eq!(ring.completed(), 6);
 
     // A fence forged back with more than a ring written since leaves no
     // room, and no count below none.
@@ -3539,7 +3550,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
         dev.submit(&mut ring, &[]).unwrap();
         dev.platform().run_gpu();
     }
-    dev.platform().vram_write64(ring.queue().fence_vram(), 0);
+    ring.queue().fence.write(0);
     assert_eq!(
         dev.submit(&mut ring, &[]).map_err(|e| e.kind),
         Err(ErrorKind::QueueFull)
@@ -3683,7 +3694,7 @@ fn a_new_scheduler_runs_after_reset_at_each_unmap_fence() {
             let mut ring = Ring::new(next.create_gfx_queue(&mut fresh, 0).unwrap());
             let seq = next.submit(&mut ring, &[]).unwrap();
             mock.run_gpu();
-            assert_eq!(ring.completed(&mock), seq, "reset at {hung:#x}, way {way}");
+            assert_eq!(ring.completed(), seq, "reset at {hung:#x}, way {way}");
             mock.assert_never_violated();
         }
     }

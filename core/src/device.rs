@@ -32,13 +32,15 @@ use super::gmc::v12_0::{self as gmc12, GmcConfig, MmhubContext};
 use super::ih::v7_0::{self as ih7, IrqHandler, PlatformIrqIo};
 use super::list::List;
 use super::mem::{
-    BLOCK_SIZE, BlockAllocator, PAGE_SIZE, PAGES_PER_BLOCK, Page, PageCarver, VramAt, VramBlock,
+    BLOCK_SIZE, BlockAllocator, PAGE_SIZE, PAGES_PER_BLOCK, Page, PageCarver, VramBlock,
 };
 use super::mes::v12_0::{MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
-use super::platform::{DmaBuf, Host, LogLevel, Platform, ScratchBuf, block};
-use super::pm4::{GfxQueue, IndirectBuffer, OFF_FENCE, QueueKind, QueueSpec, Ring, Stood};
+use super::platform::{DmaBuf, FenceWord, Host, LogLevel, Platform, ScratchBuf, block};
+use super::pm4::{
+    GfxQueue, IndirectBuffer, MAX_GFX_QUEUE_SLOTS, QueueKind, QueueSpec, Ring, Stood,
+};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
@@ -156,11 +158,9 @@ impl<'a, P: Platform, R: RawLock, S: Stage> BringUp<'a, P, R, S> {
     }
 }
 
-/// No process's tables map its block: the card writes the fence through
-/// the kernel's hub context, so no work of a process can.
 #[derive(Debug, Clone, Copy)]
 pub struct VideoQueue {
-    pub block: VramBlock,
+    pub fence: FenceWord,
     seq: u64,
     context: MmhubContext,
 }
@@ -170,12 +170,8 @@ impl VideoQueue {
         self.seq
     }
 
-    pub const fn fence_vram(&self) -> VramAt {
-        self.block.at(OFF_FENCE)
-    }
-
-    pub fn completed<P: Platform>(&self, p: &P) -> u64 {
-        p.vram_read64(self.fence_vram())
+    pub fn completed(&self) -> u64 {
+        self.fence.read()
     }
 
     pub fn submit<P: Platform>(
@@ -184,7 +180,7 @@ impl VideoQueue {
         ring: &mut VideoRing,
         ibs: &[IndirectBuffer],
     ) -> Result<u64, Error> {
-        let job = Job::new(self.context, ibs, self.block, self.seq.wrapping_add(1))?;
+        let job = Job::new(self.context, ibs, self.fence, self.seq.wrapping_add(1))?;
         ring.submit(p, job)?;
         self.seq = job.seq;
         Ok(job.seq)
@@ -199,15 +195,11 @@ pub enum Work {
 }
 
 impl Work {
-    pub const fn block(&self) -> VramBlock {
+    pub const fn fence(&self) -> FenceWord {
         match self {
-            Self::Graphics(ring) => ring.queue().mem_block,
-            Self::Video(queue) => queue.block,
+            Self::Graphics(ring) => ring.queue().fence,
+            Self::Video(queue) => queue.fence,
         }
-    }
-
-    pub const fn fence_vram(&self) -> VramAt {
-        self.block().at(OFF_FENCE)
     }
 
     pub const fn submitted(&self) -> u64 {
@@ -218,8 +210,8 @@ impl Work {
     }
 
     /// As `Ring::completed`.
-    pub fn completed<P: Platform>(&self, p: &P) -> u64 {
-        p.vram_read64(self.fence_vram())
+    pub fn completed(&self) -> u64 {
+        self.fence().read()
     }
 }
 
@@ -468,6 +460,8 @@ pub struct Device<P: Host> {
     platform: P,
     whole: Whole,
     video: Lock<level::Part, VideoRing, Solo>,
+    /// Fence pages the card may write until it is reset.
+    stuck: List<DmaBuf, { (MAX_GFX_QUEUE_SLOTS + MAX_VIDEO_QUEUES) as usize }>,
 }
 
 struct FwName(List<u8, 48>);
@@ -1034,7 +1028,7 @@ impl<R: RawLock> Whole<R> {
         elapsed_ms: u32,
     ) -> Result<bool, Error> {
         self.live()?;
-        let hung = match ring.watch(p, elapsed_ms) {
+        let hung = match ring.watch(elapsed_ms) {
             Err(e) if e.kind == ErrorKind::QueueTimeout => e,
             watched => return watched,
         };
@@ -1356,24 +1350,10 @@ impl<R: RawLock> Whole<R> {
     pub async fn create_video_queue<P: Platform>(
         &self,
         p: &P,
-        held: &mut Token<impl level::Outside>,
-        v: &impl VideoDoor,
-        space: &mut AddressSpace,
-    ) -> Result<VideoQueue, Error> {
-        self.live()?;
-        let block = self.books(held, |books| books.vram.alloc_block())?;
-        let made = self.create_video_queue_with_block(p, held, v, space, block);
-        made.await
-            .inspect_err(|_| self.books(held, |books| books.vram.free_block(block)))
-    }
-
-    pub async fn create_video_queue_with_block<P: Platform>(
-        &self,
-        p: &P,
         held: &mut Token<impl Before<level::Video>>,
         v: &impl VideoDoor,
         space: &mut AddressSpace,
-        block: VramBlock,
+        fence: FenceWord,
     ) -> Result<VideoQueue, Error> {
         let mut video = self.video.take(p, held).await;
         let (video, held) = video.parts();
@@ -1400,11 +1380,9 @@ impl<R: RawLock> Whole<R> {
             }
         };
         video.queues = video.queues.saturating_add(1);
-        p.vram_zero(block.at(OFF_FENCE), PAGE_SIZE as usize);
-        self.core.hdp.flush(p);
         space.note_video_queue_added(context);
         Ok(VideoQueue {
-            block,
+            fence,
             seq: 0,
             context,
         })
@@ -1610,28 +1588,14 @@ impl<R: RawLock> Whole<R> {
     pub async fn destroy_video_queue<P: Platform>(
         &self,
         p: &P,
-        held: &mut Token<impl level::Outside>,
-        v: &impl VideoDoor,
-        queue: VideoQueue,
-        space: &mut AddressSpace,
-    ) -> Result<(), Error> {
-        let unmapped = self.destroy_video_queue_unmapped(p, held, v, queue, space);
-        let block = unmapped.await?;
-        self.books(held, |books| books.vram.free_block(block));
-        Ok(())
-    }
-
-    pub async fn destroy_video_queue_unmapped<P: Platform>(
-        &self,
-        p: &P,
         held: &mut Token<impl Before<level::Video>>,
         v: &impl VideoDoor,
         queue: VideoQueue,
         space: &mut AddressSpace,
-    ) -> Result<VramBlock, Error> {
+    ) -> Result<(), Error> {
         let mut video = self.video.take(p, held).await;
         let (video, held) = video.parts();
-        v.ring(held, |ring| ring.forget(queue.block));
+        v.ring(held, |ring| ring.forget(queue.fence));
         if !self.ended() {
             let last = space.is_last_video_queue();
             let context = space.video_context().filter(|_| last);
@@ -1647,7 +1611,7 @@ impl<R: RawLock> Whole<R> {
         if video.queues == 0 && v.ring(held, |r| r.is_down()) {
             self.stop_video(p, held, v).await?;
         }
-        Ok(queue.block)
+        Ok(())
     }
 
     pub fn irq_handler(&self) -> IrqHandler {
@@ -1790,12 +1754,12 @@ impl<R: RawLock> Whole<R> {
         self.core.state_over(p, self.cause(), blocks)
     }
 
-    pub fn queue_state<P: Platform>(&self, p: &P, space: &AddressSpace, work: &Work) -> QueueState {
+    pub fn queue_state(&self, space: &AddressSpace, work: &Work) -> QueueState {
         QueueState {
             pasid: space.pasid,
             video: matches!(work, Work::Video(_)),
             submitted: work.submitted(),
-            done: work.completed(p),
+            done: work.completed(),
             stood_ms: match work {
                 Work::Graphics(ring) => ring.stood_ms(),
                 Work::Video(_) => None,
@@ -2127,71 +2091,17 @@ impl<R: RawLock> Whole<R> {
         mes.invalidate(p, &self.core.gmc, space.pasid).await
     }
 
-    pub async fn create_gfx_queue<P: Platform>(
-        &self,
-        p: &P,
-        held: &mut Token<impl level::Outside>,
-        space: &mut AddressSpace,
-        slot: u32,
-    ) -> Result<GfxQueue, Error> {
-        self.create_user_queue(p, held, space, QueueKind::Graphics, slot)
-            .await
-    }
-
     pub async fn create_user_queue<P: Platform>(
         &self,
         p: &P,
         held: &mut Token<impl level::Outside>,
         space: &mut AddressSpace,
-        kind: QueueKind,
-        slot: u32,
-    ) -> Result<GfxQueue, Error> {
-        self.live()?;
-        let block = self.books(held, |books| books.vram.alloc_block())?;
-        let made = self.create_user_queue_with_block(p, held, space, kind, slot, block);
-        made.await
-            .inspect_err(|_| self.books(held, |books| books.vram.free_block(block)))
-    }
-
-    pub async fn create_gfx_queue_with_block<P: Platform>(
-        &self,
-        p: &P,
-        held: &mut Token<impl level::Outside>,
-        space: &mut AddressSpace,
-        slot: u32,
-        block: VramBlock,
-    ) -> Result<GfxQueue, Error> {
-        self.create_user_queue_with_block(p, held, space, QueueKind::Graphics, slot, block)
-            .await
-    }
-
-    /// Map caller-owned `block` into `space` as a queue's, and have the
-    /// scheduler run it. Refused, it leaves nothing behind and `block` is
-    /// the caller's as before. Past that it fails only as the device ends.
-    pub async fn create_user_queue_with_block<P: Platform>(
-        &self,
-        p: &P,
-        held: &mut Token<impl level::Outside>,
-        space: &mut AddressSpace,
-        kind: QueueKind,
-        slot: u32,
-        block: VramBlock,
+        spec: QueueSpec,
     ) -> Result<GfxQueue, Error> {
         self.live()?;
         let hdp = self.core.hdp;
         let laid = self.books(held, |books| {
-            GfxQueue::lay_out(
-                p,
-                &mut books.vram,
-                &mut books.carver,
-                hdp,
-                space,
-                QueueSpec {
-                    kind,
-                    slot,
-                    mem_block: block,
-                },
-            )
+            GfxQueue::lay_out(p, &mut books.vram, &mut books.carver, hdp, space, spec)
         })?;
         let gmc = &self.core.gmc;
         laid.map(p, gmc, space).map_err(|e| self.end(e))?;
@@ -2211,28 +2121,15 @@ impl<R: RawLock> Whole<R> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
-        let unmapped = self.destroy_gfx_queue_unmapped(p, held, v, queue, space);
-        let block = unmapped.await?;
-        self.books(held, |books| books.vram.free_block(block));
-        Ok(())
-    }
-
-    pub async fn destroy_gfx_queue_unmapped<P: Platform>(
-        &self,
-        p: &P,
-        held: &mut Token<impl level::Outside>,
-        v: &impl VideoDoor,
-        queue: GfxQueue,
-        space: &mut AddressSpace,
-    ) -> Result<VramBlock, Error> {
         let gmc = &self.core.gmc;
         let removed = self.hub(p, held, async |mes| queue.remove(p, gmc, mes, space).await);
         let removed = removed.await?;
         self.unmap(p, held, v, space, removed.base_va, 1).await?;
         self.live()?;
-        Ok(self.books(held, |books| {
-            removed.release(&mut books.vram, &mut books.carver)
-        }))
+        self.books(held, |books| {
+            removed.release(&mut books.vram, &mut books.carver);
+        });
+        Ok(())
     }
 
     /// A queue walks its space's tables, so a space with queues is not
@@ -2437,6 +2334,7 @@ impl<P: Host> Device<P> {
         let (p, whole) = unsafe {
             (&raw mut (*ptr).platform).write(platform);
             (&raw mut (*ptr).video).write(Lock::new(VideoRing::new()));
+            (&raw mut (*ptr).stuck).write(List::new(DmaBuf::empty()));
             (
                 &(*ptr).platform,
                 &mut *(&raw mut (*ptr).whole).cast::<MaybeUninit<Whole>>(),
@@ -2462,6 +2360,7 @@ impl<P: Host> Device<P> {
             platform,
             whole,
             video,
+            ..
         } = self;
         enter(platform, |p, free| block(p, task(p, whole, video, free)))
     }
@@ -2557,17 +2456,31 @@ impl<P: Host> Device<P> {
         self.run(async |p, whole, _, free| whole.probe_micro(p, free).await)
     }
 
-    pub fn create_video_queue(&mut self, space: &mut AddressSpace) -> Result<VideoQueue, Error> {
-        self.run(async |p, whole, v, free| whole.create_video_queue(p, free, v, space).await)
+    fn on_page<Q>(
+        &mut self,
+        make: impl FnOnce(&mut Self, FenceWord) -> Result<Q, Error>,
+    ) -> Result<Q, Error> {
+        self.whole.live()?;
+        let fence = block(&self.platform, FenceWord::alloc(&self.platform))?;
+        let made = make(self, fence);
+        if made.is_err() {
+            self.let_go(fence, !self.ended());
+        }
+        made
     }
 
-    pub fn create_video_queue_with_block(
-        &mut self,
-        space: &mut AddressSpace,
-        block: VramBlock,
-    ) -> Result<VideoQueue, Error> {
-        self.run(async |p, whole, v, free| {
-            (whole.create_video_queue_with_block(p, free, v, space, block)).await
+    fn let_go(&mut self, fence: FenceWord, off: bool) {
+        match off {
+            true => self.platform.dma_free(fence.page()),
+            false => _ = self.stuck.push(fence.page()),
+        }
+    }
+
+    pub fn create_video_queue(&mut self, space: &mut AddressSpace) -> Result<VideoQueue, Error> {
+        self.on_page(|dev, fence| {
+            dev.run(async |p, whole, v, free| {
+                (whole.create_video_queue(p, free, v, space, fence)).await
+            })
         })
     }
 
@@ -2584,7 +2497,11 @@ impl<P: Host> Device<P> {
     }
 
     pub fn destroy_work(&mut self, work: Work, space: &mut AddressSpace) -> Result<(), Error> {
-        self.run(async |p, whole, v, free| whole.destroy_work(p, free, v, work, space).await)
+        let fence = work.fence();
+        let ended =
+            self.run(async |p, whole, v, free| whole.destroy_work(p, free, v, work, space).await);
+        self.let_go(fence, ended.is_ok());
+        ended
     }
 
     pub fn pump_video(&mut self) -> Result<bool, Error> {
@@ -2596,7 +2513,7 @@ impl<P: Host> Device<P> {
     }
 
     pub fn video_hung(&mut self, queue: &VideoQueue) -> bool {
-        self.run(async |_, _, v, free| v.ring(free, |ring| ring.hung(queue.block)))
+        self.run(async |_, _, v, free| v.ring(free, |ring| ring.hung(queue.fence)))
     }
 
     #[cfg(test)]
@@ -2609,19 +2526,7 @@ impl<P: Host> Device<P> {
         queue: VideoQueue,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
-        self.run(async |p, whole, v, free| {
-            (whole.destroy_video_queue(p, free, v, queue, space)).await
-        })
-    }
-
-    pub fn destroy_video_queue_unmapped(
-        &mut self,
-        queue: VideoQueue,
-        space: &mut AddressSpace,
-    ) -> Result<VramBlock, Error> {
-        self.run(async |p, whole, v, free| {
-            (whole.destroy_video_queue_unmapped(p, free, v, queue, space)).await
-        })
+        self.destroy_work(Work::Video(queue), space)
     }
 
     pub fn irq_handler(&self) -> IrqHandler {
@@ -2687,7 +2592,7 @@ impl<P: Host> Device<P> {
     }
 
     pub fn queue_state(&self, space: &AddressSpace, work: &Work) -> QueueState {
-        self.whole.queue_state(&self.platform, space, work)
+        self.whole.queue_state(space, work)
     }
 
     pub fn log_state(&self, heading: fmt::Arguments<'_>, state: &State) {
@@ -2750,12 +2655,24 @@ impl<P: Host> Device<P> {
         self.run(async |p, whole, v, free| whole.unmap(p, free, v, space, va, count).await)
     }
 
+    pub fn create_user_queue(
+        &mut self,
+        space: &mut AddressSpace,
+        kind: QueueKind,
+        slot: u32,
+    ) -> Result<GfxQueue, Error> {
+        self.on_page(|dev, fence| {
+            let spec = QueueSpec { kind, slot, fence };
+            dev.run(async |p, whole, _, free| whole.create_user_queue(p, free, space, spec).await)
+        })
+    }
+
     pub fn create_gfx_queue(
         &mut self,
         space: &mut AddressSpace,
         slot: u32,
     ) -> Result<GfxQueue, Error> {
-        self.run(async |p, whole, _, free| whole.create_gfx_queue(p, free, space, slot).await)
+        self.create_user_queue(space, QueueKind::Graphics, slot)
     }
 
     pub fn create_compute_queue(
@@ -2763,20 +2680,7 @@ impl<P: Host> Device<P> {
         space: &mut AddressSpace,
         slot: u32,
     ) -> Result<GfxQueue, Error> {
-        self.run(async |p, whole, _, free| {
-            (whole.create_user_queue(p, free, space, QueueKind::Compute, slot)).await
-        })
-    }
-
-    pub fn create_gfx_queue_with_block(
-        &mut self,
-        space: &mut AddressSpace,
-        slot: u32,
-        mem_block: VramBlock,
-    ) -> Result<GfxQueue, Error> {
-        self.run(async |p, whole, _, free| {
-            (whole.create_gfx_queue_with_block(p, free, space, slot, mem_block)).await
-        })
+        self.create_user_queue(space, QueueKind::Compute, slot)
     }
 
     pub fn fault_held(&self) -> bool {
@@ -2788,19 +2692,7 @@ impl<P: Host> Device<P> {
         queue: GfxQueue,
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
-        self.run(async |p, whole, v, free| {
-            (whole.destroy_gfx_queue(p, free, v, queue, space)).await
-        })
-    }
-
-    pub fn destroy_gfx_queue_unmapped(
-        &mut self,
-        queue: GfxQueue,
-        space: &mut AddressSpace,
-    ) -> Result<VramBlock, Error> {
-        self.run(async |p, whole, v, free| {
-            (whole.destroy_gfx_queue_unmapped(p, free, v, queue, space)).await
-        })
+        self.destroy_work(Work::Graphics(Ring::new(queue)), space)
     }
 
     pub fn destroy_address_space(&mut self, mut space: AddressSpace) -> Result<(), Error> {
@@ -2828,8 +2720,14 @@ impl<P: Host> Device<P> {
             platform,
             whole,
             video,
+            ..
         } = self;
-        enter(platform, |p, free| block(p, end(whole, p, video, free)))
+        let ended = enter(platform, |p, free| block(p, end(whole, p, video, free)));
+        for &page in self.stuck.as_slice() {
+            self.platform.dma_free(page);
+        }
+        self.stuck.clear();
+        ended
     }
 
     pub fn shutdown(mut self) -> Result<P, Error> {
@@ -2895,6 +2793,11 @@ impl<P: Host> Device<P> {
             let whole = &mut *(&raw mut (*ptr).whole).cast::<MaybeUninit<Whole>>();
             let (platform, video) = (&mut (*ptr).platform, &(*ptr).video);
             let res = enter(platform, |p, free| block(p, end(whole, p, video, free)));
+            (*ptr)
+                .stuck
+                .as_slice()
+                .iter()
+                .for_each(|&page| platform.dma_free(page));
             core::ptr::drop_in_place(&raw mut (*ptr).video);
             core::ptr::drop_in_place(&raw mut (*ptr).platform);
             res

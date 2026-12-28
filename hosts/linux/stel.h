@@ -20,6 +20,7 @@ struct drm_device;
 struct drm_file;
 struct stel_card;
 struct stel_open;
+struct stel_queue;
 
 struct stel_bars {
 	void __iomem *regs;
@@ -194,12 +195,14 @@ bool stel_open_watch(struct stel_card *card, struct stel_open *open, struct drm_
  * job; one whose job hangs ends the card, as a queue's does.
  */
 bool stel_card_watch(struct stel_card *card, u32 elapsed_ms);
-/* Hand the video ring its next job if it is free, as after its trap. */
+/*
+ * Hand the video ring its next job if it is free, as after its trap. The queue
+ * whose job is done has its fence word written.
+ */
 void stel_card_pump(struct stel_card *card);
 
 extern const u64 stel_block_bytes;
 extern const u64 stel_va_window_bytes;
-extern const u64 stel_off_fence;
 extern const u32 stel_blanks;
 extern const u32 stel_formats[];
 extern const u32 stel_format_count;
@@ -235,25 +238,31 @@ int stel_glue_bo_create(struct drm_file *file, u64 bytes, bool host, bool contig
 			u32 *handle);
 int stel_glue_bo_lookup(struct drm_file *file, u32 handle, u64 *va, u64 *map_offset, u64 *bytes,
 			bool *host, bool *writable);
+struct stel_queue_page {
+	struct stel_queue *queue;
+	u64 *word;
+	u64 bus_addr;
+	u64 map_offset;
+};
 /*
- * Hidden 1-block gem object backing a queue: exposes only the 4 KiB fence page
- * read-only to `file` so the block outlives any process mapping of the fence.
+ * The page of a queue about to be made on the card of generation gen, which
+ * file may map to read. It outlives every write of the card's: released, it
+ * is freed once the card is off it, or else once gen's reset is done.
  */
-int stel_glue_fence_bo_create(struct drm_file *file, u32 *block_out, u64 *map_offset,
-			      void **bo_out);
-void stel_glue_fence_bo_release(struct drm_file *file, void *bo_ptr);
-void stel_glue_fence_bo_get(void *bo_ptr);
-void stel_glue_fence_bo_put(void *bo_ptr);
+int stel_glue_queue_create(struct drm_file *file, u64 gen, struct stel_queue_page *out);
+void stel_glue_queue_release(struct drm_file *file, struct stel_queue *q, bool off);
+void stel_glue_queue_get(struct stel_queue *q);
+void stel_glue_queue_put(struct stel_queue *q);
 /*
- * 1 if the fence word of fence_bo's queue reached value, 0 on timeout,
+ * 1 if the queue's fence word reached value, 0 on timeout,
  * -ENODEV once unplugged, -EIO on fault/reset, -EINVAL if queue destroyed.
  */
-long stel_glue_wait(struct drm_device *dev, void *fence_bo, u64 value, u64 timeout_ns);
+long stel_glue_wait(struct drm_device *dev, struct stel_queue *q, u64 value, u64 timeout_ns);
 /*
  * A new sync file fd whose fence signals once the fence word of its queue
  * reaches value, or with -ENODEV, -EIO or -ECANCELED as stel_glue_wait
- * would end; or a negative errno. The caller holds fence_bo for the call.
+ * would end; or a negative errno. The caller holds the queue for the call.
  */
-int stel_glue_sync_file(struct drm_device *dev, void *fence_bo, u64 value);
+int stel_glue_sync_file(struct drm_device *dev, struct stel_queue *q, u64 value);
 
 #endif

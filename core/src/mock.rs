@@ -470,21 +470,21 @@ impl OracleState {
     pub(super) fn refuse(&mut self, why: impl Into<String>) {
         self.refused = Some(Refused {
             why: why.into(),
-            video_queue: None,
+            video_message: None,
         });
     }
 
-    pub(super) fn refuse_video(&mut self, queue: Option<VramBlock>, why: impl Into<String>) {
+    pub(super) fn refuse_video(&mut self, video_message: Option<u64>, why: impl Into<String>) {
         self.refused.get_or_insert(Refused {
             why: why.into(),
-            video_queue: queue,
+            video_message,
         });
     }
 }
 
 pub struct Refused {
     pub why: String,
-    pub video_queue: Option<VramBlock>,
+    pub video_message: Option<u64>,
 }
 
 impl OracleState {
@@ -578,6 +578,11 @@ impl MockPlatform {
             device_addr: iova,
             size: layout.size(),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn video_done_early(&self) {
+        self.state.borrow_mut().vcn_fence_early();
     }
 
     pub fn scratch_alloc(&self, size: usize) -> Result<ScratchBuf, Error> {

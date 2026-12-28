@@ -45,7 +45,7 @@ use super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START,
     AMDGPU_NAVI10_DOORBELL_USERQUEUE_END, AMDGPU_NAVI10_DOORBELL_USERQUEUE_START,
 };
-use super::platform::{Platform, field_set, ring_doorbell};
+use super::platform::{FenceWord, Platform, field_set, ring_doorbell};
 use super::pm4_defs::{
     BOTTOM_OF_PIPE_TS, CACHE_FLUSH_AND_INV_TS_EVENT, CS_DONE, CS_PARTIAL_FLUSH, PACKET_TYPE3,
     PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_CMD_RAW_WAIT, PACKET3_DMA_DATA_CP_SYNC,
@@ -77,14 +77,15 @@ use super::pm4_gcr_defs::{
     GCR_CNTL_GL2_INV, GCR_CNTL_GL2_WB, GCR_CNTL_GLI_INV, GCR_CNTL_GLK_INV, GCR_CNTL_GLV_INV,
     GLI_ALL,
 };
-use super::vm::{AddressSpace, Frame, MemType, PagePerms};
+use super::vm::{AddressSpace, BusRun, Frame, MemType, PagePerms, validate_bus_runs};
 
 /// Layout inside the queue's single 2 MiB VRAM block (driver-chosen, 4 KiB page aligned).
 pub const GFX_RING_BYTES: u64 = 64 * 1024;
 const OFF_RING: u64 = 0x0000_0000;
 const OFF_RPTR: u64 = 0x0001_0000;
 const OFF_WPTR: u64 = 0x0001_1000;
-pub const OFF_FENCE: u64 = 0x0001_2000;
+/// The queue's `FenceWord` is mapped here, and not the block.
+const OFF_FENCE: u64 = 0x0001_2000;
 // >= 484 bytes (`MQD_FWWORKAREA_SIZE`)
 const OFF_CSA: u64 = 0x0001_3000;
 const OFF_EOP: u64 = OFF_CSA;
@@ -119,7 +120,7 @@ impl QueueRegion {
     }
 }
 
-/// GPU permissions for each 4 KiB region of the queue's 2 MiB block.
+/// GPU permissions for each 4 KiB region of the queue's 2 MiB of addresses.
 ///
 /// The ring and wptr are mapped without write permission so no indirect buffer
 /// in the process's address space can rewrite upcoming ring words or tamper
@@ -581,6 +582,7 @@ pub struct Removed;
 pub struct GfxQueue<S = Active> {
     pub kind: QueueKind,
     pub mem_block: VramBlock,
+    pub fence: FenceWord,
     pub base_va: u64,
     pub mqd: Page,
     pub gang_ctx: Page,
@@ -823,16 +825,16 @@ impl Ring {
     ///
     /// A process's own indirect buffers can write this word, so it speaks only
     /// for its own process's work.
-    pub fn completed<P: Platform>(&self, p: &P) -> u64 {
-        p.vram_read64(self.queue.fence_vram())
+    pub fn completed(&self) -> u64 {
+        self.queue.fence.read()
     }
 
     /// Note that `elapsed_ms` passed since the last watch: whether work is
     /// outstanding, or the error of a queue whose fence has stood still with
     /// work behind it for `HANG_MS`.
-    pub fn watch<P: Platform>(&mut self, p: &P, elapsed_ms: u32) -> Result<bool, Error> {
+    pub fn watch(&mut self, elapsed_ms: u32) -> Result<bool, Error> {
         self.sound()?;
-        let done = self.completed(p).min(self.units);
+        let done = self.completed().min(self.units);
         if done == self.units {
             self.still = Stood::UNSEEN;
             return Ok(false);
@@ -880,7 +882,7 @@ impl Ring {
         // so ring accounting never underflows. Even if the fence is forged
         // and the ring wraps over packets the CP has not reached, fixed
         // 16-dword `[4, 4, 8]` units keep every resume point a core header.
-        let done = self.completed(p).min(self.units);
+        let done = self.completed().min(self.units);
         let free = (MAX_UNITS as u64).saturating_sub(self.units - done);
         // The preamble, then the buffers two to a unit, one unit at least:
         // at most `MAX_UNITS` by the bound above.
@@ -934,16 +936,13 @@ impl Ring {
     }
 }
 
-pub(crate) struct QueueSpec {
+pub struct QueueSpec {
     pub kind: QueueKind,
     pub slot: u32,
-    pub mem_block: VramBlock,
+    pub fence: FenceWord,
 }
 
 impl GfxQueue<Laid> {
-    /// Lay a queue out in caller-owned `spec.mem_block`: its va, the tables
-    /// that lead there, and its pages. Refused, it leaves nothing behind and
-    /// `spec.mem_block` is the caller's as before.
     pub(crate) fn lay_out<P: Platform>(
         p: &P,
         vram: &mut BlockAllocator,
@@ -957,7 +956,15 @@ impl GfxQueue<Laid> {
                 .at("user queue doorbell slot", 0u8, spec.slot)
                 .want(MAX_GFX_QUEUE_SLOTS));
         }
-        let base_va = space.reserve_va(1)?;
+        validate_bus_runs(&[BusRun::new(spec.fence.page().device_addr, 1)])?;
+        let mem_block = vram.alloc_block()?;
+        let base_va = match space.reserve_va(1) {
+            Ok(va) => va,
+            Err(e) => {
+                vram.free_block(mem_block);
+                return Err(e);
+            }
+        };
         let pages = space
             .ensure_tables(p, vram, carver, hdp, base_va, 1)
             .and_then(|()| carver.alloc_pages(vram));
@@ -965,12 +972,14 @@ impl GfxQueue<Laid> {
             Ok(pages) => pages,
             Err(e) => {
                 space.release_va(base_va, 1);
+                vram.free_block(mem_block);
                 return Err(e);
             }
         };
         Ok(Self {
             kind: spec.kind,
-            mem_block: spec.mem_block,
+            mem_block,
+            fence: spec.fence,
             base_va,
             mqd,
             gang_ctx,
@@ -988,7 +997,10 @@ impl GfxQueue<Laid> {
     ) -> Result<(), Error> {
         // Uncached (MTYPE_UC) 4 KiB PTEs so CPU-polled rptr/fence and GPU-polled
         // wptr stay coherent while ring and wptr stay read-only to the GPU.
-        let block = self.mem_block;
+        let frame = |at| match at {
+            OFF_FENCE => Frame::Bus(self.fence.page().device_addr),
+            _ => Frame::Vram(self.mem_block.offset() + at),
+        };
         let regions = match self.kind {
             QueueKind::Graphics => GFX_QUEUE_REGIONS,
             QueueKind::Compute => COMPUTE_QUEUE_REGIONS,
@@ -997,7 +1009,7 @@ impl GfxQueue<Laid> {
             let at = page * PAGE_SIZE;
             (regions.iter())
                 .find(|r| (r.offset..r.end).contains(&at))
-                .map(|r| (Frame::Vram(block.offset() + at), r.perms))
+                .map(|r| (frame(at), r.perms))
         });
         space.map_table(p, self.base_va, self.state.ptb, MemType::Uc, pages)?;
         p.vram_zero(self.mem_block.at(0), 0x40000);
@@ -1021,6 +1033,7 @@ impl GfxQueue<Laid> {
         let q = GfxQueue {
             kind: self.kind,
             mem_block: self.mem_block,
+            fence: self.fence,
             base_va: self.base_va,
             mqd: self.mqd,
             gang_ctx: self.gang_ctx,
@@ -1086,11 +1099,6 @@ impl GfxQueue {
         self.mem_block.at(OFF_WPTR)
     }
 
-    #[inline]
-    pub const fn fence_vram(&self) -> VramAt {
-        self.mem_block.at(OFF_FENCE)
-    }
-
     pub async fn remove<P: Platform>(
         self,
         p: &P,
@@ -1104,6 +1112,7 @@ impl GfxQueue {
         Ok(GfxQueue {
             kind: self.kind,
             mem_block: self.mem_block,
+            fence: self.fence,
             base_va: self.base_va,
             mqd: self.mqd,
             gang_ctx: self.gang_ctx,
@@ -1115,11 +1124,11 @@ impl GfxQueue {
 }
 
 impl GfxQueue<Removed> {
-    pub fn release(self, vram: &mut BlockAllocator, carver: &mut PageCarver) -> VramBlock {
+    pub fn release(self, vram: &mut BlockAllocator, carver: &mut PageCarver) {
         for page in [self.gang_ctx, self.mqd] {
             carver.free_page(vram, page);
         }
-        self.mem_block
+        vram.free_block(self.mem_block);
     }
 }
 

@@ -1,9 +1,10 @@
 use core::future::Future;
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::{fmt, ptr};
 
 use super::error::{Error, ErrorKind};
 use super::ledger::Ledger;
-use super::mem::VramAt;
+use super::mem::{PAGE_SIZE, VramAt};
 use super::reg::{Field, RegAt};
 use super::step::{self, Resume, Until};
 
@@ -182,6 +183,59 @@ impl DmaBuf {
     }
 }
 
+/// How far the card has come with a queue's work. The cpu reads it from its
+/// cache; the card writes it, or for a video queue the ring's pump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FenceWord {
+    at: ptr::NonNull<AtomicU64>,
+    bus: u64,
+}
+
+// SAFETY: the word is atomic, and its page is any thread's to read.
+unsafe impl Send for FenceWord {}
+
+impl FenceWord {
+    pub async fn alloc<P: Platform>(p: &P) -> Result<Self, Error> {
+        let page = p.dma_alloc(PAGE_SIZE as usize, PAGE_SIZE as usize).await?;
+        // SAFETY: the page is fresh, and the caller keeps it.
+        Ok(unsafe { Self::new(page) })
+    }
+
+    /// The word at the head of `page`.
+    ///
+    /// # Safety
+    /// `page` is a zeroed page of its own, the same at both its addresses,
+    /// and is kept until the queue made with the word is destroyed. One
+    /// whose making or end fails as the card ends may be written for yet:
+    /// its page is kept until the card is reset.
+    pub const unsafe fn new(page: DmaBuf) -> Self {
+        // SAFETY: the caller's page is not null, as it is live.
+        let at = unsafe { ptr::NonNull::new_unchecked(page.cpu_ptr.cast()) };
+        Self {
+            at,
+            bus: page.device_addr,
+        }
+    }
+
+    pub const fn page(&self) -> DmaBuf {
+        DmaBuf {
+            cpu_ptr: self.at.as_ptr().cast(),
+            device_addr: self.bus,
+            size: PAGE_SIZE as usize,
+        }
+    }
+
+    pub fn read(&self) -> u64 {
+        // SAFETY: the page is live while its queue is, by `new`.
+        unsafe { self.at.as_ref() }.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn write(&self, seq: u64) {
+        // SAFETY: as in `read`.
+        unsafe { self.at.as_ref() }.store(seq, Ordering::Release);
+    }
+}
+
 /// Host memory the card never sees, freed by `Platform::scratch_free`.
 #[derive(Debug)]
 pub struct ScratchBuf {
@@ -247,9 +301,9 @@ pub trait Platform {
     fn vram_zero(&self, at: VramAt, len: usize);
 
     /// Reserve one contiguous cpu view of `blocks` 2 MiB vram blocks, to be
-    /// filled by `vram_view_block`. Memory the core hands above itself
-    /// (allocations and fence words) is read and written through views;
-    /// their blocks need not be adjacent in vram.
+    /// filled by `vram_view_block`. Memory the core hands above itself is
+    /// read and written through views; its blocks need not be adjacent in
+    /// vram.
     fn vram_view(&self, blocks: usize) -> Result<*mut u8, Error>;
     fn vram_view_block(&self, view: *mut u8, index: usize, vram_offset: u64) -> Result<(), Error>;
     fn vram_unview(&self, view: *mut u8, blocks: usize);
@@ -268,9 +322,9 @@ pub trait Platform {
     /// a doorbell or MMIO trigger write.
     fn write_barrier(&self);
 
-    /// What the host may sleep to give is asked for as a task, as a wait
-    /// is: so it is not asked for under a lock, whose closure cannot await
-    /// (`sync.rs`).
+    /// Zeroed memory the card can reach. What the host may sleep to give is
+    /// asked for as a task, as a wait is: so it is not asked for under a
+    /// lock, whose closure cannot await (`sync.rs`).
     fn dma_alloc(&self, size: usize, align: usize) -> impl Future<Output = Result<DmaBuf, Error>>;
     fn dma_free(&self, buf: DmaBuf);
 

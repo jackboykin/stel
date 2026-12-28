@@ -3,7 +3,7 @@ use super::error::{Error, ErrorKind};
 use super::mem::{BLOCK_SIZE, PAGES_PER_BLOCK, VramBlock};
 use super::platform::{DmaBuf, Host, LogLevel, block};
 pub use super::pm4::IndirectBuffer;
-use super::pm4::{GFX_RING_BYTES, OFF_FENCE, Ring};
+use super::pm4::{GFX_RING_BYTES, Ring};
 use super::props::DeviceProps;
 use super::step;
 pub use super::vm::MemType;
@@ -209,7 +209,7 @@ pub enum Engine {
 pub struct Local<P: Host> {
     dev: Device<P>,
     space: AddressSpace,
-    queues: [Option<(Work, *mut u8)>; MAX_QUEUES],
+    queues: [Option<Work>; MAX_QUEUES],
 }
 
 impl<P: Host> Local<P> {
@@ -234,8 +234,7 @@ impl<P: Host> Local<P> {
 
     pub fn close(mut self) -> Result<P, Error> {
         let mut first = None;
-        for (work, view) in self.queues.into_iter().flatten() {
-            self.dev.platform().vram_unview(view, 1);
+        for work in self.queues.into_iter().flatten() {
             if let Err(e) = self.dev.destroy_work(work, &mut self.space) {
                 first.get_or_insert(e);
             }
@@ -259,7 +258,7 @@ impl<P: Host> Local<P> {
     }
 
     pub fn try_submit(&mut self, queue: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
-        let (work, _) = self
+        let work = self
             .queues
             .get_mut(queue.id as usize)
             .and_then(Option::as_mut)
@@ -273,7 +272,7 @@ impl<P: Host> Local<P> {
                 .at("ring dump byte length", 0u8, dst.len())
                 .want(GFX_RING_BYTES));
         }
-        let Some(Some((Work::Graphics(ring), _))) = self.queues.get(queue.id as usize) else {
+        let Some(Some(Work::Graphics(ring))) = self.queues.get(queue.id as usize) else {
             return Err(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id));
         };
         self.dev
@@ -414,38 +413,18 @@ impl<P: Host> Interface for Local<P> {
             }
             Engine::Video => Work::Video(self.dev.create_video_queue(&mut self.space)?),
         };
-        let p = self.dev.platform();
-        let view = p.vram_view(1).and_then(|v| {
-            p.vram_view_block(v, 0, work.block().offset())
-                .map(|_| v)
-                .inspect_err(|_| p.vram_unview(v, 1))
-        });
-        match view {
-            Ok(v) => {
-                self.queues[slot] = Some((work, v));
-                // SAFETY: `v` maps the queue's 2 MiB block until `destroy_queue`;
-                // `OFF_FENCE` is 8-byte aligned within it.
-                Ok(unsafe { Queue::from_raw(slot as u32, v.add(OFF_FENCE as usize).cast()) })
-            }
-            Err(e) => {
-                if let Err(d) = self.dev.destroy_work(work, &mut self.space) {
-                    self.dev.platform().log(
-                        LogLevel::Error,
-                        format_args!("destroying a queue after its view failed: {d}"),
-                    );
-                }
-                Err(e)
-            }
-        }
+        let word = work.fence().page().cpu_ptr;
+        self.queues[slot] = Some(work);
+        // SAFETY: the word's page is live until `destroy_queue`.
+        Ok(unsafe { Queue::from_raw(slot as u32, word.cast()) })
     }
 
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
-        let (work, view) = self
+        let work = self
             .queues
             .get_mut(queue.id as usize)
             .and_then(Option::take)
             .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, queue.id))?;
-        self.dev.platform().vram_unview(view, 1);
         self.dev.destroy_work(work, &mut self.space)
     }
 
@@ -469,7 +448,7 @@ impl<P: Host> Interface for Local<P> {
         // process's own indirect buffers can forge it. It speaks only for that
         // process's work; the core never trusts it for memory reclamation or
         // cross-process isolation.
-        let (work, _) = self
+        let work = self
             .queues
             .get_mut(queue.id as usize)
             .and_then(Option::as_mut)
@@ -485,14 +464,14 @@ impl<P: Host> Interface for Local<P> {
         // ring is handed its next job as it is polled.
         for _ in 0..timeout_ns.div_ceil(1_000_000) {
             for _ in 0..50 {
-                if work.completed(self.dev.platform()) >= value {
-                    return Ok(true);
-                }
                 if let Work::Video(queue) = work {
                     self.dev.pump_video()?;
                     if self.dev.video_hung(queue) {
                         return Err(ErrorKind::QueueTimeout.at("video job", value, 0u8));
                     }
+                }
+                if work.completed() >= value {
+                    return Ok(true);
                 }
                 let p = self.dev.platform();
                 block(p, step::pause_us(p, 20));
@@ -508,7 +487,7 @@ impl<P: Host> Interface for Local<P> {
                 }
             };
         }
-        Ok(work.completed(self.dev.platform()) >= value)
+        Ok(work.completed() >= value)
     }
 
     fn flush_hdp(&mut self) -> Result<(), Error> {

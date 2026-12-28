@@ -8,7 +8,6 @@ use std::vec::Vec;
 
 use super::super::gmc::mmhub_v4_1_0_regs as mh;
 use super::super::ih::v7_0_regs::{SOC21_IH_CLIENTID_VCN, VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE};
-use super::super::mem::{BLOCK_SIZE, VramBlock};
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::platform::field_get;
 use super::super::psp::gfx_if_defs::{GFX_FW_TYPE_VCN, GFX_FW_TYPE_VCN0_RAM};
@@ -311,6 +310,21 @@ impl OracleState {
                 != 0
     }
 
+    fn vcn_ring(&self) -> u64 {
+        (u64::from(self.reg(reg_addr!(BASE_VCN, vcn::UVD_RB_BASE_LO)))
+            | u64::from(self.reg(reg_addr!(BASE_VCN, vcn::UVD_RB_BASE_HI))) << 32)
+            .wrapping_sub(MOCK_MC_BASE)
+    }
+
+    #[cfg(test)]
+    pub(super) fn vcn_fence_early(&mut self) {
+        let at = self.vcn_ring() + u64::from(self.vcn.rptr) * 4;
+        let [op, lo, hi, value] = [0, 4, 8, 12].map(|off| self.read_u32_vram(at + off));
+        assert_eq!(op, vcn::VCN_ENC_CMD_FENCE);
+        let to = u64::from(lo) | u64::from(hi) << 32;
+        self.write_u32_vram(to - MOCK_MC_BASE, value);
+    }
+
     /// The block runs the first job its ring holds and reads on to where the
     /// writes end, passing over what else it was handed.
     pub(super) fn vcn_run(&mut self) {
@@ -334,9 +348,7 @@ impl OracleState {
         let awake = self.reg(POWER_STATUS) & !vcn::UVD_POWER_STATUS_UVD_POWER_STATUS.mask();
         self.regs.insert(POWER_STATUS, awake);
         self.vcn.dpg_idle_ticks = 2;
-        let ring = (u64::from(self.reg(reg_addr!(BASE_VCN, vcn::UVD_RB_BASE_LO)))
-            | u64::from(self.reg(reg_addr!(BASE_VCN, vcn::UVD_RB_BASE_HI))) << 32)
-            .wrapping_sub(MOCK_MC_BASE);
+        let ring = self.vcn_ring();
         if ring.saturating_add(u64::from(words) * 4) > self.vram.len() as u64 {
             self.vcn.hung = true;
             return;
@@ -364,8 +376,9 @@ impl OracleState {
                     VcnErr::Silent => {}
                     VcnErr::Card(msg) => self.refuse_video(None, msg),
                     VcnErr::Message(msg) => {
-                        let queue = self.vcn_job_queue(ring, words);
-                        self.refuse_video(queue, msg);
+                        let [_, _, lo, hi, _] = command;
+                        let at = u64::from(lo) | u64::from(hi) << 32;
+                        self.refuse_video(Some(at), msg);
                     }
                 }
                 self.vcn.hung = true;
@@ -377,35 +390,6 @@ impl OracleState {
         if !ended {
             self.refuse("the video ring was handed padding alone");
         }
-    }
-
-    fn vcn_job_queue(&self, ring: u64, words: u32) -> Option<VramBlock> {
-        let mut at = self.vcn.rptr;
-        while at != self.vcn.wptr {
-            let op = self.read_u32_vram(ring + u64::from(at) * 4);
-            let len = match op {
-                vcn::VCN_ENC_CMD_REG_WRITE => 3,
-                vcn::VCN_ENC_CMD_REG_WAIT | vcn::VCN_ENC_CMD_FENCE => 4,
-                vcn::VCN_ENC_CMD_IB => 5,
-                _ => 1,
-            };
-            let left = self.vcn.wptr.wrapping_sub(at) % words;
-            if len > left {
-                return None;
-            }
-            if op == vcn::VCN_ENC_CMD_FENCE {
-                let lo = self.read_u32_vram(ring + u64::from((at + 1) % words) * 4);
-                let hi = self.read_u32_vram(ring + u64::from((at + 2) % words) * 4);
-                let off = (u64::from(lo) | u64::from(hi) << 32).checked_sub(MOCK_MC_BASE)?;
-                return (off < self.vram.len() as u64)
-                    .then_some(VramBlock((off / BLOCK_SIZE) as u32));
-            }
-            if op == vcn::VCN_ENC_CMD_END {
-                return None;
-            }
-            at = (at + len) % words;
-        }
-        None
     }
 
     fn vcn_command(&mut self, command: [u32; 5]) -> Result<(), VcnErr> {

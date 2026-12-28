@@ -35,10 +35,9 @@ use super::edid::Mode;
 use super::error::{Error, ErrorKind};
 use super::iface::{Engine, MAX_QUEUES};
 use super::ledger::{Holder, Op};
-use super::mem::{VramAt, VramBlock};
 use super::nbif::v6_3_1::Hdp;
-use super::platform::{LogLevel, Platform};
-use super::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, QueueKind, Ring};
+use super::platform::{FenceWord, LogLevel, Platform};
+use super::pm4::{IndirectBuffer, MAX_GFX_QUEUE_SLOTS, QueueKind, QueueSpec, Ring};
 use super::props::Scanout;
 use super::state::QueueState;
 use super::sync::{Before, Free, Lock, RawLock, Share, Token, Turn};
@@ -263,8 +262,8 @@ impl Name {
 
 #[derive(Clone, Copy, Debug)]
 pub struct QueueAt {
-    pub fence: VramAt,
     pub submitted: u64,
+    pub done: u64,
     pub video: bool,
     pub stood_ms: Option<u32>,
     /// Its card is being reset: it is handed nothing more.
@@ -816,16 +815,13 @@ impl<R: RawLock> Card<R> {
         .await
     }
 
-    /// Make a queue for `open` on `engine`, its ring and fence in
-    /// `block`, which the caller holds: the queue's id in the open, which
-    /// `named` is told before any other task can use it.
     pub async fn create_queue<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
         open: &Open<R>,
         engine: Engine,
-        block: VramBlock,
+        fence: FenceWord,
         named: impl FnOnce(u32, &mut Token<level::Whole>),
     ) -> Result<u32, Error> {
         self.see_for(p, free, Op::QueueCreate, open, async |cx, room| {
@@ -835,14 +831,14 @@ impl<R: RawLock> Card<R> {
             let (id, place) = ids.zip(&open.names).find(|(_, n)| none(n)).ok_or(full)?;
             let name = match engine {
                 Engine::Graphics => {
-                    self.create_ring(p, cx, room, QueueKind::Graphics, block)
+                    self.create_ring(p, cx, room, QueueKind::Graphics, fence)
                         .await?
                 }
                 Engine::Compute => {
-                    self.create_ring(p, cx, room, QueueKind::Compute, block)
+                    self.create_ring(p, cx, room, QueueKind::Compute, fence)
                         .await?
                 }
-                Engine::Video => self.create_video(p, cx, room, block).await?,
+                Engine::Video => self.create_video(p, cx, room, fence).await?,
             };
             named(id, cx.held);
             place.store(name.pack(), Ordering::Release);
@@ -862,7 +858,7 @@ impl<R: RawLock> Card<R> {
         cx: &mut Cx<'_, R>,
         room: &mut Room,
         kind: QueueKind,
-        block: VramBlock,
+        fence: FenceWord,
     ) -> Result<Name, Error> {
         let full = ErrorKind::QueueFull.at("card queue slots", 0u8, MAX_GFX_QUEUE_SLOTS);
         let slot = (self.slots).with(cx.held, |slots, _| {
@@ -872,8 +868,9 @@ impl<R: RawLock> Card<R> {
         });
         let slot = slot.ok_or(full)?;
         let place = self.rings.get(slot as usize).ok_or(full)?;
+        let spec = QueueSpec { kind, slot, fence };
         let made = (cx.whole)
-            .create_user_queue_with_block(p, cx.held, &mut room.space, kind, slot, block)
+            .create_user_queue(p, cx.held, &mut room.space, spec)
             .await;
         let queue = match made {
             Ok(queue) => queue,
@@ -899,10 +896,10 @@ impl<R: RawLock> Card<R> {
         p: &P,
         cx: &mut Cx<'_, R>,
         room: &mut Room,
-        block: VramBlock,
+        fence: FenceWord,
     ) -> Result<Name, Error> {
         let work = (cx.whole)
-            .create_video_queue_with_block(p, cx.held, &cx.door, &mut room.space, block)
+            .create_video_queue(p, cx.held, &cx.door, &mut room.space, fence)
             .await?;
         let serial = self.serial();
         let put = self.video.with(cx.held, |part, _| {
@@ -920,7 +917,7 @@ impl<R: RawLock> Card<R> {
             }),
             None => {
                 (cx.whole)
-                    .destroy_video_queue_unmapped(p, cx.held, &cx.door, work, &mut room.space)
+                    .destroy_video_queue(p, cx.held, &cx.door, work, &mut room.space)
                     .await?;
                 Err(ErrorKind::QueueFull.at("video queues on the card", 0u8, MAX_VIDEO_QUEUES))
             }
@@ -948,46 +945,46 @@ impl<R: RawLock> Card<R> {
         p: &P,
         cx: &mut Cx<'_, R>,
         room: &mut Room,
-        work: Work,
+        name: Name,
+        hung: bool,
     ) -> Result<(), Error> {
         let Cx {
             whole, door, held, ..
         } = cx;
-        match work {
+        match self.take_work(held, name)? {
             Work::Video(queue) => {
-                whole
-                    .destroy_video_queue_unmapped(p, *held, door, queue, &mut room.space)
-                    .await?;
+                (whole.destroy_video_queue(p, *held, door, queue, &mut room.space)).await
             }
             Work::Graphics(ring) => {
-                let slot = ring.queue().slot;
-                whole
-                    .destroy_gfx_queue_unmapped(p, *held, door, ring.into_queue(), &mut room.space)
-                    .await?;
+                let queue = ring.into_queue();
+                if hung {
+                    whole.take_off(p, *held, &queue).await?;
+                }
+                let slot = queue.slot;
+                (whole.destroy_gfx_queue(p, *held, door, queue, &mut room.space)).await?;
                 (self.slots).with(*held, |slots, _| slots.clear(slot.into()));
+                Ok(())
             }
         }
-        Ok(())
     }
 
-    /// Destroy `open`'s queue `id`. `forgot` is called once the open no
-    /// longer has the queue, whatever taking it off the card then comes
-    /// to.
+    /// `forgot` is told whether the card is off the queue: one that is not
+    /// may write its fence word until the card is reset.
     pub async fn destroy_queue<P: Platform>(
         &self,
         p: &P,
         free: &mut Token<Free>,
         open: &Open<R>,
         id: u32,
-        forgot: impl FnOnce(&mut Token<level::Whole>),
+        forgot: impl FnOnce(bool, &mut Token<level::Whole>),
     ) -> Result<(), Error> {
         self.see_for(p, free, Op::QueueDestroy, open, async |cx, room| {
             let name = open
                 .drop_name(id)
                 .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
-            forgot(cx.held);
-            let work = self.take_work(cx.held, name)?;
-            self.end_work(p, cx, room, work).await
+            let ended = self.end_work(p, cx, room, name, false).await;
+            forgot(ended.is_ok(), cx.held);
+            ended
         })
         .await
     }
@@ -996,7 +993,7 @@ impl<R: RawLock> Card<R> {
     /// were last watched: whether any has work outstanding. A queue whose
     /// fence stood still with work behind it for `HANG_MS` has hung: the
     /// scheduler takes it off the card, the others left running, it is
-    /// destroyed, and `forgot` is told its id. A scheduler that does not
+    /// destroyed, and `forgot` is told as by `quiesce`. A scheduler that does not
     /// give it up ends the card. A video queue whose job the block hung
     /// on is destroyed and told of likewise: the block was powered down
     /// when it was found.
@@ -1006,7 +1003,7 @@ impl<R: RawLock> Card<R> {
         free: &mut Token<Free>,
         open: &Open<R>,
         elapsed_ms: u32,
-        mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
+        mut forgot: impl FnMut(u32, bool, &mut Token<level::Whole>),
     ) -> Result<bool, Error> {
         self.see_for(p, free, Op::Watch, open, async |cx, room| {
             let mut busy = false;
@@ -1018,7 +1015,7 @@ impl<R: RawLock> Card<R> {
                             .queues
                             .get_mut(usize::from(name.slot))?
                             .live(live, name.serial)?;
-                        Some(part.ring.hung(queue.block))
+                        Some(part.ring.hung(queue.fence))
                     });
                     if hung != Some(true) {
                         continue;
@@ -1032,7 +1029,7 @@ impl<R: RawLock> Card<R> {
                         continue;
                     };
                     let watched = place.with(cx.held, |slot, _| {
-                        Some(slot.live(live, name.serial)?.watch(p, elapsed_ms))
+                        Some(slot.live(live, name.serial)?.watch(elapsed_ms))
                     });
                     let hung = match watched {
                         None => continue,
@@ -1049,19 +1046,17 @@ impl<R: RawLock> Card<R> {
                     );
                 }
                 _ = open.drop_name(id);
-                forgot(id, cx.held);
-                let work = self.take_work(cx.held, name)?;
-                if let Work::Graphics(ring) = &work {
-                    cx.whole.take_off(p, cx.held, ring.queue()).await?;
-                }
-                self.end_work(p, cx, room, work).await?;
+                let ended = self.end_work(p, cx, room, name, true).await;
+                forgot(id, ended.is_ok(), cx.held);
+                ended?;
             }
             Ok(busy)
         })
         .await
     }
 
-    /// Destroy every queue `open` has, telling `forgot` each id. On a
+    /// Destroy every queue `open` has, telling `forgot` each id, and of each
+    /// what `destroy_queue` tells. On a
     /// card that is not the open's any more, or not live, the names are
     /// forgotten and the card is asked nothing.
     pub async fn quiesce<P: Platform>(
@@ -1069,7 +1064,7 @@ impl<R: RawLock> Card<R> {
         p: &P,
         free: &mut Token<Free>,
         open: &Open<R>,
-        mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
+        mut forgot: impl FnMut(u32, bool, &mut Token<level::Whole>),
     ) {
         let ended = self
             .see_for(p, free, Op::Close, open, async |cx, room| {
@@ -1088,17 +1083,14 @@ impl<R: RawLock> Card<R> {
         cx: &mut Cx<'_, R>,
         room: &mut Room,
         open: &Open<R>,
-        forgot: &mut impl FnMut(u32, &mut Token<level::Whole>),
+        forgot: &mut impl FnMut(u32, bool, &mut Token<level::Whole>),
     ) {
         for id in 0..MAX_QUEUES as u32 {
             let Some(name) = open.drop_name(id) else {
                 continue;
             };
-            forgot(id, cx.held);
-            let ended = match self.take_work(cx.held, name) {
-                Ok(work) => self.end_work(p, cx, room, work).await,
-                Err(e) => Err(e),
-            };
+            let ended = self.end_work(p, cx, room, name, false).await;
+            forgot(id, ended.is_ok(), cx.held);
             if let Err(e) = ended {
                 p.log(LogLevel::Debug, format_args!("close queue: {e}"));
             }
@@ -1111,13 +1103,13 @@ impl<R: RawLock> Card<R> {
         p: &P,
         held: &mut Token<K>,
         open: &Open<R>,
-        mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
+        mut forgot: impl FnMut(u32, bool, &mut Token<level::Whole>),
     ) {
         let mut body = self.body.see(p, held).await;
         let (_, held) = body.parts();
         for id in 0..MAX_QUEUES as u32 {
             if open.drop_name(id).is_some() {
-                forgot(id, held);
+                forgot(id, false, held);
             }
         }
     }
@@ -1129,7 +1121,7 @@ impl<R: RawLock> Card<R> {
         p: &P,
         free: &mut Token<Free>,
         open: &Open<R>,
-        mut forgot: impl FnMut(u32, &mut Token<level::Whole>),
+        mut forgot: impl FnMut(u32, bool, &mut Token<level::Whole>),
     ) {
         let closed = self
             .see_for(p, free, Op::Close, open, async |cx, room| {
@@ -1192,7 +1184,7 @@ impl<R: RawLock> Card<R> {
             self.video.with(free, |part, _| {
                 let (queue, ended) = part.queues.get(at)?.kept(name.serial)?;
                 Some(QueueAt {
-                    fence: queue.fence_vram(),
+                    done: queue.completed(),
                     submitted: queue.submitted(),
                     video: true,
                     stood_ms: None,
@@ -1204,7 +1196,7 @@ impl<R: RawLock> Card<R> {
                 place.with(free, |slot, _| {
                     let (ring, ended) = slot.kept(name.serial)?;
                     Some(QueueAt {
-                        fence: ring.queue().fence_vram(),
+                        done: ring.completed(),
                         submitted: ring.submitted(),
                         video: false,
                         stood_ms: ring.stood_ms(),
@@ -1216,9 +1208,8 @@ impl<R: RawLock> Card<R> {
         found.ok_or(gone(name))
     }
 
-    pub fn queue_states<P: Platform>(
+    pub fn queue_states(
         &self,
-        p: &P,
         free: &mut Token<Free>,
         open: &Open<R>,
         mut show: impl FnMut(QueueState),
@@ -1229,7 +1220,7 @@ impl<R: RawLock> Card<R> {
                     pasid: open.pasid,
                     video: at.video,
                     submitted: at.submitted,
-                    done: p.vram_read64(at.fence),
+                    done: at.done,
                     stood_ms: at.stood_ms,
                 });
             }

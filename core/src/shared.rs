@@ -14,12 +14,13 @@ use super::iface::Engine;
 use super::ledger::Op;
 use super::mem::VramBlock;
 use super::mes::v12_api_defs::{
-    MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_RESUME,
-    MES_SCH_API_SUSPEND,
+    MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE,
+    MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SUSPEND,
 };
 use super::mock::sink::Sink;
-use super::mock::{MockPlatform, draw};
-use super::platform::{Driver, Platform, block};
+use super::mock::{MockPlatform, Target, What, Which, draw};
+use super::platform::{Driver, FenceWord, Platform, block};
+use super::pm4::HANG_MS;
 use super::smu::v14_0_2::SmuMetrics;
 use super::step::{self, Until};
 use super::sync::{Solo, Token};
@@ -90,20 +91,11 @@ pub(super) async fn queue(
     card: &Card<Solo>,
     open: &Open,
     engine: Engine,
-) -> Result<(u32, VramBlock), Error> {
-    let block = block_of(p, card).await?;
-    match card
-        .create_queue(p, &mut Token::root(), open, engine, block, |_, _| ())
-        .await
-    {
-        Ok(id) => Ok((id, block)),
-        Err(e) => {
-            if !card.lost() {
-                give_back(p, card, block).await?;
-            }
-            Err(e)
-        }
-    }
+) -> Result<(u32, FenceWord), Error> {
+    let fence = FenceWord::alloc(p).await?;
+    let free = &mut Token::root();
+    let id = (card.create_queue(p, free, open, engine, fence, |_, _| ())).await?;
+    Ok((id, fence))
 }
 
 pub(super) fn play(
@@ -124,9 +116,9 @@ pub(super) fn play(
 }
 
 async fn reached(p: &MockPlatform, card: &Card<Solo>, open: &Open, id: u32, seq: u64) {
-    let at = card.queue(&mut Token::root(), open, id).expect("queue");
     for _ in 0..100_000 {
-        if p.vram_read64(at.fence) >= seq {
+        let at = card.queue(&mut Token::root(), open, id).expect("queue");
+        if at.done >= seq {
             return;
         }
         if at.video {
@@ -198,9 +190,12 @@ fn a_submit_lands_while_the_card_answers_another() {
         assert_ne!(landed.get(), 0);
         assert_ne!(answered.get(), 0);
         block(&p, reached(&p, &card, &submits, id, landed.get()));
-        block(&p, card.close(&p, &mut Token::root(), &submits, |_, _| ()));
-        block(&p, card.close(&p, &mut Token::root(), &asks, |_, _| ()));
-        block(&p, give_back(&p, &card, ring)).unwrap();
+        block(
+            &p,
+            card.close(&p, &mut Token::root(), &submits, |_, _, _| ()),
+        );
+        block(&p, card.close(&p, &mut Token::root(), &asks, |_, _, _| ()));
+        p.dma_free(ring.page());
         assert!(!card.lost());
         assert_eq!(p.errors(), Vec::<std::string::String>::new());
     }
@@ -301,7 +296,7 @@ fn a_map_and_an_alloc_land_beside_a_video_start_and_a_modeset() {
             Ok(())
         };
         block(&p, card.ask(&p, &mut Token::root(), Op::Free, give)).unwrap();
-        block(&p, card.close(&p, &mut Token::root(), &open, |_, _| ()));
+        block(&p, card.close(&p, &mut Token::root(), &open, |_, _, _| ()));
         assert!(!card.lost(), "seed {seed}");
         assert_eq!(p.errors(), Vec::<std::string::String>::new(), "seed {seed}");
     }
@@ -336,10 +331,7 @@ fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
     };
     let (va, root) = block(&p, map()).unwrap();
     let queues = [(&*mine, id), (&*beside, other)];
-    let done = |open: &Open, queue| {
-        let at = card.queue(&mut Token::root(), open, queue).unwrap();
-        p.vram_read64(at.fence)
-    };
+    let done = |open: &Open, queue| card.queue(&mut Token::root(), open, queue).unwrap().done;
 
     let before = p.mes_opcodes().len();
     let mut answered = Vec::new();
@@ -384,10 +376,14 @@ fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
     }
     assert_eq!(block(&p, map()).unwrap().0, va);
 
-    block(&p, card.close(&p, &mut Token::root(), &mine, |_, _| ()));
-    block(&p, card.close(&p, &mut Token::root(), &beside, |_, _| ()));
-    for block_back in [ring, ring_beside, mem] {
-        block(&p, give_back(&p, &card, block_back)).unwrap();
+    block(&p, card.close(&p, &mut Token::root(), &mine, |_, _, _| ()));
+    block(
+        &p,
+        card.close(&p, &mut Token::root(), &beside, |_, _, _| ()),
+    );
+    block(&p, give_back(&p, &card, mem)).unwrap();
+    for word in [ring, ring_beside] {
+        p.dma_free(word.page());
     }
     assert!(!card.lost());
     p.assert_never_violated();
@@ -398,18 +394,15 @@ fn an_answer_that_came_in_time_is_found_by_a_host_that_comes_back_late() {
     let p = MockPlatform::new(false, false);
     let card = card(&p);
     let open = block(&p, open(&p, &card)).unwrap();
-    let ring = block(&p, block_of(&p, &card)).unwrap();
     p.delay_psp_fences(5000);
-    let mut free = Token::root();
-    let create = card.create_queue(&p, &mut free, &open, Engine::Video, ring, |_, _| ());
+    let create = queue(&p, &card, &open, Engine::Video);
     step::drive(create, || p.delay_us(2_000_100)).expect("a video queue");
 
-    block(&p, card.close(&p, &mut Token::root(), &open, |_, _| ()));
+    block(&p, card.close(&p, &mut Token::root(), &open, |_, _, _| ()));
     let idle = async |whole: &Whole, v: &Parts<'_, Solo>, held: &mut Token<level::Whole>, _| {
         whole.watch_video(&p, held, v, 1000).await
     };
     while block(&p, card.ask(&p, &mut Token::root(), Op::Watch, idle)).unwrap() {}
-    block(&p, give_back(&p, &card, ring)).unwrap();
     assert!(!card.lost());
     assert_eq!(p.errors(), Vec::<std::string::String>::new());
 }
@@ -430,12 +423,12 @@ fn concurrent_closes_return_each_live_queue_once() {
             let seq = card.submit(&p, &mut Token::root(), &open, id, &[]).unwrap();
             reached(&p, &card, &open, id, seq).await;
             let mut forgotten = Vec::new();
-            card.close(&p, &mut Token::root(), &open, |queue, _| {
+            card.close(&p, &mut Token::root(), &open, |queue, _, _| {
                 forgotten.push(queue)
             })
             .await;
             assert_eq!(forgotten, [id], "seed {seed}");
-            give_back(&p, &card, ring).await.unwrap();
+            p.dma_free(ring.page());
         };
         play(&p, (0..4).map(client), |turn, _| {
             draw(seed, "card", turn) as usize
@@ -476,6 +469,77 @@ fn a_failed_bring_up_after_reset_leaves_the_card_lost() {
         block(&p, open(&p, &card)).err().unwrap().kind,
         ErrorKind::Lost
     );
+}
+
+#[test]
+fn a_fence_page_is_given_back_only_once_the_card_is_off_it() {
+    let end = |spoil: fn(&MockPlatform, &Card<Solo>)| {
+        let p = MockPlatform::new(false, false);
+        let card = card(&p);
+        let free = &mut Token::root();
+        let mut mine = block(&p, open(&p, &card)).unwrap();
+        let root = mine.space().root_pd_addr() & !0xfff;
+        let made = [Engine::Graphics, Engine::Video]
+            .map(|engine| block(&p, queue(&p, &card, &mine, engine)).unwrap());
+        let [(id, word), _] = made;
+        let va = (card.graphics(free, &mine, id, |ring| ring.queue().fence_va())).unwrap();
+        let sees = || p.gpu_sees_target(root, va, true);
+        assert_eq!(sees(), Some(Target::Bus(word.page().device_addr)));
+        spoil(&p, &card);
+        let mut offs = Vec::new();
+        block(&p, card.close(&p, free, &mine, |_, off, _| offs.push(off)));
+        assert_eq!(sees().is_none(), offs[0], "let go while the gpu sees it");
+        offs
+    };
+    assert_eq!(end(|_, _| ()), [true, true]);
+    // The card ends with the first queue. It never wrote the second's word.
+    let unremoved = |p: &MockPlatform, _: &Card<Solo>| {
+        p.otherwise(Which::Next(What::Scheduler(MES_SCH_API_REMOVE_QUEUE)), 1);
+    };
+    assert_eq!(end(unremoved), [false, true]);
+    assert_eq!(end(|_, card| assert!(card.fault())), [false, false]);
+}
+
+#[test]
+fn a_hung_queue_not_given_up_keeps_its_fence_page() {
+    let p = MockPlatform::new(false, false);
+    let card = card(&p);
+    p.hold_queues();
+    let free = &mut Token::root();
+    let mine = block(&p, open(&p, &card)).unwrap();
+    let (id, _) = block(&p, queue(&p, &card, &mine, Engine::Graphics)).unwrap();
+    card.submit(&p, free, &mine, id, &[]).unwrap();
+    p.otherwise(Which::Next(What::Scheduler(MES_SCH_API_RESET)), 1);
+    let mut told = Vec::new();
+    let mut watch = |ms| {
+        let forgot = |id, off, _: &mut _| told.push((id, off));
+        block(&p, card.watch(&p, free, &mine, ms, forgot)).is_ok()
+    };
+    assert!(watch(0));
+    assert!(!watch(HANG_MS));
+    assert_eq!(told, [(id, false)]);
+}
+
+#[test]
+fn a_video_queue_destroyed_is_told_of_no_job() {
+    let p = MockPlatform::new(false, false);
+    p.hold_queues();
+    let card = card(&p);
+    let free = &mut Token::root();
+    let mine = block(&p, open(&p, &card)).unwrap();
+    let [(first, gone), (second, word)] =
+        [(); 2].map(|()| block(&p, queue(&p, &card, &mine, Engine::Video)).unwrap());
+    card.submit(&p, free, &mine, first, &[]).unwrap();
+    let seq = card.submit(&p, free, &mine, second, &[]).unwrap();
+    let destroy = card.destroy_queue(&p, free, &mine, first, |off, _| assert!(off));
+    step::drive(destroy, || {
+        p.run_gpu();
+        p.delay_us(20_000);
+    })
+    .unwrap();
+    p.run_gpu();
+    block(&p, reached(&p, &card, &mine, second, seq));
+    assert_eq!((gone.read(), word.read()), (0, seq));
 }
 
 #[test]
@@ -537,7 +601,7 @@ fn a_reset_ends_what_was_made_before_it() {
     );
     assert_eq!(entered.unwrap_err().kind, ErrorKind::Lost);
     let mut forgotten = 0;
-    block(&p, card.close(&p, free, &old, |_, _| forgotten += 1));
+    block(&p, card.close(&p, free, &old, |_, _, _| forgotten += 1));
     assert_eq!(forgotten, 2);
 
     let new = block(&p, open(&p, &card)).unwrap();
@@ -545,7 +609,7 @@ fn a_reset_ends_what_was_made_before_it() {
     let (id, _) = block(&p, queue(&p, &card, &new, Engine::Graphics)).unwrap();
     let seq = card.submit(&p, free, &new, id, &[]).unwrap();
     block(&p, reached(&p, &card, &new, id, seq));
-    block(&p, card.close(&p, free, &new, |_, _| ()));
+    block(&p, card.close(&p, free, &new, |_, _, _| ()));
     assert!(block(&p, card.shut_down(&p, free)));
 }
 
@@ -627,8 +691,8 @@ fn pre_reset_open_refuses_submit_and_flush_after_slot_reuse() {
     card.flush_open_hdp(&p, free, &fresh).unwrap();
     let seq = card.submit(&p, free, &fresh, new_gfx, &[]).unwrap();
     block(&p, reached(&p, &card, &fresh, new_gfx, seq));
-    block(&p, card.close(&p, free, &old, |_, _| ()));
-    block(&p, card.close(&p, free, &fresh, |_, _| ()));
+    block(&p, card.close(&p, free, &old, |_, _, _| ()));
+    block(&p, card.close(&p, free, &fresh, |_, _, _| ()));
     assert!(block(&p, card.shut_down(&p, free)));
 }
 
@@ -661,7 +725,7 @@ fn compute_queue_runs_under_mes_below_graphics_priority() {
         AMD_PRIORITY_LEVEL_LOW, AMD_PRIORITY_LEVEL_NORMAL, MES_QUEUE_TYPE_COMPUTE,
         MES_QUEUE_TYPE_GFX,
     };
-    use super::pm4::{DmaCopy, HANG_MS, IndirectBuffer, Pm4Builder, QueueKind};
+    use super::pm4::{DmaCopy, IndirectBuffer, Pm4Builder, QueueKind};
 
     let p = MockPlatform::new(false, false);
     let card = card(&p);
@@ -670,8 +734,8 @@ fn compute_queue_runs_under_mes_below_graphics_priority() {
 
     let gfx_open = block(&p, open(&p, &card)).unwrap();
     let comp_open = block(&p, open(&p, &card)).unwrap();
-    let (gfx_id, gfx_block) = block(&p, queue(&p, &card, &gfx_open, Engine::Graphics)).unwrap();
-    let (comp_id, comp_block) = block(&p, queue(&p, &card, &comp_open, Engine::Compute)).unwrap();
+    let (gfx_id, gfx_word) = block(&p, queue(&p, &card, &gfx_open, Engine::Graphics)).unwrap();
+    let (comp_id, comp_word) = block(&p, queue(&p, &card, &comp_open, Engine::Compute)).unwrap();
 
     let queues = p.user_queues();
     assert_eq!(queues.len(), 2);
@@ -753,12 +817,12 @@ fn compute_queue_runs_under_mes_below_graphics_priority() {
     let mut forgotten = Vec::new();
     let _ = block(
         &p,
-        card.watch(&p, free, &comp_open, 0, |id, _| forgotten.push(id)),
+        card.watch(&p, free, &comp_open, 0, |id, _, _| forgotten.push(id)),
     )
     .unwrap();
     let _ = block(
         &p,
-        card.watch(&p, free, &comp_open, HANG_MS, |id, _| forgotten.push(id)),
+        card.watch(&p, free, &comp_open, HANG_MS, |id, _, _| forgotten.push(id)),
     )
     .unwrap();
     assert_eq!(forgotten.as_slice(), &[comp_id]);
@@ -785,10 +849,11 @@ fn compute_queue_runs_under_mes_below_graphics_priority() {
     )
     .unwrap();
     block(&p, give_back(&p, &card, block_c)).unwrap();
-    block(&p, card.close(&p, free, &comp_open, |_, _| ()));
-    block(&p, card.close(&p, free, &gfx_open, |_, _| ()));
-    block(&p, give_back(&p, &card, comp_block)).unwrap();
-    block(&p, give_back(&p, &card, gfx_block)).unwrap();
+    block(&p, card.close(&p, free, &comp_open, |_, _, _| ()));
+    block(&p, card.close(&p, free, &gfx_open, |_, _, _| ()));
+    for word in [comp_word, gfx_word] {
+        p.dma_free(word.page());
+    }
     assert!(block(&p, card.shut_down(&p, free)));
     p.assert_never_violated();
 }

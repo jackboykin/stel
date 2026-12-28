@@ -8,9 +8,10 @@ use super::super::mem::{PAGE_SIZE, VramBlock};
 use super::super::mes::v12_0::MES_VMIDS;
 use super::super::nbif::v6_3_1::{Hdp, VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
 use super::super::platform::{
-    LogLevel, Platform, field_get, field_set, flush_mmio_read, ring_doorbell32, rreg32, wreg32,
+    FenceWord, LogLevel, Platform, field_get, field_set, flush_mmio_read, ring_doorbell32, rreg32,
+    wreg32,
 };
-use super::super::pm4::{HANG_MS, IndirectBuffer, OFF_FENCE, Stood};
+use super::super::pm4::{HANG_MS, IndirectBuffer, Stood};
 use super::super::props::IpTable;
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_VCN0_RAM;
 use super::super::psp::v14_0::PspContext;
@@ -49,6 +50,7 @@ const SHARED_AT: u64 = CONTEXT_AT + AMDGPU_VCN_CONTEXT_SIZE as u64;
 const SHARED_BYTES: u64 = FW_SHARED_SIZE.next_multiple_of(PAGE_SIZE);
 const RING_AT: u64 = SHARED_AT + SHARED_BYTES;
 const RING_WORDS: u32 = (PAGE_SIZE / 4) as u32;
+const DONE_AT: u64 = RING_AT + PAGE_SIZE;
 
 /// The ring's pointers have no bits below this many words, so every
 /// submission is padded to it.
@@ -65,7 +67,7 @@ const CONTEXTS: u16 = !MES_VMIDS & !1;
 
 pub(crate) const MAX_IBS: usize = 8;
 
-const JOB_WORDS: usize = 5 * MAX_IBS + 2 * 4 + 2;
+const JOB_WORDS: usize = 5 * MAX_IBS + 4 + 2;
 
 pub(crate) const MAX_VIDEO_QUEUES: u32 = 16;
 
@@ -78,7 +80,7 @@ const WAITING: usize = MAX_VIDEO_QUEUES as usize * WAITING_PER_QUEUE;
 pub(crate) struct Job {
     pub context: u32,
     pub ibs: List<IndirectBuffer, MAX_IBS>,
-    pub queue: VramBlock,
+    pub queue: FenceWord,
     pub seq: u64,
 }
 
@@ -86,7 +88,7 @@ impl Job {
     pub(crate) fn new(
         context: MmhubContext,
         ibs: &[IndirectBuffer],
-        queue: VramBlock,
+        queue: FenceWord,
         seq: u64,
     ) -> Result<Self, Error> {
         let mut list = List::new(IndirectBuffer { va: 0, dwords: 0 });
@@ -111,45 +113,45 @@ impl Job {
     }
 }
 
-/// An entry whose count is 0 is free.
 pub(crate) struct Waiting {
-    jobs: [(u64, Job); WAITING],
+    jobs: [Option<(u64, Job)>; WAITING],
     came: u64,
 }
 
 impl Waiting {
+    const NONE: Self = Self {
+        jobs: [None; WAITING],
+        came: 0,
+    };
+
     pub(crate) fn push(&mut self, job: Job) -> Result<(), Error> {
-        let theirs = |&&(came, j): &&(u64, Job)| came != 0 && j.queue == job.queue;
-        let full = self
-            .jobs
-            .iter()
-            .filter(theirs)
-            .nth(WAITING_PER_QUEUE - 1)
-            .is_some();
-        let free = self.jobs.iter_mut().find(|(came, _)| *came == 0);
+        let theirs = |(_, j): &&(u64, Job)| j.queue == job.queue;
+        let mut waits = self.jobs.iter().flatten().filter(theirs);
+        let full = waits.nth(WAITING_PER_QUEUE - 1).is_some();
+        let free = self.jobs.iter_mut().find(|entry| entry.is_none());
         match free {
             Some(entry) if !full => {
                 self.came = self.came.saturating_add(1);
-                *entry = (self.came, job);
+                *entry = Some((self.came, job));
                 Ok(())
             }
-            _ => Err(ErrorKind::QueueFull
-                .at("video jobs waiting, of the queue at", 0u8, job.queue.0)
-                .want(WAITING_PER_QUEUE)),
+            _ => Err(ErrorKind::QueueFull.at(
+                "video jobs waiting, of one queue",
+                0u8,
+                WAITING_PER_QUEUE,
+            )),
         }
     }
 
-    fn oldest(&mut self) -> Option<&mut (u64, Job)> {
+    fn oldest(&mut self) -> Option<&mut Option<(u64, Job)>> {
         (self.jobs.iter_mut())
-            .filter(|(came, _)| *came != 0)
-            .min_by_key(|(came, _)| *came)
+            .filter(|entry| entry.is_some())
+            .min_by_key(|entry| entry.as_ref().map(|(came, _)| *came))
     }
 
-    pub(crate) fn forget(&mut self, queue: VramBlock) {
-        for (came, job) in &mut self.jobs {
-            if job.queue == queue {
-                *came = 0;
-            }
+    pub(crate) fn forget(&mut self, queue: FenceWord) {
+        for entry in &mut self.jobs {
+            *entry = entry.filter(|(_, job)| job.queue != queue);
         }
     }
 }
@@ -211,9 +213,8 @@ impl Drain {
 pub(crate) enum Pumped {
     Idle,
     Running,
-    /// The job handed last has written its fence, and the ring has not
-    /// read to its end: the card passes over a job handed before it has,
-    /// so none is.
+    /// The job handed last is done, and the ring has not read to its end:
+    /// the card passes over a job handed before it has, so none is.
     Draining(Drain),
 }
 
@@ -258,7 +259,7 @@ pub struct VideoRing {
     stills: u32,
     free: u16,
     starts: u32,
-    hung: List<VramBlock, { MAX_VIDEO_QUEUES as usize }>,
+    hung: [Option<FenceWord>; MAX_VIDEO_QUEUES as usize],
 }
 
 /// The way to the video ring, which a lock keeps.
@@ -294,22 +295,13 @@ impl Default for VideoRing {
 
 impl VideoRing {
     pub const fn new() -> Self {
-        let none = Job {
-            context: 0,
-            ibs: List::new(IndirectBuffer { va: 0, dwords: 0 }),
-            queue: VramBlock(0),
-            seq: 0,
-        };
         Self {
             state: RingState::Off,
-            waiting: Waiting {
-                jobs: [(0, none); WAITING],
-                came: 0,
-            },
+            waiting: Waiting::NONE,
             stills: 0,
             free: CONTEXTS,
             starts: 0,
-            hung: List::new(VramBlock(0)),
+            hung: [None; MAX_VIDEO_QUEUES as usize],
         }
     }
 
@@ -322,21 +314,22 @@ impl VideoRing {
         if self.starts != hung.start {
             return None;
         }
-        let vcn = match core::mem::replace(&mut self.state, RingState::Down(None)) {
-            RingState::Running(vcn)
-                if vcn.handed == hung.handed && rreg32(p, vcn.rptr) != vcn.wptr =>
-            {
-                vcn
-            }
-            other => {
-                self.state = other;
-                return None;
-            }
+        let RingState::Running(vcn) = &mut self.state else {
+            return None;
         };
-        if let Some((queue, _)) = vcn.ran {
+        if vcn.handed != hung.handed || vcn.stands(p, hung.start) == Pumped::Idle {
+            return None;
+        }
+        let RingState::Running(vcn) = core::mem::replace(&mut self.state, RingState::Down(None))
+        else {
+            return None;
+        };
+        if let Some((queue, _)) = vcn.tells {
             self.waiting.forget(queue);
-            if !self.hung(queue) {
-                _ = self.hung.push(queue);
+            if !self.hung(queue)
+                && let Some(entry) = self.hung.iter_mut().find(|entry| entry.is_none())
+            {
+                *entry = Some(queue);
             }
         }
         Some(vcn)
@@ -363,8 +356,7 @@ impl VideoRing {
     }
 
     pub(crate) fn down(&self) -> bool {
-        matches!(self.state, RingState::Down(_))
-            && self.waiting.jobs.iter().any(|(came, _)| *came != 0)
+        matches!(self.state, RingState::Down(_)) && self.waiting.jobs.iter().any(Option::is_some)
     }
 
     pub(crate) fn begin_wake(&mut self) -> Wake {
@@ -420,18 +412,18 @@ impl VideoRing {
     }
 
     #[cfg(test)]
-    pub(crate) fn hung_queues(&self) -> &[VramBlock] {
-        self.hung.as_slice()
+    pub(crate) fn hung_queues(&self) -> std::vec::Vec<FenceWord> {
+        self.hung.iter().flatten().copied().collect()
     }
 
-    pub fn hung(&self, queue: VramBlock) -> bool {
-        self.hung.as_slice().contains(&queue)
+    pub fn hung(&self, queue: FenceWord) -> bool {
+        self.hung.contains(&Some(queue))
     }
 
     /// Hand nothing more, whatever waits: the card this ring is on is
     /// over.
     pub(crate) fn end(&mut self) {
-        self.waiting = const { VideoRing::new() }.waiting;
+        self.waiting = Waiting::NONE;
     }
 
     /// Add `job` behind its queue's others, and hand over the oldest if
@@ -441,22 +433,20 @@ impl VideoRing {
             return Err(ErrorKind::InvalidArgument.at("video block live", 0u8, 0u8));
         }
         if self.hung(job.queue) {
-            return Err(ErrorKind::QueueTimeout.at("video queue hung, at", 0u8, job.queue.0));
+            return Err(ErrorKind::QueueTimeout.at("video queue, which hung", 0u8, 0u8));
         }
         self.waiting.push(job)?;
         Ok(self.look(p))
     }
 
-    pub(crate) fn forget(&mut self, queue: VramBlock) {
+    pub(crate) fn forget(&mut self, queue: FenceWord) {
         self.waiting.forget(queue);
         if let RingState::Running(vcn) = &mut self.state {
-            vcn.ran = vcn.ran.filter(|&(ran, _)| ran != queue);
+            vcn.tells = vcn.tells.filter(|&(told, _)| told != queue);
         }
-        let mut kept = List::new(VramBlock(0));
-        for &other in self.hung.as_slice().iter().filter(|&&q| q != queue) {
-            _ = kept.push(other);
+        for entry in &mut self.hung {
+            *entry = entry.filter(|&other| other != queue);
         }
-        self.hung = kept;
     }
 
     /// Hand the oldest waiting job to a ring that is free and not held
@@ -540,7 +530,7 @@ pub(crate) struct Vcn {
     wptr: u32,
     handed: u64,
     stood: Stood<u64>,
-    ran: Option<(VramBlock, u64)>,
+    tells: Option<(FenceWord, u64)>,
 }
 
 /// A register's word as the ram the psp loads names it.
@@ -569,7 +559,7 @@ impl VcnPowered {
         smu: &mut SmuState,
         block: VramBlock,
     ) -> Result<Self, (Self, Error)> {
-        p.vram_zero(block.at(0), (RING_AT + PAGE_SIZE) as usize);
+        p.vram_zero(block.at(0), (DONE_AT + PAGE_SIZE) as usize);
         p.vram_write32(
             block.at(SHARED_AT + FW_SHARED_PRESENT_FLAG_0),
             AMDGPU_FW_SHARED_FLAG_0_UNIFIED_QUEUE | AMDGPU_VCN_SMU_DPM_INTERFACE_FLAG,
@@ -841,17 +831,19 @@ impl Vcn {
             wptr,
             handed: 0,
             stood: Stood::UNSEEN,
-            ran: None,
+            tells: None,
         })
     }
 
     /// Whether a job was there to hand.
     fn hand_next<P: Platform>(&mut self, p: &P, waiting: &mut Waiting) -> bool {
-        let Some((came, job)) = waiting.oldest() else {
+        let Some(entry) = waiting.oldest() else {
             return false;
         };
-        *came = 0;
-        self.hand(p, job);
+        if let Some((_, job)) = entry {
+            self.hand(p, job);
+        }
+        *entry = None;
         true
     }
 
@@ -866,15 +858,10 @@ impl Vcn {
                 ib.dwords,
             ]);
         }
-        // The low half first: a reader between the two sees a number that is
-        // behind, never one that is ahead.
-        let fence = self.gmc.vram_to_mc(job.queue.at(OFF_FENCE).offset());
-        for (at, half) in [
-            (fence, job.seq as u32),
-            (fence.wrapping_add(4), (job.seq >> 32) as u32),
-        ] {
-            words.put(&[VCN_ENC_CMD_FENCE, at as u32, (at >> 32) as u32, half]);
-        }
+        self.handed = self.handed.wrapping_add(1);
+        let done = self.gmc.vram_to_mc(self.block.at(DONE_AT).offset());
+        let (lo, hi) = (done as u32, (done >> 32) as u32);
+        words.put(&[VCN_ENC_CMD_FENCE, lo, hi, self.handed as u32]);
         words.put(&[VCN_ENC_CMD_TRAP, VCN_ENC_CMD_END]);
 
         let need = (words.len as u32).wrapping_add(SUBMIT_WORDS - 1) & !(SUBMIT_WORDS - 1);
@@ -887,8 +874,7 @@ impl Vcn {
         }
         self.hdp.flush(p);
         self.wptr = self.wptr.wrapping_add(need) % RING_WORDS;
-        self.handed = self.handed.wrapping_add(1);
-        self.ran = Some((job.queue, job.seq));
+        self.tells = Some((job.queue, job.seq));
         ring_doorbell32(p, DOORBELL, self.wptr);
     }
 
@@ -900,14 +886,18 @@ impl Vcn {
         }
     }
 
-    fn stands<P: Platform>(&self, p: &P, start: u32) -> Pumped {
-        if rreg32(p, self.rptr) == self.wptr {
-            return Pumped::Idle;
+    /// The block writes through a context that reaches vram alone, so a queue's
+    /// word is written here.
+    fn stands<P: Platform>(&mut self, p: &P, start: u32) -> Pumped {
+        if p.vram_read32(self.block.at(DONE_AT)) != self.handed as u32 {
+            return Pumped::Running;
         }
-        let done = |(queue, seq): (VramBlock, u64)| p.vram_read64(queue.at(OFF_FENCE)) >= seq;
-        match self.ran.is_some_and(done) {
-            true => Pumped::Draining(self.drain(start)),
-            false => Pumped::Running,
+        if let Some((queue, seq)) = self.tells.take() {
+            queue.write(seq);
+        }
+        match rreg32(p, self.rptr) == self.wptr {
+            true => Pumped::Idle,
+            false => Pumped::Draining(self.drain(start)),
         }
     }
 }
