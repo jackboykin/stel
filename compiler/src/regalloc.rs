@@ -1307,17 +1307,9 @@ impl Webs {
     }
 }
 
-/// Where each value is live, as the lanes carry it.
-///
-/// A scalar value follows the branches the wave takes. A vector value follows
-/// the lanes: into a join with vector phis only from the blocks that name it,
-/// whose copies run as the last thing their lanes do before waiting there
-/// (`lower::flow`). Copies on an edge end what they overwrite on that edge.
-/// Lanes leaving for a join further on are the only ones running at their
-/// copies, so those copies keep clear of what those lanes carry there and
-/// nothing else: the waiting lanes' registers are not theirs to write. The
-/// lanes run on down the wave's branch until exec is written, and nothing
-/// there may read for them what a copy took (`regcheck` holds it to that).
+/// Where each value is live. Scalars follow the wave's branches, vectors the
+/// lanes (`Block::lanes`). Lanes waiting at a join keep their registers while
+/// others run, so copies must not overwrite them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PhiCopy {
     dst: Val,
@@ -1332,6 +1324,12 @@ pub(crate) struct Flow<'a> {
     copies: Vec<Vec<PhiCopy>>,
     pub(crate) vgprs: Set,
     live_in: Vec<Set>,
+}
+
+struct Ends {
+    after: Set,
+    leaving: Set,
+    live: Set,
 }
 
 impl<'a> Flow<'a> {
@@ -1363,7 +1361,7 @@ impl<'a> Flow<'a> {
                 }
             }
         }
-        let defined = Self::defined(func, &fixed, &copies);
+        let defined = Self::defined(func, &fixed);
         let mut flow = Self {
             func,
             fixed,
@@ -1389,7 +1387,7 @@ impl<'a> Flow<'a> {
     /// on, for no lanes, as when exec is empty and the program skips the
     /// region that defines it. An undefined value is defined nowhere: a
     /// read of it may find whatever its register holds.
-    fn defined(func: &Function, fixed: &[Option<PhysLoc>], copies: &[Vec<PhiCopy>]) -> Vec<Set> {
+    fn defined(func: &Function, fixed: &[Option<PhysLoc>]) -> Vec<Set> {
         let n = func.values.len();
         let mut from_launch = Set::new(n);
         (0..n)
@@ -1405,8 +1403,12 @@ impl<'a> Flow<'a> {
                 let made = blk.insts.iter().filter(|i| !matches!(i.op, Op::Undef));
                 made.filter_map(|i| i.dst)
                     .for_each(|d| out.put(d.0 as usize));
-                let lanes = copies[bi].iter().map(|c| c.target);
-                for to in blk.term.succs().into_iter().chain(lanes) {
+                for to in blk
+                    .term
+                    .succs()
+                    .into_iter()
+                    .chain(blk.lanes.iter().copied())
+                {
                     let mut next = at[to.0].clone();
                     next.join(&out);
                     changed |= next != at[to.0];
@@ -1506,57 +1508,57 @@ impl<'a> Flow<'a> {
         most
     }
 
+    fn ends(&self, bi: usize) -> Ends {
+        let blk = &self.func.blocks[bi];
+        let copies = &self.copies[bi];
+        let succs = blk.term.succs();
+        let mut after = Set::new(self.func.values.len());
+        blk.term.visit_uses(|u| after.put(u.0 as usize));
+        let (mut leaving, mut live) = (after.clone(), after.clone());
+        let wave = succs.iter().map(|&to| (to, false));
+        for (to, lanes) in wave.chain(blk.lanes.iter().map(|&to| (to, true))) {
+            let mut way = self.live_in[to.0].clone();
+            if lanes {
+                way.keep(&self.vgprs);
+            } else {
+                way.cut(&self.vgprs);
+            }
+            after.join(&way);
+            if !succs.contains(&to) {
+                leaving.join(&way);
+            }
+            let into = copies.iter().filter(|c| c.target == to);
+            into.for_each(|c| way.drop(c.dst.0 as usize));
+            live.join(&way);
+        }
+        for c in copies {
+            after.put(c.dst.0 as usize);
+            leaving.put(c.dst.0 as usize);
+            live.put(c.src.0 as usize);
+        }
+        Ends {
+            after,
+            leaving,
+            live,
+        }
+    }
+
     /// Walks block `bi` backward from its end, telling `def` each value it
     /// defines with the values live just after, and returns what is live at
     /// its start. A value with a fixed place holds it from launch, so nothing
     /// before its last use ends it.
     pub(crate) fn walk(&self, bi: usize, mut def: impl FnMut(Val, &Set, bool)) -> Set {
         let blk = &self.func.blocks[bi];
-        let copies = &self.copies[bi];
+        let Ends {
+            after,
+            leaving,
+            mut live,
+        } = self.ends(bi);
         let succs = blk.term.succs();
-        let mut lanes: Vec<BlockId> = copies.iter().map(|c| c.target).collect();
-        lanes.retain(|t| !succs.contains(t));
-        lanes.sort();
-        lanes.dedup();
-        let ways = succs.iter().map(|&s| (s, false));
-        let mut after = Set::new(self.func.values.len());
-        let mut leaving = after.clone();
-        let mut live = after.clone();
-        for (to, logical) in ways.chain(lanes.iter().map(|&t| (t, true))) {
-            let into = copies.iter().filter(|c| c.target == to);
-            let named = into.clone().any(|c| self.vgprs.has(c.dst.0 as usize));
-            let phis = &self.func.blocks[to.0].phis;
-            let waits = phis.iter().any(|p| self.vgprs.has(p.dst.0 as usize));
-            let mut way = self.live_in[to.0].clone();
-            if logical {
-                way.keep(&self.vgprs);
-                leaving.join(&way);
-            } else if waits && !named {
-                way.cut(&self.vgprs);
-            }
-            after.join(&way);
-            into.for_each(|c| way.drop(c.dst.0 as usize));
-            live.join(&way);
+        for c in &self.copies[bi] {
+            let far = !succs.contains(&c.target);
+            def(c.dst, if far { &leaving } else { &after }, false);
         }
-        blk.term.visit_uses(|u| after.put(u.0 as usize));
-        blk.term.visit_uses(|u| live.put(u.0 as usize));
-        blk.term.visit_uses(|u| leaving.put(u.0 as usize));
-        for c in copies {
-            after.put(c.dst.0 as usize);
-            leaving.put(c.dst.0 as usize);
-        }
-        for c in copies {
-            def(
-                c.dst,
-                if lanes.contains(&c.target) {
-                    &leaving
-                } else {
-                    &after
-                },
-                false,
-            );
-        }
-        copies.iter().for_each(|c| live.put(c.src.0 as usize));
         for inst in blk.insts.iter().rev() {
             if let Some(d) = inst.dst.filter(|d| self.fixed[d.0 as usize].is_none()) {
                 live.drop(d.0 as usize);
@@ -1575,30 +1577,7 @@ impl<'a> Flow<'a> {
 
     fn block_live_after(&self, bi: usize, keep: impl Fn(usize) -> bool) -> Vec<LiveAfter> {
         let blk = &self.func.blocks[bi];
-        let copies = &self.copies[bi];
-        let succs = blk.term.succs();
-        let mut lanes: Vec<BlockId> = copies.iter().map(|c| c.target).collect();
-        lanes.retain(|t| !succs.contains(t));
-        lanes.sort();
-        lanes.dedup();
-        let ways = succs.iter().map(|&s| (s, false));
-        let mut live = Set::new(self.func.values.len());
-        for (to, logical) in ways.chain(lanes.iter().map(|&t| (t, true))) {
-            let into = copies.iter().filter(|c| c.target == to);
-            let named = into.clone().any(|c| self.vgprs.has(c.dst.0 as usize));
-            let phis = &self.func.blocks[to.0].phis;
-            let waits = phis.iter().any(|p| self.vgprs.has(p.dst.0 as usize));
-            let mut way = self.live_in[to.0].clone();
-            if logical {
-                way.keep(&self.vgprs);
-            } else if waits && !named {
-                way.cut(&self.vgprs);
-            }
-            into.for_each(|c| way.drop(c.dst.0 as usize));
-            live.join(&way);
-        }
-        blk.term.visit_uses(|u| live.put(u.0 as usize));
-        copies.iter().for_each(|c| live.put(c.src.0 as usize));
+        let mut live = self.ends(bi).live;
         let mut out: Vec<LiveAfter> = (0..blk.insts.len())
             .map(|_| LiveAfter {
                 live: Set::new(self.func.values.len()),
@@ -1636,7 +1615,7 @@ struct LiveAfter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ir::{Addr, BinOp, CmpOp, Factors, Phi, Term, ValInfo};
     use crate::regcheck;
@@ -1667,6 +1646,12 @@ mod tests {
         }
         assert!(!scratch_v);
         (regs, scratch_s)
+    }
+
+    pub(crate) fn lanes_with_the_wave(func: &mut Function) {
+        for blk in &mut func.blocks {
+            blk.lanes = blk.term.succs();
+        }
     }
 
     /// Two moves into one register, each blocked by a reader of it, have no
@@ -1795,6 +1780,7 @@ mod tests {
         };
         func.blocks[b2.0].term = Term::EndPgm;
 
+        lanes_with_the_wave(&mut func);
         let ra = allocate(&func).unwrap();
         assert_eq!(regcheck::check(&func, &ra), Ok(()));
         assert_eq!(reg(&ra, first), reg(&ra, i));
@@ -1935,6 +1921,7 @@ mod tests {
         func.emit(b3, ValInfo::S1, Op::Bin(BinOp::Add, r, b_lo));
         func.blocks[b3.0].term = Term::EndPgm;
 
+        lanes_with_the_wave(&mut func);
         let ra = allocate(&func).unwrap();
         assert!(!ra.inst_relocs.is_empty(), "expected defragment in b1");
         verify_compute(&func, &ra);
@@ -2052,6 +2039,7 @@ mod tests {
         func.emit(b2, ValInfo::S1, Op::Bin(BinOp::Add, s, b_lo));
         func.blocks[b2.0].term = Term::EndPgm;
 
+        lanes_with_the_wave(&mut func);
         let ra = allocate(&func).unwrap();
         verify_compute(&func, &ra);
     }

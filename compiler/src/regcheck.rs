@@ -185,10 +185,6 @@ fn set_intersect(a: &mut Vec<SlotVal>, b: &[SlotVal]) {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct RegMap {
     regs: BTreeMap<u8, Vec<SlotVal>>,
-    /// What a register holds for the lanes that are not running, where the
-    /// running lanes' copies for a join further on have taken it. The
-    /// running lanes read the copy there until exec is next written.
-    away: BTreeMap<u8, Vec<SlotVal>>,
 }
 
 impl RegMap {
@@ -196,77 +192,30 @@ impl RegMap {
         self.regs.get(&r).map_or(&[], Vec::as_slice)
     }
 
-    fn set_single(&mut self, r: u8, sv: SlotVal) {
-        self.away.remove(&r);
-        self.regs.insert(r, vec![sv]);
-    }
-
     fn insert(&mut self, r: u8, sv: SlotVal) {
         set_insert(self.regs.entry(r).or_default(), sv);
     }
 
-    /// The running lanes' copies wrote `written`, leaving there what
-    /// `taken` holds; what was there is kept for the lanes away.
-    fn take_for_running_lanes(&mut self, written: &BTreeSet<u8>, taken: &Self) {
-        for &r in written {
-            let held = self.regs.remove(&r).unwrap_or_default();
-            self.away.insert(r, held);
-            self.copy_from_slice_kept(r, taken.get(r));
-        }
-    }
-
-    /// Exec is written: the lanes that run from here are taken to be the
-    /// ones that were away. A write that keeps the copying lanes running (an
-    /// `if` inside a uniform loop) would make that wrong. Keeping every copy
-    /// clear of all that is live after its block is sound whatever the
-    /// lowering does, and took
-    /// `more_values_than_fit_twice_carried_past_a_divergent_continue` from
-    /// 0.6 s to 7.2 s.
-    fn lanes_change(&mut self) {
-        for (r, held) in core::mem::take(&mut self.away) {
-            self.copy_from_slice_kept(r, &held);
-        }
-    }
-
-    fn copy_from_slice(&mut self, dst: u8, src_vals: &[SlotVal]) {
-        self.away.remove(&dst);
-        self.copy_from_slice_kept(dst, src_vals);
-    }
-
-    fn copy_from_slice_kept(&mut self, dst: u8, src_vals: &[SlotVal]) {
-        if src_vals.is_empty() {
+    fn put(&mut self, dst: u8, vals: Vec<SlotVal>) {
+        if vals.is_empty() {
             self.regs.remove(&dst);
         } else {
-            self.regs.insert(dst, src_vals.to_vec());
+            self.regs.insert(dst, vals);
         }
     }
 
     fn clear(&mut self, r: u8) {
-        self.away.remove(&r);
         self.regs.remove(&r);
     }
 
     fn remove_val(&mut self, val: Val) {
-        for held in [&mut self.regs, &mut self.away] {
-            held.retain(|_, vs| {
-                vs.retain(|sv| sv.val != val);
-                !vs.is_empty()
-            });
-        }
+        self.regs.retain(|_, vs| {
+            vs.retain(|sv| sv.val != val);
+            !vs.is_empty()
+        });
     }
 
     fn meet_with(&mut self, other: &Self) {
-        // Where one side's lanes took no register, the lanes away hold what
-        // the running ones do. A register known to be taken stays so, even
-        // with nothing known of what it held.
-        let taken: BTreeSet<u8> = self.away.keys().chain(other.away.keys()).copied().collect();
-        for r in taken {
-            let theirs = other.away.get(&r).map_or(other.get(r), Vec::as_slice);
-            let ours = self.away.get(&r).map_or(self.get(r), Vec::as_slice);
-            let mut both = ours.to_vec();
-            set_intersect(&mut both, theirs);
-            self.away.insert(r, both);
-        }
         self.regs.retain(|r, vs| match other.regs.get(r) {
             Some(ov) => {
                 set_intersect(vs, ov);
@@ -376,69 +325,40 @@ type ScalarState = Lattice<ScalarKnown>;
 type VectorState = Lattice<RegMap>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct WaveState {
-    scalar: ScalarState,
-    vector: VectorState,
-}
-
-impl WaveState {
-    fn top() -> Self {
-        Self {
-            scalar: ScalarState::Top,
-            vector: VectorState::Top,
-        }
-    }
-
-    fn reachable(&self) -> bool {
-        self.scalar != ScalarState::Top || self.vector != VectorState::Top
-    }
-
-    fn meet_with(&mut self, other: &Self) -> bool {
-        let mut changed = self.scalar.meet_with(&other.scalar);
-        changed |= self.vector.meet_with(&other.vector);
-        changed
-    }
-}
-
-/// Wave state split by hardware `EXEC`: `active` (`exec != 0`, with whether
-/// `exec` may still be zero on entry to `CondBranchExecZ`) and `zero`
-/// (`exec == 0`, where scalar ops run and vector ops are masked off).
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct BlockState {
-    active: WaveState,
+    active: ScalarState,
     may_be_zero: bool,
-    zero: WaveState,
+    zero: ScalarState,
+    lane: VectorState,
+    parked: VectorState,
+    gone: BTreeSet<BlockId>,
 }
 
 impl BlockState {
     fn top() -> Self {
         Self {
-            active: WaveState::top(),
+            active: ScalarState::Top,
             may_be_zero: false,
-            zero: WaveState::top(),
+            zero: ScalarState::Top,
+            lane: VectorState::Top,
+            parked: VectorState::Top,
+            gone: BTreeSet::new(),
         }
     }
 
     fn reachable(&self) -> bool {
-        self.active.reachable() || self.zero.reachable()
+        self.active != ScalarState::Top || self.zero != ScalarState::Top
     }
+}
 
-    fn meet_active(&mut self, wave: &WaveState, may_be_zero: bool) -> bool {
-        let mut changed = self.active.meet_with(wave);
-        if wave.reachable() && may_be_zero && !self.may_be_zero {
-            self.may_be_zero = true;
-            changed = true;
-        }
-        changed
-    }
+fn raise(flag: &mut bool, to: bool) -> bool {
+    to && !core::mem::replace(flag, *flag || to)
 }
 
 struct CfgInfo {
     lin_succs: Vec<Vec<BlockId>>,
     scalar_phis: Vec<Vec<usize>>,
     vector_phis: Vec<Vec<usize>>,
-    vec_phi_preds: Vec<BTreeSet<BlockId>>,
-    logical_targets: Vec<Vec<BlockId>>,
     const_zero: Vec<bool>,
     undef: Vec<bool>,
 }
@@ -459,7 +379,7 @@ pub fn check(func: &Function, ra: &RegAlloc) -> Result<(), CheckError> {
     let ctx = Ctx {
         func,
         ra,
-        cfg: build_cfg(func, ra),
+        cfg: build_cfg(func),
     };
     let states = ctx.analyze(entry_s, entry_v);
     ctx.verify_blocks(&states)
@@ -670,8 +590,54 @@ fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMa
         }
         validate_term_static(func, At { ra, cur: &cur }, block, &blk.term)?;
     }
+    validate_ways(func)?;
     validate_edge_copies_static(func, ra)?;
     Ok((entry_s, entry_v))
+}
+
+fn validate_ways(func: &Function) -> Result<(), CheckError> {
+    let n = func.blocks.len();
+    let mut wave = vec![BTreeSet::new(); n];
+    let mut lanes = wave.clone();
+    for blk in &func.blocks {
+        for to in blk.term.succs() {
+            wave[to.0].insert(blk.id);
+        }
+        for to in &blk.lanes {
+            lanes[to.0].insert(blk.id);
+        }
+    }
+    for blk in &func.blocks {
+        for phi in &blk.phis {
+            let vector = func.info(phi.dst).bank == Bank::Vgpr;
+            let ways = if vector { &lanes } else { &wave };
+            let mut named = BTreeMap::new();
+            for &(from, iv) in &phi.incoming {
+                if named.insert(from, iv).is_some_and(|other| other != iv) {
+                    return Err(CheckError::InvalidOperand {
+                        block: from,
+                        site: Site::Edge(blk.id),
+                        msg: "conflicting phi incoming values on one edge",
+                    });
+                }
+            }
+            if let Some(&from) = ways[blk.id.0].iter().find(|from| !named.contains_key(from)) {
+                return Err(CheckError::MissingPhiIncoming {
+                    from,
+                    to: blk.id,
+                    phi_dst: phi.dst,
+                });
+            }
+            if let Some(&from) = named.keys().find(|from| !ways[blk.id.0].contains(from)) {
+                return Err(CheckError::InvalidOperand {
+                    block: from,
+                    site: Site::Edge(blk.id),
+                    msg: "a phi names a block that does not lead to its own",
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_phis_static(
@@ -1328,12 +1294,11 @@ fn validate_edge_copies_static(func: &Function, ra: &RegAlloc) -> Result<(), Che
     Ok(())
 }
 
-fn build_cfg(func: &Function, ra: &RegAlloc) -> CfgInfo {
+fn build_cfg(func: &Function) -> CfgInfo {
     let n = func.blocks.len();
     let lin_succs: Vec<Vec<BlockId>> = func.blocks.iter().map(|b| b.term.succs()).collect();
     let mut scalar_phis = vec![Vec::new(); n];
     let mut vector_phis = vec![Vec::new(); n];
-    let mut vec_phi_preds = vec![BTreeSet::new(); n];
     let mut const_zero = vec![false; func.values.len()];
     let mut undef = vec![false; func.values.len()];
 
@@ -1341,7 +1306,6 @@ fn build_cfg(func: &Function, ra: &RegAlloc) -> CfgInfo {
         for (pi, phi) in blk.phis.iter().enumerate() {
             if func.info(phi.dst).bank == Bank::Vgpr {
                 vector_phis[bi].push(pi);
-                vec_phi_preds[bi].extend(phi.incoming.iter().map(|&(pred, _)| pred));
             } else {
                 scalar_phis[bi].push(pi);
             }
@@ -1355,26 +1319,10 @@ fn build_cfg(func: &Function, ra: &RegAlloc) -> CfgInfo {
             }
         }
     }
-    let phi_edges = vec_phi_preds
-        .iter()
-        .enumerate()
-        .flat_map(|(to, preds)| preds.iter().map(move |&from| (from, BlockId(to))));
-    let mut logical_sets = vec![BTreeSet::new(); n];
-    for (from, to) in phi_edges.chain(ra.edge_copies.keys().copied()) {
-        if !lin_succs[from.0].contains(&to) {
-            logical_sets[from.0].insert(to);
-        }
-    }
-    let logical_targets = logical_sets
-        .into_iter()
-        .map(|s| s.into_iter().collect())
-        .collect();
     CfgInfo {
         lin_succs,
         scalar_phis,
         vector_phis,
-        vec_phi_preds,
-        logical_targets,
         const_zero,
         undef,
     }
@@ -1407,10 +1355,23 @@ fn apply_scalar_copies(sk: &mut ScalarKnown, copies: &[EdgeCopy]) {
         if let (PhysLoc::Sgpr(d), PhysLoc::Sgpr(s)) = (c.dst, c.src) {
             for k in 0..c.width {
                 let vals = sk.sgpr.get(s + k).to_vec();
-                sk.sgpr.copy_from_slice(d + k, &vals);
+                sk.sgpr.put(d + k, vals);
             }
         }
     }
+}
+
+fn copied_lane(lane: &VectorState, scalar: &ScalarState, copies: &[EdgeCopy]) -> VectorState {
+    let VectorState::Known(vk) = lane else {
+        return VectorState::Top;
+    };
+    let mut vk = vk.clone();
+    let sk = match scalar {
+        ScalarState::Known(sk) => Some(sk),
+        ScalarState::Top => None,
+    };
+    apply_vector_copies(&mut vk, sk, copies);
+    VectorState::Known(vk)
 }
 
 fn apply_vector_copies(vk: &mut RegMap, sk: Option<&ScalarKnown>, copies: &[EdgeCopy]) {
@@ -1419,13 +1380,13 @@ fn apply_vector_copies(vk: &mut RegMap, sk: Option<&ScalarKnown>, copies: &[Edge
             (PhysLoc::Vgpr(d), PhysLoc::Vgpr(s)) => {
                 for k in 0..c.width {
                     let vals = vk.get(s + k).to_vec();
-                    vk.copy_from_slice(d + k, &vals);
+                    vk.put(d + k, vals);
                 }
             }
             (PhysLoc::Vgpr(d), PhysLoc::Sgpr(s)) => {
                 for k in 0..c.width {
                     let vals = sk.map_or(&[][..], |x| x.sgpr.get(s + k));
-                    vk.copy_from_slice(d + k, vals);
+                    vk.put(d + k, vals.to_vec());
                 }
             }
             _ => {}
@@ -1621,7 +1582,7 @@ impl Ctx<'_> {
 
     fn apply_inst_reloc(
         &self,
-        st: &mut BlockState,
+        state: &mut BlockState,
         cur: &mut BTreeMap<Val, PhysLoc>,
         block: BlockId,
         ii: usize,
@@ -1629,36 +1590,31 @@ impl Ctx<'_> {
         let Some(reloc) = self.ra.inst_relocs.get(&(block, ii)) else {
             return;
         };
-        for wave in [&mut st.active, &mut st.zero] {
-            if let ScalarState::Known(sk) = &mut wave.scalar {
+        state.lane = copied_lane(&state.lane, &state.active, &reloc.copies);
+        for scalar in [&mut state.active, &mut state.zero] {
+            if let ScalarState::Known(sk) = scalar {
                 apply_scalar_copies(sk, &reloc.copies);
             }
         }
-        for &(v, l) in &reloc.moves {
-            cur.insert(v, l);
-        }
+        cur.extend(reloc.moves.iter().copied());
     }
 
-    fn step_inst(
-        &self,
-        state: &mut BlockState,
-        block: BlockId,
-        inst: &Inst,
-        cur: &BTreeMap<Val, PhysLoc>,
-    ) {
+    fn step_inst(&self, state: &mut BlockState, inst: &Inst, cur: &BTreeMap<Val, PhysLoc>) {
         if self.func.fixed_loc(&inst.op).is_some() {
             return;
         }
         let dst_bank = inst.dst.map(|d| self.func.info(d).bank);
         if let Some(dst) = inst.dst
-            && let Some(dst_loc) = self.ra.loc[dst.0 as usize]
+            && let Some(at) = self.ra.loc[dst.0 as usize]
         {
-            self.apply_def(&mut state.active, inst, dst, dst_loc, cur, true);
-            self.apply_def(&mut state.zero, inst, dst, dst_loc, cur, false);
+            self.apply_def(&mut state.active, &mut state.lane, inst, dst, cur);
+            if !matches!(at, PhysLoc::Vgpr(_)) {
+                self.apply_def(&mut state.zero, &mut VectorState::Top, inst, dst, cur);
+            }
         }
         let clob = op_clobbers(&inst.op, dst_bank);
-        for (wave, run_vec) in [(&mut state.active, true), (&mut state.zero, false)] {
-            if let ScalarState::Known(sk) = &mut wave.scalar {
+        for scalar in [&mut state.active, &mut state.zero] {
+            if let ScalarState::Known(sk) = scalar {
                 if clob.scc {
                     sk.scc.clear();
                 }
@@ -1666,113 +1622,96 @@ impl Ctx<'_> {
                     sk.sgpr.clear(self.ra.scratch_sgpr);
                 }
             }
-            if run_vec
-                && clob.scratch_vgpr
-                && let VectorState::Known(vk) = &mut wave.vector
-            {
-                vk.clear(self.ra.scratch_vgpr);
-            }
         }
-        self.step_exec(state, block, &inst.op);
+        if clob.scratch_vgpr
+            && let VectorState::Known(vk) = &mut state.lane
+        {
+            vk.clear(self.ra.scratch_vgpr);
+        }
+    }
+
+    fn lessens(&self, block: BlockId, mask: Val) -> bool {
+        let insts = &self.func.blocks[block.0].insts;
+        let made = insts.iter().find(|i| i.dst == Some(mask));
+        made.is_some_and(|i| match i.op {
+            Op::Cmp(..) | Op::Bin(BinOp::AndN2, ..) => true,
+            Op::Const(lanes) => lanes == 0,
+            Op::Copy(of) => self.lessens(block, of),
+            Op::Bin(BinOp::Or, a, b) => self.lessens(block, a) && self.lessens(block, b),
+            _ => false,
+        })
     }
 
     fn step_exec(&self, state: &mut BlockState, block: BlockId, op: &Op) {
-        let writes = matches!(
-            op,
-            Op::ExecSet(_) | Op::ExecOr(_) | Op::ExecSaveAnd(_) | Op::ExecMaskOff(_) | Op::ExecWqm
-        );
-        if let (true, VectorState::Known(vk)) = (writes, &mut state.active.vector) {
-            vk.lanes_change();
+        let reachable = state.active != ScalarState::Top;
+        let parks = match *op {
+            Op::ExecSet(mask) => self.lessens(block, mask),
+            Op::ExecSaveAnd(_) | Op::ExecMaskOff(_) => true,
+            _ => false,
+        };
+        if parks {
+            state.parked.meet_with(&state.lane);
         }
         match *op {
-            Op::ExecSet(mask) => {
-                if self.cfg.const_zero[mask.0 as usize] {
-                    state.zero.meet_with(&state.active);
-                    state.active = WaveState::top();
-                    state.may_be_zero = false;
-                } else {
-                    state.active.meet_with(&state.zero);
-                    if state.active.reachable() {
-                        state.may_be_zero = true;
-                    }
-                    state.zero = WaveState::top();
-                }
+            Op::ExecSet(mask) if self.cfg.const_zero[mask.0 as usize] => {
+                state.zero.meet_with(&state.active);
+                state.active = ScalarState::Top;
+                state.may_be_zero = false;
+                state.gone.clear();
+            }
+            Op::ExecSet(_) => {
+                state.active.meet_with(&state.zero);
+                state.may_be_zero |= state.active != ScalarState::Top;
+                state.zero = ScalarState::Top;
+                state.gone.clear();
             }
             Op::ExecOr(_) => {
-                state.active.scalar.meet_with(&state.zero.scalar);
-                if self.cfg.vector_phis[block.0].is_empty() {
-                    state.active.vector.meet_with(&state.zero.vector);
-                }
-                if state.active.reachable() {
-                    state.may_be_zero = true;
-                }
-                state.zero = WaveState::top();
+                state.active.meet_with(&state.zero);
+                state.may_be_zero |= state.active != ScalarState::Top;
+                state.zero = ScalarState::Top;
             }
-            Op::ExecSaveAnd(_) | Op::ExecMaskOff(_) if state.active.reachable() => {
-                state.may_be_zero = true;
-            }
+            Op::ExecSaveAnd(_) | Op::ExecMaskOff(_) if reachable => state.may_be_zero = true,
             _ => {}
         }
     }
 
     fn apply_def(
         &self,
-        wave: &mut WaveState,
+        scalar: &mut ScalarState,
+        lane: &mut VectorState,
         inst: &Inst,
         dst: Val,
-        dst_loc: PhysLoc,
         cur: &BTreeMap<Val, PhysLoc>,
-        run_vec: bool,
     ) {
-        if !run_vec && matches!(dst_loc, PhysLoc::Vgpr(_)) {
+        let Some(at) = self.ra.loc[dst.0 as usize] else {
             return;
-        }
+        };
         let w = self.func.info(dst).width;
         let loc = |v: Val| self.loc_in(cur, v);
-        let alias_src: Option<Vec<(PhysLoc, u8)>> = match inst.op {
+        let from: Option<Vec<(PhysLoc, u8)>> = match inst.op {
             Op::Copy(s) => loc(s).map(|l| (0..w).map(|sub| (l, sub)).collect()),
             Op::Extract(tup, idx) => loc(tup).map(|l| (0..w).map(|sub| (l, idx + sub)).collect()),
             Op::Combine(ref parts) => parts.iter().map(|&p| Some((loc(p)?, 0))).collect(),
             _ => None,
         };
-        let copied: Vec<Vec<SlotVal>> = (alias_src.into_iter().flatten())
-            .map(|(src_loc, sub)| read_slot_vals(&wave.scalar, &wave.vector, src_loc, sub))
+        let mut held: Vec<Vec<SlotVal>> = (from.into_iter().flatten())
+            .map(|(at, sub)| read_slot_vals(scalar, lane, at, sub))
             .collect();
-        if let ScalarState::Known(sk) = &mut wave.scalar {
+        held.resize(w.into(), Vec::new());
+        if let ScalarState::Known(sk) = scalar {
             sk.remove_val(dst);
         }
-        if run_vec && let VectorState::Known(vk) = &mut wave.vector {
+        if let VectorState::Known(vk) = lane {
             vk.remove_val(dst);
         }
-        for sub in 0..w {
-            let sv = SlotVal { val: dst, sub };
-            let preserved = copied.get(sub as usize);
-            match dst_loc {
-                PhysLoc::Sgpr(r) => {
-                    if let ScalarState::Known(sk) = &mut wave.scalar {
-                        if let Some(vals) = preserved {
-                            sk.sgpr.copy_from_slice(r + sub, vals);
-                            sk.sgpr.insert(r + sub, sv);
-                        } else {
-                            sk.sgpr.set_single(r + sub, sv);
-                        }
-                    }
-                }
-                PhysLoc::Vgpr(r) => {
-                    if let VectorState::Known(vk) = &mut wave.vector {
-                        if let Some(vals) = preserved {
-                            vk.copy_from_slice(r + sub, vals);
-                            vk.insert(r + sub, sv);
-                        } else {
-                            vk.set_single(r + sub, sv);
-                        }
-                    }
-                }
-                PhysLoc::Scc => {
-                    if let ScalarState::Known(sk) = &mut wave.scalar {
-                        sk.scc = vec![sv];
-                    }
-                }
+        for (sub, mut vals) in (0..w).zip(held) {
+            vals.retain(|sv| sv.val != dst);
+            set_insert(&mut vals, SlotVal { val: dst, sub });
+            match (at, &mut *scalar, &mut *lane) {
+                (PhysLoc::Sgpr(r), ScalarState::Known(sk), _) => sk.sgpr.put(r + sub, vals),
+                (PhysLoc::Scc, ScalarState::Known(sk), _) => sk.scc = vals,
+                (PhysLoc::Vgpr(r), _, VectorState::Known(vk)) => vk.put(r + sub, vals),
+                _ => {}
             }
         }
     }
@@ -1781,12 +1720,10 @@ impl Ctx<'_> {
         let n = self.func.blocks.len();
         let mut states = vec![BlockState::top(); n];
         states[0] = BlockState {
-            active: WaveState {
-                scalar: ScalarState::Known(entry_s),
-                vector: VectorState::Known(entry_v),
-            },
+            active: ScalarState::Known(entry_s),
             may_be_zero: true,
-            zero: WaveState::top(),
+            lane: VectorState::Known(entry_v),
+            ..BlockState::top()
         };
 
         let mut queue = vec![BlockId(0)];
@@ -1799,175 +1736,112 @@ impl Ctx<'_> {
             let mut cur = self.ra.block_entry(bi);
             for (ii, inst) in self.func.blocks[bi.0].insts.iter().enumerate() {
                 self.apply_inst_reloc(&mut st, &mut cur, bi, ii);
-                self.step_inst(&mut st, bi, inst, &cur);
+                self.step_inst(&mut st, inst, &cur);
+                self.step_exec(&mut st, bi, &inst.op);
             }
-            self.propagate_block(bi, &st, &mut states, &mut queue, &mut in_queue);
+            for to in self.propagate(bi, &st, &mut states) {
+                if !core::mem::replace(&mut in_queue[to.0], true) {
+                    queue.push(to);
+                }
+            }
         }
         states
     }
 
-    fn step_scalar_edge(&self, s: &ScalarState, bi: BlockId, succ: BlockId) -> ScalarState {
+    fn copies(&self, from: BlockId, to: BlockId) -> &[EdgeCopy] {
+        let copies = self.ra.edge_copies.get(&(from, to));
+        copies.map_or(&[][..], Vec::as_slice)
+    }
+
+    fn scalar_edge(&self, s: &ScalarState, from: BlockId, to: BlockId) -> ScalarState {
         let ScalarState::Known(sk) = s else {
             return ScalarState::Top;
         };
-        let copies = self
-            .ra
-            .edge_copies
-            .get(&(bi, succ))
-            .map_or(&[][..], Vec::as_slice);
-        let mut s_edge = sk.clone();
-        apply_scalar_copies(&mut s_edge, copies);
-        let pairs = phi_pairs_for_edge(
-            &self.func.blocks[succ.0].phis,
-            &self.cfg.scalar_phis[succ.0],
-            bi,
-        );
-        self.rename(&mut s_edge.sgpr, &pairs);
-        ScalarState::Known(s_edge)
+        let mut sk = sk.clone();
+        apply_scalar_copies(&mut sk, self.copies(from, to));
+        let phis = &self.cfg.scalar_phis[to.0];
+        let pairs = phi_pairs_for_edge(&self.func.blocks[to.0].phis, phis, from);
+        self.rename(&mut sk.sgpr, &pairs);
+        ScalarState::Known(sk)
     }
 
-    fn step_active_vec_edge(&self, wave: &WaveState, bi: BlockId, succ: BlockId) -> VectorState {
-        let carries =
-            self.cfg.vector_phis[succ.0].is_empty() || self.cfg.vec_phi_preds[succ.0].contains(&bi);
-        if !carries {
-            return VectorState::Top;
-        }
-        let VectorState::Known(vk) = &wave.vector else {
-            return VectorState::Top;
-        };
-        let s_ref = match &wave.scalar {
-            ScalarState::Known(sk) => Some(sk),
-            ScalarState::Top => None,
-        };
-        let copies = self
-            .ra
-            .edge_copies
-            .get(&(bi, succ))
-            .map_or(&[][..], Vec::as_slice);
-        let mut v_edge = vk.clone();
-        apply_vector_copies(&mut v_edge, s_ref, copies);
-        let pairs = phi_pairs_for_edge(
-            &self.func.blocks[succ.0].phis,
-            &self.cfg.vector_phis[succ.0],
-            bi,
-        );
-        self.rename(&mut v_edge, &pairs);
-        // The block's lanes ran their copies for the joins further on, and
-        // run on down this branch.
-        let mut left = vk.clone();
-        let mut written = BTreeSet::new();
-        for &target in &self.cfg.logical_targets[bi.0] {
-            let copies = self.ra.edge_copies.get(&(bi, target));
-            let copies = copies.map_or(&[][..], Vec::as_slice);
-            apply_vector_copies(&mut left, s_ref, copies);
-            for c in copies {
-                if let PhysLoc::Vgpr(d) = c.dst {
-                    written.extend(d..d + c.width);
-                }
-            }
-        }
-        v_edge.take_for_running_lanes(&written, &left);
-        VectorState::Known(v_edge)
+    fn held(&self, st: &BlockState, from: BlockId) -> impl Iterator<Item = &BlockId> {
+        let near = &self.cfg.lin_succs[from.0];
+        let whole = st.parked == VectorState::Top;
+        let phis = &self.cfg.vector_phis;
+        let lanes = self.func.blocks[from.0].lanes.iter();
+        lanes.filter(move |t| !near.contains(t) && (whole || !phis[t.0].is_empty()))
     }
 
-    fn propagate_block(
-        &self,
-        bi: BlockId,
-        st: &BlockState,
-        states: &mut [BlockState],
-        queue: &mut Vec<BlockId>,
-        in_queue: &mut [bool],
-    ) {
-        let mut enqueue = |t: BlockId| {
-            if !in_queue[t.0] {
-                in_queue[t.0] = true;
-                queue.push(t);
-            }
-        };
+    fn lane_edge(&self, st: &BlockState, from: BlockId, to: BlockId) -> VectorState {
+        let near = self.cfg.lin_succs[from.0].contains(&to);
+        let waits = near && self.held(st, from).next().is_some() && st.parked != VectorState::Top;
+        let mut lane = if waits { &st.parked } else { &st.lane }.clone();
+        for &t in self
+            .held(st, from)
+            .filter(|_| !waits)
+            .chain(near.then_some(&to))
+        {
+            lane = copied_lane(&lane, &st.active, self.copies(from, t));
+        }
+        if let VectorState::Known(vk) = &mut lane {
+            let phis = &self.cfg.vector_phis[to.0];
+            let pairs = phi_pairs_for_edge(&self.func.blocks[to.0].phis, phis, from);
+            self.rename(vk, &pairs);
+        }
+        lane
+    }
 
-        for &succ in &self.cfg.lin_succs[bi.0] {
-            let mut changed = false;
-            match self.func.blocks[bi.0].term {
-                Term::CondBranchExecZ {
-                    if_zero,
-                    if_nonzero,
-                } => {
-                    if succ == if_zero {
-                        let mut z = st.zero.clone();
-                        if st.may_be_zero {
-                            z.meet_with(&st.active);
-                        }
-                        if z.reachable() {
-                            let z_edge = WaveState {
-                                scalar: self.step_scalar_edge(&z.scalar, bi, succ),
-                                vector: z.vector,
-                            };
-                            changed |= states[succ.0].zero.meet_with(&z_edge);
-                        }
-                    }
-                    if succ == if_nonzero && st.active.reachable() {
-                        let a_edge = WaveState {
-                            scalar: self.step_scalar_edge(&st.active.scalar, bi, succ),
-                            vector: self.step_active_vec_edge(&st.active, bi, succ),
-                        };
-                        changed |= states[succ.0].meet_active(&a_edge, false);
-                    }
-                }
-                Term::Branch(_)
-                | Term::CondBranchScc { .. }
-                | Term::TailJump { .. }
-                | Term::EndPgm => {
-                    if st.active.reachable() {
-                        let a_edge = WaveState {
-                            scalar: self.step_scalar_edge(&st.active.scalar, bi, succ),
-                            vector: self.step_active_vec_edge(&st.active, bi, succ),
-                        };
-                        changed |= states[succ.0].meet_active(&a_edge, st.may_be_zero);
-                    }
-                    if st.zero.reachable() {
-                        let z_edge = WaveState {
-                            scalar: self.step_scalar_edge(&st.zero.scalar, bi, succ),
-                            vector: st.zero.vector.clone(),
-                        };
-                        changed |= states[succ.0].zero.meet_with(&z_edge);
-                    }
+    fn propagate(&self, from: BlockId, st: &BlockState, states: &mut [BlockState]) -> Vec<BlockId> {
+        let mut to_do = Vec::new();
+        let blk = &self.func.blocks[from.0];
+        for &succ in &self.cfg.lin_succs[from.0] {
+            let (active, zero) = self.ways(st, from, succ);
+            let next = &mut states[succ.0];
+            let mut changed = next.zero.meet_with(&self.scalar_edge(&zero, from, succ));
+            if active != ScalarState::Top {
+                changed |= next
+                    .active
+                    .meet_with(&self.scalar_edge(&active, from, succ));
+                let by_exec = matches!(blk.term, Term::CondBranchExecZ { .. });
+                changed |= raise(&mut next.may_be_zero, st.may_be_zero && !by_exec);
+                let left = st.lane != VectorState::Top && !blk.lanes.contains(&succ);
+                let left = blk.lanes.iter().filter(|_| left).chain(self.held(st, from));
+                for &to in st.gone.iter().chain(left).filter(|&&to| to != succ) {
+                    changed |= next.gone.insert(to);
                 }
             }
             if changed {
-                enqueue(succ);
+                to_do.push(succ);
             }
         }
+        for &to in &blk.lanes {
+            let lane = self.lane_edge(st, from, to);
+            if states[to.0].lane.meet_with(&lane) {
+                to_do.push(to);
+            }
+        }
+        to_do
+    }
 
-        if !self.cfg.logical_targets[bi.0].is_empty()
-            && let VectorState::Known(vk) = &st.active.vector
+    fn ways(&self, st: &BlockState, from: BlockId, succ: BlockId) -> (ScalarState, ScalarState) {
+        let (mut active, mut zero) = (st.active.clone(), st.zero.clone());
+        if let Term::CondBranchExecZ {
+            if_zero,
+            if_nonzero,
+        } = self.func.blocks[from.0].term
         {
-            let s_ref = match &st.active.scalar {
-                ScalarState::Known(sk) => Some(sk),
-                ScalarState::Top => None,
-            };
-            let mut v_log = vk.clone();
-            for &target in &self.cfg.logical_targets[bi.0] {
-                if let Some(copies) = self.ra.edge_copies.get(&(bi, target)) {
-                    apply_vector_copies(&mut v_log, s_ref, copies);
-                }
+            if st.may_be_zero {
+                zero.meet_with(&st.active);
             }
-            for &target in &self.cfg.logical_targets[bi.0] {
-                let mut v_edge = v_log.clone();
-                let pairs = phi_pairs_for_edge(
-                    &self.func.blocks[target.0].phis,
-                    &self.cfg.vector_phis[target.0],
-                    bi,
-                );
-                self.rename(&mut v_edge, &pairs);
-                if states[target.0]
-                    .active
-                    .vector
-                    .meet_with(&VectorState::Known(v_edge))
-                {
-                    enqueue(target);
-                }
+            if succ != if_zero {
+                zero = ScalarState::Top;
+            }
+            if succ != if_nonzero {
+                active = ScalarState::Top;
             }
         }
+        (active, zero)
     }
 
     fn rename(&self, regs: &mut RegMap, pairs: &[(Val, Val)]) {
@@ -2018,26 +1892,49 @@ impl Ctx<'_> {
         let loc = self
             .loc_in(cur, val)
             .ok_or(CheckError::Unallocated { val })?;
-        let is_vec = matches!(loc, PhysLoc::Vgpr(_));
         let check_one = |s: &ScalarState, v: &VectorState| match sub_only {
             Some(_) if self.cfg.undef[val.0 as usize] => Ok(()),
             Some(sub) => check_slot_present(s, v, block, site, SlotVal { val, sub }, loc),
             None => self.check_val_present(s, v, cur, block, site, val),
         };
-        if is_vec {
-            if st.active.reachable() {
-                check_one(&st.active.scalar, &st.active.vector)?;
+        if matches!(loc, PhysLoc::Vgpr(_)) {
+            if st.active != ScalarState::Top {
+                check_one(&st.active, &st.lane)?;
             }
-        } else {
-            if st.active.scalar != ScalarState::Top {
-                check_one(&st.active.scalar, &st.active.vector)?;
+            return Ok(());
+        }
+        for scalar in [&st.active, &st.zero] {
+            if *scalar != ScalarState::Top {
+                check_one(scalar, &st.lane)?;
             }
-            if st.zero.scalar != ScalarState::Top {
-                check_one(&st.zero.scalar, &st.zero.vector)?;
-            }
-            if st.active.scalar == ScalarState::Top && st.zero.scalar == ScalarState::Top {
-                check_one(&ScalarState::Top, &VectorState::Top)?;
-            }
+        }
+        Ok(())
+    }
+
+    fn check_lanes_here(
+        &self,
+        st: &BlockState,
+        block: BlockId,
+        ii: usize,
+        inst: &Inst,
+    ) -> Result<(), CheckError> {
+        let vector = |v: Val| self.func.info(v).bank == Bank::Vgpr;
+        let mut touches = inst.dst.is_some_and(vector);
+        inst.op.visit_uses(|u| touches |= vector(u));
+        let free = matches!(inst.op, Op::Const(_) | Op::Undef);
+        if !touches || free || st.active == ScalarState::Top {
+            return Ok(());
+        }
+        let refuse = |msg| CheckError::InvalidOperand {
+            block,
+            site: Site::Inst(ii),
+            msg,
+        };
+        if st.lane == VectorState::Top {
+            return Err(refuse("a vector instruction where no lane comes"));
+        }
+        if !st.gone.is_empty() {
+            return Err(refuse("a vector instruction under lanes that have gone on"));
         }
         Ok(())
     }
@@ -2054,6 +1951,7 @@ impl Ctx<'_> {
             for (ii, inst) in blk.insts.iter().enumerate() {
                 self.apply_inst_reloc(&mut st, &mut cur, block, ii);
                 let site = Site::Inst(ii);
+                self.check_lanes_here(&st, block, ii, inst)?;
                 if self.func.fixed_loc(&inst.op).is_some()
                     && let Some(dst) = inst.dst
                 {
@@ -2074,7 +1972,8 @@ impl Ctx<'_> {
                         return Err(e);
                     }
                 }
-                self.step_inst(&mut st, block, inst, &cur);
+                self.step_inst(&mut st, inst, &cur);
+                self.step_exec(&mut st, block, &inst.op);
             }
 
             let mut term_err = None;
@@ -2101,214 +2000,62 @@ impl Ctx<'_> {
         cur: &BTreeMap<Val, PhysLoc>,
     ) -> Result<(), CheckError> {
         for &succ in &self.cfg.lin_succs[from.0] {
-            let copies = self
-                .ra
-                .edge_copies
-                .get(&(from, succ))
-                .map_or(&[][..], Vec::as_slice);
-            let (check_active, check_zero) = match self.func.blocks[from.0].term {
-                Term::CondBranchExecZ {
-                    if_zero,
-                    if_nonzero,
-                } => (
-                    succ == if_nonzero && st.active.reachable(),
-                    succ == if_zero && (st.zero.reachable() || st.may_be_zero),
-                ),
-                Term::Branch(_)
-                | Term::CondBranchScc { .. }
-                | Term::TailJump { .. }
-                | Term::EndPgm => (st.active.reachable(), st.zero.reachable()),
-            };
-            if check_active {
-                if st.active.scalar != ScalarState::Top {
-                    self.verify_scalar_phi_edge(from, succ, &st.active, cur, copies)?;
-                }
-                if self.cfg.vec_phi_preds[succ.0].contains(&from)
-                    && st.active.vector != VectorState::Top
-                {
-                    self.verify_vector_phi_edge(from, succ, &st.active, cur, copies)?;
-                }
-            }
-            if check_zero {
-                let mut z = st.zero.clone();
-                if matches!(self.func.blocks[from.0].term, Term::CondBranchExecZ { .. })
-                    && st.may_be_zero
-                {
-                    z.meet_with(&st.active);
-                }
-                if z.scalar != ScalarState::Top {
-                    self.verify_scalar_phi_edge(from, succ, &z, cur, copies)?;
+            let (active, zero) = self.ways(st, from, succ);
+            for scalar in [active, zero] {
+                if scalar != ScalarState::Top {
+                    let after = self.scalar_edge(&scalar, from, succ);
+                    let phis = &self.cfg.scalar_phis[succ.0];
+                    self.verify_phis(
+                        from,
+                        succ,
+                        phis,
+                        (&scalar, &st.lane),
+                        (&after, &st.lane),
+                        cur,
+                    )?;
                 }
             }
         }
-        self.verify_logical_edges(from, st, cur)
-    }
-
-    /// Checks the edges a divergent branch takes for its vector phis, which
-    /// the linear successors do not name.
-    fn verify_logical_edges(
-        &self,
-        from: BlockId,
-        st: &BlockState,
-        cur: &BTreeMap<Val, PhysLoc>,
-    ) -> Result<(), CheckError> {
-        let targets = &self.cfg.logical_targets[from.0];
-        let VectorState::Known(vk) = &st.active.vector else {
-            return Ok(());
-        };
-        if targets.is_empty() {
-            return Ok(());
+        let blk = &self.func.blocks[from.0];
+        let runs = st.lane != VectorState::Top && st.active != ScalarState::Top;
+        if runs && blk.lanes.is_empty() && !blk.term.succs().is_empty() {
+            return Err(CheckError::InvalidOperand {
+                block: from,
+                site: Site::Term,
+                msg: "the program goes on, and its lanes nowhere",
+            });
         }
-        let s_ref = match &st.active.scalar {
-            ScalarState::Known(sk) => Some(sk),
-            ScalarState::Top => None,
-        };
-        let mut v_log = vk.clone();
-        for &target in targets {
-            let site = Site::Edge(target);
-            for &pi in &self.cfg.vector_phis[target.0] {
-                let phi = &self.func.blocks[target.0].phis[pi];
-                for &(pred, iv) in &phi.incoming {
-                    if pred == from {
-                        self.check_val_present(
-                            &st.active.scalar,
-                            &st.active.vector,
-                            cur,
-                            from,
-                            site,
-                            iv,
-                        )?;
-                    }
-                }
-            }
-            if let Some(copies) = self.ra.edge_copies.get(&(from, target)) {
-                apply_vector_copies(&mut v_log, s_ref, copies);
-            }
-        }
-        let empty = BTreeMap::new();
-        for &target in targets {
-            let mut v_edge = v_log.clone();
-            let pairs = phi_pairs_for_edge(
-                &self.func.blocks[target.0].phis,
-                &self.cfg.vector_phis[target.0],
-                from,
-            );
-            self.rename(&mut v_edge, &pairs);
-            let v_state = VectorState::Known(v_edge);
-            for &(dst, _) in &pairs {
-                self.check_val_present(
-                    &st.active.scalar,
-                    &v_state,
-                    &empty,
+        if st.lane != VectorState::Top {
+            for &to in &self.func.blocks[from.0].lanes {
+                let after = self.lane_edge(st, from, to);
+                let phis = &self.cfg.vector_phis[to.0];
+                self.verify_phis(
                     from,
-                    Site::Edge(target),
-                    dst,
+                    to,
+                    phis,
+                    (&st.active, &st.lane),
+                    (&st.active, &after),
+                    cur,
                 )?;
             }
         }
         Ok(())
     }
 
-    fn verify_scalar_phi_edge(
+    fn verify_phis(
         &self,
         from: BlockId,
-        succ: BlockId,
-        wave: &WaveState,
+        to: BlockId,
+        phis: &[usize],
+        before: (&ScalarState, &VectorState),
+        after: (&ScalarState, &VectorState),
         cur: &BTreeMap<Val, PhysLoc>,
-        copies: &[EdgeCopy],
     ) -> Result<(), CheckError> {
-        let indices = &self.cfg.scalar_phis[succ.0];
-        if indices.is_empty() {
-            return Ok(());
-        }
-        let site = Site::Edge(succ);
-        let mut pairs = Vec::with_capacity(indices.len());
-        for &pi in indices {
-            let phi = &self.func.blocks[succ.0].phis[pi];
-            let mut found = None;
-            for &(pred, iv) in &phi.incoming {
-                if pred == from {
-                    if let Some(prev) = found
-                        && prev != iv
-                    {
-                        return Err(CheckError::InvalidOperand {
-                            block: from,
-                            site,
-                            msg: "conflicting phi incoming values on one edge",
-                        });
-                    }
-                    found = Some(iv);
-                }
-            }
-            let iv = found.ok_or(CheckError::MissingPhiIncoming {
-                from,
-                to: succ,
-                phi_dst: phi.dst,
-            })?;
-            self.check_val_present(&wave.scalar, &wave.vector, cur, from, site, iv)?;
-            pairs.push((phi.dst, iv));
-        }
-        let mut s_edge = match &wave.scalar {
-            ScalarState::Known(sk) => sk.clone(),
-            ScalarState::Top => ScalarKnown::empty(),
-        };
-        apply_scalar_copies(&mut s_edge, copies);
-        self.rename(&mut s_edge.sgpr, &pairs);
-        let s_state = ScalarState::Known(s_edge);
-        let empty = BTreeMap::new();
-        for &(dst, _) in &pairs {
-            self.check_val_present(&s_state, &wave.vector, &empty, from, site, dst)?;
-        }
-        Ok(())
-    }
-
-    fn verify_vector_phi_edge(
-        &self,
-        from: BlockId,
-        succ: BlockId,
-        wave: &WaveState,
-        cur: &BTreeMap<Val, PhysLoc>,
-        copies: &[EdgeCopy],
-    ) -> Result<(), CheckError> {
-        let indices = &self.cfg.vector_phis[succ.0];
-        let site = Site::Edge(succ);
-        let mut pairs = Vec::with_capacity(indices.len());
-        for &pi in indices {
-            let phi = &self.func.blocks[succ.0].phis[pi];
-            let mut found = None;
-            for &(pred, iv) in &phi.incoming {
-                if pred == from {
-                    if let Some(prev) = found
-                        && prev != iv
-                    {
-                        return Err(CheckError::InvalidOperand {
-                            block: from,
-                            site,
-                            msg: "conflicting phi incoming values on one edge",
-                        });
-                    }
-                    found = Some(iv);
-                }
-            }
-            if let Some(iv) = found {
-                self.check_val_present(&wave.scalar, &wave.vector, cur, from, site, iv)?;
-                pairs.push((phi.dst, iv));
-            }
-        }
-        let s_ref = match &wave.scalar {
-            ScalarState::Known(sk) => Some(sk),
-            ScalarState::Top => None,
-        };
-        let mut v_edge = match &wave.vector {
-            VectorState::Known(vk) => vk.clone(),
-            VectorState::Top => RegMap::default(),
-        };
-        apply_vector_copies(&mut v_edge, s_ref, copies);
-        self.rename(&mut v_edge, &pairs);
-        let v_state = VectorState::Known(v_edge);
-        let empty = BTreeMap::new();
-        for &(dst, _) in &pairs {
-            self.check_val_present(&wave.scalar, &v_state, &empty, from, site, dst)?;
+        let site = Site::Edge(to);
+        let home = BTreeMap::new();
+        for (dst, iv) in phi_pairs_for_edge(&self.func.blocks[to.0].phis, phis, from) {
+            self.check_val_present(before.0, before.1, cur, from, site, iv)?;
+            self.check_val_present(after.0, after.1, &home, from, site, dst)?;
         }
         Ok(())
     }
@@ -2316,6 +2063,8 @@ impl Ctx<'_> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::ToString;
+
     use super::*;
     use crate::ir::{BinOp, CmpOp, UnOp, ValInfo};
     use crate::regalloc;
@@ -2337,6 +2086,12 @@ mod tests {
         func.blocks[b0.0].term = Term::EndPgm;
         let _ = sum;
         AddFuncFixture { func, a, b }
+    }
+
+    fn lanes_go(func: &mut Function, ways: &[(BlockId, &[BlockId])]) {
+        for (from, to) in ways {
+            func.blocks[from.0].lanes = to.to_vec();
+        }
     }
 
     #[test]
@@ -2640,6 +2395,7 @@ mod tests {
         func.emit(b3, ValInfo::S1, Op::Bin(BinOp::Add, dst, s0));
         func.blocks[b3.0].term = Term::EndPgm;
 
+        regalloc::tests::lanes_with_the_wave(&mut func);
         let mut ra = regalloc::allocate(&func).unwrap();
         assert_eq!(ra.edge_copies.get(&(b1, b3)), None);
         assert_eq!(check(&func, &ra), Ok(()));
@@ -2689,6 +2445,7 @@ mod tests {
         let _use_phi = func.emit(b3, ValInfo::S1, Op::Bin(BinOp::Add, phi_dst, s0));
         func.blocks[b3.0].term = Term::EndPgm;
 
+        regalloc::tests::lanes_with_the_wave(&mut func);
         let mut ra = regalloc::allocate(&func).unwrap();
         assert_eq!(check(&func, &ra), Ok(()));
 
@@ -2741,6 +2498,7 @@ mod tests {
             if_false: b2,
         };
         func.blocks[b2.0].term = Term::EndPgm;
+        lanes_go(&mut func, &[(b0, &[b1]), (b1, &[b1, b2])]);
 
         let base = regalloc::allocate(&func).unwrap();
         assert_eq!(check(&func, &base), Ok(()));
@@ -2965,6 +2723,7 @@ mod tests {
             ),
         );
         func.blocks[b1.0].term = Term::EndPgm;
+        lanes_go(&mut func, &[(b0, &[b1])]);
 
         let mut ra = regalloc::allocate(&func).unwrap();
         assert_eq!(check(&func, &ra), Ok(()));
@@ -2990,63 +2749,154 @@ mod tests {
         ));
     }
 
-    /// Lanes that leave for a join run their copies and then run on down
-    /// the branch until exec is written. A copy may take the register of
-    /// what only the other lanes read, which is read after that write and
-    /// not before it.
-    #[test]
-    fn a_register_lanes_copied_into_is_theirs_until_exec_is_written() {
-        let planted = |early: bool| {
-            let mut func = Function::new(0, 1, 1);
-            let [b0, b_then, b_else, b_join] = [(); 4].map(|()| func.new_block());
-            let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
-            let c0 = func.emit(b0, ValInfo::S1, Op::Const(0));
-            let c1 = func.emit(b0, ValInfo::S1, Op::Const(1));
-            let keep = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, lid, c1));
-            let mask = func.emit(b0, func.vcc(), Op::Cmp(CmpOp::EqU32, lid, c0));
-            let saved = func.emit(b0, func.mask(), Op::ExecSaveAnd(mask));
-            let else_m = func.emit(b0, func.mask(), Op::Bin(BinOp::AndN2, saved, mask));
-            func.blocks[b0.0].term = Term::CondBranchExecZ {
-                if_zero: b_else,
-                if_nonzero: b_then,
-            };
-            let v_then = func.emit(b_then, ValInfo::V1, Op::Bin(BinOp::Add, lid, c1));
-            func.blocks[b_then.0].term = Term::Branch(b_else);
-            if early {
-                func.emit(b_else, ValInfo::V1, Op::Bin(BinOp::Add, keep, c1));
-            }
-            func.emit_void(b_else, Op::ExecSet(else_m));
-            let v_else = func.emit(b_else, ValInfo::V1, Op::Bin(BinOp::Add, keep, c1));
-            func.blocks[b_else.0].term = Term::Branch(b_join);
-            let phi_v = func.new_val(ValInfo::V1);
-            func.blocks[b_join.0].phis.push(Phi {
-                dst: phi_v,
-                incoming: vec![(b_then, v_then), (b_else, v_else)],
-            });
-            func.emit_void(b_join, Op::ExecOr(saved));
-            func.emit(b_join, ValInfo::V1, Op::Bin(BinOp::Add, phi_v, c1));
-            func.blocks[b_join.0].term = Term::EndPgm;
-
-            // The join's value in the register of what the other lanes keep.
-            let mut ra = regalloc::allocate(&func).unwrap();
-            let home = ra.loc[keep.0 as usize];
-            ra.loc[phi_v.0 as usize] = home;
-            for (from, v) in [(b_then, v_then), (b_else, v_else)] {
-                let copy = EdgeCopy {
-                    dst: home.unwrap(),
-                    src: ra.loc[v.0 as usize].unwrap(),
-                    width: 1,
-                };
-                ra.edge_copies.insert((from, b_join), vec![copy]);
-            }
-            (check(&func, &ra), keep)
+    fn early_return() -> Function {
+        let mut func = Function::new(0, 1, 1);
+        let [b0, stay, leave, on, exit] = [(); 5].map(|()| func.new_block());
+        let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+        let c0 = func.emit(b0, ValInfo::S1, Op::Const(0));
+        let c1 = func.emit(b0, ValInfo::S1, Op::Const(1));
+        let keep = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, lid, c1));
+        let mask = func.emit(b0, func.vcc(), Op::Cmp(CmpOp::EqU32, lid, c0));
+        let saved = func.emit(b0, func.mask(), Op::ExecSaveAnd(mask));
+        let others = func.emit(b0, func.mask(), Op::Bin(BinOp::AndN2, saved, mask));
+        func.blocks[b0.0].term = Term::CondBranchExecZ {
+            if_zero: leave,
+            if_nonzero: stay,
         };
-        assert_eq!(planted(false).0, Ok(()));
-        let (read_early, keep) = planted(true);
+        let made = func.emit(stay, ValInfo::V1, Op::Bin(BinOp::Add, keep, c1));
+        func.blocks[stay.0].term = Term::Branch(leave);
+        func.emit_void(leave, Op::ExecSet(others));
+        func.emit(leave, ValInfo::V1, Op::Bin(BinOp::Mul, keep, c1));
+        func.blocks[leave.0].term = Term::Branch(on);
+        func.emit_void(on, Op::ExecSet(mask));
+        func.emit(on, ValInfo::V1, Op::Bin(BinOp::Add, made, keep));
+        func.blocks[on.0].term = Term::Branch(exit);
+        func.emit_void(exit, Op::ExecOr(saved));
+        func.blocks[exit.0].term = Term::EndPgm;
+        let split: &[BlockId] = &[stay, leave];
+        let ways = [(b0, split), (stay, &[on]), (leave, &[exit]), (on, &[exit])];
+        lanes_go(&mut func, &ways);
+        func
+    }
+
+    #[test]
+    fn what_some_lanes_made_outlives_those_that_return() {
+        let func = early_return();
+        let ra = regalloc::allocate(&func).unwrap();
+        assert_eq!(check(&func, &ra), Ok(()));
+    }
+
+    #[test]
+    fn a_way_the_lanes_go_that_is_not_named_is_refused() {
+        let whole = early_return();
+        for (bi, blk) in whole.blocks.iter().enumerate() {
+            for (k, to) in blk.lanes.iter().enumerate().filter(|(_, to)| to.0 != 4) {
+                let mut func = whole.clone();
+                func.blocks[bi].lanes.remove(k);
+                let ra = regalloc::allocate(&func).unwrap();
+                let refused = check(&func, &ra).unwrap_err().to_string();
+                let rules = ["no lane comes", "gone on", "lanes nowhere"];
+                assert!(
+                    rules.iter().any(|r| refused.contains(r)),
+                    "bb{bi} to {to:?}: {refused}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_runs_under_lanes_that_have_gone_on() {
+        let mut func = early_return();
+        let read = func.blocks[2].insts.remove(1);
+        func.blocks[2].insts.insert(0, read);
+        let ra = regalloc::allocate(&func).unwrap();
+        let refused = check(&func, &ra).unwrap_err().to_string();
+        assert!(refused.contains("gone on"), "{refused}");
+    }
+
+    fn copies_past_then(narrow: bool) -> Result<(), CheckError> {
+        let mut func = Function::new(0, 1, 1);
+        let [b0, mid, then, join] = [(); 4].map(|()| func.new_block());
+        let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+        let c0 = func.emit(b0, ValInfo::S1, Op::Const(0));
+        let c1 = func.emit(b0, ValInfo::S1, Op::Const(1));
+        let keep = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, lid, c1));
+        let past = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Mul, lid, c1));
+        let all = func.emit(b0, func.mask(), Op::ExecRead);
+        let mask = func.emit(b0, func.vcc(), Op::Cmp(CmpOp::EqU32, lid, c0));
+        let others = func.emit(b0, func.mask(), Op::Bin(BinOp::AndN2, all, mask));
+        func.emit_void(b0, Op::ExecSet(if narrow { others } else { all }));
+        func.blocks[b0.0].term = Term::Branch(mid);
+        func.emit_void(mid, Op::ExecSet(mask));
+        func.blocks[mid.0].term = Term::CondBranchExecZ {
+            if_zero: join,
+            if_nonzero: then,
+        };
+        let made = func.emit(then, ValInfo::V1, Op::Bin(BinOp::Add, keep, c1));
+        func.blocks[then.0].term = Term::Branch(join);
+        let phi_v = func.new_val(ValInfo::V1);
+        func.blocks[join.0].phis.push(Phi {
+            dst: phi_v,
+            incoming: vec![(b0, past), (then, made)],
+        });
+        func.emit_void(join, Op::ExecOr(others));
+        func.emit(join, ValInfo::V1, Op::Bin(BinOp::Add, phi_v, c1));
+        func.blocks[join.0].term = Term::EndPgm;
+        let split: &[BlockId] = &[mid, join];
+        lanes_go(&mut func, &[(b0, split), (mid, &[then]), (then, &[join])]);
+
+        let mut ra = regalloc::allocate(&func).unwrap();
+        let home = ra.loc[keep.0 as usize];
+        ra.loc[phi_v.0 as usize] = home;
+        for (from, v) in [(b0, past), (then, made)] {
+            let copy = EdgeCopy {
+                dst: home.unwrap(),
+                src: ra.loc[v.0 as usize].unwrap(),
+                width: 1,
+            };
+            ra.edge_copies.insert((from, join), vec![copy]);
+        }
+        check(&func, &ra)
+    }
+
+    #[test]
+    fn copies_of_lanes_that_go_on_spare_only_those_out_of_exec() {
+        assert_eq!(copies_past_then(true), Ok(()));
+        let refused = copies_past_then(false).unwrap_err();
         assert!(
-            matches!(read_early, Err(CheckError::MissingValue { val, .. }) if val == keep),
-            "{read_early:?}"
+            matches!(refused, CheckError::MissingValue { .. }),
+            "{refused:?}"
         );
+    }
+
+    #[test]
+    fn lanes_still_in_exec_have_not_gone_on() {
+        let mut func = Function::new(0, 1, 1);
+        let [b0, test, then, join] = [(); 4].map(|()| func.new_block());
+        let lid = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+        func.blocks[b0.0].term = Term::Branch(test);
+        let c0 = func.emit(test, ValInfo::S1, Op::Const(0));
+        let mask = func.emit(test, func.vcc(), Op::Cmp(CmpOp::EqU32, lid, c0));
+        let saved = func.emit(test, func.mask(), Op::ExecSaveAnd(mask));
+        func.blocks[test.0].term = Term::CondBranchExecZ {
+            if_zero: join,
+            if_nonzero: then,
+        };
+        func.blocks[then.0].term = Term::Branch(join);
+        func.emit_void(join, Op::ExecOr(saved));
+        func.emit(join, ValInfo::V1, Op::Bin(BinOp::Add, lid, c0));
+        func.blocks[join.0].term = Term::EndPgm;
+
+        let split: &[BlockId] = &[then, join];
+        lanes_go(&mut func, &[(b0, &[test]), (test, split), (then, &[join])]);
+        let ra = regalloc::allocate(&func).unwrap();
+        assert_eq!(check(&func, &ra), Ok(()));
+
+        let early: &[BlockId] = &[test, join];
+        lanes_go(&mut func, &[(b0, early), (test, &[then])]);
+        let ra = regalloc::allocate(&func).unwrap();
+        let refused = check(&func, &ra).unwrap_err().to_string();
+        assert!(refused.contains("gone on"), "{refused}");
     }
 
     #[test]
@@ -3085,6 +2935,9 @@ mod tests {
         func.emit_void(b_join, Op::ExecOr(saved));
         let _use_v = func.emit(b_join, ValInfo::V1, Op::Bin(BinOp::Add, phi_v, c1));
         func.blocks[b_join.0].term = Term::EndPgm;
+        let split: &[BlockId] = &[b_then, b_else];
+        let ways = [(b0, split), (b_then, &[b_join]), (b_else, &[b_join])];
+        lanes_go(&mut func, &ways);
 
         let mut ra = regalloc::allocate(&func).unwrap();
         assert_eq!(check(&func, &ra), Ok(()));
