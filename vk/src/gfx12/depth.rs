@@ -3,9 +3,9 @@
 
 use stel_core::gc::v12_0_db::DepthTarget;
 use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
-use stel_core::platform::field_set;
 use stel_core::reg::Reg;
 
+use super::regs::fields;
 use crate::depth::{DepthBias, DepthStencil};
 use crate::state_defs::stencil_op;
 use crate::vk_defs::VK_COMPARE_OP_ALWAYS;
@@ -28,72 +28,63 @@ pub(crate) fn depth_regs(ds: &DepthStencil, t: Option<&DepthTarget>) -> Option<[
     let bounds = has_depth && ds.bounds_test;
     let always = |on: bool, op| if on { op } else { VK_COMPARE_OP_ALWAYS };
 
-    let mut c = field_set(0, r::DB_DEPTH_CONTROL_Z_ENABLE, depth as u32);
-    c = field_set(
-        c,
-        r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE,
-        (depth && ds.depth_write) as u32,
-    );
-    c = field_set(
-        c,
-        r::DB_DEPTH_CONTROL_ZFUNC,
-        always(depth, ds.compare) as u32,
-    );
-    c = field_set(c, r::DB_DEPTH_CONTROL_DEPTH_BOUNDS_ENABLE, bounds as u32);
-    c = field_set(c, r::DB_DEPTH_CONTROL_STENCIL_ENABLE, stencil as u32);
-    c = field_set(c, r::DB_DEPTH_CONTROL_BACKFACE_ENABLE, stencil as u32);
-    c = field_set(
-        c,
-        r::DB_DEPTH_CONTROL_STENCILFUNC,
-        always(stencil, ds.front.compare) as u32,
-    );
-    c = field_set(
-        c,
-        r::DB_DEPTH_CONTROL_STENCILFUNC_BF,
-        always(stencil, ds.back.compare) as u32,
-    );
-
+    let control = fields(&[
+        (r::DB_DEPTH_CONTROL_Z_ENABLE, depth as u32),
+        (
+            r::DB_DEPTH_CONTROL_Z_WRITE_ENABLE,
+            (depth && ds.depth_write) as u32,
+        ),
+        (r::DB_DEPTH_CONTROL_ZFUNC, always(depth, ds.compare) as u32),
+        (r::DB_DEPTH_CONTROL_DEPTH_BOUNDS_ENABLE, bounds as u32),
+        (r::DB_DEPTH_CONTROL_STENCIL_ENABLE, stencil as u32),
+        (r::DB_DEPTH_CONTROL_BACKFACE_ENABLE, stencil as u32),
+        (
+            r::DB_DEPTH_CONTROL_STENCILFUNC,
+            always(stencil, ds.front.compare) as u32,
+        ),
+        (
+            r::DB_DEPTH_CONTROL_STENCILFUNC_BF,
+            always(stencil, ds.back.compare) as u32,
+        ),
+    ]);
     let (f, b) = (&ds.front, &ds.back);
-    let mut s = field_set(0, r::DB_STENCIL_CONTROL_STENCILFAIL, stencil_op(f.fail)?);
-    s = field_set(s, r::DB_STENCIL_CONTROL_STENCILZPASS, stencil_op(f.pass)?);
-    s = field_set(
-        s,
-        r::DB_STENCIL_CONTROL_STENCILZFAIL,
-        stencil_op(f.depth_fail)?,
-    );
-    s = field_set(s, r::DB_STENCIL_CONTROL_STENCILFAIL_BF, stencil_op(b.fail)?);
-    s = field_set(
-        s,
-        r::DB_STENCIL_CONTROL_STENCILZPASS_BF,
-        stencil_op(b.pass)?,
-    );
-    s = field_set(
-        s,
-        r::DB_STENCIL_CONTROL_STENCILZFAIL_BF,
-        stencil_op(b.depth_fail)?,
-    );
-    let pair = |lo, hi, front: u32, back: u32| field_set(field_set(0, lo, front), hi, back);
+    let ops = fields(&[
+        (r::DB_STENCIL_CONTROL_STENCILFAIL, stencil_op(f.fail)?),
+        (r::DB_STENCIL_CONTROL_STENCILZPASS, stencil_op(f.pass)?),
+        (
+            r::DB_STENCIL_CONTROL_STENCILZFAIL,
+            stencil_op(f.depth_fail)?,
+        ),
+        (r::DB_STENCIL_CONTROL_STENCILFAIL_BF, stencil_op(b.fail)?),
+        (r::DB_STENCIL_CONTROL_STENCILZPASS_BF, stencil_op(b.pass)?),
+        (
+            r::DB_STENCIL_CONTROL_STENCILZFAIL_BF,
+            stencil_op(b.depth_fail)?,
+        ),
+    ]);
+    let pair = |lo, hi, front, back| fields(&[(lo, front & 0xff), (hi, back & 0xff)]);
     // gfx12 hardware bug (radv's has_db_force_stencil_valid_bug).
     let force_valid = t.is_some_and(|t| t.samples > 1)
         && stencil
         && (f.pass != f.depth_fail || b.pass != b.depth_fail);
-    let mut render_override = field_set(0, r::DB_RENDER_OVERRIDE_FORCE_STENCIL_READ, 1);
-    render_override = field_set(
-        render_override,
-        r::DB_RENDER_OVERRIDE_FORCE_STENCIL_VALID,
-        force_valid as u32,
-    );
+    let render_override = fields(&[
+        (r::DB_RENDER_OVERRIDE_FORCE_STENCIL_READ, 1),
+        (
+            r::DB_RENDER_OVERRIDE_FORCE_STENCIL_VALID,
+            force_valid as u32,
+        ),
+    ]);
     Some([
         (r::DB_RENDER_OVERRIDE, render_override),
-        (r::DB_DEPTH_CONTROL, c),
-        (r::DB_STENCIL_CONTROL, s),
+        (r::DB_DEPTH_CONTROL, control),
+        (r::DB_STENCIL_CONTROL, ops),
         (
             r::DB_STENCIL_REF,
             pair(
                 r::DB_STENCIL_REF_TESTVAL,
                 r::DB_STENCIL_REF_TESTVAL_BF,
-                f.reference & 0xff,
-                b.reference & 0xff,
+                f.reference,
+                b.reference,
             ),
         ),
         (
@@ -101,8 +92,8 @@ pub(crate) fn depth_regs(ds: &DepthStencil, t: Option<&DepthTarget>) -> Option<[
             pair(
                 r::DB_STENCIL_READ_MASK_TESTMASK,
                 r::DB_STENCIL_READ_MASK_TESTMASK_BF,
-                f.compare_mask & 0xff,
-                b.compare_mask & 0xff,
+                f.compare_mask,
+                b.compare_mask,
             ),
         ),
         (
@@ -110,8 +101,8 @@ pub(crate) fn depth_regs(ds: &DepthStencil, t: Option<&DepthTarget>) -> Option<[
             pair(
                 r::DB_STENCIL_WRITE_MASK_WRITEMASK,
                 r::DB_STENCIL_WRITE_MASK_WRITEMASK_BF,
-                f.write_mask & 0xff,
-                b.write_mask & 0xff,
+                f.write_mask,
+                b.write_mask,
             ),
         ),
         (r::DB_DEPTH_BOUNDS_MIN, ds.bounds[0].to_bits()),
@@ -125,21 +116,21 @@ pub(crate) fn depth_regs(ds: &DepthStencil, t: Option<&DepthTarget>) -> Option<[
 /// format: unorm16 counts 16 bits, float32 23 bits of mantissa.
 pub(crate) fn bias_regs(b: &DepthBias, t: Option<&DepthTarget>) -> ([u32; 5], u32) {
     let slope = (b.slope * 16.0).to_bits();
-    let fmt = match t.map(|t| t.format) {
-        Some(e::Z_16) => field_set(
-            0,
-            r::PA_SU_POLY_OFFSET_DB_FMT_CNTL_POLY_OFFSET_NEG_NUM_DB_BITS,
-            (-16i8) as u8 as u32,
-        ),
-        Some(e::Z_32_FLOAT) => field_set(
-            field_set(
-                0,
+    let units = |bits: i8, float| {
+        fields(&[
+            (
                 r::PA_SU_POLY_OFFSET_DB_FMT_CNTL_POLY_OFFSET_NEG_NUM_DB_BITS,
-                (-23i8) as u8 as u32,
+                bits as u8 as u32,
             ),
-            r::PA_SU_POLY_OFFSET_DB_FMT_CNTL_POLY_OFFSET_DB_IS_FLOAT_FMT,
-            1,
-        ),
+            (
+                r::PA_SU_POLY_OFFSET_DB_FMT_CNTL_POLY_OFFSET_DB_IS_FLOAT_FMT,
+                float,
+            ),
+        ])
+    };
+    let fmt = match t.map(|t| t.format) {
+        Some(e::Z_16) => units(-16, 0),
+        Some(e::Z_32_FLOAT) => units(-23, 1),
         _ => 0,
     };
     let offset = b.constant.to_bits();

@@ -1,3 +1,4 @@
+use stel_compiler::PixelTailKey;
 use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS};
 use stel_core::gc::v12_0_db::DepthTarget;
 
@@ -117,10 +118,6 @@ impl Default for Multisample {
 }
 
 impl Multisample {
-    /// The invocations per fragment: at least the fraction asked of its
-    /// samples, as a power of two the card iterates by.
-    /// The samples one invocation shades, from sample 0: every `n`th of
-    /// them for `n` invocations (`ac_get_ps_iter_mask`).
     pub(crate) fn iter_mask(&self) -> u32 {
         0xff / ((1 << self.invocations()) - 1)
     }
@@ -178,12 +175,16 @@ pub(crate) enum Draw {
     },
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Tail {
+    pub key: PixelTailKey,
+    pub va: u64,
+    pub num_vgprs: u32,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct DrawResources {
     pub pipe: Held<GraphicsPipeline>,
-    /// The targets the draw writes: under multiview, one view's layer of
-    /// each, where the state's rendering holds every view.
-    pub rendering: Rendering,
     pub rings_va: u64,
     pub rings_bytes: u32,
     pub scratch: Option<ScratchRing>,
@@ -191,8 +192,7 @@ pub(crate) struct DrawResources {
     pub xfb_table_va: u64,
     pub vs_push_va: Option<u64>,
     pub ps_push_va: Option<u64>,
-    pub tail_va: u64,
-    pub tail_vgprs: u32,
+    pub tail: Tail,
     pub export: PixelExportState,
     pub view: u32,
 }

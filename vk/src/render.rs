@@ -2,7 +2,7 @@ use core::ptr::null;
 
 use stel_core::gc::v12_0_cb::TARGETS;
 
-use super::cmd::{CommandBuffer, InRendering, cb};
+use super::cmd::{CommandBuffer, InRendering, Refusal, cb};
 use super::draw::{Draw, DrawResources, Rendering, Resolve};
 use super::gfx12::draw::emit_draw;
 use super::gfx12::export::build_pixel_export_state;
@@ -20,88 +20,53 @@ use super::vk_defs::{
     VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL,
     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL,
     VK_RENDERING_RESUMING_BIT, VK_RENDERING_SUSPENDING_BIT, VK_RESOLVE_MODE_AVERAGE_BIT,
-    VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_STENCIL_FACE_BACK_BIT,
-    VK_STENCIL_FACE_FRONT_BIT, VK_WHOLE_SIZE, VkBool32, VkBuffer, VkClearValue, VkCommandBuffer,
-    VkCompareOp, VkCullModeFlags, VkDeviceSize, VkFrontFace, VkImageAspectFlags, VkImageLayout,
-    VkImageView, VkIndexType, VkPrimitiveTopology, VkRect2D, VkRenderingAttachmentInfo,
-    VkRenderingInfo, VkResolveModeFlagBits, VkStencilFaceFlags, VkStencilOp, VkViewport,
+    VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, VK_WHOLE_SIZE, VkBuffer, VkClearValue,
+    VkCommandBuffer, VkDeviceSize, VkImageAspectFlags, VkImageLayout, VkImageView, VkIndexType,
+    VkRenderingAttachmentInfo, VkRenderingInfo, VkResolveModeFlagBits,
 };
 use super::xfb;
 
-fn upload_vertex_table(c: &mut CommandBuffer) -> Option<u64> {
-    let Some(t) = vertex_table(&c.state.draw.vertex_input, &c.state.vertex_buffers) else {
-        c.fail(VK_ERROR_UNKNOWN, "a vertex format with no buffer form");
-        return None;
-    };
-    if t.is_empty() {
-        return Some(0);
-    }
-    match c.upload_words(t.as_flattened()) {
-        Ok(va) => Some(va),
-        Err(r) => {
-            c.fail(r, "no memory for a vertex table");
-            None
+fn draw_resources(c: &mut CommandBuffer) -> Result<DrawResources, Refusal> {
+    let invalid = |why| (VK_ERROR_UNKNOWN, why);
+    let pipe = c.state.graphics;
+    let pipe = pipe.ok_or(invalid("draw without a graphics pipeline"))?;
+    let rendering = c.state.rendering.as_ref();
+    let rendering = rendering.ok_or(invalid("draw outside rendering"))?;
+    let d = &c.state.draw;
+    let export = build_pixel_export_state(rendering, &d.blend, &d.multisample, &pipe.ps);
+    let (vs, ps) = (&pipe.vs, &pipe.ps);
+    let mut vertex_table_va = 0;
+    if vs.user_data.vertex_table.is_some() {
+        let t = vertex_table(&c.state.draw.vertex_input, &c.state.vertex_buffers)
+            .ok_or(invalid("a vertex format with no buffer form"))?;
+        if !t.is_empty() {
+            let uploaded = c.upload_words(t.as_flattened());
+            vertex_table_va = uploaded.map_err(|r| (r, "no memory for a vertex table"))?;
         }
     }
-}
-
-pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
-    let Some(pipe) = c.state.graphics else {
-        return c.fail(VK_ERROR_UNKNOWN, "draw without a graphics pipeline");
-    };
-    let Some(rendering) = c.state.rendering else {
-        return c.fail(VK_ERROR_UNKNOWN, "draw outside rendering");
-    };
-    let vertex_table_va = if pipe.vs.user_data.vertex_table.is_some() {
-        let Some(va) = upload_vertex_table(c) else {
-            return;
-        };
-        va
-    } else {
-        0
-    };
-    let xfb_table_va = match pipe.vs.user_data.xfb {
-        Some(_) => {
-            let t = xfb::table(&c.state.xfb, c.state.draw.raster.topology);
-            match c.upload_words(&t) {
-                Ok(va) => va,
-                Err(r) => return c.fail(r, "no memory for a transform feedback table"),
-            }
-        }
-        None => 0,
-    };
-    let Ok(vs_push_va) = c.upload_push(pipe.vs.user_data.push) else {
-        return;
-    };
-    let Ok(ps_push_va) = c.upload_push(pipe.ps.user_data.push) else {
-        return;
-    };
-    let draw_state = &c.state.draw;
-    let export = build_pixel_export_state(
-        &rendering,
-        &draw_state.blend,
-        &draw_state.multisample,
-        &pipe.ps,
-    );
-    let (tail_va, tail_vgprs) = match c.device().pixel_tail(export.tail_key) {
-        Ok(t) => t,
-        Err(e) => {
+    let mut xfb_table_va = 0;
+    if vs.user_data.xfb.is_some() {
+        let t = xfb::table(&c.state.xfb, c.state.draw.raster.topology);
+        let uploaded = c.upload_words(&t);
+        xfb_table_va = uploaded.map_err(|r| (r, "no memory for a transform feedback table"))?;
+    }
+    let vs_push_va = c.upload_push(vs.user_data.push)?;
+    let ps_push_va = c.upload_push(ps.user_data.push)?;
+    let tail = match c.tail {
+        Some(tail) if tail.key == export.tail_key => tail,
+        _ => c.device().pixel_tail(export.tail_key).map_err(|e| {
             super::report("compiling pixel export tail", &e);
-            return c.fail(VK_ERROR_UNKNOWN, "pixel export tail failed");
-        }
+            invalid("pixel export tail failed")
+        })?,
     };
+    c.tail = Some(tail);
     let (rings_va, rings_bytes) = c.device().rings.get().map_or((0, 0), |(r, n)| (r.va, *n));
-    let scratch_bytes = pipe
-        .vs
-        .scratch_bytes_per_wave
-        .max(pipe.ps.scratch_bytes_per_wave);
-    let scratch = match c.scratch(false, scratch_bytes) {
-        Ok(s) => s,
-        Err(r) => return c.fail(r, "no memory for graphics scratch ring"),
-    };
-    let res = DrawResources {
+    let scratch_bytes = vs.scratch_bytes_per_wave.max(ps.scratch_bytes_per_wave);
+    let scratch = c
+        .scratch(false, scratch_bytes)
+        .map_err(|r| (r, "no memory for graphics scratch ring"))?;
+    Ok(DrawResources {
         pipe,
-        rendering,
         rings_va,
         rings_bytes,
         scratch,
@@ -109,27 +74,37 @@ pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
         xfb_table_va,
         vs_push_va,
         ps_push_va,
-        tail_va,
-        tail_vgprs,
+        tail,
         export,
         view: 0,
+    })
+}
+
+pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
+    let mut res = match draw_resources(c) {
+        Ok(res) => res,
+        Err((r, why)) => return c.fail(r, why),
     };
+    let mask = c.state.rendering.map_or(0, |r| r.view_mask);
     let gb_addr_config = c.device().shared.props.gc.gb_addr_config;
-    let emit_one = |c: &mut CommandBuffer, res: &DrawResources| {
-        c.emit_from_state(|w, made, st| emit_draw(w, made, gb_addr_config, st, res, draw));
-    };
+    if mask == 0 {
+        return c.emit_from_state(|w, made, st| {
+            let r = st.rendering.as_ref();
+            r.map_or(Ok(()), |r| {
+                emit_draw(w, made, gb_addr_config, st, r, &res, draw)
+            })
+        });
+    }
     // Under multiview the draw is replayed once a view, each into its own
     // layer of the targets and told its view.
-    if rendering.view_mask == 0 {
-        return emit_one(c, &res);
-    }
-    for view in (0..32).filter(|v| rendering.view_mask & 1 << v != 0) {
-        let res = DrawResources {
-            rendering: rendering.view(view),
-            view,
-            ..res
-        };
-        emit_one(c, &res);
+    for view in (0..32).filter(|v| mask & 1 << v != 0) {
+        res.view = view;
+        c.emit_from_state(|w, made, st| {
+            let r = st.rendering.map(|r| r.view(view));
+            r.map_or(Ok(()), |r| {
+                emit_draw(w, made, gb_addr_config, st, &r, &res, draw)
+            })
+        });
     }
 }
 
@@ -285,33 +260,47 @@ pub(crate) unsafe extern "system" fn cmd_bind_vertex_buffers2(
     }
     for i in 0..n as usize {
         let slot = first as usize + i;
-        // SAFETY: as above; a null buffer (robustness2) binds no bytes,
-        // which vertex fetch reads as zeros.
-        c.state.vertex_buffers[slot] = unsafe {
-            match *buffers.add(i) {
-                0 => Bound { va: 0, bytes: 0 },
-                b => {
-                    let (b, off) = (handle::<Buffer>(b), *offsets.add(i));
-                    let left = b.size.saturating_sub(off);
-                    let size = match sizes.is_null() {
-                        true => VK_WHOLE_SIZE,
-                        false => *sizes.add(i),
-                    };
-                    Bound {
-                        va: b.va + off,
-                        bytes: if size == VK_WHOLE_SIZE {
-                            left
-                        } else {
-                            size.min(left)
-                        },
-                    }
-                }
-            }
-        };
+        // SAFETY: as above.
+        c.state.vertex_buffers[slot] = unsafe { bound(buffers, offsets, sizes, i) };
         if !strides.is_null() {
             // SAFETY: as above. A stride is at most `maxVertexInputBindingStride`.
             c.state.draw.vertex_input.strides[slot] = unsafe { *strides.add(i) } as u32;
         }
+    }
+}
+
+/// The `i`th buffer of a command that binds several, no further than it
+/// goes: all it holds where no size is given (`VK_WHOLE_SIZE` is the most
+/// there is). A null one (robustness2) binds no bytes, which vertex fetch
+/// reads as zeros.
+///
+/// # Safety
+/// The arrays hold more than `i`, but `sizes` may be null; the buffer is
+/// null or this driver's.
+unsafe fn bound(
+    buffers: *const VkBuffer,
+    offsets: *const VkDeviceSize,
+    sizes: *const VkDeviceSize,
+    i: usize,
+) -> Bound {
+    // SAFETY: per the contract above.
+    unsafe {
+        let size = sizes.as_ref().map_or(VK_WHOLE_SIZE, |_| *sizes.add(i));
+        reach(*buffers.add(i), *offsets.add(i), size)
+    }
+}
+
+/// # Safety
+/// `b` is null or this driver's buffer.
+unsafe fn reach(b: VkBuffer, offset: VkDeviceSize, size: VkDeviceSize) -> Bound {
+    if b == 0 {
+        return Bound { va: 0, bytes: 0 };
+    }
+    // SAFETY: per the contract above.
+    let b = unsafe { handle::<Buffer>(b) };
+    Bound {
+        va: b.va + offset,
+        bytes: size.min(b.size.saturating_sub(offset)),
     }
 }
 
@@ -338,52 +327,11 @@ pub(crate) unsafe extern "system" fn cmd_bind_index_buffer2(
     if index_type(ty).is_none() {
         return c.fail(VK_ERROR_UNKNOWN, "index type");
     }
-    let (va, left) = match b {
-        0 => (0, 0),
-        // SAFETY: as above.
-        b => unsafe {
-            let b = handle::<Buffer>(b);
-            (b.va + offset, b.size.saturating_sub(offset))
-        },
-    };
-    c.state.index = Some(IndexBuffer {
-        va,
-        bytes: if size == VK_WHOLE_SIZE {
-            left
-        } else {
-            size.min(left)
-        },
-        ty,
-    });
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_viewport(
-    h: VkCommandBuffer,
-    first: u32,
-    n: u32,
-    v: *const VkViewport,
-) {
-    // SAFETY: this driver's command buffer; `v` holds `n` viewports.
-    unsafe {
-        if first == 0 && n >= 1 {
-            cb(h).state.draw.viewport = Some(*v);
-        }
-    }
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_scissor(
-    h: VkCommandBuffer,
-    first: u32,
-    n: u32,
-    r: *const VkRect2D,
-) {
     // SAFETY: as above.
-    unsafe {
-        if first == 0 && n >= 1 {
-            cb(h).state.draw.scissor = Some(*r);
-        }
-    }
+    let Bound { va, bytes } = unsafe { reach(b, offset, size) };
+    c.state.index = Some(IndexBuffer { va, bytes, ty });
 }
+
 /// A stipple's factor and pattern, which `VK_EXT_line_rasterization`
 /// brings a command for. No stippled line is offered, so no draw reads
 /// them and none is kept.
@@ -392,182 +340,6 @@ pub(crate) unsafe extern "system" fn cmd_set_line_stipple(
     _factor: u32,
     _pattern: u16,
 ) {
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_line_width(h: VkCommandBuffer, width: f32) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).state.draw.raster.line_width = width };
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_depth_bias(
-    h: VkCommandBuffer,
-    constant: f32,
-    clamp: f32,
-    slope: f32,
-) {
-    // SAFETY: this driver's command buffer.
-    let b = unsafe { &mut cb(h).state.draw.bias };
-    b.constant = constant;
-    b.clamp = clamp;
-    b.slope = slope;
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_blend_constants(
-    h: VkCommandBuffer,
-    c: *const [f32; 4],
-) {
-    // SAFETY: this driver's command buffer; four constants.
-    unsafe { cb(h).state.draw.blend.constants = *c };
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_depth_bounds(h: VkCommandBuffer, min: f32, max: f32) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).state.draw.depth.bounds = [min, max] };
-}
-
-fn stencil(
-    h: VkCommandBuffer,
-    faces: VkStencilFaceFlags,
-    set: impl Fn(&mut super::depth::StencilFace),
-) {
-    // SAFETY: this driver's command buffer.
-    let d = unsafe { &mut cb(h).state.draw.depth };
-    if faces & VK_STENCIL_FACE_FRONT_BIT != 0 {
-        set(&mut d.front);
-    }
-    if faces & VK_STENCIL_FACE_BACK_BIT != 0 {
-        set(&mut d.back);
-    }
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_stencil_compare_mask(
-    h: VkCommandBuffer,
-    faces: VkStencilFaceFlags,
-    mask: u32,
-) {
-    stencil(h, faces, |f| f.compare_mask = mask);
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_stencil_write_mask(
-    h: VkCommandBuffer,
-    faces: VkStencilFaceFlags,
-    mask: u32,
-) {
-    stencil(h, faces, |f| f.write_mask = mask);
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_stencil_reference(
-    h: VkCommandBuffer,
-    faces: VkStencilFaceFlags,
-    reference: u32,
-) {
-    stencil(h, faces, |f| f.reference = reference);
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_cull_mode(h: VkCommandBuffer, mode: VkCullModeFlags) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).state.draw.raster.cull = mode };
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_front_face(h: VkCommandBuffer, face: VkFrontFace) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).state.draw.raster.front_face = face };
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_primitive_topology(
-    h: VkCommandBuffer,
-    topology: VkPrimitiveTopology,
-) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).state.draw.raster.topology = topology };
-}
-
-/// The device has one viewport, so the count is one.
-pub(crate) unsafe extern "system" fn cmd_set_viewport_with_count(
-    h: VkCommandBuffer,
-    n: u32,
-    v: *const VkViewport,
-) {
-    // SAFETY: forwarded.
-    unsafe { cmd_set_viewport(h, 0, n, v) }
-}
-
-/// The device has one viewport, so the count is one.
-pub(crate) unsafe extern "system" fn cmd_set_scissor_with_count(
-    h: VkCommandBuffer,
-    n: u32,
-    r: *const VkRect2D,
-) {
-    // SAFETY: forwarded.
-    unsafe { cmd_set_scissor(h, 0, n, r) }
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_depth_test_enable(h: VkCommandBuffer, on: VkBool32) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).state.draw.depth.depth_test = on != 0 };
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_depth_write_enable(h: VkCommandBuffer, on: VkBool32) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).state.draw.depth.depth_write = on != 0 };
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_depth_compare_op(h: VkCommandBuffer, op: VkCompareOp) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).state.draw.depth.compare = op };
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_depth_bounds_test_enable(
-    h: VkCommandBuffer,
-    on: VkBool32,
-) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).state.draw.depth.bounds_test = on != 0 };
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_stencil_test_enable(h: VkCommandBuffer, on: VkBool32) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h).state.draw.depth.stencil_test = on != 0 };
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_stencil_op(
-    h: VkCommandBuffer,
-    faces: VkStencilFaceFlags,
-    fail: VkStencilOp,
-    pass: VkStencilOp,
-    depth_fail: VkStencilOp,
-    compare: VkCompareOp,
-) {
-    stencil(h, faces, |f| {
-        f.fail = fail;
-        f.pass = pass;
-        f.depth_fail = depth_fail;
-        f.compare = compare;
-    });
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_rasterizer_discard_enable(
-    h: VkCommandBuffer,
-    enable: VkBool32,
-) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h) }.state.draw.raster.discard = enable != 0;
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_depth_bias_enable(
-    h: VkCommandBuffer,
-    enable: VkBool32,
-) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h) }.state.draw.raster.depth_bias = enable != 0;
-}
-
-pub(crate) unsafe extern "system" fn cmd_set_primitive_restart_enable(
-    h: VkCommandBuffer,
-    enable: VkBool32,
-) {
-    // SAFETY: this driver's command buffer.
-    unsafe { cb(h) }.state.draw.raster.primitive_restart = enable != 0;
 }
 
 struct Attached<'a> {
@@ -782,24 +554,10 @@ pub(crate) unsafe extern "system" fn cmd_bind_transform_feedback_buffers(
     sizes: *const VkDeviceSize,
 ) {
     // SAFETY: this driver's command buffer; `buffers` and `offsets` hold
-    // `n` each, `sizes` is null or holds `n`; the buffers are this
-    // driver's. A size is the lesser of the one given and what the buffer
-    // holds past the offset.
+    // `n` each, `sizes` is null or holds `n`; the buffers are this driver's.
     unsafe {
         let bound: Vec<Bound> = (0..n as usize)
-            .map(|i| {
-                let (b, off) = (handle::<Buffer>(*buffers.add(i)), *offsets.add(i));
-                let left = b.size - off;
-                let size = if sizes.is_null() {
-                    VK_WHOLE_SIZE
-                } else {
-                    *sizes.add(i)
-                };
-                Bound {
-                    va: b.va + off,
-                    bytes: size.min(left),
-                }
-            })
+            .map(|i| bound(buffers, offsets, sizes, i))
             .collect();
         xfb::bind(cb(h), first as usize, &bound);
     }

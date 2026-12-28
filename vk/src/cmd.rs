@@ -9,7 +9,7 @@ use super::arena::Arena;
 use super::decode::{self, Coded, Coding, Decode, Parameters, Picture, VideoSession};
 use super::descriptor::{self, Set};
 use super::device::Device;
-use super::draw::{Draw, DrawState, Rendering};
+use super::draw::{Draw, DrawState, Rendering, Tail};
 use super::event::Event;
 use super::gfx12::dispatch::{DispatchShader, Grid, Groups, ScratchRing, emit_dispatch};
 use super::gfx12::draw::{Known, Made};
@@ -201,6 +201,7 @@ pub(crate) struct CommandBuffer {
     arena: Arena,
     pub state: Tracked,
     known: Option<Box<Known>>,
+    pub tail: Option<Tail>,
     /// Pending `compute_acquire(invalidate_l0)` paired with a `compute_release`
     /// already emitted, deferred so upcoming compute register writes overlap
     /// with draining waves.
@@ -502,19 +503,23 @@ impl CommandBuffer {
                 "a command the video queue has no package for",
             );
         }
-        let mut buf = [0u32; 1024];
-        let mut pm4 = Pm4Builder::new(&mut buf);
+        let mut known = self.known.take().unwrap_or_default();
+        let Known {
+            packets,
+            shadow,
+            made,
+        } = &mut *known;
+        let mut pm4 = Pm4Builder::new(packets.as_flattened_mut());
         // SAFETY: see the Send impl.
         let ips = &unsafe { &*self.device }.shared.props.ips;
-        let Known { shadow, made } = &mut **self.known.get_or_insert_default();
-        let built = f(&mut Regs::new(&mut pm4, ips, shadow), made, &self.state);
-        match built {
+        match f(&mut Regs::new(&mut pm4, ips, shadow), made, &self.state) {
             Ok(()) => self.push_words(pm4.dwords()),
             Err(e) => {
                 report("recording", &e);
                 self.error.get_or_insert(VK_ERROR_UNKNOWN);
             }
         }
+        self.known = Some(known);
     }
 
     pub(crate) fn upload(&mut self, bytes: u64, align: u64) -> Result<(u64, *mut u8), VkResult> {
@@ -528,20 +533,17 @@ impl CommandBuffer {
         Ok(va)
     }
 
-    pub(crate) fn upload_push(&mut self, loc: PushLoc) -> Result<Option<u64>, ()> {
+    pub(crate) fn upload_push(&mut self, loc: PushLoc) -> Result<Option<u64>, Refusal> {
         let PushLoc::Indirect { .. } = loc else {
             return Ok(None);
         };
         let bytes = self.state.push.as_chunks::<4>().0;
         let words: [u32; MAX_PUSH_CONSTANT_BYTES as usize / 4] =
             core::array::from_fn(|i| u32::from_le_bytes(bytes[i]));
-        match self.upload_words(&words) {
-            Ok(va) => Ok(Some(va)),
-            Err(r) => {
-                self.fail(r, "no memory for indirect push constants");
-                Err(())
-            }
-        }
+        let uploaded = self.upload_words(&words);
+        uploaded
+            .map(Some)
+            .map_err(|r| (r, "no memory for indirect push constants"))
     }
 
     /// The compute or graphics scratch ring with `bytes_per_wave` for each
@@ -567,6 +569,8 @@ impl CommandBuffer {
         }
     }
 }
+
+pub(crate) type Refusal = (VkResult, &'static str);
 
 /// # Safety
 /// `h` is this driver's command buffer, not being recorded or reset.
@@ -664,6 +668,7 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
                 arena: Arena::default(),
                 state: Tracked::default(),
                 known: None,
+                tail: None,
                 pending_compute: None,
                 scratch: Vec::new(),
                 query_writes: Vec::new(),
@@ -1105,8 +1110,9 @@ pub(crate) fn dispatch(c: &mut CommandBuffer, groups: Groups) {
     let Some(pipe) = c.state.compute else {
         return c.fail(VK_ERROR_UNKNOWN, "dispatch without a compute pipeline");
     };
-    let Ok(push_va) = c.upload_push(pipe.shader.user_data.push) else {
-        return;
+    let push_va = match c.upload_push(pipe.shader.user_data.push) {
+        Ok(va) => va,
+        Err((r, why)) => return c.fail(r, why),
     };
     let scratch = match c.scratch(true, pipe.shader.scratch_bytes_per_wave) {
         Ok(s) => s,

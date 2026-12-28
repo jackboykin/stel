@@ -99,6 +99,7 @@ pub(crate) struct Made {
 
 #[derive(Default)]
 pub(crate) struct Known {
+    pub packets: [[u32; 32]; 32],
     pub shadow: Shadow,
     pub made: Made,
 }
@@ -115,14 +116,15 @@ pub(crate) fn emit_draw(
     made: &mut Made,
     gb_addr_config: u32,
     st: &State,
+    rendering: &Rendering,
     res: &DrawResources,
     draw: Draw,
 ) -> Result<(), Error> {
     let tile_pipes = 1 << field_get(gb_addr_config, r::GB_ADDR_CONFIG_NUM_PIPES);
-    emit_state(w, made, tile_pipes, st, &res.rendering)?;
+    emit_state(w, made, tile_pipes, st, rendering)?;
     let program = Program {
         pipe: res.pipe,
-        tail_vgprs: res.tail_vgprs,
+        tail_vgprs: res.tail.num_vgprs,
         export: res.export,
     };
     w.made(&mut made.program, program, |w, k| {
@@ -431,7 +433,7 @@ fn emit_packets(w: &mut Regs, st: &State, res: &DrawResources, draw: Draw) -> Re
         count: MAX_GRAPHICS_USER_SGPRS,
     };
     let ud = &res.pipe.ps.user_data;
-    user.set_va(w, Some(ud.epilog_pc), res.tail_va)?;
+    user.set_va(w, Some(ud.epilog_pc), res.tail.va)?;
     user.set_sets(w, &ud.sets, st)?;
     user.set_push(w, ud.push, st, res.ps_push_va)?;
     user.set(w, ud.view_index, &[res.view])?;
@@ -1027,7 +1029,7 @@ mod tests {
     }
 
     fn placed(known: &mut Known, st: &State, draw: Draw) -> Vec<u32> {
-        let Known { shadow, made } = known;
+        let Known { shadow, made, .. } = known;
         recorded(shadow, |w| {
             emit_state(w, made, 16, st, &st.rendering.unwrap())?;
             emit_source(w, st, draw)

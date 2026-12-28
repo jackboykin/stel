@@ -9,7 +9,7 @@ use stel_core::gc::v12_0_rsrc::{self as rsrc, raw_buffer};
 use stel_core::gc::v12_0_surface::Dim;
 
 use super::blend::Blend;
-use super::cmd::{CommandBuffer, InRendering, State, cb, dispatch};
+use super::cmd::{CommandBuffer, InRendering, Refusal, State, cb, dispatch};
 use super::depth::{DepthStencil, StencilFace};
 use super::device::Device;
 use super::draw::{Draw, DrawState, Multisample, Rendering};
@@ -395,8 +395,6 @@ fn raw(bpe: u32) -> Option<VkFormat> {
         _ => return None,
     })
 }
-
-type Refusal = (VkResult, &'static str);
 
 struct Side<'a> {
     img: &'a Image,

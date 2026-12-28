@@ -10,6 +10,7 @@ use stel_core::iface::{Blocks, Engine, IndirectBuffer, MemType, MemoryKind, Queu
 use stel_core::pm4::{MAX_IBS, Pm4Builder};
 
 use super::cmd::{Ended, ended};
+use super::draw::Tail;
 use super::gfx12::dispatch::ScratchRing;
 use super::gfx12::preamble;
 use super::handle::{
@@ -43,8 +44,7 @@ use super::vk_defs::{
 use super::{Shared, advert};
 
 pub(crate) struct CachedTail {
-    pub va: u64,
-    pub _code: Chunk,
+    pub code: Chunk,
     pub num_vgprs: u32,
 }
 
@@ -490,28 +490,22 @@ impl Device {
         }
     }
 
-    pub(crate) fn pixel_tail(&self, key: PixelTailKey) -> Result<(u64, u32), Error> {
+    pub(crate) fn pixel_tail(&self, key: PixelTailKey) -> Result<Tail, Error> {
         let mut cache = self.pixel_tails.lock().unwrap_or_else(|e| e.into_inner());
+        let at = |va, num_vgprs| Tail { key, va, num_vgprs };
         if let Some(t) = cache.get(&key) {
-            return Ok((t.va, t.num_vgprs));
+            return Ok(at(t.code.va, t.num_vgprs));
         }
         let tail = refusing(|| compile_pixel_tail(&key)).map_err(|e| {
             eprintln!("[stel-vk] compiler (pixel tail): {e}");
             ErrorKind::Unsupported.at("compiling pixel export tail", 0u8, 0u8)
         })?;
-        let chunk = upload_code(self, &tail.code)
+        let code = upload_code(self, &tail.code)
             .map_err(|_| ErrorKind::OutOfMemory.at("uploading pixel export tail", 0u8, 0u8))?;
-        let va = chunk.va;
+        let made = at(code.va, tail.num_vgprs);
         let num_vgprs = tail.num_vgprs;
-        cache.insert(
-            key,
-            CachedTail {
-                va,
-                _code: chunk,
-                num_vgprs,
-            },
-        );
-        Ok((va, num_vgprs))
+        cache.insert(key, CachedTail { code, num_vgprs });
+        Ok(made)
     }
 }
 
