@@ -69,7 +69,7 @@ use super::super::smu::v14_0_2_defs::{
     PPSMC_MSG_SETALLOWEDFEATURESMASKHIGH, PPSMC_MSG_SETALLOWEDFEATURESMASKLOW,
     PPSMC_MSG_SETDRIVERDRAMADDRHIGH, PPSMC_MSG_SETDRIVERDRAMADDRLOW, PPSMC_MSG_SETSOFTMAXBYFREQ,
     PPSMC_MSG_SETSOFTMINBYFREQ, PPSMC_MSG_TRANSFERTABLESMU2DRAM, PPSMC_RESULT_FAILED,
-    PPSMC_RESULT_OK, SMU_METRICS_METRICS_COUNTER, SMU_METRICS_SIZE, TABLE_SMU_METRICS,
+    PPSMC_RESULT_OK, SMU_METRICS_SIZE, TABLE_SMU_METRICS,
 };
 use super::super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_IS_PTE, AMDGPU_PTE_READABLE,
@@ -77,9 +77,8 @@ use super::super::vm_defs::{
 };
 use super::{
     BASE_DMU, BASE_GC, BASE_MP0, BASE_MP1, BASE_NBIF, BASE_SMUIO, MOCK_FB_OFFSET,
-    MOCK_FW_RESERVE_BYTES, MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_METRICS_COUNTER,
-    MOCK_ROM_OFFSET, MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, Target, What,
-    smuio,
+    MOCK_FW_RESERVE_BYTES, MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_ROM_OFFSET,
+    MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, Target, What, smuio,
 };
 
 impl OracleState {
@@ -630,6 +629,7 @@ impl OracleState {
         self.rlc_autoload_triggered = false;
         self.rlc_autoloaded = false;
         self.smu_dpm_mask = 0;
+        self.smu_metrics.fill(0);
         self.vcn_reset();
         self.micro_reset();
         // Wipe PCI command, BARs, and PCIe DEVCTL/LNKCTL/DEVCTL2 so omitting
@@ -705,7 +705,7 @@ impl OracleState {
         let arg = *self.regs.get(&r_arg).unwrap_or(&0);
         match msg {
             PPSMC_MSG_GETSMUVERSION => {
-                self.regs.insert(r_arg, 0x0068_0e00);
+                self.regs.insert(r_arg, self.smu_version);
                 self.regs.insert(r_resp, PPSMC_RESULT_OK);
             }
             PPSMC_MSG_SETDRIVERDRAMADDRHIGH => {
@@ -720,11 +720,8 @@ impl OracleState {
             // SetDriverDramAddr (`smu_cmn_update_table_read_arg`).
             PPSMC_MSG_TRANSFERTABLESMU2DRAM if arg & 0xffff == TABLE_SMU_METRICS => {
                 let at = self.smu_dram_mc.wrapping_sub(MOCK_MC_BASE);
-                self.vram[at as usize..at as usize + SMU_METRICS_SIZE].fill(0);
-                self.write_u32_vram(
-                    at + SMU_METRICS_METRICS_COUNTER as u64,
-                    MOCK_METRICS_COUNTER,
-                );
+                self.vram[at as usize..at as usize + SMU_METRICS_SIZE]
+                    .copy_from_slice(&self.smu_metrics);
                 self.regs.insert(r_resp, PPSMC_RESULT_OK);
             }
             PPSMC_MSG_SETALLOWEDFEATURESMASKLOW
@@ -749,8 +746,9 @@ impl OracleState {
                 }
             }
             // The argument names the instance in its high half
-            // (`smu_v14_0_set_vcn_enable`), and navi 48 has one.
-            PPSMC_MSG_POWERUPVCN | PPSMC_MSG_POWERDOWNVCN if arg >> 16 != 0 => {
+            // (`smu_v14_0_set_vcn_enable`), and navi 48 has one. amdgpu sends
+            // the low half zero, so what another does there is not known.
+            PPSMC_MSG_POWERUPVCN | PPSMC_MSG_POWERDOWNVCN if arg != 0 => {
                 self.regs.insert(r_resp, PPSMC_RESULT_FAILED);
             }
             PPSMC_MSG_POWERUPVCN | PPSMC_MSG_POWERDOWNVCN => {

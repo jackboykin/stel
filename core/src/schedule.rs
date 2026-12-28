@@ -965,6 +965,15 @@ impl World {
             self.p.run_gpu();
         }
     }
+    async fn sense(&self, step: u64) {
+        let sensed = shared::metrics(&self.p, &self.card).await;
+        if let Err(e) = sensed {
+            let b = &mut *self.book.borrow_mut();
+            b.refused(None, e);
+            b.log += &format!("{step}: metrics unread: {:?}\n", e.kind);
+        }
+    }
+
     async fn watch_video(&self, ms: u32) -> Result<bool, Error> {
         self.card
             .ask(
@@ -1201,6 +1210,7 @@ impl World {
                 self.forge(c, step, pick("queue", queues), pick("mem", mems));
             }
             31 => self.book.borrow_mut().interrupt(step),
+            32 => self.sense(step).await,
             33.. => {
                 self.run_all(step).await;
                 self.book.borrow_mut().log += &format!("{step}: the gpu runs\n");

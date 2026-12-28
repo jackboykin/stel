@@ -75,9 +75,10 @@ const UNNOTICED: &[(&str, &str)] = &[
     (
         "mmio_write32 16292 again",
         "the smu's argument to a video power message, which the one before \
-         it left the same; no program asks the smu anything between, but on \
-         the card a display clock can, and `SetSoftMinByFreq` names its clock \
-         in the high half, which these read as the instance",
+         it left the same, no program having read the metrics between; on \
+         the card a display clock can come between too, and \
+         `SetSoftMinByFreq` names its clock in the high half, which these \
+         read as the instance",
     ),
     ("mmio_write32 7e02 = 100", DYNAMIC_GATING),
     ("mmio_write32 7e02 = 101", DYNAMIC_GATING),

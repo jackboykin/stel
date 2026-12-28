@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::string::String;
 use std::vec::Vec;
-use std::{fmt, format};
+use std::{fmt, format, vec};
 
 use super::dcn::v4_1_0_regs as dcn;
 use super::discovery_defs::{DISCOVERY_TMR_OFFSET, MMMP0_SMN_C2PMSG_33, MMRCC_CONFIG_MEMSIZE};
@@ -18,6 +18,7 @@ use super::platform::{Barrier, DmaBuf, Driver, LogLevel, Platform, ScratchBuf};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::psp::v14_0_regs as psp_r;
 use super::reg::{Reg, RegAt};
+use super::smu::v14_0_2_defs::SMU_METRICS_SIZE;
 use super::smuio::v14_0_2_regs as smuio;
 use super::step::{Resume, Until};
 use super::vm_defs::{AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID, AMDGPU_PTE_WRITEABLE};
@@ -80,7 +81,6 @@ pub const MOCK_MC_BASE: u64 = 0x0000_0080_0000_0000;
 /// A physical VRAM offset past 4 GiB (`MMMC_VM_FB_OFFSET << 24`) so dropping
 /// `fb_offset` from VM PT bases/PDEs or adding it to `mc_base` immediately fails tests.
 pub const MOCK_FB_OFFSET: u64 = 0x110 << 24;
-pub const MOCK_METRICS_COUNTER: u32 = 0x5eed;
 pub const MOCK_DOORBELL_BAR: u64 = 0x0000_00fc_0000_0000;
 const MOCK_FW_RESERVE_BYTES: u64 = 34 * 1024 * 1024;
 const MOCK_FW_RESERVE_EXT_BYTES: u64 = 4 * 1024 * 1024;
@@ -213,6 +213,8 @@ struct OracleState {
     rlc_sched_before_mes_enable: bool,
     smu_dpm_mask: u64,
     smu_dram_mc: u64,
+    smu_version: u32,
+    smu_metrics: Vec<u8>,
     smu_mode1_resets: u32,
     /// The driver has written a register or rung a doorbell since the
     /// card's last reset that went well, or since power-on.
@@ -403,6 +405,8 @@ impl Default for OracleState {
             rlc_sched_before_mes_enable: false,
             smu_dpm_mask: 0,
             smu_dram_mc: 0,
+            smu_version: 0x0068_5000,
+            smu_metrics: vec![0; SMU_METRICS_SIZE],
             smu_mode1_resets: 0,
             written: false,
             scanned_us: 0,
@@ -1106,6 +1110,11 @@ impl MockPlatform {
 
     pub fn gc_touched_before_autoload(&self) -> bool {
         self.state.borrow().gc_touched_before_autoload
+    }
+
+    pub fn measure(&self, (off, width): (usize, usize), val: u32) {
+        let metrics = &mut self.state.borrow_mut().smu_metrics;
+        metrics[off..off + width].copy_from_slice(&val.to_le_bytes()[..width]);
     }
 
     pub fn smu_mode1_resets(&self) -> u32 {

@@ -27,8 +27,8 @@ use super::mes::v12_api_defs::{
 };
 use super::mock::sink::Sink;
 use super::mock::{
-    MICRO_CAPS, MICRO_VERSION, MOCK_FB_OFFSET, MOCK_METRICS_COUNTER, MOCK_VRAM_BYTES, MockPlatform,
-    NAVI48_DISCOVERY, What, Which, vram_at,
+    MICRO_CAPS, MICRO_VERSION, MOCK_FB_OFFSET, MOCK_VRAM_BYTES, MockPlatform, NAVI48_DISCOVERY,
+    What, Which, vram_at,
 };
 use super::platform::{Bar, Platform, block, rreg32, wreg32};
 use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
@@ -583,7 +583,6 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
         (97, 1259)
     );
     assert_ne!(props.clocks.dpm_features_enabled, 0);
-    assert_eq!(dev.read_metrics().unwrap().counter, MOCK_METRICS_COUNTER);
 
     // amdgpu's ucode order and tinygrad's: imu and rlc last, RLC_G just
     // before autoload, the register list after.

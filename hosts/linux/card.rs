@@ -1195,13 +1195,8 @@ extern "C" fn stel_card_show(p: *mut Card, m: *mut c_void) {
                 return;
             };
             _ = writeln!(out, "{}", whole.state(kp, held, v).await);
-            match whole.read_metrics(kp, held).await {
-                Ok(s) => _ = writeln!(
-                    out,
-                    "gfxclk {} MHz (average {} before deep sleep, {} after), uclk {} MHz, fclk {} MHz, gfx {}% busy, {} W",
-                    s.gfxclk_mhz, s.gfxclk_pre_ds_mhz, s.gfxclk_post_ds_mhz, s.uclk_mhz, s.fclk_mhz,
-                    s.gfx_activity_pct, s.socket_power_w,
-                ),
+            match whole.metrics(kp, held).await {
+                Ok(metrics) => _ = writeln!(out, "{metrics}"),
                 Err(e) => _ = writeln!(out, "smu metrics unread: {e}"),
             }
         };

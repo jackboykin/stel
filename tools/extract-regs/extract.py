@@ -260,7 +260,7 @@ def extract_c_structs(
 ) -> List[str]:
     """Compile a small C probe against a pinned header to emit exact sizeof,
     offsetof, and bitfield (shift, mask) constants. A field marked `width`
-    also gets `<NAME>_WIDTH`, its size in bytes. A bitfield also gets
+    is the pair of its offset and its size in bytes. A bitfield also gets
     `<NAME>_WORD`, the byte offset of the 32-bit word holding it, unless its
     struct is marked `word`: one word, all of it bitfields. A group's
     `defines` stand in for kernel macros the header expects from elsewhere.
@@ -331,13 +331,14 @@ def extract_c_structs(
             else:
                 c_field = item
                 r_field = item.replace(".", "_").upper()
+            if isinstance(item, dict) and item.get("width"):
+                probe_lines.append(
+                    f'    printf("SPAN {prefix}_{r_field} %zu %zu\\n", offsetof({c_ty}, {c_field}), sizeof((({c_ty} *)0)->{c_field}));'
+                )
+                continue
             probe_lines.append(
                 f'    printf("OFF {prefix}_{r_field} %zu\\n", offsetof({c_ty}, {c_field}));'
             )
-            if isinstance(item, dict) and item.get("width"):
-                probe_lines.append(
-                    f'    printf("OFF {prefix}_{r_field}_WIDTH %zu\\n", sizeof((({c_ty} *)0)->{c_field}));'
-                )
         for item in st.get("bitfields", []):
             if isinstance(item, dict):
                 c_bf = item["c"]
@@ -375,6 +376,9 @@ def extract_c_structs(
         if kind in ("SIZE", "OFF"):
             name, val = parts[1], int(parts[2])
             out_lines.append(f"pub const {name}: {ty} = {val};")
+        elif kind == "SPAN":
+            name, off, width = parts[1], int(parts[2]), int(parts[3])
+            out_lines.append(f"pub const {name}: ({ty}, {ty}) = ({off}, {width});")
         elif kind == "VAL":
             out_lines.append(f"pub const {parts[1]}: {ty} = {fmt_hex(int(parts[2]), ty)};")
         elif kind == "BF":

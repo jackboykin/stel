@@ -8,7 +8,7 @@ use super::super::ledger::{Event, Wait};
 use super::super::mem::Page;
 use super::super::nbif::v6_3_1::{rreg32_smn, set_bus_master};
 use super::super::platform::{LogLevel, Platform, field_get, rreg32, wreg32};
-use super::super::props::{ClockCaps, ClockRange, IpTable};
+use super::super::props::{ClockCaps, ClockRange, DeviceProps, IpTable, IpVersion};
 use super::super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::super::psp::v14_0_regs::{
     MP1_CRU1_MP1_FIRMWARE_FLAGS_INTERRUPTS_ENABLED, MP1_PUBLIC, MP1_SMN_C2PMSG_51,
@@ -28,19 +28,13 @@ use super::v14_0_2_defs::{
     PPSMC_MSG_SETALLOWEDFEATURESMASKLOW, PPSMC_MSG_SETDRIVERDRAMADDRHIGH,
     PPSMC_MSG_SETDRIVERDRAMADDRLOW, PPSMC_MSG_SETSOFTMAXBYFREQ, PPSMC_MSG_SETSOFTMINBYFREQ,
     PPSMC_MSG_TRANSFERTABLESMU2DRAM, PPSMC_RESULT_CMDREJECTEDPREREQ, PPSMC_RESULT_OK,
-    SMU_METRICS_AVERAGE_GFX_ACTIVITY, SMU_METRICS_AVERAGE_GFX_ACTIVITY_WIDTH,
-    SMU_METRICS_AVERAGE_GFXCLK_POST_DS, SMU_METRICS_AVERAGE_GFXCLK_POST_DS_WIDTH,
-    SMU_METRICS_AVERAGE_GFXCLK_PRE_DS, SMU_METRICS_AVERAGE_GFXCLK_PRE_DS_WIDTH,
-    SMU_METRICS_AVERAGE_SOCKET_POWER, SMU_METRICS_AVERAGE_SOCKET_POWER_WIDTH,
-    SMU_METRICS_CURR_FCLK, SMU_METRICS_CURR_FCLK_WIDTH, SMU_METRICS_CURR_GFXCLK,
-    SMU_METRICS_CURR_GFXCLK_WIDTH, SMU_METRICS_CURR_SOCCLK, SMU_METRICS_CURR_SOCCLK_WIDTH,
-    SMU_METRICS_CURR_UCLK, SMU_METRICS_CURR_UCLK_WIDTH, SMU_METRICS_FAN_PWM,
-    SMU_METRICS_FAN_PWM_WIDTH, SMU_METRICS_FAN_RPM, SMU_METRICS_FAN_RPM_WIDTH,
-    SMU_METRICS_METRICS_COUNTER, SMU_METRICS_METRICS_COUNTER_WIDTH, SMU_METRICS_SIZE,
-    SMU_METRICS_TEMP_EDGE, SMU_METRICS_TEMP_EDGE_WIDTH, SMU_METRICS_TEMP_HOTSPOT,
-    SMU_METRICS_TEMP_HOTSPOT_WIDTH, SMU_METRICS_TEMP_MEM, SMU_METRICS_TEMP_MEM_WIDTH,
-    SMU_METRICS_VDD_GFX_MV, SMU_METRICS_VDD_GFX_MV_WIDTH, SMU_METRICS_VDD_SOC_MV,
-    SMU_METRICS_VDD_SOC_MV_WIDTH, TABLE_SMU_METRICS,
+    SMU_METRICS_AVERAGE_GFX_ACTIVITY, SMU_METRICS_AVERAGE_GFXCLK_POST_DS,
+    SMU_METRICS_AVERAGE_GFXCLK_PRE_DS, SMU_METRICS_AVERAGE_SOCKET_POWER,
+    SMU_METRICS_AVERAGE_TOTAL_BOARD_POWER, SMU_METRICS_AVERAGE_UCLK_ACTIVITY,
+    SMU_METRICS_AVERAGE_VCN0_ACTIVITY, SMU_METRICS_CURR_FCLK, SMU_METRICS_CURR_GFXCLK,
+    SMU_METRICS_CURR_UCLK, SMU_METRICS_ENERGY_ACCUMULATOR, SMU_METRICS_FAN_PWM,
+    SMU_METRICS_FAN_RPM, SMU_METRICS_SIZE, SMU_METRICS_TEMP_EDGE, SMU_METRICS_TEMP_HOTSPOT,
+    SMU_METRICS_TEMP_MEM, SMU_METRICS_VDD_GFX_MV, TABLE_SMU_METRICS,
 };
 
 const PCI_COMMAND_OFF: u16 = 0x04;
@@ -93,6 +87,7 @@ pub(crate) struct Ready;
 pub(crate) struct SmuState<S = Ready> {
     /// The page the smu copies its tables to for the driver to read.
     driver_table: Page,
+    last: Option<Reading>,
     _state: PhantomData<S>,
 }
 
@@ -135,6 +130,7 @@ impl SmuState<Cold> {
     pub(crate) const fn after_fw_load(driver_table: Page) -> Self {
         Self {
             driver_table,
+            last: None,
             _state: PhantomData,
         }
     }
@@ -151,6 +147,7 @@ impl SmuState<Cold> {
         Ok((
             SmuState {
                 driver_table: self.driver_table,
+                last: None,
                 _state: PhantomData,
             },
             resp,
@@ -204,104 +201,138 @@ impl SmuState<Ready> {
     }
 }
 
-/// The smu's own readings, from its metrics table: clocks in MHz, activity
-/// in percent, power in W, temperatures in degrees C (`smu_v14_0_2_ppt.c`
-/// scales them to amdgpu's units from these).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SmuMetrics {
     pub gfxclk_mhz: u32,
     pub uclk_mhz: u32,
     pub fclk_mhz: u32,
-    pub socclk_mhz: u32,
     /// Average gfxclk before and after deep sleep, what the core really ran at.
     pub gfxclk_pre_ds_mhz: u32,
     pub gfxclk_post_ds_mhz: u32,
     pub vdd_gfx_mv: u32,
-    pub vdd_soc_mv: u32,
     pub gfx_activity_pct: u32,
+    pub mem_activity_pct: u32,
+    pub video_activity_pct: u32,
     pub socket_power_w: u32,
+    pub board_power_w: u32,
     pub temp_edge_c: u32,
     pub temp_hotspot_c: u32,
     pub temp_mem_c: u32,
     pub fan_rpm: u32,
     pub fan_pct: u32,
-    /// `MetricsCounter` as the smu reports it; on the card it is not
-    /// monotonic (it cycles near 250), so it is no freshness proof.
-    pub counter: u32,
 }
 
 impl core::fmt::Display for SmuMetrics {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
+        writeln!(
             f,
-            "gfxclk {}/{} MHz (pre/post deep sleep), uclk {} MHz, fclk {} MHz, gfx {}%, {} W, vddgfx {} mV, hotspot {} C, mem {} C, fan {} rpm ({}%)",
+            "gfxclk {} MHz (average {} before deep sleep, {} after), uclk {} MHz, fclk {} MHz",
+            self.gfxclk_mhz,
             self.gfxclk_pre_ds_mhz,
             self.gfxclk_post_ds_mhz,
             self.uclk_mhz,
             self.fclk_mhz,
-            self.gfx_activity_pct,
+        )?;
+        writeln!(
+            f,
+            "busy: gfx {}%, memory {}%, video {}%",
+            self.gfx_activity_pct, self.mem_activity_pct, self.video_activity_pct,
+        )?;
+        write!(
+            f,
+            "socket {} W, board {} W, vddgfx {} mV, edge {} C, hotspot {} C, memory {} C, fan {} rpm ({}%)",
             self.socket_power_w,
+            self.board_power_w,
             self.vdd_gfx_mv,
+            self.temp_edge_c,
             self.temp_hotspot_c,
             self.temp_mem_c,
             self.fan_rpm,
-            self.fan_pct
+            self.fan_pct,
         )
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    at_us: u64,
+    energy: u32,
+    metrics: SmuMetrics,
+}
+
+/// A tool reads each sensor from a file of its own, and means one moment by
+/// them all.
+const FRESH_US: u64 = 10_000;
+
+/// The energy counter is 32 bits of 2^-16 kJ. Read this often it never wraps
+/// unseen, by the most a slot and a 16-pin connector may feed a board.
+pub(crate) const ENERGY_TICK_S: u32 = 6 * 60 * 60;
+const BOARD_MOST_W: u64 = 75 + 600;
+const _: () = assert!(((2 * BOARD_MOST_W * ENERGY_TICK_S as u64) << 16) / 1000 <= u32::MAX as u64);
+
+/// As amdgpu has it (`smu_v14_0_2_ppt.c`).
+pub(crate) fn counts_energy(props: &DeviceProps) -> bool {
+    props.ips.version(MP1_HWID, 0) == Some(IpVersion::new(14, 0, 3))
+        && props.smu_version >= 0x0068_5000
+}
+
 impl SmuState {
-    /// Have the smu copy its metrics table into the driver table
-    /// (`TransferTableSmu2Dram`) and read it there. HDP 7.0 keeps
-    /// no read cache to invalidate first (`hdp_v7_0_funcs`).
-    pub(crate) async fn read_metrics<P: Platform>(
+    /// HDP 7.0 keeps no read cache to invalidate before the table is read
+    /// (`hdp_v7_0_funcs`).
+    pub(crate) async fn metrics<P: Platform>(
         &mut self,
         p: &P,
-        ips: &IpTable,
+        props: &DeviceProps,
     ) -> Result<SmuMetrics, Error> {
+        if let Some(last) = &self.last
+            && p.now_us().saturating_sub(last.at_us) < FRESH_US
+        {
+            return Ok(last.metrics);
+        }
         self.send_msg(
             p,
-            ips,
+            &props.ips,
             PPSMC_MSG_TRANSFERTABLESMU2DRAM,
             Some(TABLE_SMU_METRICS),
         )
         .await?;
         let mut buf = [0u8; SMU_METRICS_SIZE];
         p.vram_read_bytes(self.driver_table.at(0), &mut buf);
+        if buf.iter().all(|&b| b == u8::MAX) {
+            return Err(ErrorKind::SmuFailed.at("metrics of a card still there", 0u8, u32::MAX));
+        }
         let t = Le::new(&buf, ErrorKind::SmuFailed);
-        Ok(SmuMetrics {
-            gfxclk_mhz: t.uint((SMU_METRICS_CURR_GFXCLK, SMU_METRICS_CURR_GFXCLK_WIDTH))?,
-            uclk_mhz: t.uint((SMU_METRICS_CURR_UCLK, SMU_METRICS_CURR_UCLK_WIDTH))?,
-            fclk_mhz: t.uint((SMU_METRICS_CURR_FCLK, SMU_METRICS_CURR_FCLK_WIDTH))?,
-            socclk_mhz: t.uint((SMU_METRICS_CURR_SOCCLK, SMU_METRICS_CURR_SOCCLK_WIDTH))?,
-            gfxclk_pre_ds_mhz: t.uint((
-                SMU_METRICS_AVERAGE_GFXCLK_PRE_DS,
-                SMU_METRICS_AVERAGE_GFXCLK_PRE_DS_WIDTH,
-            ))?,
-            gfxclk_post_ds_mhz: t.uint((
-                SMU_METRICS_AVERAGE_GFXCLK_POST_DS,
-                SMU_METRICS_AVERAGE_GFXCLK_POST_DS_WIDTH,
-            ))?,
-            vdd_gfx_mv: t.uint((SMU_METRICS_VDD_GFX_MV, SMU_METRICS_VDD_GFX_MV_WIDTH))?,
-            vdd_soc_mv: t.uint((SMU_METRICS_VDD_SOC_MV, SMU_METRICS_VDD_SOC_MV_WIDTH))?,
-            gfx_activity_pct: t.uint((
-                SMU_METRICS_AVERAGE_GFX_ACTIVITY,
-                SMU_METRICS_AVERAGE_GFX_ACTIVITY_WIDTH,
-            ))?,
-            socket_power_w: t.uint((
-                SMU_METRICS_AVERAGE_SOCKET_POWER,
-                SMU_METRICS_AVERAGE_SOCKET_POWER_WIDTH,
-            ))?,
-            temp_edge_c: t.uint((SMU_METRICS_TEMP_EDGE, SMU_METRICS_TEMP_EDGE_WIDTH))?,
-            temp_hotspot_c: t.uint((SMU_METRICS_TEMP_HOTSPOT, SMU_METRICS_TEMP_HOTSPOT_WIDTH))?,
-            temp_mem_c: t.uint((SMU_METRICS_TEMP_MEM, SMU_METRICS_TEMP_MEM_WIDTH))?,
-            fan_rpm: t.uint((SMU_METRICS_FAN_RPM, SMU_METRICS_FAN_RPM_WIDTH))?,
-            fan_pct: t.uint((SMU_METRICS_FAN_PWM, SMU_METRICS_FAN_PWM_WIDTH))?,
-            counter: t.uint((
-                SMU_METRICS_METRICS_COUNTER,
-                SMU_METRICS_METRICS_COUNTER_WIDTH,
-            ))?,
-        })
+        let metrics = SmuMetrics {
+            gfxclk_mhz: t.uint(SMU_METRICS_CURR_GFXCLK)?,
+            uclk_mhz: t.uint(SMU_METRICS_CURR_UCLK)?,
+            fclk_mhz: t.uint(SMU_METRICS_CURR_FCLK)?,
+            gfxclk_pre_ds_mhz: t.uint(SMU_METRICS_AVERAGE_GFXCLK_PRE_DS)?,
+            gfxclk_post_ds_mhz: t.uint(SMU_METRICS_AVERAGE_GFXCLK_POST_DS)?,
+            vdd_gfx_mv: t.uint(SMU_METRICS_VDD_GFX_MV)?,
+            gfx_activity_pct: t.uint(SMU_METRICS_AVERAGE_GFX_ACTIVITY)?,
+            // Signed, and now and then below zero (`smu_safe_u16_nn`).
+            mem_activity_pct: (t.uint(SMU_METRICS_AVERAGE_UCLK_ACTIVITY)? as i16).max(0) as u32,
+            video_activity_pct: t.uint(SMU_METRICS_AVERAGE_VCN0_ACTIVITY)?,
+            socket_power_w: t.uint(SMU_METRICS_AVERAGE_SOCKET_POWER)?,
+            board_power_w: t.uint(SMU_METRICS_AVERAGE_TOTAL_BOARD_POWER)?,
+            temp_edge_c: t.uint(SMU_METRICS_TEMP_EDGE)?,
+            temp_hotspot_c: t.uint(SMU_METRICS_TEMP_HOTSPOT)?,
+            temp_mem_c: t.uint(SMU_METRICS_TEMP_MEM)?,
+            fan_rpm: t.uint(SMU_METRICS_FAN_RPM)?,
+            fan_pct: t.uint(SMU_METRICS_FAN_PWM)?,
+        };
+        let energy = t.uint(SMU_METRICS_ENERGY_ACCUMULATOR)?;
+        if let Some(last) = &self.last
+            && counts_energy(props)
+        {
+            p.ledger().spent(energy.wrapping_sub(last.energy));
+        }
+        self.last = Some(Reading {
+            at_us: p.now_us(),
+            energy,
+            metrics,
+        });
+        Ok(metrics)
     }
 }
 
@@ -670,6 +701,7 @@ pub(crate) async fn adopt<P: Platform>(
 ) -> Result<SmuInit, Error> {
     let mut smu = SmuState::<Ready> {
         driver_table,
+        last: None,
         _state: PhantomData,
     };
     let smu_version = smu.send_msg(p, ips, PPSMC_MSG_GETSMUVERSION, None).await?;

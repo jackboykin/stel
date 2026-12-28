@@ -1,5 +1,6 @@
 //! Counts are independent: a read during an update is not a snapshot.
-//! Hardware waits are in microseconds; a call's times are in nanoseconds.
+//! Hardware waits are in microseconds; a call's times are in nanoseconds;
+//! energy is in 2^-16 kJ, as the smu counts it.
 
 use core::fmt;
 use core::sync::atomic::Ordering::Relaxed;
@@ -64,6 +65,7 @@ named! {
         QueueDestroy: "queue destroy",
         Submit: "submit",
         Look: "look up",
+        Sense: "sense",
         Show: "show",
     }
 }
@@ -144,10 +146,11 @@ pub struct Ledger {
     missed: [AtomicU64; Wait::NAMES.len()],
     ops: [Locked; Op::NAMES.len()],
     events: [AtomicU64; Event::NAMES.len()],
+    energy: AtomicU64,
 }
 
 pub const WORDS: usize =
-    1 + 4 * Wait::NAMES.len() + (6 + Op::NAMES.len()) * Op::NAMES.len() + Event::NAMES.len();
+    1 + 4 * Wait::NAMES.len() + (6 + Op::NAMES.len()) * Op::NAMES.len() + Event::NAMES.len() + 1;
 
 const LISTS: u64 = lists(&[&Wait::NAMES, &Op::NAMES, &Event::NAMES]);
 
@@ -189,7 +192,7 @@ impl Ledger {
                 .chain(op.held.cells())
                 .chain(&op.behind)
         });
-        waits.chain(ops).chain(&self.events)
+        waits.chain(ops).chain(&self.events).chain([&self.energy])
     }
 
     pub fn words(&self) -> impl Iterator<Item = u64> {
@@ -248,6 +251,18 @@ impl Ledger {
         self.events[event as usize].load(Relaxed)
     }
 
+    pub fn spent(&self, energy: u32) {
+        self.energy.fetch_add(energy.into(), Relaxed);
+    }
+
+    /// A unit is 2^-16 kJ, 15625/1024 mJ, as no header says: at 173 W by the
+    /// smu's own mean the counter gains 11,400 a second (navi 48, 0x685000).
+    pub fn energy_uj(&self) -> u64 {
+        let units = self.energy.load(Relaxed);
+        let uj = |units: u64| units.saturating_mul(15_625_000);
+        uj(units / 1024).saturating_add(uj(units % 1024) / 1024)
+    }
+
     pub fn waits(&self) -> (u64, u64) {
         let sum = |a: u64, b: u64| a.saturating_add(b);
         let waits = self.waits.iter().map(|s| s.n.load(Relaxed)).fold(0, sum);
@@ -294,6 +309,10 @@ impl fmt::Display for Ledger {
             if n > 0 {
                 writeln!(f, "{name}: {n}")?;
             }
+        }
+        let joules = self.energy_uj() / 1_000_000;
+        if joules > 0 {
+            writeln!(f, "energy: {joules} J")?;
         }
         Ok(())
     }

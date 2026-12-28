@@ -1058,13 +1058,13 @@ impl<R: RawLock> Whole<R> {
         .await
     }
 
-    pub async fn read_metrics<P: Platform>(
+    pub async fn metrics<P: Platform>(
         &self,
         p: &P,
         held: &mut Token<impl Before<level::Smu>>,
     ) -> Result<SmuMetrics, Error> {
-        let ips = &self.core.props.ips;
-        self.smu(p, held, async |smu| smu.read_metrics(p, ips).await)
+        let props = &self.core.props;
+        self.smu(p, held, async |smu| smu.metrics(p, props).await)
             .await
     }
 
@@ -2537,8 +2537,8 @@ impl<P: Host> Device<P> {
         self.run(async |p, whole, _, free| whole.watch(p, free, ring, elapsed_ms).await)
     }
 
-    pub fn read_metrics(&mut self) -> Result<SmuMetrics, Error> {
-        self.run(async |p, whole, _, free| whole.read_metrics(p, free).await)
+    pub fn metrics(&mut self) -> Result<SmuMetrics, Error> {
+        self.run(async |p, whole, _, free| whole.metrics(p, free).await)
     }
 
     pub fn ensure_video(&mut self) -> Result<(), Error> {

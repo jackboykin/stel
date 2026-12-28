@@ -2247,18 +2247,33 @@
                   "width": true
                 },
                 {
-                  "c": "SmuMetrics.CurrClock[PPCLK_SOCCLK]",
-                  "rust": "CURR_SOCCLK",
-                  "width": true
-                },
-                {
                   "c": "SmuMetrics.AverageGfxActivity",
                   "rust": "AVERAGE_GFX_ACTIVITY",
                   "width": true
                 },
                 {
+                  "c": "SmuMetrics.AverageUclkActivity",
+                  "rust": "AVERAGE_UCLK_ACTIVITY",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AverageVcn0ActivityPercentage",
+                  "rust": "AVERAGE_VCN0_ACTIVITY",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.EnergyAccumulator",
+                  "rust": "ENERGY_ACCUMULATOR",
+                  "width": true
+                },
+                {
                   "c": "SmuMetrics.AverageSocketPower",
                   "rust": "AVERAGE_SOCKET_POWER",
+                  "width": true
+                },
+                {
+                  "c": "SmuMetrics.AverageTotalBoardPower",
+                  "rust": "AVERAGE_TOTAL_BOARD_POWER",
                   "width": true
                 },
                 {
@@ -2287,11 +2302,6 @@
                   "width": true
                 },
                 {
-                  "c": "SmuMetrics.MetricsCounter",
-                  "rust": "METRICS_COUNTER",
-                  "width": true
-                },
-                {
                   "c": "SmuMetrics.AverageGfxclkFrequencyPreDs",
                   "rust": "AVERAGE_GFXCLK_PRE_DS",
                   "width": true
@@ -2304,11 +2314,6 @@
                 {
                   "c": "SmuMetrics.AvgVoltage[SVI_PLANE_VDD_GFX]",
                   "rust": "VDD_GFX_MV",
-                  "width": true
-                },
-                {
-                  "c": "SmuMetrics.AvgVoltage[SVI_PLANE_VDD_SOC]",
-                  "rust": "VDD_SOC_MV",
                   "width": true
                 }
               ]

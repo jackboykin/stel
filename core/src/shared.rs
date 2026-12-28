@@ -20,6 +20,7 @@ use super::mes::v12_api_defs::{
 use super::mock::sink::Sink;
 use super::mock::{MockPlatform, draw};
 use super::platform::{Driver, Platform, block};
+use super::smu::v14_0_2::SmuMetrics;
 use super::step::{self, Until};
 use super::sync::{Solo, Token};
 use super::tests::{SVGA_72, SVGA_SURFACE};
@@ -27,7 +28,7 @@ use super::vm::MemType;
 
 type Task<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 
-fn card(p: &MockPlatform) -> Box<Card<Solo>> {
+pub(super) fn card(p: &MockPlatform) -> Box<Card<Solo>> {
     let card = Card::boxed();
     block(p, card.bring_up(p, &mut Token::root(), |_, _| ())).expect("bring-up");
     card
@@ -55,6 +56,16 @@ pub(super) fn free_vram(p: &MockPlatform, card: &Card<Solo>) -> u64 {
     let look =
         async |whole: &Whole, _: &Parts<'_, Solo>, held: &mut _, _| Ok(whole.free_vram_bytes(held));
     block(p, card.ask(p, &mut Token::root(), Op::Look, look)).expect("a live card")
+}
+
+pub(super) async fn metrics(p: &MockPlatform, card: &Card<Solo>) -> Result<SmuMetrics, Error> {
+    card.ask(
+        p,
+        &mut Token::root(),
+        Op::Sense,
+        async |whole, _, held, _| whole.metrics(p, held).await,
+    )
+    .await
 }
 
 pub(super) async fn give_back(

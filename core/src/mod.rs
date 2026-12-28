@@ -133,6 +133,8 @@ mod schedule;
 #[cfg(test)]
 mod seams;
 #[cfg(test)]
+mod sense;
+#[cfg(test)]
 mod shared;
 #[cfg(test)]
 mod tests;
