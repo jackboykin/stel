@@ -39,7 +39,7 @@ use super::stel::ledger::{Event, Ledger, Op};
 use super::stel::mem::{BLOCK_SIZE, VramBlock};
 use super::stel::platform::{Bar, Platform, block};
 use super::stel::pm4::{IndirectBuffer, OFF_FENCE};
-use super::stel::props::{Axis, DeviceProps, Scanout, Timing};
+use super::stel::props::{Axis, DeviceProps, FORMATS, Pixels, Scanout, Timing};
 use super::stel::step::Resume;
 use super::stel::sync::{Before, Free, Lock, Slot, Token, Turn, enter};
 use super::stel::vm::{BusRun, MemType, PagePerms, VA_WINDOW_BYTES};
@@ -97,11 +97,29 @@ pub(crate) struct CBars {
     vram_bus: u64,
 }
 
+/// Mirrors `struct stel_surface` in `stel.h`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct CSurface {
+    vram_offset: u64,
+    pitch_bytes: u32,
+    format: u32,
+}
+
+impl CSurface {
+    fn scanout(self) -> Option<Scanout> {
+        Some(Scanout {
+            vram_offset: self.vram_offset,
+            pitch_bytes: self.pitch_bytes,
+            pixels: Pixels::of(self.format)?,
+        })
+    }
+}
+
 /// Mirrors `struct stel_mode` in `stel.h`.
 #[repr(C)]
 pub(crate) struct CMode {
-    fb_offset: u64,
-    pitch_bytes: u32,
+    surface: CSurface,
     clock_khz: u32,
     hdisplay: u32,
     hsync_start: u32,
@@ -123,6 +141,18 @@ static STEL_VA_WINDOW_BYTES: u64 = VA_WINDOW_BYTES;
 static STEL_OFF_FENCE: u64 = OFF_FENCE;
 #[unsafe(export_name = "stel_blanks")]
 static STEL_BLANKS: u32 = Scan::BLANKS;
+#[unsafe(export_name = "stel_formats")]
+static STEL_FORMATS: [u32; FORMATS.len()] = {
+    let mut codes = [0; FORMATS.len()];
+    let mut i = 0;
+    while i < codes.len() {
+        codes[i] = FORMATS[i].0;
+        i += 1;
+    }
+    codes
+};
+#[unsafe(export_name = "stel_format_count")]
+static STEL_FORMAT_COUNT: u32 = FORMATS.len() as u32;
 #[unsafe(export_name = "stel_cursor_side")]
 static STEL_CURSOR_SIDE: u32 = CURSOR_SIDE as u32;
 
@@ -644,15 +674,9 @@ extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
     // SAFETY: glue.c passes a readable mode, or none for off.
     let want = match unsafe { m.as_ref() } {
         None => None,
-        Some(m) => match mode_of(m) {
-            Some(mode) => {
-                let scanout = Scanout {
-                    vram_offset: m.fb_offset,
-                    pitch_bytes: m.pitch_bytes,
-                };
-                Some((mode, scanout))
-            }
+        Some(m) => match mode_of(m).zip(m.surface.scanout()) {
             None => return EINVAL.to_errno(),
+            want => want,
         },
     };
     let c = card(p);
@@ -699,11 +723,15 @@ fn far<'a, F: Future + 'a>(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn stel_card_flip(p: *mut Card, vram_offset: u64, pitch_bytes: u32) -> c_int {
+extern "C" fn stel_card_flip(p: *mut Card, s: *const CSurface) -> c_int {
+    // SAFETY: glue.c passes a readable surface.
+    let Some(scanout) = unsafe { *s }.scanout() else {
+        return EINVAL.to_errno();
+    };
     let c = card(p);
     let ips = &props_ref(c).ips;
     let flip = c.now(|kp, free| {
-        (c.core).on_pipe(kp, free, Op::Flip, |pipe| pipe.flip(kp, ips, vram_offset, pitch_bytes))
+        (c.core).on_pipe(kp, free, Op::Flip, |pipe| pipe.flip(kp, ips, scanout))
     });
     match flip {
         Ok(()) => 0,

@@ -32,7 +32,8 @@ use super::super::list::List;
 use super::super::platform::{Platform, field_get, field_set, rreg32, wreg32};
 use super::super::props::ConnectorKind::DisplayPort;
 use super::super::props::{
-    Axis, Connector, ConnectorKind, Display, IpTable, MAX_CONNECTORS, Surface, Timing,
+    Axis, Connector, ConnectorKind, Display, FORMATS, IpTable, MAX_CONNECTORS, Pixels, Surface,
+    Timing,
 };
 use super::super::reg::{Field, Reg, RegAt};
 use super::super::step;
@@ -123,6 +124,10 @@ const OPP_PIPE: Row = Row {
     instances: r::OPP_PIPE_INSTANCES,
     dwords: r::OPP_PIPE_INSTANCE_DWORDS,
 };
+const FMT: Row = Row {
+    instances: r::FMT_INSTANCES,
+    dwords: r::FMT_INSTANCE_DWORDS,
+};
 const STREAM_MAPPER: Row = Row {
     instances: r::DIG_STREAM_MAPPER_INSTANCES,
     dwords: r::DIG_STREAM_MAPPER_INSTANCE_DWORDS,
@@ -150,6 +155,7 @@ const _: () = assert!(
         && r::DPP_TOP_INSTANCES == DPP.instances
         && r::DPP_TOP_INSTANCE_DWORDS == DPP.dwords
         && OPP_PIPE.instances == MPC_OUT.instances
+        && FMT.instances == MPC_OUT.instances
         && STREAM_MAPPER.instances >= DIG.instances
 );
 
@@ -231,8 +237,6 @@ const CRC_EITHER_WINDOW: u32 = 0;
 
 pub(super) const DIG_MODE_DP: u32 = 0;
 const MPCC_BOT_NONE: u32 = 0xf;
-const SURFACE_FORMAT_8888: u32 = 8;
-const CROSSBAR_BLUE_FIRST: [u32; 2] = [2, 3];
 /// A linear surface is fetched as a plane (`DIM_TYPE`), in 8 KiB chunks of
 /// at least 1 KiB, its requests at their fixed level of service.
 const DIM_2D: u32 = 1;
@@ -780,10 +784,6 @@ pub(crate) struct Route {
 }
 
 impl Route {
-    pub(crate) const fn pipe(self) -> u8 {
-        self.pipe
-    }
-
     /// The route of the display behind the phy `be`: the front end of the
     /// same number, and the first pipe through, as the firmware lights a
     /// navi 48's one display.
@@ -1005,7 +1005,7 @@ const ONE_LINE_A_LINE: u32 = 1 << 19;
 /// Give `route`'s pipe all a reset takes from it that is the same at every
 /// mode: power, clocks, and a path from the hub through the pixel processor,
 /// blender and output pipe to the timing generator, for one linear surface
-/// of 8-bit pixels, blue first, unscaled, as amdgpu sets the same.
+/// of four-byte pixels, unscaled, as amdgpu sets the same.
 async fn rest<P: Platform>(block: &Block<'_, P>, route: Route) -> Result<(), Error> {
     let Route { otg, opp, pipe, .. } = route;
     let refused = |what| ErrorKind::Unsupported.at(what, pipe, otg);
@@ -1051,32 +1051,17 @@ async fn rest<P: Platform>(block: &Block<'_, P>, route: Route) -> Result<(), Err
             (r::OTG0_OTG_CLOCK_CONTROL_OTG_CLOCK_GATE_DIS, 1),
         ],
     )?;
-
-    // What the hub fetches, and how (`hubp401_program_requestor`).
-    block.set(
-        hubp(r::HUBP0_DCSURF_SURFACE_CONFIG),
+    block.update(
+        OTG.nth(r::OTG0_OTG_GLOBAL_CONTROL2, otg),
         &[(
-            r::HUBP0_DCSURF_SURFACE_CONFIG_SURFACE_PIXEL_FORMAT,
-            SURFACE_FORMAT_8888,
+            r::OTG0_OTG_GLOBAL_CONTROL2_OTG_MASTER_UPDATE_LOCK_SEL,
+            otg.into(),
         )],
     )?;
+
     block.set(
         hubp(r::HUBP0_DCSURF_TILING_CONFIG),
         &[(r::HUBP0_DCSURF_TILING_CONFIG_DIM_TYPE, DIM_2D)],
-    )?;
-    block.set(
-        hubp(r::HUBPRET0_HUBPRET_CONTROL),
-        &[
-            (r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_Y_G, 1),
-            (
-                r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CB_B,
-                CROSSBAR_BLUE_FIRST[0],
-            ),
-            (
-                r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CR_R,
-                CROSSBAR_BLUE_FIRST[1],
-            ),
-        ],
     )?;
     block.set(
         hubp(r::HUBP0_DCHUBP_REQ_SIZE_CONFIG),
@@ -1158,13 +1143,6 @@ async fn rest<P: Platform>(block: &Block<'_, P>, route: Route) -> Result<(), Err
 
     let dpp = |reg| DPP.nth(reg, pipe);
     block.set(
-        dpp(r::CNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT),
-        &[(
-            r::CNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT_CNVC_SURFACE_PIXEL_FORMAT,
-            SURFACE_FORMAT_8888,
-        )],
-    )?;
-    block.set(
         dpp(r::CNVC_CFG0_FORMAT_CONTROL),
         &[
             (r::CNVC_CFG0_FORMAT_CONTROL_FORMAT_EXPANSION_MODE, 1),
@@ -1217,14 +1195,11 @@ async fn rest<P: Platform>(block: &Block<'_, P>, route: Route) -> Result<(), Err
     )
 }
 
-/// Have `route`'s pipe scan a surface its timing's active size at
-/// `mc_addr`, its rows `pitch_bytes` apart.
 fn lay<P: Platform>(
     block: &Block<'_, P>,
     route: Route,
     [width, height]: [u32; 2],
-    mc_addr: u64,
-    pitch_bytes: u32,
+    plane: Plane,
 ) -> Result<(), Error> {
     let Route { pipe, .. } = route;
     let size = |w, h| [(w, width), (h, height)];
@@ -1257,7 +1232,7 @@ fn lay<P: Platform>(
         dpp(r::DSCL0_MPC_SIZE),
         &size(r::DSCL0_MPC_SIZE_MPC_WIDTH, r::DSCL0_MPC_SIZE_MPC_HEIGHT),
     )?;
-    flip(block.p, block.ips, pipe, mc_addr, pitch_bytes)
+    flip(block.p, block.ips, route, plane)
 }
 
 /// 1.0 in the hdr multiplier's float format: a 6-bit exponent biased by 31
@@ -1361,12 +1336,19 @@ fn widen_buffer<P: Platform>(p: &P, ips: &IpTable, pipe: u8) -> Result<(), Error
     Ok(())
 }
 
-/// The bits a pixel takes on the wire: 8 a color, as the surface holds
-/// them (`COLOR_DEPTH_888`, `DP_COMPONENT_PIXEL_DEPTH_8BPC`).
+/// On the wire: 8 a color, whatever the surface holds.
 pub(crate) const PIXEL_BITS: u32 = 24;
-/// The bytes a pixel of the surface takes: 8 a color and 8 unused.
 pub(crate) const PIXEL_BYTES: u32 = 4;
 const DEPTH_8BPC: u32 = 1;
+const DITHER_TO_8BPC: &[(Field, u32)] = &[
+    (r::FMT0_FMT_BIT_DEPTH_CONTROL_FMT_SPATIAL_DITHER_EN, 1),
+    (
+        r::FMT0_FMT_BIT_DEPTH_CONTROL_FMT_SPATIAL_DITHER_DEPTH,
+        DEPTH_8BPC,
+    ),
+    (r::FMT0_FMT_BIT_DEPTH_CONTROL_FMT_RGB_RANDOM_ENABLE, 1),
+    (r::FMT0_FMT_BIT_DEPTH_CONTROL_FMT_HIGHPASS_RANDOM_ENABLE, 1),
+];
 /// The stream's MSA says its pixels are RGB, 8 bits a color (MISC0).
 const MSA_RGB_8BPC: u32 = 0x20;
 
@@ -1786,6 +1768,22 @@ fn pixel_clock(read: &impl Fn(Reg) -> Option<u32>, otg: u8) -> Option<u32> {
     u32::try_from(hz).ok().filter(|&hz| hz != 0)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Plane {
+    pub mc_addr: u64,
+    pub pitch_bytes: u32,
+    pub pixels: Pixels,
+}
+
+/// The hub's and pixel processor's code for a layout, and which source the
+/// crossbar takes blue and red from: 2 is the lowest color and 3 the highest.
+const fn told(pixels: Pixels) -> (u32, [u32; 2]) {
+    (
+        if pixels.deep { 10 } else { 8 },
+        if pixels.red_low { [3, 2] } else { [2, 3] },
+    )
+}
+
 fn pipe_surface(
     read: &impl Fn(Reg) -> Option<u32>,
     pipe: u8,
@@ -1796,13 +1794,13 @@ fn pipe_surface(
     let format = field_get(config, r::HUBP0_DCSURF_SURFACE_CONFIG_SURFACE_PIXEL_FORMAT);
     let turned = field_get(config, r::HUBP0_DCSURF_SURFACE_CONFIG_ROTATION_ANGLE);
     let mirrored = field_get(config, r::HUBP0_DCSURF_SURFACE_CONFIG_H_MIRROR_EN);
-    need(format == SURFACE_FORMAT_8888 && turned == 0 && mirrored == 0)?;
+    need(turned == 0 && mirrored == 0)?;
     let crossbar = read(on_pipe(r::HUBPRET0_HUBPRET_CONTROL, pipe))?;
     let blue_red = [
         field_get(crossbar, r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CB_B),
         field_get(crossbar, r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CR_R),
     ];
-    need(blue_red == CROSSBAR_BLUE_FIRST)?;
+    need((FORMATS.iter()).any(|&(_, pixels)| told(pixels) == (format, blue_red)))?;
 
     need(read(on_pipe(r::HUBP0_DCSURF_PRI_VIEWPORT_START, pipe))? == 0)?;
     let viewport = read(on_pipe(r::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION, pipe))?;
@@ -1830,7 +1828,7 @@ fn pipe_surface(
     );
     let surface = Surface {
         vram_offset: join([lo, hi]).checked_sub(mc_fb_base)?,
-        pitch_bytes: pitch_pixels * 4,
+        pitch_bytes: pitch_pixels * PIXEL_BYTES,
         width: u16::try_from(width).ok()?,
         height: u16::try_from(height).ok()?,
     };
@@ -1839,55 +1837,77 @@ fn pipe_surface(
     Some(surface)
 }
 
-/// Have `pipe` scan the surface at `mc_addr`, its rows `pitch_bytes` apart,
-/// from its next vertical blank on, as `hubp401_program_surface_flip_and_addr`
-/// flips a graphics plane:
-/// a flip the blank latches, out of stereo, and the address high before
-/// low, since the low write latches both unless the surface update lock is
-/// held, which nothing here takes.
+/// The low address is written last, as it is the flip. All of it is under
+/// one lock, so no frame reads one surface as another.
 pub(crate) fn flip<P: Platform>(
     p: &P,
     ips: &IpTable,
-    pipe: u8,
-    mc_addr: u64,
-    pitch_bytes: u32,
+    route: Route,
+    plane: Plane,
 ) -> Result<(), Error> {
-    let reg = |reg| ips.reg_offset(DMU_HWID, on_pipe(reg, pipe));
-    let r_flip = reg(r::HUBPREQ0_DCSURF_FLIP_CONTROL)?;
+    let block = Block { p, ips };
+    let Route { otg, opp, pipe, .. } = route;
+    let hubp = |reg| on_pipe(reg, pipe);
+    let Plane {
+        mc_addr,
+        pitch_bytes,
+        pixels,
+    } = plane;
     // The pitch is held in pixels, less one.
     let pitch = Some(pitch_bytes)
         .filter(|b| b.is_multiple_of(PIXEL_BYTES))
         .and_then(|b| (b / PIXEL_BYTES).checked_sub(1))
         .and_then(|less_one| put(0, &[(r::HUBPREQ0_DCSURF_SURFACE_PITCH_PITCH, less_one)]))
         .ok_or(ErrorKind::InvalidArgument.at("a pitch in pixels", pipe, pitch_bytes))?;
-    wreg32(p, reg(r::HUBPREQ0_DCSURF_SURFACE_PITCH)?, pitch);
-    let r_hi = reg(r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH)?;
-    let r_lo = reg(r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS)?;
-    let mut ctl = rreg32(p, r_flip);
-    ctl = field_set(ctl, r::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_TYPE, 0);
-    ctl = field_set(
-        ctl,
-        r::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_MODE_FOR_STEREOSYNC,
-        0,
-    );
-    ctl = field_set(
-        ctl,
-        r::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_IN_STEREOSYNC,
-        0,
-    );
-    wreg32(p, r_flip, ctl);
+    let (format, [blue, red]) = told(pixels);
+    let dither = if pixels.deep { DITHER_TO_8BPC } else { &[] };
     let [lo, hi] = split(mc_addr);
-    wreg32(
-        p,
-        r_hi,
-        field_set(
-            0,
-            r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_PRIMARY_SURFACE_ADDRESS_HIGH,
-            hi,
-        ),
-    );
-    wreg32(p, r_lo, lo);
-    Ok(())
+
+    block.update(
+        hubp(r::HUBPREQ0_DCSURF_FLIP_CONTROL),
+        &[
+            (r::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_TYPE, 0),
+            (
+                r::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_MODE_FOR_STEREOSYNC,
+                0,
+            ),
+            (
+                r::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_IN_STEREOSYNC,
+                0,
+            ),
+        ],
+    )?;
+    block.at_one_blank(otg, || {
+        block.write(hubp(r::HUBPREQ0_DCSURF_SURFACE_PITCH), pitch)?;
+        block.set(
+            hubp(r::HUBP0_DCSURF_SURFACE_CONFIG),
+            &[(r::HUBP0_DCSURF_SURFACE_CONFIG_SURFACE_PIXEL_FORMAT, format)],
+        )?;
+        block.set(
+            hubp(r::HUBPRET0_HUBPRET_CONTROL),
+            &[
+                (r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_Y_G, 1),
+                (r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CB_B, blue),
+                (r::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CR_R, red),
+            ],
+        )?;
+        block.set(
+            DPP.nth(r::CNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT, pipe),
+            &[(
+                r::CNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT_CNVC_SURFACE_PIXEL_FORMAT,
+                format,
+            )],
+        )?;
+        block.set(FMT.nth(r::FMT0_FMT_BIT_DEPTH_CONTROL, opp), dither)?;
+        block.set(
+            hubp(r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH),
+            &[(
+                r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH_PRIMARY_SURFACE_ADDRESS_HIGH,
+                hi,
+            )],
+        )?;
+        block.write(hubp(r::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS), lo)
+    })
 }
 
 /// Whether `pipe` shows the surface at `mc_addr` and nothing else is on its
@@ -2185,14 +2205,11 @@ pub(crate) async fn blank_picture<P: Platform>(
     )
 }
 
-/// Show the surface at `mc_addr`, its rows `pitch_bytes` apart, on the
-/// pipe's running timing.
 pub(crate) fn show_picture<P: Platform>(
     p: &P,
     ips: &IpTable,
     route: Route,
-    mc_addr: u64,
-    pitch_bytes: u32,
+    plane: Plane,
 ) -> Result<(), Error> {
     let block = Block { p, ips };
     let Route { otg, opp, pipe, .. } = route;
@@ -2200,7 +2217,7 @@ pub(crate) fn show_picture<P: Platform>(
     let (t, _) =
         timing(&read, otg).ok_or(ErrorKind::Unsupported.at("the lit pipe's timing", otg, 0u8))?;
     let size = [t.h.active, t.v.active].map(u32::from);
-    lay(&block, route, size, mc_addr, pitch_bytes)?;
+    lay(&block, route, size, plane)?;
     block.update(
         on_pipe(r::HUBP0_DCHUBP_CNTL, pipe),
         &[(r::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN, 0)],
@@ -2858,6 +2875,8 @@ impl Counts {
     }
 }
 
+const LOCK_READS: u32 = 100;
+
 pub(super) struct Block<'a, P> {
     pub(super) p: &'a P,
     pub(super) ips: &'a IpTable,
@@ -2888,6 +2907,31 @@ impl<P: Platform> Block<'_, P> {
             .fold(rreg32(self.p, at), |w, &(f, v)| field_set(w, f, v));
         wreg32(self.p, at, word);
         Ok(())
+    }
+
+    fn at_one_blank(
+        &self,
+        otg: u8,
+        write: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let lock = OTG.nth(r::OTG0_OTG_MASTER_UPDATE_LOCK, otg);
+        let status = r::OTG0_OTG_MASTER_UPDATE_LOCK_UPDATE_LOCK_STATUS;
+        let hold = |on| {
+            self.set(
+                lock,
+                &[(r::OTG0_OTG_MASTER_UPDATE_LOCK_OTG_MASTER_UPDATE_LOCK, on)],
+            )
+        };
+        hold(1)?;
+        let held =
+            (0..LOCK_READS).any(|_| self.read(lock).is_ok_and(|w| field_get(w, status) != 0));
+        let written = if held {
+            write()
+        } else {
+            Err(ErrorKind::DisplayTimeout.at("the update lock held", otg, 0u8))
+        };
+        hold(0)?;
+        written
     }
 
     async fn wait(
@@ -3314,7 +3358,15 @@ mod tests {
         block(card, stop_timing(card, &ips, route))?;
         block(card, start_timing(card, &ips, route, mode))?;
         block(card, start_stream(card, &ips, route, mode, 2700))?;
-        show_picture(card, &ips, route, MOCK_MC_BASE, SHOWN.pitch_bytes)
+        show_picture(card, &ips, route, plane(FORMATS[0].1))
+    }
+
+    fn plane(pixels: Pixels) -> Plane {
+        Plane {
+            mc_addr: MOCK_MC_BASE,
+            pitch_bytes: SHOWN.pitch_bytes,
+            pixels,
+        }
     }
 
     const SHOWN: Surface = Surface {
@@ -3537,10 +3589,10 @@ mod tests {
                 1,
             ),
             fb(
-                "ten bits a channel",
+                "sixteen bits a channel",
                 config,
                 r::HUBP0_DCSURF_SURFACE_CONFIG_SURFACE_PIXEL_FORMAT,
-                10,
+                24,
             ),
             fb(
                 "blue from red's channel",
@@ -4041,7 +4093,7 @@ mod tests {
         block(&card, stop_stream(&card, &ips, route)).expect("nothing to stop");
         block(&card, start_timing(&card, &ips, route, &XFA240_144)).expect("timing on");
         block(&card, start_stream(&card, &ips, route, &XFA240_144, 2700)).expect("stream on");
-        show_picture(&card, &ips, route, MOCK_MC_BASE, SHOWN.pitch_bytes).expect("picture on");
+        show_picture(&card, &ips, route, plane(FORMATS[0].1)).expect("picture on");
         assert_eq!(lit_on(&card).timing, XFA240_144.timing);
         assert_eq!(card.take_refused(), None);
     }

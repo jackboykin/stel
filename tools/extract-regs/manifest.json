@@ -616,6 +616,8 @@
             "regOTG0_OTG_PSTATE_REGISTER",
             "regOTG0_OTG_CLOCK_CONTROL",
             "regOTG0_OTG_GLOBAL_SYNC_STATUS",
+            "regOTG0_OTG_GLOBAL_CONTROL2",
+            "regOTG0_OTG_MASTER_UPDATE_LOCK",
             "regOTG0_OTG_CRC_CNTL",
             "regOTG0_OTG_CRC0_WINDOWA_X_CONTROL",
             "regOTG0_OTG_CRC0_WINDOWA_Y_CONTROL",
@@ -922,6 +924,13 @@
         },
         {
           "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
+          "instances": "FMT",
+          "names": [
+            "regFMT0_FMT_BIT_DEPTH_CONTROL"
+          ]
+        },
+        {
+          "header": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0_offset.h",
           "instances": "DIG",
           "as": "DIG_STREAM_MAPPER",
           "names": [
@@ -1059,6 +1068,9 @@
             "OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_EVENT_OCCURRED",
             "OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_INT_STATUS",
             "OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_EVENT_CLEAR",
+            "OTG0_OTG_GLOBAL_CONTROL2__OTG_MASTER_UPDATE_LOCK_SEL",
+            "OTG0_OTG_MASTER_UPDATE_LOCK__OTG_MASTER_UPDATE_LOCK",
+            "OTG0_OTG_MASTER_UPDATE_LOCK__UPDATE_LOCK_STATUS",
             "OTG0_OTG_CRC_CNTL__OTG_CRC_EN",
             "OTG0_OTG_CRC_CNTL__OTG_CRC_CONT_EN",
             "OTG0_OTG_CRC_CNTL__OTG_CRC0_SELECT",
@@ -1204,6 +1216,10 @@
             "MPCC0_MPCC_UPDATE_LOCK_SEL__MPCC_UPDATE_LOCK_SEL",
             "MPC_OUT0_MUX__MPC_OUT_RATE_CONTROL_DISABLE",
             "OPP_PIPE0_OPP_PIPE_CONTROL__OPP_PIPE_CLOCK_EN",
+            "FMT0_FMT_BIT_DEPTH_CONTROL__FMT_SPATIAL_DITHER_EN",
+            "FMT0_FMT_BIT_DEPTH_CONTROL__FMT_SPATIAL_DITHER_DEPTH",
+            "FMT0_FMT_BIT_DEPTH_CONTROL__FMT_RGB_RANDOM_ENABLE",
+            "FMT0_FMT_BIT_DEPTH_CONTROL__FMT_HIGHPASS_RANDOM_ENABLE",
             "ODM0_OPTC_INPUT_CLOCK_CONTROL__OPTC_INPUT_CLK_EN",
             "ODM0_OPTC_INPUT_CLOCK_CONTROL__OPTC_INPUT_CLK_GATE_DIS",
             "OTG0_OTG_CLOCK_CONTROL__OTG_CLOCK_EN",

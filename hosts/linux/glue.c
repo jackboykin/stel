@@ -87,8 +87,7 @@ struct stel_device {
 	unsigned long watched_at;
 	int irq;
 	bool scans;
-	u64 flip_to;
-	u32 flip_pitch;
+	struct stel_surface flip_to;
 	bool flip;
 	/* The commit whose flip the pipe has yet to take, under the event lock. */
 	struct drm_pending_vblank_event *flip_event;
@@ -1363,6 +1362,15 @@ static u64 stel_fb_vram(const struct drm_framebuffer *fb)
 	return (u64)to_bo(fb->obj[0])->vram.blocks[0] * stel_block_bytes + fb->offsets[0];
 }
 
+static struct stel_surface stel_fb_surface(const struct drm_framebuffer *fb)
+{
+	return (struct stel_surface){
+		.vram_offset = stel_fb_vram(fb),
+		.pitch_bytes = fb->pitches[0],
+		.format = fb->format->format,
+	};
+}
+
 static bool stel_fb_stale(const struct drm_framebuffer *fb)
 {
 	return to_bo(fb->obj[0])->vram.gen != stel_card_gen(to_sd(fb->dev)->card);
@@ -1436,8 +1444,7 @@ static void stel_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_
 	 */
 	if (!ps->fb || !ps->visible)
 		return;
-	sd->flip_to = stel_fb_vram(ps->fb);
-	sd->flip_pitch = ps->fb->pitches[0];
+	sd->flip_to = stel_fb_surface(ps->fb);
 	sd->flip = true;
 }
 
@@ -1485,8 +1492,6 @@ static const struct drm_plane_helper_funcs stel_cursor_helper_funcs = {
 };
 
 static const u32 stel_cursor_formats[] = {DRM_FORMAT_ARGB8888};
-/* What the pipe scans: one 8-bit-per-channel surface, the eighth bit unused. */
-static const u32 stel_format = DRM_FORMAT_XRGB8888;
 /*
  * The widest and tallest a framebuffer may be. What the pipe can show is the
  * card's to say, mode by mode (stel_card_takes).
@@ -1590,7 +1595,7 @@ static void stel_crtc_atomic_flush(struct drm_crtc *crtc, struct drm_atomic_comm
 	else if (counted)
 		drm_crtc_arm_vblank_event(crtc, event);
 	spin_unlock_irq(&crtc->dev->event_lock);
-	if (flip && stel_card_flip(sd->card, sd->flip_to, sd->flip_pitch) && counted)
+	if (flip && stel_card_flip(sd->card, &sd->flip_to) && counted)
 		stel_flipped(sd);
 	if (event && !counted) {
 		spin_lock_irq(&crtc->dev->event_lock);
@@ -1614,11 +1619,8 @@ static void stel_settle(struct stel_device *sd, const struct drm_display_mode *m
 	if (!drm_dev_enter(&sd->drm, &idx))
 		return;
 	if (mode) {
-		const struct drm_framebuffer *fb = sd->plane.state->fb;
-
 		stel_timing_of(mode, &m);
-		m.fb_offset = stel_fb_vram(fb);
-		m.pitch_bytes = fb->pitches[0];
+		m.surface = stel_fb_surface(sd->plane.state->fb);
 	}
 	disable_irq(sd->irq);
 	r = stel_card_settle(sd->card, mode ? &m : NULL);
@@ -1888,11 +1890,17 @@ static int stel_kms_init(struct stel_device *sd)
 	dev->mode_config.cursor_height = stel_cursor_side;
 	dev->mode_config.preferred_depth = 24;
 
-	r = drm_universal_plane_init(dev, &sd->plane, 1, &stel_plane_funcs, &stel_format, 1,
-				     stel_modifiers, DRM_PLANE_TYPE_PRIMARY, NULL);
+	r = drm_universal_plane_init(dev, &sd->plane, 1, &stel_plane_funcs, stel_formats,
+				     stel_format_count, stel_modifiers, DRM_PLANE_TYPE_PRIMARY,
+				     NULL);
 	if (r)
 		return r;
 	drm_plane_helper_add(&sd->plane, &stel_plane_helper_funcs);
+	/* Over nothing but black, the two show the same. */
+	r = drm_plane_create_blend_mode_property(&sd->plane, BIT(DRM_MODE_BLEND_PIXEL_NONE) |
+								     BIT(DRM_MODE_BLEND_PREMULTI));
+	if (r)
+		return r;
 	r = drm_universal_plane_init(dev, &sd->cursor, 1, &stel_plane_funcs, stel_cursor_formats,
 				     ARRAY_SIZE(stel_cursor_formats), stel_modifiers,
 				     DRM_PLANE_TYPE_CURSOR, NULL);

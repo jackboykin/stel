@@ -33,13 +33,18 @@ struct stel_bars {
 	u64 vram_bus;
 };
 
+struct stel_surface {
+	u64 vram_offset;
+	u32 pitch_bytes;
+	u32 format;
+};
+
 /*
  * A display: a timing, as drm_display_mode has one, and the surface its pipe
  * scans, of the timing's active size.
  */
 struct stel_mode {
-	u64 fb_offset;
-	u32 pitch_bytes;
+	struct stel_surface surface;
 	u32 clock_khz;
 	u32 hdisplay;
 	u32 hsync_start;
@@ -142,8 +147,8 @@ int stel_card_position(struct stel_card *card, u32 *line, u32 *pixel);
 /* Have the timing generator sum each frame it sends, or stop: one caller at a time. */
 int stel_card_watch_crc(struct stel_card *card, bool on);
 int stel_card_crc(struct stel_card *card, u32 sums[3]);
-/* The lit pipe shows the surface at vram_offset from its next vertical blank. */
-int stel_card_flip(struct stel_card *card, u64 vram_offset, u32 pitch_bytes);
+/* The lit pipe shows the surface from its next vertical blank. */
+int stel_card_flip(struct stel_card *card, const struct stel_surface *surface);
 int stel_card_flush_hdp(struct stel_card *card);
 /*
  * The lit pipe draws the cursor at vram_offset from its next vertical blank,
@@ -178,6 +183,8 @@ extern const u64 stel_block_bytes;
 extern const u64 stel_va_window_bytes;
 extern const u64 stel_off_fence;
 extern const u32 stel_blanks;
+extern const u32 stel_formats[];
+extern const u32 stel_format_count;
 extern const u32 stel_cursor_side;
 
 int stel_blocks_alloc(struct stel_card *card, u32 *blocks, u32 count, bool contiguous,

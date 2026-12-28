@@ -5,7 +5,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use super::card::level;
-use super::dcn::v4_1_0::{self as dcn4, Aux, CursorImage, Route, Scan};
+use super::dcn::v4_1_0::{self as dcn4, Aux, CursorImage, Plane, Route, Scan};
 pub use super::dcn::v4_1_0::{CURSOR_SIDE, Plug, Plugs};
 use super::dcn::v4_1_0_link as link;
 pub use super::dcn::v4_1_0_micro::Probe;
@@ -250,7 +250,7 @@ pub enum Found {
 #[derive(Clone, Copy, Debug)]
 pub struct Pipe {
     lit: Display,
-    route: Option<Route>,
+    route: Route,
     vram: ScanVram,
 }
 
@@ -267,10 +267,11 @@ impl ScanVram {
         p: &P,
         [width, height]: [u16; 2],
         scanout: Scanout,
-    ) -> Result<u64, Error> {
+    ) -> Result<Plane, Error> {
         let Scanout {
             vram_offset,
             pitch_bytes,
+            pixels,
         } = scanout;
         let row = u32::from(width) * dcn4::PIXEL_BYTES;
         if pitch_bytes < row || !pitch_bytes.is_multiple_of(256) {
@@ -279,7 +280,11 @@ impl ScanVram {
                 .want(row));
         }
         let bytes = u64::from(pitch_bytes) * u64::from(height);
-        self.scanned(p, "a surface in vram", vram_offset, 256, bytes)
+        Ok(Plane {
+            mc_addr: self.scanned(p, "a surface in vram", vram_offset, 256, bytes)?,
+            pitch_bytes,
+            pixels,
+        })
     }
 
     fn scanned<P: Platform>(
@@ -302,21 +307,10 @@ impl ScanVram {
 impl Pipe {
     /// Flip at the next vertical blank. Linear surfaces start on a 256-byte
     /// boundary (`amdgpu_display_verify_plane`).
-    pub fn flip<P: Platform>(
-        &self,
-        p: &P,
-        ips: &IpTable,
-        vram_offset: u64,
-        pitch_bytes: u32,
-    ) -> Result<(), Error> {
-        let lit = self.lit;
-        let size = [lit.surface.width, lit.surface.height];
-        let scanout = Scanout {
-            vram_offset,
-            pitch_bytes,
-        };
-        let mc_addr = self.vram.surface_at(p, size, scanout)?;
-        dcn4::flip(p, ips, lit.pipe, mc_addr, pitch_bytes)
+    pub fn flip<P: Platform>(&self, p: &P, ips: &IpTable, scanout: Scanout) -> Result<(), Error> {
+        let size = [self.lit.surface.width, self.lit.surface.height];
+        let plane = self.vram.surface_at(p, size, scanout)?;
+        dcn4::flip(p, ips, self.route, plane)
     }
 
     pub fn cursor<P: Platform>(
@@ -325,18 +319,15 @@ impl Pipe {
         ips: &IpTable,
         at: Option<CursorAt>,
     ) -> Result<(), Error> {
-        let route = self
-            .route
-            .ok_or(ErrorKind::Unsupported.at("a display route", 0u8, 0u8))?;
         let Some(CursorAt { vram_offset, x, y }) = at else {
-            return dcn4::cursor(p, ips, route, None);
+            return dcn4::cursor(p, ips, self.route, None);
         };
         let side = u64::from(CURSOR_SIDE);
         let mc_addr =
             (self.vram).scanned(p, "a cursor in vram", vram_offset, 4096, side * side * 4)?;
         let active = [self.lit.timing.h.active, self.lit.timing.v.active];
         let shown = dcn4::place(x, y, active).map(|(at, hot)| CursorImage { mc_addr, at, hot });
-        dcn4::cursor(p, ips, route, shown)
+        dcn4::cursor(p, ips, self.route, shown)
     }
 
     pub fn shows<P: Platform>(
@@ -774,9 +765,10 @@ impl<R: RawLock> Whole<R> {
     }
 
     fn shown(&self, lit: Display, scan: Option<Scan>) -> Showing {
-        let pipe = (self.live().is_ok() && lit.lit).then_some(Pipe {
+        let shows = self.live().is_ok() && lit.lit;
+        let pipe = (self.core.route.filter(|_| shows)).map(|route| Pipe {
             lit,
-            route: self.core.route,
+            route,
             vram: self.scan_vram(),
         });
         Showing { pipe, scan, lit }
@@ -885,7 +877,7 @@ impl<R: RawLock> Whole<R> {
         held: &mut Token<level::Display>,
         screen: &mut Screen,
         connector: Connector,
-        target: Option<(&Target, Scanout)>,
+        target: Option<(&Target, Plane)>,
     ) -> Result<(), Error> {
         let route = self.core.route()?;
         // A picture scaled from another surface, as the firmware may leave,
@@ -905,18 +897,12 @@ impl<R: RawLock> Whole<R> {
             p,
             connector,
             route,
-            surface: target.map(|(_, scanout)| scanout),
+            plane: target.map(|(_, plane)| plane),
         };
         wire::settle(&mut pipe, target.map(|(target, _)| target)).await?;
         // A picture already shown is of another surface.
         match target {
-            Some((_, s)) => dcn4::flip(
-                p,
-                ips,
-                route.pipe(),
-                self.core.gmc.vram_to_mc(s.vram_offset),
-                s.pitch_bytes,
-            ),
+            Some((_, plane)) => dcn4::flip(p, ips, route, plane),
             None => Ok(()),
         }
     }
@@ -956,7 +942,7 @@ impl<R: RawLock> Whole<R> {
         let standing = self.standing(p).await?;
         let links = self.links_for(mode, caps, standing)?;
         let t = mode.timing;
-        (self.scan_vram()).surface_at(p, [t.h.active, t.v.active], scanout)?;
+        let plane = (self.scan_vram()).surface_at(p, [t.h.active, t.v.active], scanout)?;
 
         let was = if screen.lit.lit {
             dcn4::display_clock_mhz(screen.lit.timing.pixel_clock_hz)
@@ -975,7 +961,7 @@ impl<R: RawLock> Whole<R> {
                 caps,
                 mode: *mode,
             };
-            let to = Some((&target, scanout));
+            let to = Some((&target, plane));
             match self.settle_pipe(p, held, screen, connector, to).await {
                 Ok(()) => {
                     self.core.refresh_display(p, screen);
@@ -2512,14 +2498,9 @@ impl<P: Host> Device<P> {
         (self.display().pipe).ok_or(ErrorKind::Unsupported.at("a lit pipe", 0u8, 0u8))
     }
 
-    pub fn flip(&mut self, vram_offset: u64, pitch_bytes: u32) -> Result<(), Error> {
+    pub fn flip(&mut self, scanout: Scanout) -> Result<(), Error> {
         let pipe = self.pipe()?;
-        pipe.flip(
-            &self.platform,
-            &self.whole.props().ips,
-            vram_offset,
-            pitch_bytes,
-        )
+        pipe.flip(&self.platform, &self.whole.props().ips, scanout)
     }
 
     pub fn cursor(&mut self, at: Option<CursorAt>) -> Result<(), Error> {
@@ -3991,7 +3972,7 @@ struct DisplayPipe<'a, P: Platform, R: RawLock> {
     p: &'a P,
     connector: Connector,
     route: Route,
-    surface: Option<Scanout>,
+    plane: Option<Plane>,
 }
 
 impl<P: Platform, R: RawLock> DisplayPipe<'_, P, R> {
@@ -4057,14 +4038,12 @@ impl<P: Platform, R: RawLock> DisplayBlock for DisplayPipe<'_, P, R> {
     }
 
     fn show_picture(&mut self) -> Result<(), Error> {
-        let s = self.surface.ok_or(ErrorKind::InvalidArgument.at(
+        let plane = self.plane.ok_or(ErrorKind::InvalidArgument.at(
             "a surface to show",
             self.route.be,
             0u8,
         ))?;
-        let mc_addr = self.whole.core.gmc.vram_to_mc(s.vram_offset);
-        let (p, ips) = (self.p, &self.whole.core.props.ips);
-        dcn4::show_picture(p, ips, self.route, mc_addr, s.pitch_bytes)
+        dcn4::show_picture(self.p, &self.whole.core.props.ips, self.route, plane)
     }
 
     async fn start_stream(&mut self, mode: &Mode, link: Link) -> Result<(), Error> {

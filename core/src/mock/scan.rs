@@ -20,8 +20,12 @@
 //! The generator's first crc engine, once enabled, has each frame's sums
 //! from the line the next starts on. The card's are a crc of the pixels it
 //! sent, which is not known: the model's are of the surface the pipe
-//! fetched, each channel's bytes added up, and nothing unless one of the
-//! engine's windows alone is the frame's active part and no more.
+//! fetched, each color's top eight bits added up, and nothing unless one of
+//! the engine's windows alone is the frame's active part and no more.
+//!
+//! What a frame is fetched with is what the pipe held at the vstartup before
+//! it. While the update lock is held none of it is taken, a flip least of all,
+//! and the lock reads held only once it has been read as not.
 
 use super::super::dcn::v4_1_0::{CRC_WINDOWS, DPG_SOLID_BLACK, SCALING_BYPASS};
 use super::super::dcn::v4_1_0_regs as dcn;
@@ -46,6 +50,15 @@ const DPG_STATUS: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_STATUS);
 const DPG_R: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_COLOUR_R_CR);
 const DPG_G: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_COLOUR_G_Y);
 const DPG_B: u32 = reg_addr!(BASE_DMU, dcn::DPG0_DPG_COLOUR_B_CB);
+const UPDATE_LOCK: u32 = reg_addr!(BASE_DMU, dcn::OTG0_OTG_MASTER_UPDATE_LOCK);
+const FETCH: [u32; 5] = [
+    reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_SURFACE_PITCH),
+    reg_addr!(BASE_DMU, dcn::HUBP0_DCSURF_SURFACE_CONFIG),
+    reg_addr!(BASE_DMU, dcn::HUBPRET0_HUBPRET_CONTROL),
+    reg_addr!(BASE_DMU, dcn::CNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT),
+    reg_addr!(BASE_DMU, dcn::FMT0_FMT_BIT_DEPTH_CONTROL),
+];
+const SURFACE_HIGH: u32 = reg_addr!(BASE_DMU, dcn::HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH);
 const CURSOR_LOCK: u32 = reg_addr!(BASE_DMU, dcn::CUR_VUPDATE_LOCK_SET0);
 const CURSOR: [u32; 9] = [
     reg_addr!(BASE_DMU, dcn::CURSOR0_0_CURSOR_CONTROL),
@@ -86,6 +99,31 @@ const FLIP: Event = Event {
     src: dcn::DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT,
 };
 
+pub(super) type Fetch = [u32; FETCH.len()];
+
+const TEN_BITS: u32 = 10;
+
+/// The hub hands a pixel's lowest color on from source 2, its middle one
+/// from 1 and its highest from 3.
+fn colors_at([_, config, crossbar, ..]: Fetch) -> Option<[u32; 3]> {
+    let format = dcn::HUBP0_DCSURF_SURFACE_CONFIG_SURFACE_PIXEL_FORMAT;
+    let tops = match field_get(config, format) {
+        8 => [0, 8, 16],
+        TEN_BITS => [2, 12, 22],
+        _ => return None,
+    };
+    let mut at = [
+        dcn::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CR_R,
+        dcn::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_Y_G,
+        dcn::HUBPRET0_HUBPRET_CONTROL_CROSSBAR_SRC_CB_B,
+    ]
+    .map(|source| field_get(crossbar, source));
+    for source in &mut at {
+        *source = tops[[2, 1, 3].iter().position(|s| s == source)?];
+    }
+    Some(at)
+}
+
 struct FrameTiming {
     lines: u64,
     steps: u64,
@@ -117,7 +155,12 @@ impl OracleState {
         field_get(self.reg(HUBP_CNTL), dcn::HUBP0_DCHUBP_CNTL_HUBP_BLANK_EN) != 0
     }
 
+    fn update_lock(&self, field: Field) -> bool {
+        field_get(self.reg(UPDATE_LOCK), field) != 0
+    }
+
     pub(super) fn scan_found(&mut self) {
+        self.fetching = FETCH.map(|at| self.reg(at));
         self.dpg_black_active = self.dpg_configured_black(0);
         self.last_frame_black = self.dpg_black_active || self.hubp_blanked();
     }
@@ -276,13 +319,17 @@ impl OracleState {
             dcn::DSCL0_SCL_MODE_DSCL_MODE,
         );
         let mut sums = [0u32; 3];
-        if covered && either && mode == SCALING_BYPASS && !self.dpg_black_active {
+        if let Some(colors) = colors_at(self.fetching)
+            && covered
+            && either
+            && mode == SCALING_BYPASS
+            && !self.dpg_black_active
+        {
             let viewport = self.dmu_reg(dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION);
             let width = dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_WIDTH;
             let height = dcn::HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_PRI_VIEWPORT_HEIGHT;
             let pitch = dcn::HUBPREQ0_DCSURF_SURFACE_PITCH_PITCH;
-            let pitch =
-                (field_get(self.dmu_reg(dcn::HUBPREQ0_DCSURF_SURFACE_PITCH), pitch) + 1) * 4;
+            let pitch = (field_get(self.fetching[0], pitch) + 1) * 4;
             let high = dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE_HIGH_SURFACE_EARLIEST_INUSE_ADDRESS_HIGH;
             let surface = u64::from(self.dmu_reg(dcn::HUBPREQ0_DCSURF_SURFACE_EARLIEST_INUSE))
                 | u64::from(field_get(
@@ -293,10 +340,9 @@ impl OracleState {
             for row in 0..field_get(viewport, height) as usize {
                 let row = first + row * pitch as usize;
                 let pixels = &self.vram[row..row + field_get(viewport, width) as usize * 4];
-                // Blue comes first in a pixel, then green, then red.
-                for pixel in pixels.as_chunks::<4>().0 {
-                    for (sum, &byte) in sums.iter_mut().rev().zip(pixel) {
-                        *sum += u32::from(byte);
+                for &pixel in pixels.as_chunks::<4>().0 {
+                    for (sum, at) in sums.iter_mut().zip(colors) {
+                        *sum += u32::from_le_bytes(pixel) >> at & 0xff;
                     }
                 }
             }
@@ -313,7 +359,14 @@ impl OracleState {
         );
     }
 
-    pub(super) fn scan_read(&self, at: u32) -> Option<u32> {
+    pub(super) fn scan_read(&mut self, at: u32) -> Option<u32> {
+        if at == UPDATE_LOCK {
+            let word = self.reg(at);
+            let held = self.update_lock(dcn::OTG0_OTG_MASTER_UPDATE_LOCK_OTG_MASTER_UPDATE_LOCK);
+            let status = dcn::OTG0_OTG_MASTER_UPDATE_LOCK_UPDATE_LOCK_STATUS;
+            self.regs.insert(at, field_set(word, status, held.into()));
+            return Some(word);
+        }
         if at != POSITION || !self.scanning() {
             return None;
         }
@@ -430,8 +483,17 @@ impl OracleState {
         if CURSOR.contains(&at) && self.scanning() && field_get(self.reg(CURSOR_LOCK), lock) == 0 {
             self.refuse("the cursor written outside its lock");
         }
+        let status = dcn::OTG0_OTG_MASTER_UPDATE_LOCK_UPDATE_LOCK_STATUS;
+        if (FETCH.contains(&at) || [SURFACE, SURFACE_HIGH].contains(&at))
+            && self.scanning()
+            && !self.update_lock(status)
+        {
+            self.refuse("the surface written outside the update lock");
+        }
         if at == CONTROL {
             self.write_otg_control(val);
+        } else if at == UPDATE_LOCK {
+            self.regs.insert(at, val & !status.mask());
         } else if let Some(opp) = (0..u32::from(dcn::DPG_INSTANCES))
             .find(|opp| at == DPG_CONTROL + opp * dcn::DPG_INSTANCE_DWORDS)
         {
@@ -474,9 +536,8 @@ impl OracleState {
     }
 
     /// Pipe 0's low surface address written latches its surface, high word
-    /// too (`hubp401_program_surface_flip_and_addr`; nothing takes the
-    /// surface update lock that would hold it): a flip waits on the pipe
-    /// from then, which an immediate one takes at once.
+    /// too (`hubp401_program_surface_flip_and_addr`): a flip waits on the
+    /// pipe from then, which an immediate one takes at once.
     fn latch_surface(&mut self) {
         let control = self.reg(FLIP_CONTROL);
         let pending = dcn::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING;
@@ -490,9 +551,12 @@ impl OracleState {
     fn take_flip(&mut self) {
         let control = self.reg(FLIP_CONTROL);
         let pending = dcn::HUBPREQ0_DCSURF_FLIP_CONTROL_SURFACE_FLIP_PENDING;
-        if field_get(control, pending) == 0 || !self.scanning() {
+        let locked = self.update_lock(dcn::OTG0_OTG_MASTER_UPDATE_LOCK_OTG_MASTER_UPDATE_LOCK);
+        if field_get(control, pending) == 0 || !self.scanning() || locked {
             return;
         }
+        self.fetching = FETCH.map(|at| self.reg(at));
+        self.judge_fetch();
         self.regs
             .insert(FLIP_CONTROL, field_set(control, pending, 0));
         let high =
@@ -510,6 +574,32 @@ impl OracleState {
             hi & high,
         );
         self.occurs(&FLIP);
+    }
+
+    fn judge_fetch(&mut self) {
+        let [_, config, _, processor, depth] = self.fetching;
+        let hub = field_get(
+            config,
+            dcn::HUBP0_DCSURF_SURFACE_CONFIG_SURFACE_PIXEL_FORMAT,
+        );
+        let processor = field_get(
+            processor,
+            dcn::CNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT_CNVC_SURFACE_PIXEL_FORMAT,
+        );
+        let dither = [
+            dcn::FMT0_FMT_BIT_DEPTH_CONTROL_FMT_SPATIAL_DITHER_EN,
+            dcn::FMT0_FMT_BIT_DEPTH_CONTROL_FMT_SPATIAL_DITHER_DEPTH,
+        ]
+        .map(|field| field_get(depth, field));
+        if colors_at(self.fetching).is_none() {
+            self.refuse("a surface scanned in no layout the model knows");
+        }
+        if hub != processor {
+            self.refuse("the hub and the pixel processor read one surface two ways");
+        }
+        if dither != if hub == TEN_BITS { [1, 1] } else { [0, 0] } {
+            self.refuse("a surface dithered, or not, against its depth");
+        }
     }
 
     fn occurs(&mut self, event: &Event) {

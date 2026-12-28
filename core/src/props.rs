@@ -173,8 +173,8 @@ impl IsaCaps {
 }
 
 /// A surface a pipe scans: where its first row starts in vram, how far
-/// apart its rows lie, and how much of them shows. Its pixels are four
-/// bytes each, blue first, as `DRM_FORMAT_XRGB8888` has them.
+/// apart its rows lie, and how much of them shows. Its pixels are in one of
+/// [`FORMATS`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Surface {
@@ -190,12 +190,42 @@ impl Surface {
     }
 }
 
-/// Where a host's surface lies for a pipe to scan, at a timing's active
-/// size: its first row's place in vram and how far apart its rows lie.
+/// By drm's code for each. Alpha is not looked at: the pipe has its screen
+/// to itself, so there is nothing to blend with.
+pub const FORMATS: [(u32, Pixels); 8] = {
+    const fn row(code: [u8; 4], deep: bool, red_low: bool) -> (u32, Pixels) {
+        (u32::from_le_bytes(code), Pixels { deep, red_low })
+    }
+    [
+        row(*b"XR24", false, false),
+        row(*b"AR24", false, false),
+        row(*b"XB24", false, true),
+        row(*b"AB24", false, true),
+        row(*b"XR30", true, false),
+        row(*b"AR30", true, false),
+        row(*b"XB30", true, true),
+        row(*b"AB30", true, true),
+    ]
+};
+
+/// Ten bits a color if `deep`, else eight, with red in the lowest or blue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pixels {
+    pub deep: bool,
+    pub red_low: bool,
+}
+
+impl Pixels {
+    pub fn of(code: u32) -> Option<Self> {
+        (FORMATS.iter()).find_map(|&(known, pixels)| (known == code).then_some(pixels))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scanout {
     pub vram_offset: u64,
     pub pitch_bytes: u32,
+    pub pixels: Pixels,
 }
 
 /// One axis of a timing, in pixels across or lines down: a period of

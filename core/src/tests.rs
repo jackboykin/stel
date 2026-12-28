@@ -32,7 +32,7 @@ use super::mock::{
 };
 use super::platform::{Bar, Platform, block, rreg32, wreg32};
 use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
-use super::props::{Axis, ConnectorKind, DeviceProps, IpVersion, Scanout, Timing};
+use super::props::{Axis, ConnectorKind, DeviceProps, FORMATS, IpVersion, Pixels, Scanout, Timing};
 use super::psp::gfx_if_defs::{
     GFX_CMD_ID_LOAD_IP_FW, GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_DMUB,
     GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I, GFX_FW_TYPE_MES_KIQ_STACK, GFX_FW_TYPE_MES_STACK,
@@ -711,12 +711,12 @@ fn the_lit_pipe_shows_what_it_is_flipped_to_from_the_next_blank() {
     let other = (s.vram_offset + s.bytes()).next_multiple_of(BLOCK_SIZE);
     assert_eq!(dev.shows(firmware), Ok(true));
 
-    dev.flip(other, pitch).unwrap();
+    dev.flip(xr24(other, pitch)).unwrap();
     assert_eq!(dev.shows(other), Ok(false), "shown before a vertical blank");
     dev.platform().sleep_ms(17);
     assert_eq!(dev.shows(other), Ok(true));
     assert_eq!(dev.shows(firmware), Ok(false));
-    dev.flip(firmware, pitch).unwrap();
+    dev.flip(xr24(firmware, pitch)).unwrap();
     dev.platform().sleep_ms(17);
     assert_eq!(dev.shows(firmware), Ok(true));
 
@@ -729,7 +729,7 @@ fn the_lit_pipe_shows_what_it_is_flipped_to_from_the_next_blank() {
         (vram - rows + 256, pitch),
         (u64::MAX - 255, pitch),
     ] {
-        let kind = dev.flip(at, pitch).map_err(|e| e.kind);
+        let kind = dev.flip(xr24(at, pitch)).map_err(|e| e.kind);
         assert_eq!(
             kind,
             Err(ErrorKind::InvalidArgument),
@@ -737,7 +737,7 @@ fn the_lit_pipe_shows_what_it_is_flipped_to_from_the_next_blank() {
         );
     }
     assert_eq!(dev.shows(firmware), Ok(true));
-    dev.flip(vram - rows, pitch).unwrap();
+    dev.flip(xr24(vram - rows, pitch)).unwrap();
     dev.platform().sleep_ms(17);
     assert_eq!(
         dev.shows(vram - rows),
@@ -747,7 +747,7 @@ fn the_lit_pipe_shows_what_it_is_flipped_to_from_the_next_blank() {
 
     let mut dark = Device::bring_up(MockPlatform::new(false, false)).expect("bring-up");
     assert_eq!(
-        dark.flip(0, pitch).map_err(|e| e.kind),
+        dark.flip(xr24(0, pitch)).map_err(|e| e.kind),
         Err(ErrorKind::Unsupported)
     );
 }
@@ -828,7 +828,7 @@ fn the_lit_display_tells_of_each_blank_while_watched_and_of_each_flip() {
 
     let s = dev.display().lit.surface;
     let other = (s.vram_offset + s.bytes()).next_multiple_of(BLOCK_SIZE);
-    dev.flip(other, s.pitch_bytes).unwrap();
+    dev.flip(xr24(other, s.pitch_bytes)).unwrap();
     assert_eq!(seen(&dev, &mut irq, &scan), [], "a flip not yet taken");
     frame(&dev);
     assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Blank, Seen::Flip]);
@@ -836,7 +836,7 @@ fn the_lit_display_tells_of_each_blank_while_watched_and_of_each_flip() {
     assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Blank], "one flip");
 
     watch(&dev, false);
-    dev.flip(s.vram_offset, s.pitch_bytes).unwrap();
+    dev.flip(xr24(s.vram_offset, s.pitch_bytes)).unwrap();
     frame(&dev);
     assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Flip]);
     frame(&dev);
@@ -844,7 +844,7 @@ fn the_lit_display_tells_of_each_blank_while_watched_and_of_each_flip() {
 
     let recover = |dev: &Device<MockPlatform>| scan.recover(&PlatformIrqIo(dev.platform()));
     watch(&dev, true);
-    dev.flip(other, s.pitch_bytes).unwrap();
+    dev.flip(xr24(other, s.pitch_bytes)).unwrap();
     assert!(!recover(&dev), "a flip not yet taken");
     frame(&dev);
     assert_eq!(unread(&dev, &mut irq).len(), 2);
@@ -917,14 +917,62 @@ fn a_frames_sums_are_of_the_surface_it_showed() {
     scan.watch_crc(&PlatformIrqIo(dev.platform()), true);
     frames(&dev);
     assert_eq!(crc(&dev), firmware);
-    dev.flip(other, s.pitch_bytes).unwrap();
+    dev.flip(xr24(other, s.pitch_bytes)).unwrap();
     frames(&dev);
     assert_eq!(crc(&dev), flipped);
 
     scan.watch_crc(&PlatformIrqIo(dev.platform()), false);
-    dev.flip(s.vram_offset, s.pitch_bytes).unwrap();
+    dev.flip(xr24(s.vram_offset, s.pitch_bytes)).unwrap();
     frames(&dev);
     assert_eq!(crc(&dev), flipped, "no longer watched");
+}
+
+#[test]
+fn a_picture_is_sent_the_same_from_every_format() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
+    let scan = dev.scan().expect("a lit display has a scan");
+    let s = dev.display().lit.surface;
+    let picture = [[0xff, 0x01, 0x80], [0x12, 0xa5, 0x00], [0x00, 0x00, 0xff]];
+    let sent = [0x111, 0x0a6, 0x17f];
+    scan.watch_crc(&PlatformIrqIo(dev.platform()), true);
+    for (code, pixels) in FORMATS {
+        let [alpha, low, depth, _] = code.to_le_bytes();
+        let bits = if depth == b'3' { 10 } else { 8 };
+        let mut blocks = vec![VramBlock(0); s.bytes().div_ceil(BLOCK_SIZE) as usize];
+        dev.alloc_blocks(&mut blocks, true).unwrap();
+        let at = blocks[0].offset();
+        for (i, rgb) in picture.into_iter().enumerate() {
+            let [lowest, middle, highest] = match low {
+                b'B' => rgb,
+                _ => [rgb[2], rgb[1], rgb[0]],
+            }
+            .map(|color: u32| color << (bits - 8));
+            let no_color = if alpha == b'A' { i as u32 } else { u32::MAX };
+            let word = lowest | middle << bits | highest << (2 * bits) | no_color << (3 * bits);
+            dev.platform()
+                .vram_write32(vram_at(at + i as u64 * 4), word);
+        }
+        assert_eq!(Pixels::of(code), Some(pixels));
+        let shown = Scanout {
+            pixels,
+            ..xr24(at, s.pitch_bytes)
+        };
+        dev.flip(shown).unwrap();
+        for frame in 0..3 {
+            dev.platform().delay_us(16_667);
+            let crc = scan.crc(&PlatformIrqIo(dev.platform()));
+            let name = code.to_le_bytes();
+            let name = name.escape_ascii();
+            assert!(
+                crc == sent || code == FORMATS[0].0 && frame == 0,
+                "{name} sent as {crc:x?}, frame {frame}"
+            );
+        }
+        assert_eq!(dev.platform().take_refused(), None);
+    }
+    for unknown in [*b"NV12", *b"AR12", *b"RA24", [0; 4]] {
+        assert_eq!(Pixels::of(u32::from_le_bytes(unknown)), None);
+    }
 }
 
 #[test]
@@ -1021,7 +1069,7 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1678, 0xda2e_4162_71cb_57e3), "cold");
+    assert_eq!(run(false), (1676, 0x2f33_02a7_2f4c_2172), "cold");
     assert_eq!(run(true), (1300, 0x3b8e_a53f_0628_893f), "warm");
 }
 
@@ -3699,10 +3747,15 @@ fn a_bar_touches_only_what_it_maps() {
 }
 
 /// The firmware's surface, which an 800x600 mode shows whole.
-pub(super) const SVGA_SURFACE: Scanout = Scanout {
-    vram_offset: 0,
-    pitch_bytes: 832 * 4,
-};
+pub(super) const SVGA_SURFACE: Scanout = xr24(0, 832 * 4);
+
+const fn xr24(vram_offset: u64, pitch_bytes: u32) -> Scanout {
+    Scanout {
+        vram_offset,
+        pitch_bytes,
+        pixels: FORMATS[0].1,
+    }
+}
 
 pub(super) const SVGA_72: Mode = Mode {
     timing: Timing {
@@ -3757,7 +3810,7 @@ fn a_reset_cards_display_is_lit_from_nothing() {
     let vram_offset = dev.props().vram_size_bytes / 2;
     let shown = Scanout {
         vram_offset,
-        pitch_bytes: SVGA_SURFACE.pitch_bytes,
+        ..SVGA_SURFACE
     };
     assert_eq!(dev.settle_display(Some((&SVGA_72, shown))), Ok(true));
     let lit = dev.display().lit;
