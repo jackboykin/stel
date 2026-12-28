@@ -83,6 +83,14 @@ impl LowerCtx<'_> {
         self.placed.push(b);
     }
 
+    pub(super) fn leave(&mut self, from: BlockId, term: Term) {
+        for to in term.succs() {
+            self.add_ir_pred(to, from);
+            self.lpred(to, from);
+        }
+        self.func.blocks[from.0].term = term;
+    }
+
     fn link(&mut self, from: BlockId, to: BlockId) {
         self.func.blocks[from.0].term = Term::Branch(to);
         self.add_ir_pred(to, from);
@@ -261,6 +269,11 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn finish_layout(&mut self) {
+        for (&to, from) in &self.lpreds {
+            for from in from {
+                self.func.blocks[from.0].lanes.push(to);
+            }
+        }
         let n = self.func.blocks.len();
         let mut placed = vec![false; n];
         let mut order: Vec<BlockId> = (0..self.layout_base.min(n)).map(BlockId).collect();
@@ -1018,7 +1031,11 @@ impl LowerCtx<'_> {
                         unclaimed,
                         merge: j,
                     };
-                    self.case_entry(entries[k], case, b0, skip)?
+                    let from = match k {
+                        0 => b0,
+                        _ => self.joins[entries[k - 1]].blk,
+                    };
+                    self.case_entry(entries[k], case, from, skip)?
                 }
                 None => {
                     // Lanes that break out of a uniform switch wait at its
@@ -1126,14 +1143,14 @@ impl LowerCtx<'_> {
         &mut self,
         e: usize,
         case: CaseEntry,
-        b0: BlockId,
+        from: BlockId,
         skip: BlockId,
     ) -> Result<BlockId, CompileError> {
         let CaseEntry { of, k, merge, .. } = case;
         let y = self.joins[e].lblk;
         let falls = self.joins[e].banked || !self.joins[e].edges.is_empty();
         let mut b = self.enter_join(e)?;
-        self.lpred(b, b0);
+        self.lpred(b, from);
         let fallen = (k > 0 && falls).then(|| self.func.emit(b, self.func.mask(), Op::ExecRead));
         let mine = self.case_lanes(b, case);
         let to_merge = of.merge_default || !of.merge_lits.is_empty();

@@ -957,6 +957,21 @@ pub struct Block {
     pub phis: Vec<Phi>,
     pub insts: Vec<Inst>,
     pub term: Term,
+    /// Where the lanes go, which can differ from where `term` sends the wave:
+    /// the wave may run a side that none of these lanes take.
+    pub lanes: Vec<BlockId>,
+}
+
+impl Block {
+    pub fn new(id: BlockId) -> Self {
+        Self {
+            id,
+            phis: Vec::new(),
+            insts: Vec::new(),
+            term: Term::EndPgm,
+            lanes: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1123,12 +1138,7 @@ impl Function {
 
     pub fn new_block(&mut self) -> BlockId {
         let id = BlockId(self.blocks.len());
-        self.blocks.push(Block {
-            id,
-            phis: Vec::new(),
-            insts: Vec::new(),
-            term: Term::EndPgm,
-        });
+        self.blocks.push(Block::new(id));
         id
     }
 
@@ -1150,16 +1160,9 @@ impl Function {
         let mut old = core::mem::take(&mut self.blocks);
         let ren = |b: &mut BlockId| *b = new_id[b.0];
         for &b in order {
-            let mut blk = core::mem::replace(
-                &mut old[b.0],
-                Block {
-                    id: b,
-                    phis: Vec::new(),
-                    insts: Vec::new(),
-                    term: Term::EndPgm,
-                },
-            );
+            let mut blk = core::mem::replace(&mut old[b.0], Block::new(b));
             ren(&mut blk.id);
+            blk.lanes.iter_mut().for_each(ren);
             for p in &mut blk.phis {
                 p.incoming.iter_mut().for_each(|(b, _)| ren(b));
             }

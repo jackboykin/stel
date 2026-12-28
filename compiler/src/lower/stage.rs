@@ -371,9 +371,7 @@ impl LowerCtx<'_> {
         let body = self.func.new_block();
         let done = self.func.new_block();
 
-        self.func.blocks[entry.0].term = Term::Branch(hdr);
-        self.add_ir_pred(hdr, entry);
-        self.lpreds.entry(hdr).or_default().push(entry);
+        self.leave(entry, Term::Branch(hdr));
 
         let cur = self.func.new_val(ValInfo::V1);
         let lim = self.emit_const_s(hdr, dwords);
@@ -381,14 +379,11 @@ impl LowerCtx<'_> {
             .func
             .emit(hdr, self.func.vcc(), Op::Cmp(CmpOp::LtU32, cur, lim));
         let _ = self.func.emit(hdr, self.func.mask(), Op::ExecSaveAnd(cond));
-        self.func.blocks[hdr.0].term = Term::CondBranchExecZ {
+        let past = Term::CondBranchExecZ {
             if_zero: done,
             if_nonzero: body,
         };
-        self.add_ir_pred(done, hdr);
-        self.add_ir_pred(body, hdr);
-        self.lpreds.entry(body).or_default().push(hdr);
-        self.lpreds.entry(done).or_default().push(hdr);
+        self.leave(hdr, past);
 
         let two = self.emit_const_s(body, 2);
         let addr = self
@@ -410,9 +405,7 @@ impl LowerCtx<'_> {
         let next = self
             .func
             .emit(body, ValInfo::V1, Op::Bin(BinOp::Add, cur, step));
-        self.func.blocks[body.0].term = Term::Branch(hdr);
-        self.add_ir_pred(hdr, body);
-        self.lpreds.entry(hdr).or_default().push(body);
+        self.leave(body, Term::Branch(hdr));
         self.func.blocks[hdr.0].phis.push(Phi {
             dst: cur,
             incoming: alloc::vec![(entry, lid_v), (body, next)],

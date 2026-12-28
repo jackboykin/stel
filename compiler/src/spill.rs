@@ -607,12 +607,16 @@ impl Spiller {
             return pred;
         }
         let edge = BlockId(func.blocks.len());
-        func.blocks.push(Block {
-            id: edge,
-            phis: Vec::new(),
-            insts: Vec::new(),
-            term: Term::Branch(def_blk),
-        });
+        func.blocks.push(Block::new(edge));
+        func.blocks[edge.0].term = Term::Branch(def_blk);
+        for to in &mut func.blocks[pred.0].lanes {
+            if *to == def_blk {
+                *to = edge;
+            }
+        }
+        if func.blocks[pred.0].lanes.contains(&edge) {
+            func.blocks[edge.0].lanes.push(def_blk);
+        }
         match &mut func.blocks[pred.0].term {
             Term::CondBranchScc {
                 if_true, if_false, ..

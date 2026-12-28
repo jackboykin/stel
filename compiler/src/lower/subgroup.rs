@@ -155,17 +155,13 @@ impl LowerCtx<'_> {
         group: u32,
     ) -> Result<(BlockId, Vec<Val>), CompileError> {
         let [hdr, body, done] = [(); 3].map(|()| self.func.new_block());
-        for (from, to) in [(blk, hdr), (hdr, body), (hdr, done), (body, hdr)] {
-            self.add_ir_pred(to, from);
-            self.lpred(to, from);
-        }
         let left = self.func.emit(blk, self.func.mask(), Op::ExecRead);
         let unit = unit.iter().map(|&u| {
             let u = self.emit_const_s(blk, u);
             self.func.emit(blk, ValInfo::V1, Op::Copy(u))
         });
         let unit = unit.collect::<Vec<Val>>();
-        self.func.blocks[blk.0].term = Term::Branch(hdr);
+        self.leave(blk, Term::Branch(hdr));
 
         let lanes = self.func.mask();
         let rest = self.func.new_val(lanes);
@@ -173,11 +169,12 @@ impl LowerCtx<'_> {
         let more = self
             .func
             .emit(hdr, ValInfo::SCC, Op::Cmp(CmpOp::NeU32, rest, zero));
-        self.func.blocks[hdr.0].term = Term::CondBranchScc {
+        let turn = Term::CondBranchScc {
             cond: more,
             if_true: body,
             if_false: done,
         };
+        self.leave(hdr, turn);
         let lane = self.func.emit(body, ValInfo::S1, Op::Un(UnOp::Ctz, rest));
         let one = self.emit_const_lanes(body, 1);
         let bit = self.func.emit(body, lanes, Op::Bin(BinOp::Shl, one, lane));
@@ -232,7 +229,7 @@ impl LowerCtx<'_> {
             }
         }
         self.func.blocks[hdr.0].phis.extend(phis);
-        self.func.blocks[body.0].term = Term::Branch(hdr);
+        self.leave(body, Term::Branch(hdr));
         for b in [hdr, body, done] {
             self.enter(b);
         }

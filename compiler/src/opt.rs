@@ -69,19 +69,15 @@ fn merge_straight_blocks(func: &mut Function) {
                     && single(&func.blocks[t])
                     && same_lanes(&func.blocks[t]) =>
             {
-                let empty = Block {
-                    id: BlockId(t),
-                    phis: Vec::new(),
-                    insts: Vec::new(),
-                    term: Term::EndPgm,
-                };
-                let taken = core::mem::replace(&mut func.blocks[t], empty);
+                let taken = core::mem::replace(&mut func.blocks[t], Block::new(BlockId(t)));
                 let copies = (taken.phis.into_iter()).map(|p| Inst {
                     dst: Some(p.dst),
                     op: Op::Copy(p.incoming[0].1),
                 });
                 func.blocks[b].insts.extend(copies.chain(taken.insts));
                 func.blocks[b].term = taken.term;
+                func.blocks[b].lanes.retain(|l| l.0 != t);
+                func.blocks[b].lanes.extend(taken.lanes);
                 reached[t] = false;
                 into[t] = Some(b);
             }
@@ -100,6 +96,9 @@ fn merge_straight_blocks(func: &mut Function) {
             let ways = core::mem::take(&mut p.incoming).into_iter();
             p.incoming = ways.filter_map(|(b, v)| Some((home(b.0)?, v))).collect();
         }
+        blk.lanes = blk.lanes.iter().filter_map(|l| home(l.0)).collect();
+        blk.lanes.sort_unstable();
+        blk.lanes.dedup();
     }
     let kept: Vec<BlockId> = (0..n)
         .filter(|&b| into[b] == Some(b))

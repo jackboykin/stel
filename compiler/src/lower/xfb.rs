@@ -326,10 +326,7 @@ impl LowerCtx<'_> {
     }
 
     fn branch(&mut self, from: BlockId, term: Term) {
-        for to in term.succs() {
-            self.add_ir_pred(to, from);
-        }
-        self.func.blocks[from.0].term = term;
+        self.leave(from, term);
         self.sealed.insert(from);
     }
 

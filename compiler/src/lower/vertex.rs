@@ -428,12 +428,11 @@ impl LowerCtx<'_> {
             }
             None => prim_check_blk,
         };
-        self.func.blocks[entry.0].term = Term::CondBranchExecZ {
+        let past = Term::CondBranchExecZ {
             if_zero: after_es,
             if_nonzero: es_setup_blk,
         };
-        self.add_ir_pred(after_es, entry);
-        self.add_ir_pred(es_setup_blk, entry);
+        self.leave(entry, past);
 
         let exit = self.exit_blk;
         let px = self.read_var(exit, pos_slot, 0);
@@ -485,8 +484,7 @@ impl LowerCtx<'_> {
                 );
             }
         }
-        self.func.blocks[exit.0].term = Term::Branch(after_es);
-        self.add_ir_pred(after_es, exit);
+        self.leave(exit, Term::Branch(after_es));
         self.sealed.insert(prim_check_blk);
 
         self.func.emit_void(prim_check_blk, Op::ExecSet(wave_exec));
@@ -506,12 +504,11 @@ impl LowerCtx<'_> {
         );
         self.func
             .emit(prim_check_blk, self.func.mask(), Op::ExecSaveAnd(is_gs));
-        self.func.blocks[prim_check_blk.0].term = Term::CondBranchExecZ {
+        let past = Term::CondBranchExecZ {
             if_zero: end_blk,
             if_nonzero: prim_blk,
         };
-        self.add_ir_pred(end_blk, prim_check_blk);
-        self.add_ir_pred(prim_blk, prim_check_blk);
+        self.leave(prim_check_blk, past);
         // Each primitive's id, where the pixel stage finds it: in the ring
         // as the vertices' parameters are, at the primitive's lane
         // (`emit_ngg_nogs_prim_id_store_per_prim_to_attr_ring`).
