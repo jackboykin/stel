@@ -1399,9 +1399,8 @@ impl<R: RawLock> Whole<R> {
         root: u64,
     ) -> Result<MmhubContext, Error> {
         let context = v.ring(held, VideoRing::take_context)?;
-        let ips = &self.core.props.ips;
         let pointed = self.hub(p, held, async |_| {
-            gmc12::point_mmhub_context(p, ips, context, root).await
+            gmc12::point_mmhub_context(self.core.bus(p), context, root).await
         });
         if let Err(e) = pointed.await {
             v.ring(held, |ring| ring.free_context(context));
@@ -1575,9 +1574,10 @@ impl<R: RawLock> Whole<R> {
             self.fail_video(p, held, video, v, hung).await?;
         }
         if let Some(context) = context {
-            let ips = &self.core.props.ips;
             self.hub(p, held, async |_| {
-                gmc12::flush_mmhub_tlb(p, ips, context.mask()).await
+                gmc12::MMHUB
+                    .flush_tlb(self.core.bus(p), context.mask())
+                    .await
             })
             .await?;
         }
@@ -2112,7 +2112,7 @@ impl<R: RawLock> Whole<R> {
     }
 
     pub fn fault_held<P: Platform>(&self, p: &P) -> bool {
-        gmc12::fault_held(p, &self.core.props.ips)
+        gmc12::fault_held(self.core.bus(p))
     }
 
     pub async fn destroy_gfx_queue<P: Platform>(
@@ -2249,7 +2249,7 @@ impl<R: RawLock> Whole<R> {
             .core
             .gmc
             .vram_to_phys(arena.page(ARENA_PAGE_OWN).offset());
-        gmc12::set_dummy_page(p, &self.core.props.ips, scratch_phys)?;
+        gmc12::set_dummy_page(self.core.bus(p), scratch_phys)?;
 
         self.core.leave_handoff(p, arena);
         self.core.free_dummy(p);
@@ -3197,7 +3197,7 @@ impl<R: RawLock> Core<R> {
     ) -> Result<bool, Error> {
         let arena = Arena::at(self.props.vram_size_bytes);
         let ips = &self.props.ips;
-        self.gmc = gmc12::probe_aperture(p, ips, self.props.vram_size_bytes)?;
+        self.gmc = gmc12::probe_aperture(self.bus(p), self.props.vram_size_bytes)?;
         let Some(mut psp) = PspContext::adopt(p, ips, &self.gmc, arena.psp_backing())? else {
             return Ok(false);
         };
@@ -3219,8 +3219,8 @@ impl<R: RawLock> Core<R> {
         self.settle_display(p, arena).await?;
         reserve_fw_regions(&mut self.books.get_mut().vram, arena, reserves)?;
 
-        gmc12::set_dummy_page(p, &self.props.ips, self.dummy_dma.device_addr)?;
-        gmc12::adopt_invalidation(p, &self.props.ips)?;
+        gmc12::set_dummy_page(self.bus(p), self.dummy_dma.device_addr)?;
+        gmc12::adopt_invalidation(self.bus(p))?;
 
         let smu_init = smu14::adopt(p, &self.props.ips, arena.smu_table()).await?;
         subs.smu.write(smu_init.smu);
@@ -3249,21 +3249,22 @@ impl<R: RawLock> Core<R> {
         let plugs = dcn4::plugs(self.bus(p), self.props.connectors.as_slice())?;
         plugs_slot.write(plugs);
         self.hdp = Hdp::find(&self.props.ips)?;
-        self.gmc = gmc12::probe_aperture(p, &self.props.ips, self.props.vram_size_bytes)?;
+        self.gmc = gmc12::probe_aperture(self.bus(p), self.props.vram_size_bytes)?;
         let arena = Arena::at(self.props.vram_size_bytes);
         self.settle_display(p, arena).await?;
 
         let own = OwnPages::init(p, arena);
 
-        gmc12::init_mmhub(
-            p,
-            &self.props.ips,
-            &self.gmc,
-            own.scratch,
-            own.vmid0_pt,
-            self.dummy_dma.device_addr,
-        )
-        .await?;
+        gmc12::MMHUB
+            .init(
+                self.bus(p),
+                &self.gmc,
+                own.scratch,
+                own.vmid0_pt,
+                self.dummy_dma.device_addr,
+                1,
+            )
+            .await?;
 
         let mut hasher = HandoffHasher::for_layout(self.props.vram_size_bytes);
         let (mut psp, sos_name) = boot_psp_package(
@@ -3321,15 +3322,16 @@ impl<R: RawLock> Core<R> {
         gc12::init_golden_and_constants(p, &self.props.ips, rev_strap)?;
         gc12::init_csb(p, &self.props.ips, &self.gmc, own.csb)?;
         gc12::config_rs64(p, &self.props.ips, fw_out.rs64)?;
-        gmc12::init_gfxhub(
-            p,
-            &self.props.ips,
-            &self.gmc,
-            own.scratch,
-            own.vmid0_pt,
-            self.dummy_dma.device_addr,
-        )
-        .await?;
+        gmc12::GFXHUB
+            .init(
+                self.bus(p),
+                &self.gmc,
+                own.scratch,
+                own.vmid0_pt,
+                self.dummy_dma.device_addr,
+                0xffff,
+            )
+            .await?;
         gc12::finish_init(p, &self.props.ips).await?;
         self.start_interrupts(p, arena, plugs, irq_slot)
     }

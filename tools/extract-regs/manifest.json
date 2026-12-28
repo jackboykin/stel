@@ -173,7 +173,8 @@
     "doc": "MMHUB 4.1.0 VM and aperture registers and extracted L2 cache defaults.",
     "registers": {
       "at": "drivers/gpu/drm/amd/include/asic_reg/mmhub/mmhub_4_1_0",
-      "id": "MMHUB_HWID"
+      "id": "MMHUB_HWID",
+      "strip": "MM"
     },
     "consts": [["drivers/gpu/drm/amd/amdgpu/mmhub_v4_1_0.c", "u32"]]
   },
@@ -181,7 +182,8 @@
     "doc": "GFXHUB 12.0 VM and aperture registers (under GC block) and extracted L2 cache defaults.",
     "registers": {
       "at": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0",
-      "id": "GC_HWID"
+      "id": "GC_HWID",
+      "strip": "GC"
     },
     "consts": [["drivers/gpu/drm/amd/amdgpu/gfxhub_v12_0.c", "u32"]]
   },

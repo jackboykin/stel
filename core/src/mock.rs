@@ -822,43 +822,37 @@ impl MockPlatform {
         st.regs
             .insert(MMRCC_CONFIG_MEMSIZE.dword(), (MOCK_VRAM_BYTES >> 20) as u32);
         st.regs.insert(
-            reg_addr!(BASE_MMHUB, mh::MMMC_VM_FB_LOCATION_BASE),
+            reg_addr!(BASE_MMHUB, mh::MC_VM_FB_LOCATION_BASE),
             (MOCK_MC_BASE >> 24) as u32,
         );
         // Non-zero FB_OFFSET catches any bug that wrongly adds `fb_offset` to `mc_base`
         // OR forgets to add `fb_offset` to physical VRAM page-table addresses.
         st.regs.insert(
-            reg_addr!(BASE_MMHUB, mh::MMMC_VM_FB_OFFSET),
+            reg_addr!(BASE_MMHUB, mh::MC_VM_FB_OFFSET),
             (MOCK_FB_OFFSET >> 24) as u32,
         );
         st.regs.insert(
-            reg_addr!(BASE_MMHUB, mh::MMVM_L2_CNTL3),
-            mh::MMVM_L2_CNTL3_DEFAULT,
+            reg_addr!(BASE_MMHUB, mh::VM_L2_CNTL3),
+            mh::VM_L2_CNTL3_DEFAULT,
         );
         st.regs.insert(
-            reg_addr!(BASE_MMHUB, mh::MMVM_L2_CNTL4),
-            mh::MMVM_L2_CNTL4_DEFAULT,
+            reg_addr!(BASE_MMHUB, mh::VM_L2_CNTL4),
+            mh::VM_L2_CNTL4_DEFAULT,
         );
         st.regs.insert(
-            reg_addr!(BASE_MMHUB, mh::MMVM_L2_CNTL5),
-            mh::MMVM_L2_CNTL5_DEFAULT,
+            reg_addr!(BASE_MMHUB, mh::VM_L2_CNTL5),
+            mh::VM_L2_CNTL5_DEFAULT,
         );
         st.regs.insert(
-            reg_addr!(BASE_GC, gh::GCMC_VM_FB_LOCATION_BASE),
+            reg_addr!(BASE_GC, gh::MC_VM_FB_LOCATION_BASE),
             (MOCK_MC_BASE >> 24) as u32,
         );
-        st.regs.insert(
-            reg_addr!(BASE_GC, gh::GCVM_L2_CNTL3),
-            gh::GCVM_L2_CNTL3_DEFAULT,
-        );
-        st.regs.insert(
-            reg_addr!(BASE_GC, gh::GCVM_L2_CNTL4),
-            gh::GCVM_L2_CNTL4_DEFAULT,
-        );
-        st.regs.insert(
-            reg_addr!(BASE_GC, gh::GCVM_L2_CNTL5),
-            gh::GCVM_L2_CNTL5_DEFAULT,
-        );
+        st.regs
+            .insert(reg_addr!(BASE_GC, gh::VM_L2_CNTL3), gh::VM_L2_CNTL3_DEFAULT);
+        st.regs
+            .insert(reg_addr!(BASE_GC, gh::VM_L2_CNTL4), gh::VM_L2_CNTL4_DEFAULT);
+        st.regs
+            .insert(reg_addr!(BASE_GC, gh::VM_L2_CNTL5), gh::VM_L2_CNTL5_DEFAULT);
         st.regs
             .insert(reg_addr!(BASE_GC, gc::GB_ADDR_CONFIG), 0x0000_0345);
         st.regs.insert(reg_addr!(BASE_GC, gc::CP_STAT), 0);
@@ -1095,14 +1089,14 @@ impl MockPlatform {
         self.state
             .borrow_mut()
             .regs
-            .insert(reg_addr!(BASE_MMHUB, mh::MMMC_VM_FB_LOCATION_BASE), 0);
+            .insert(reg_addr!(BASE_MMHUB, mh::MC_VM_FB_LOCATION_BASE), 0);
     }
 
     pub fn mmhub_ctx0_written(&self) -> bool {
         self.state
             .borrow()
             .regs
-            .contains_key(&reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_CNTL))
+            .contains_key(&reg_addr!(BASE_MMHUB, mh::VM_CONTEXT0_CNTL))
     }
 
     pub fn errors(&self) -> Vec<String> {
@@ -1356,11 +1350,11 @@ impl MockPlatform {
 
         let mm_l2_3 = *st
             .regs
-            .get(&reg_addr!(BASE_MMHUB, mh::MMVM_L2_CNTL3))
+            .get(&reg_addr!(BASE_MMHUB, mh::VM_L2_CNTL3))
             .unwrap_or(&0);
         let gc_l2_3 = *st
             .regs
-            .get(&reg_addr!(BASE_GC, gh::GCVM_L2_CNTL3))
+            .get(&reg_addr!(BASE_GC, gh::VM_L2_CNTL3))
             .unwrap_or(&0);
         assert_eq!(
             mm_l2_3 & 0x8010_0000,
@@ -1376,14 +1370,14 @@ impl MockPlatform {
             .regs
             .get(&reg_addr!(
                 BASE_MMHUB,
-                mh::MMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
+                mh::VM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
             ))
             .unwrap_or(&0);
         let gc_pf_lo = *st
             .regs
             .get(&reg_addr!(
                 BASE_GC,
-                gh::GCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
+                gh::VM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
             ))
             .unwrap_or(&0);
         assert_ne!(
@@ -1396,11 +1390,11 @@ impl MockPlatform {
         );
         let mm_pf2 = *st
             .regs
-            .get(&reg_addr!(BASE_MMHUB, mh::MMVM_L2_PROTECTION_FAULT_CNTL2))
+            .get(&reg_addr!(BASE_MMHUB, mh::VM_L2_PROTECTION_FAULT_CNTL2))
             .unwrap_or(&0);
         let gc_pf2 = *st
             .regs
-            .get(&reg_addr!(BASE_GC, gh::GCVM_L2_PROTECTION_FAULT_CNTL2))
+            .get(&reg_addr!(BASE_GC, gh::VM_L2_PROTECTION_FAULT_CNTL2))
             .unwrap_or(&0);
         assert_ne!(mm_pf2 & (1 << 18), 0, "MMHUB FAULT_CNTL2 retry bit not set");
         assert_ne!(
@@ -1411,14 +1405,14 @@ impl MockPlatform {
         assert_eq!(
             st.regs.get(&reg_addr!(
                 BASE_MMHUB,
-                mh::MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32
+                mh::VM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32
             )),
             Some(&0)
         );
         assert_eq!(
             st.regs.get(&reg_addr!(
                 BASE_MMHUB,
-                mh::MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32
+                mh::VM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32
             )),
             Some(&0)
         );
@@ -1426,14 +1420,14 @@ impl MockPlatform {
             .regs
             .get(&reg_addr!(
                 BASE_MMHUB,
-                mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
+                mh::VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
             ))
             .unwrap_or(&0) as u64)
             | ((*st
                 .regs
                 .get(&reg_addr!(
                     BASE_MMHUB,
-                    mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
+                    mh::VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
                 ))
                 .unwrap_or(&0) as u64)
                 << 32);
@@ -1441,14 +1435,14 @@ impl MockPlatform {
             .regs
             .get(&reg_addr!(
                 BASE_GC,
-                gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
+                gh::VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
             ))
             .unwrap_or(&0) as u64)
             | ((*st
                 .regs
                 .get(&reg_addr!(
                     BASE_GC,
-                    gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
+                    gh::VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
                 ))
                 .unwrap_or(&0) as u64)
                 << 32);

@@ -52,17 +52,16 @@ const VCN_WINDOW_START: u32 = POWER_STATUS & !0x7ff;
 const VCN_WINDOW_END: u32 = VCN_WINDOW_START + 0x1000;
 
 const ENGINE: u32 = 17;
-const ENGINE_DIST: u32 =
-    mh::MMVM_INVALIDATE_ENG1_REQ.offset() - mh::MMVM_INVALIDATE_ENG0_REQ.offset();
-const SEM: u32 = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_SEM) + ENGINE_DIST * ENGINE;
-const REQ: u32 = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_REQ) + ENGINE_DIST * ENGINE;
-const ACK: u32 = reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ACK) + ENGINE_DIST * ENGINE;
-const RANGE_DIST: u32 = mh::MMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32.offset()
-    - mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32.offset();
+const ENGINE_DIST: u32 = mh::VM_INVALIDATE_ENG1_REQ.offset() - mh::VM_INVALIDATE_ENG0_REQ.offset();
+const SEM: u32 = reg_addr!(BASE_MMHUB, mh::VM_INVALIDATE_ENG0_SEM) + ENGINE_DIST * ENGINE;
+const REQ: u32 = reg_addr!(BASE_MMHUB, mh::VM_INVALIDATE_ENG0_REQ) + ENGINE_DIST * ENGINE;
+const ACK: u32 = reg_addr!(BASE_MMHUB, mh::VM_INVALIDATE_ENG0_ACK) + ENGINE_DIST * ENGINE;
+const RANGE_DIST: u32 = mh::VM_INVALIDATE_ENG1_ADDR_RANGE_LO32.offset()
+    - mh::VM_INVALIDATE_ENG0_ADDR_RANGE_LO32.offset();
 const RANGE_LO: u32 =
-    reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32) + RANGE_DIST * ENGINE;
+    reg_addr!(BASE_MMHUB, mh::VM_INVALIDATE_ENG0_ADDR_RANGE_LO32) + RANGE_DIST * ENGINE;
 const RANGE_HI: u32 =
-    reg_addr!(BASE_MMHUB, mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32) + RANGE_DIST * ENGINE;
+    reg_addr!(BASE_MMHUB, mh::VM_INVALIDATE_ENG0_ADDR_RANGE_HI32) + RANGE_DIST * ENGINE;
 
 enum VcnErr {
     Silent,
@@ -220,7 +219,7 @@ impl OracleState {
             SEM => self.vcn.sem = val & 1 != 0,
             RANGE_LO | RANGE_HI => _ = self.regs.insert(addr, val),
             REQ => {
-                let contexts = mh::MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ.get(val);
+                let contexts = mh::VM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ.get(val);
                 let answered = if self.vcn.sem { contexts } else { 0 };
                 // The engine answers whatever its range, and forgets only
                 // within it: one left as a reset leaves it forgets nothing.
@@ -435,8 +434,8 @@ impl OracleState {
     }
 
     fn context_tables(&self, context: u32) -> Option<u64> {
-        let lo = reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32);
-        let hi = reg_addr!(BASE_MMHUB, mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32);
+        let lo = reg_addr!(BASE_MMHUB, mh::VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32);
+        let hi = reg_addr!(BASE_MMHUB, mh::VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32);
         let at = |base: u32| self.reg(base + 2 * context);
         (context < 16).then(|| u64::from(at(lo)) | u64::from(at(hi)) << 32)
     }

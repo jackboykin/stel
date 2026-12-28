@@ -494,14 +494,14 @@ fn an_adopted_card_invalidates_whatever_brought_it_up() {
     };
     let ranges = [
         engine([
-            mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
-            mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
-            mh::MMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
+            mh::VM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
+            mh::VM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
+            mh::VM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
         ]),
         engine([
-            gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
-            gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
-            gh::GCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
+            gh::VM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
+            gh::VM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
+            gh::VM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
         ]),
     ];
     let card = dev.handoff().unwrap();

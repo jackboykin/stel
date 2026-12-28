@@ -1,11 +1,10 @@
 use core::num::NonZeroU16;
 
-use super::super::discovery_defs::{GC_HWID, MMHUB_HWID};
+use super::super::bus::Bus;
 use super::super::error::{Error, ErrorKind};
 use super::super::ledger::Wait;
 use super::super::mem::Page;
 use super::super::platform::{Platform, rreg32, wreg32};
-use super::super::props::IpTable;
 use super::super::reg::{Reg, RegField};
 use super::super::state::{At, Block, Shown, shown};
 use super::super::step;
@@ -57,24 +56,21 @@ impl GmcConfig {
 }
 
 pub(crate) fn probe_aperture<P: Platform>(
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     vram_size: u64,
 ) -> Result<GmcConfig, Error> {
-    let base_reg = ips.reg_at(mh::MMMC_VM_FB_LOCATION_BASE)?;
-    let off_reg = ips.reg_at(mh::MMMC_VM_FB_OFFSET)?;
-
-    let fb_base = (mh::MMMC_VM_FB_LOCATION_BASE_FB_BASE.get(rreg32(p, base_reg)) as u64) << 24;
+    let base = mh::MC_VM_FB_LOCATION_BASE_FB_BASE;
+    let fb_base = u64::from(bus.get(base)?) << 24;
     // VMID 0's [0, 4 KiB) page would overlap vram and the scanout if the
     // framebuffer sat at mc 0.
     if fb_base == 0 {
         return Err(ErrorKind::UnsupportedHardware.at(
             "MMMC_VM_FB_LOCATION_BASE nonzero",
-            base_reg,
-            rreg32(p, base_reg),
+            bus.at(base.reg())?,
+            bus.read(base.reg())?,
         ));
     }
-    let fb_offset = (rreg32(p, off_reg) as u64) << 24;
+    let fb_offset = u64::from(bus.read(mh::MC_VM_FB_OFFSET)?) << 24;
 
     Ok(GmcConfig {
         fb_base,
@@ -84,513 +80,299 @@ pub(crate) fn probe_aperture<P: Platform>(
     })
 }
 
-fn check_hub_inputs(cfg: &GmcConfig, dummy_page_dma_addr: u64) -> Result<(), Error> {
-    let inputs = [
-        ("framebuffer base", cfg.fb_base),
-        ("dummy page", dummy_page_dma_addr),
-    ];
-    match inputs.iter().find(|i| i.1 == 0) {
-        Some(&(what, _)) => Err(ErrorKind::InvalidArgument.at(what, 0u8, 0u8)),
-        None => Ok(()),
-    }
-}
-
-struct InvRegs {
-    sem: Option<Reg>,
-    req: Reg,
+pub(crate) struct Hub {
+    /// Off when the bottom is above the top.
+    agp: [(RegField, u32); 3],
+    aperture: [Reg; 2],
+    default: [Reg; 2],
+    fault: [Reg; 2],
+    fault_retry: RegField,
+    kept: [(RegField, u32); 14],
+    whole: [(RegField, u32); 9],
+    context0: [(RegField, u32); 4],
+    context0_base: [Reg; 2],
+    context0_cntl: [(RegField, u32); 3],
+    context1_cntl: Reg,
+    context1: [Reg; 4],
+    semaphore: Option<Reg>,
+    request: Reg,
     ack: Reg,
     range: [Reg; 2],
 }
 
-impl InvRegs {
-    const fn for_engine(
-        sem0: Option<Reg>,
-        req0: Reg,
-        req1: Reg,
-        ack0: Reg,
-        range_lo0: Reg,
-        range_hi0: Reg,
-        range_lo1: Reg,
-    ) -> Self {
-        let eng = (req1.offset() - req0.offset()) * TLB_INV_ENG;
-        let range = (range_lo1.offset() - range_lo0.offset()) * TLB_INV_ENG;
-        Self {
-            sem: match sem0 {
-                Some(sem) => Some(sem.after(eng)),
+macro_rules! hub {
+    ($r:ident, $semaphore:expr) => {{
+        let engine = ($r::VM_INVALIDATE_ENG1_REQ.offset() - $r::VM_INVALIDATE_ENG0_REQ.offset())
+            * TLB_INV_ENG;
+        let range = ($r::VM_INVALIDATE_ENG1_ADDR_RANGE_LO32.offset()
+            - $r::VM_INVALIDATE_ENG0_ADDR_RANGE_LO32.offset())
+            * TLB_INV_ENG;
+        let semaphore: Option<Reg> = $semaphore;
+        Hub {
+            agp: [
+                ($r::MC_VM_AGP_BASE.whole(), 0),
+                ($r::MC_VM_AGP_BOT.whole(), 0x00ff_ffff),
+                ($r::MC_VM_AGP_TOP.whole(), 0),
+            ],
+            aperture: [
+                $r::MC_VM_SYSTEM_APERTURE_LOW_ADDR,
+                $r::MC_VM_SYSTEM_APERTURE_HIGH_ADDR,
+            ],
+            default: [
+                $r::MC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB,
+                $r::MC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB,
+            ],
+            fault: [
+                $r::VM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
+                $r::VM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32,
+            ],
+            fault_retry: $r::VM_L2_PROTECTION_FAULT_CNTL2_ACTIVE_PAGE_MIGRATION_PTE_READ_RETRY,
+            kept: [
+                ($r::MC_VM_MX_L1_TLB_CNTL_ENABLE_L1_TLB, 1),
+                ($r::MC_VM_MX_L1_TLB_CNTL_SYSTEM_ACCESS_MODE, 3),
+                ($r::MC_VM_MX_L1_TLB_CNTL_SYSTEM_APERTURE_UNMAPPED_ACCESS, 0),
+                ($r::MC_VM_MX_L1_TLB_CNTL_ENABLE_ADVANCED_DRIVER_MODEL, 1),
+                ($r::MC_VM_MX_L1_TLB_CNTL_MTYPE, MTYPE_UC as u32),
+                ($r::VM_L2_CNTL_ENABLE_L2_CACHE, 1),
+                ($r::VM_L2_CNTL_ENABLE_L2_FRAGMENT_PROCESSING, 0),
+                ($r::VM_L2_CNTL_ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY, 1),
+                ($r::VM_L2_CNTL_L2_PDE0_CACHE_TAG_GENERATION_MODE, 0),
+                ($r::VM_L2_CNTL_PDE_FAULT_CLASSIFICATION, 0),
+                ($r::VM_L2_CNTL_CONTEXT1_IDENTITY_ACCESS_MODE, 1),
+                ($r::VM_L2_CNTL_IDENTITY_MODE_FRAGMENT_SIZE, 0),
+                ($r::VM_L2_CNTL2_INVALIDATE_ALL_L1_TLBS, 1),
+                ($r::VM_L2_CNTL2_INVALIDATE_L2_CACHE, 1),
+            ],
+            whole: [
+                (
+                    $r::VM_L2_CNTL3.whole(),
+                    $r::VM_L2_CNTL3_L2_CACHE_BIGK_FRAGMENT_SIZE.set(
+                        $r::VM_L2_CNTL3_BANK_SELECT.set($r::VM_L2_CNTL3_DEFAULT, 9),
+                        6,
+                    ),
+                ),
+                (
+                    $r::VM_L2_CNTL4.whole(),
+                    $r::VM_L2_CNTL4_VMC_TAP_PTE_REQUEST_PHYSICAL.set(
+                        $r::VM_L2_CNTL4_VMC_TAP_PDE_REQUEST_PHYSICAL
+                            .set($r::VM_L2_CNTL4_DEFAULT, 0),
+                        0,
+                    ),
+                ),
+                (
+                    $r::VM_L2_CNTL5.whole(),
+                    $r::VM_L2_CNTL5_L2_CACHE_SMALLK_FRAGMENT_SIZE.set($r::VM_L2_CNTL5_DEFAULT, 0),
+                ),
+                (
+                    $r::VM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32.whole(),
+                    0xffff_ffff,
+                ),
+                (
+                    $r::VM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32.whole(),
+                    0x0000_000f,
+                ),
+                (
+                    $r::VM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_LO32.whole(),
+                    0,
+                ),
+                (
+                    $r::VM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_HI32.whole(),
+                    0,
+                ),
+                ($r::VM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_LO32.whole(), 0),
+                ($r::VM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_HI32.whole(), 0),
+            ],
+            context0: [
+                ($r::VM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32.whole(), 0),
+                ($r::VM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32.whole(), 0),
+                ($r::VM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32.whole(), 0),
+                ($r::VM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32.whole(), 0),
+            ],
+            context0_base: [
+                $r::VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
+                $r::VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
+            ],
+            context0_cntl: [
+                ($r::VM_CONTEXT0_CNTL_ENABLE_CONTEXT, 1),
+                ($r::VM_CONTEXT0_CNTL_PAGE_TABLE_DEPTH, 0),
+                (
+                    $r::VM_CONTEXT0_CNTL_RETRY_PERMISSION_OR_INVALID_PAGE_FAULT,
+                    0,
+                ),
+            ],
+            context1_cntl: $r::VM_CONTEXT1_CNTL,
+            context1: [
+                $r::VM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32,
+                $r::VM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32,
+                $r::VM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32,
+                $r::VM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32,
+            ],
+            semaphore: match semaphore {
+                Some(first) => Some(first.after(engine)),
                 None => None,
             },
-            req: req0.after(eng),
-            ack: ack0.after(eng),
-            range: [range_lo0.after(range), range_hi0.after(range)],
+            request: $r::VM_INVALIDATE_ENG0_REQ.after(engine),
+            ack: $r::VM_INVALIDATE_ENG0_ACK.after(engine),
+            range: [
+                $r::VM_INVALIDATE_ENG0_ADDR_RANGE_LO32.after(range),
+                $r::VM_INVALIDATE_ENG0_ADDR_RANGE_HI32.after(range),
+            ],
+        }
+    }};
+}
+
+pub(crate) const MMHUB: Hub = hub!(mh, Some(mh::VM_INVALIDATE_ENG0_SEM));
+/// On bare metal the firmware programs GCMC_VM_FB_LOCATION_BASE, TOP and
+/// OFFSET (`gfxhub_v12_0.c:368` writes them only under SR-IOV).
+pub(crate) const GFXHUB: Hub = hub!(gh, None);
+
+fn halves([lo, hi]: [Reg; 2], addr: u64, shift: u32) -> [(RegField, u32); 2] {
+    let addr = addr >> shift;
+    [(lo.whole(), addr as u32), (hi.whole(), (addr >> 32) as u32)]
+}
+
+pub(crate) fn set_dummy_page<P: Platform>(bus: Bus<'_, P>, dummy: u64) -> Result<(), Error> {
+    if dummy == 0 {
+        return Err(ErrorKind::InvalidArgument.at("dummy page dma address", 0u8, 0u8));
+    }
+    bus.set(&halves(MMHUB.fault, dummy, 12))?;
+    bus.set(&halves(GFXHUB.fault, dummy, 12))
+}
+
+pub(crate) fn adopt_invalidation<P: Platform>(bus: Bus<'_, P>) -> Result<(), Error> {
+    MMHUB.invalidate_all_of_memory(bus)?;
+    GFXHUB.invalidate_all_of_memory(bus)
+}
+
+impl Hub {
+    pub(crate) async fn init<P: Platform>(
+        &self,
+        bus: Bus<'_, P>,
+        cfg: &GmcConfig,
+        scratch: Page,
+        vmid0_pt: Page,
+        dummy: u64,
+        flushed: u16,
+    ) -> Result<(), Error> {
+        for (what, at) in [("framebuffer base", cfg.fb_base), ("dummy page", dummy)] {
+            if at == 0 {
+                return Err(ErrorKind::InvalidArgument.at(what, 0u8, 0u8));
+            }
+        }
+        let [low, high] = self.aperture.map(Reg::whole);
+        bus.set(&self.agp)?;
+        bus.set(&[
+            (low, (cfg.fb_base >> 18) as u32),
+            (high, ((cfg.fb_base + cfg.vram_size - 1) >> 18) as u32),
+        ])?;
+        bus.set(&halves(
+            self.default,
+            cfg.vram_to_phys(scratch.offset()),
+            12,
+        ))?;
+        // Redirect protection faults to host DMA dummy page (never VRAM 0 / scanout).
+        bus.set(&halves(self.fault, dummy, 12))?;
+        bus.update(&[(self.fault_retry, 1)])?;
+
+        bus.update(&self.kept)?;
+        bus.set(&self.whole)?;
+        self.invalidate_all_of_memory(bus)?;
+
+        // Point VMID 0 at a real zeroed 4 KiB flat page table (`START=0, END=0`,
+        // `PAGE_TABLE_DEPTH=0`, `BASE=vram_to_phys(vmid0_pt) | VALID`), matching
+        // `mmhub_v4_1_0.c:135-150` and `amdgpu_gmc_pd_addr` (`gmc_v12_0.c:488-490`).
+        // VRAM MC addresses in `[fb_base, fb_end]` stay outside `[0, 4 KiB)` and hit flat VRAM.
+        let table = cfg.vram_to_phys(vmid0_pt.offset()) | AMDGPU_PTE_VALID;
+        bus.set(&self.context0)?;
+        bus.set(&halves(self.context0_base, table, 0))?;
+        bus.update(&self.context0_cntl)?;
+
+        let last = MAX_VM_PFN - 1;
+        let ends = [0, 0, last as u32, (last >> 32) as u32];
+        for i in 0..15u32 {
+            bus.write(self.context1_cntl.after(i), cfg.vm_cntx_cntl)?;
+            for (reg, word) in self.context1.into_iter().zip(ends) {
+                bus.write(reg.after(i * 2), word)?;
+            }
+        }
+        self.flush_tlb(bus, flushed).await
+    }
+
+    /// Give the engine the driver invalidates with all of memory as its range
+    /// (`mmhub_v4_1_0_program_invalidation`). An engine forgets only within
+    /// its range, and answers all the same: left as a reset leaves it, every
+    /// invalidation is acknowledged and none is done.
+    fn invalidate_all_of_memory<P: Platform>(&self, bus: Bus<'_, P>) -> Result<(), Error> {
+        bus.set(&halves(self.range, 0x1f_ffff_ffff, 0))
+    }
+
+    pub(crate) async fn flush_tlb<P: Platform>(
+        &self,
+        bus: Bus<'_, P>,
+        vmids: u16,
+    ) -> Result<(), Error> {
+        let p = bus.p;
+        let semaphore = self.semaphore.map(|reg| bus.at(reg)).transpose()?;
+        let ack = bus.at(self.ack)?;
+        // A gone card reads all ones, which no answer can be.
+        let held = |got: u32| got == mh::VM_INVALIDATE_ENG0_SEM_SEMAPHORE.mask();
+        let fields = mh::VM_INVALIDATE_ENG0_ACK_PER_VMID_INVALIDATE_ACK.mask()
+            | mh::VM_INVALIDATE_ENG0_ACK_SEMAPHORE.mask();
+        let want = u32::from(vmids);
+        let acked = |got: u32| got & !fields == 0 && got & want == want;
+
+        if let Some(at) = semaphore {
+            step::until(p, Wait::HubSemaphore, (1, 10_000), || rreg32(p, at), held)
+                .await
+                .map_err(|got| ErrorKind::GmcTimeout.at("tlb invalidate semaphore", at, got))?;
+        }
+        let request = [
+            (mh::VM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ, want),
+            (mh::VM_INVALIDATE_ENG0_REQ_FLUSH_TYPE, 0),
+            (mh::VM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PTES, 1),
+            (mh::VM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE0, 1),
+            (mh::VM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE1, 1),
+            (mh::VM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE2, 1),
+            (mh::VM_INVALIDATE_ENG0_REQ_INVALIDATE_L1_PTES, 1),
+            (
+                mh::VM_INVALIDATE_ENG0_REQ_CLEAR_PROTECTION_FAULT_STATUS_ADDR,
+                0,
+            ),
+        ];
+        bus.set(&request.map(|(field, value)| (field.of(self.request), value)))?;
+
+        let answer = step::until(
+            p,
+            Wait::TlbInvalidate,
+            (1, 10_000),
+            || rreg32(p, ack),
+            acked,
+        )
+        .await;
+        if let Some(at) = semaphore {
+            wreg32(p, at, 0);
+        }
+        match answer {
+            Ok(_) => Ok(()),
+            Err(got) => Err(ErrorKind::GmcTimeout
+                .at("tlb invalidate ack", ack, got)
+                .want(want)),
         }
     }
 }
 
-struct HubRegs {
-    hw_id: u16,
-    agp_base: Reg,
-    agp_bot: Reg,
-    agp_top: Reg,
-    sys_low: Reg,
-    sys_high: Reg,
-    sys_default_lsb: Reg,
-    sys_default_msb: Reg,
-    pf_default_lo: Reg,
-    pf_default_hi: Reg,
-    pf_cntl2: Reg,
-    pf_cntl2_retry: RegField,
-    l1_cntl: Reg,
-    l1_enable: RegField,
-    l1_sys_access: RegField,
-    l1_unmapped: RegField,
-    l1_adv_model: RegField,
-    l1_mtype: RegField,
-    l2_cntl: Reg,
-    l2_enable: RegField,
-    l2_frag: RegField,
-    l2_default_sys: RegField,
-    l2_pde0_tag: RegField,
-    l2_pde_fault: RegField,
-    l2_ctx1_id: RegField,
-    l2_id_frag: RegField,
-    l2_cntl2: Reg,
-    l2_inv_l1: RegField,
-    l2_inv_l2: RegField,
-    l2_cntl3: Reg,
-    l2_cntl3_default: u32,
-    l2_bank_select: RegField,
-    l2_bigk_frag: RegField,
-    l2_cntl4: Reg,
-    l2_cntl4_default: u32,
-    l2_tap_pde: RegField,
-    l2_tap_pte: RegField,
-    l2_cntl5: Reg,
-    l2_cntl5_default: u32,
-    l2_smallk_frag: RegField,
-    identity_aperture: [Reg; 6],
-    inv: InvRegs,
-    ctx0_start_lo: Reg,
-    ctx0_start_hi: Reg,
-    ctx0_end_lo: Reg,
-    ctx0_end_hi: Reg,
-    ctx0_base_lo: Reg,
-    ctx0_base_hi: Reg,
-    ctx0_cntl: Reg,
-    ctx0_enable: RegField,
-    ctx0_depth: RegField,
-    ctx0_retry: RegField,
-    ctx1_cntl: Reg,
-    ctx1_start_lo: Reg,
-    ctx1_start_hi: Reg,
-    ctx1_end_lo: Reg,
-    ctx1_end_hi: Reg,
-}
-
-const MMHUB_REGS: HubRegs = HubRegs {
-    hw_id: MMHUB_HWID,
-    agp_base: mh::MMMC_VM_AGP_BASE,
-    agp_bot: mh::MMMC_VM_AGP_BOT,
-    agp_top: mh::MMMC_VM_AGP_TOP,
-    sys_low: mh::MMMC_VM_SYSTEM_APERTURE_LOW_ADDR,
-    sys_high: mh::MMMC_VM_SYSTEM_APERTURE_HIGH_ADDR,
-    sys_default_lsb: mh::MMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB,
-    sys_default_msb: mh::MMMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB,
-    pf_default_lo: mh::MMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
-    pf_default_hi: mh::MMVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32,
-    pf_cntl2: mh::MMVM_L2_PROTECTION_FAULT_CNTL2,
-    pf_cntl2_retry: mh::MMVM_L2_PROTECTION_FAULT_CNTL2_ACTIVE_PAGE_MIGRATION_PTE_READ_RETRY,
-    l1_cntl: mh::MMMC_VM_MX_L1_TLB_CNTL,
-    l1_enable: mh::MMMC_VM_MX_L1_TLB_CNTL_ENABLE_L1_TLB,
-    l1_sys_access: mh::MMMC_VM_MX_L1_TLB_CNTL_SYSTEM_ACCESS_MODE,
-    l1_unmapped: mh::MMMC_VM_MX_L1_TLB_CNTL_SYSTEM_APERTURE_UNMAPPED_ACCESS,
-    l1_adv_model: mh::MMMC_VM_MX_L1_TLB_CNTL_ENABLE_ADVANCED_DRIVER_MODEL,
-    l1_mtype: mh::MMMC_VM_MX_L1_TLB_CNTL_MTYPE,
-    l2_cntl: mh::MMVM_L2_CNTL,
-    l2_enable: mh::MMVM_L2_CNTL_ENABLE_L2_CACHE,
-    l2_frag: mh::MMVM_L2_CNTL_ENABLE_L2_FRAGMENT_PROCESSING,
-    l2_default_sys: mh::MMVM_L2_CNTL_ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY,
-    l2_pde0_tag: mh::MMVM_L2_CNTL_L2_PDE0_CACHE_TAG_GENERATION_MODE,
-    l2_pde_fault: mh::MMVM_L2_CNTL_PDE_FAULT_CLASSIFICATION,
-    l2_ctx1_id: mh::MMVM_L2_CNTL_CONTEXT1_IDENTITY_ACCESS_MODE,
-    l2_id_frag: mh::MMVM_L2_CNTL_IDENTITY_MODE_FRAGMENT_SIZE,
-    l2_cntl2: mh::MMVM_L2_CNTL2,
-    l2_inv_l1: mh::MMVM_L2_CNTL2_INVALIDATE_ALL_L1_TLBS,
-    l2_inv_l2: mh::MMVM_L2_CNTL2_INVALIDATE_L2_CACHE,
-    l2_cntl3: mh::MMVM_L2_CNTL3,
-    l2_cntl3_default: mh::MMVM_L2_CNTL3_DEFAULT,
-    l2_bank_select: mh::MMVM_L2_CNTL3_BANK_SELECT,
-    l2_bigk_frag: mh::MMVM_L2_CNTL3_L2_CACHE_BIGK_FRAGMENT_SIZE,
-    l2_cntl4: mh::MMVM_L2_CNTL4,
-    l2_cntl4_default: mh::MMVM_L2_CNTL4_DEFAULT,
-    l2_tap_pde: mh::MMVM_L2_CNTL4_VMC_TAP_PDE_REQUEST_PHYSICAL,
-    l2_tap_pte: mh::MMVM_L2_CNTL4_VMC_TAP_PTE_REQUEST_PHYSICAL,
-    l2_cntl5: mh::MMVM_L2_CNTL5,
-    l2_cntl5_default: mh::MMVM_L2_CNTL5_DEFAULT,
-    l2_smallk_frag: mh::MMVM_L2_CNTL5_L2_CACHE_SMALLK_FRAGMENT_SIZE,
-    inv: InvRegs::for_engine(
-        Some(mh::MMVM_INVALIDATE_ENG0_SEM),
-        mh::MMVM_INVALIDATE_ENG0_REQ,
-        mh::MMVM_INVALIDATE_ENG1_REQ,
-        mh::MMVM_INVALIDATE_ENG0_ACK,
-        mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
-        mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
-        mh::MMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
-    ),
-    identity_aperture: [
-        mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32,
-        mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32,
-        mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_LO32,
-        mh::MMVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_HI32,
-        mh::MMVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_LO32,
-        mh::MMVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_HI32,
-    ],
-    ctx0_start_lo: mh::MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32,
-    ctx0_start_hi: mh::MMVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32,
-    ctx0_end_lo: mh::MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32,
-    ctx0_end_hi: mh::MMVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32,
-    ctx0_base_lo: mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
-    ctx0_base_hi: mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
-    ctx0_cntl: mh::MMVM_CONTEXT0_CNTL,
-    ctx0_enable: mh::MMVM_CONTEXT0_CNTL_ENABLE_CONTEXT,
-    ctx0_depth: mh::MMVM_CONTEXT0_CNTL_PAGE_TABLE_DEPTH,
-    ctx0_retry: mh::MMVM_CONTEXT0_CNTL_RETRY_PERMISSION_OR_INVALID_PAGE_FAULT,
-    ctx1_cntl: mh::MMVM_CONTEXT1_CNTL,
-    ctx1_start_lo: mh::MMVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32,
-    ctx1_start_hi: mh::MMVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32,
-    ctx1_end_lo: mh::MMVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32,
-    ctx1_end_hi: mh::MMVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32,
-};
-
-// Bare-metal GFXHUB leaves GCMC_VM_FB_LOCATION_BASE/TOP/OFFSET as programmed
-// by VBIOS/IFWI (`gfxhub_v12_0.c:368` writes them only under SR-IOV).
-const GFXHUB_REGS: HubRegs = HubRegs {
-    hw_id: GC_HWID,
-    agp_base: gh::GCMC_VM_AGP_BASE,
-    agp_bot: gh::GCMC_VM_AGP_BOT,
-    agp_top: gh::GCMC_VM_AGP_TOP,
-    sys_low: gh::GCMC_VM_SYSTEM_APERTURE_LOW_ADDR,
-    sys_high: gh::GCMC_VM_SYSTEM_APERTURE_HIGH_ADDR,
-    sys_default_lsb: gh::GCMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB,
-    sys_default_msb: gh::GCMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB,
-    pf_default_lo: gh::GCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_LO32,
-    pf_default_hi: gh::GCVM_L2_PROTECTION_FAULT_DEFAULT_ADDR_HI32,
-    pf_cntl2: gh::GCVM_L2_PROTECTION_FAULT_CNTL2,
-    pf_cntl2_retry: gh::GCVM_L2_PROTECTION_FAULT_CNTL2_ACTIVE_PAGE_MIGRATION_PTE_READ_RETRY,
-    l1_cntl: gh::GCMC_VM_MX_L1_TLB_CNTL,
-    l1_enable: gh::GCMC_VM_MX_L1_TLB_CNTL_ENABLE_L1_TLB,
-    l1_sys_access: gh::GCMC_VM_MX_L1_TLB_CNTL_SYSTEM_ACCESS_MODE,
-    l1_unmapped: gh::GCMC_VM_MX_L1_TLB_CNTL_SYSTEM_APERTURE_UNMAPPED_ACCESS,
-    l1_adv_model: gh::GCMC_VM_MX_L1_TLB_CNTL_ENABLE_ADVANCED_DRIVER_MODEL,
-    l1_mtype: gh::GCMC_VM_MX_L1_TLB_CNTL_MTYPE,
-    l2_cntl: gh::GCVM_L2_CNTL,
-    l2_enable: gh::GCVM_L2_CNTL_ENABLE_L2_CACHE,
-    l2_frag: gh::GCVM_L2_CNTL_ENABLE_L2_FRAGMENT_PROCESSING,
-    l2_default_sys: gh::GCVM_L2_CNTL_ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY,
-    l2_pde0_tag: gh::GCVM_L2_CNTL_L2_PDE0_CACHE_TAG_GENERATION_MODE,
-    l2_pde_fault: gh::GCVM_L2_CNTL_PDE_FAULT_CLASSIFICATION,
-    l2_ctx1_id: gh::GCVM_L2_CNTL_CONTEXT1_IDENTITY_ACCESS_MODE,
-    l2_id_frag: gh::GCVM_L2_CNTL_IDENTITY_MODE_FRAGMENT_SIZE,
-    l2_cntl2: gh::GCVM_L2_CNTL2,
-    l2_inv_l1: gh::GCVM_L2_CNTL2_INVALIDATE_ALL_L1_TLBS,
-    l2_inv_l2: gh::GCVM_L2_CNTL2_INVALIDATE_L2_CACHE,
-    l2_cntl3: gh::GCVM_L2_CNTL3,
-    l2_cntl3_default: gh::GCVM_L2_CNTL3_DEFAULT,
-    l2_bank_select: gh::GCVM_L2_CNTL3_BANK_SELECT,
-    l2_bigk_frag: gh::GCVM_L2_CNTL3_L2_CACHE_BIGK_FRAGMENT_SIZE,
-    l2_cntl4: gh::GCVM_L2_CNTL4,
-    l2_cntl4_default: gh::GCVM_L2_CNTL4_DEFAULT,
-    l2_tap_pde: gh::GCVM_L2_CNTL4_VMC_TAP_PDE_REQUEST_PHYSICAL,
-    l2_tap_pte: gh::GCVM_L2_CNTL4_VMC_TAP_PTE_REQUEST_PHYSICAL,
-    l2_cntl5: gh::GCVM_L2_CNTL5,
-    l2_cntl5_default: gh::GCVM_L2_CNTL5_DEFAULT,
-    l2_smallk_frag: gh::GCVM_L2_CNTL5_L2_CACHE_SMALLK_FRAGMENT_SIZE,
-    inv: InvRegs::for_engine(
-        None,
-        gh::GCVM_INVALIDATE_ENG0_REQ,
-        gh::GCVM_INVALIDATE_ENG1_REQ,
-        gh::GCVM_INVALIDATE_ENG0_ACK,
-        gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
-        gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
-        gh::GCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
-    ),
-    identity_aperture: [
-        gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_LO32,
-        gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_LOW_ADDR_HI32,
-        gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_LO32,
-        gh::GCVM_L2_CONTEXT1_IDENTITY_APERTURE_HIGH_ADDR_HI32,
-        gh::GCVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_LO32,
-        gh::GCVM_L2_CONTEXT_IDENTITY_PHYSICAL_OFFSET_HI32,
-    ],
-    ctx0_start_lo: gh::GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32,
-    ctx0_start_hi: gh::GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32,
-    ctx0_end_lo: gh::GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32,
-    ctx0_end_hi: gh::GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32,
-    ctx0_base_lo: gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32,
-    ctx0_base_hi: gh::GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32,
-    ctx0_cntl: gh::GCVM_CONTEXT0_CNTL,
-    ctx0_enable: gh::GCVM_CONTEXT0_CNTL_ENABLE_CONTEXT,
-    ctx0_depth: gh::GCVM_CONTEXT0_CNTL_PAGE_TABLE_DEPTH,
-    ctx0_retry: gh::GCVM_CONTEXT0_CNTL_RETRY_PERMISSION_OR_INVALID_PAGE_FAULT,
-    ctx1_cntl: gh::GCVM_CONTEXT1_CNTL,
-    ctx1_start_lo: gh::GCVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32,
-    ctx1_start_hi: gh::GCVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32,
-    ctx1_end_lo: gh::GCVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32,
-    ctx1_end_hi: gh::GCVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32,
-};
-
-fn write_pf_default<P: Platform>(
-    r: &HubRegs,
-    p: &P,
-    ips: &IpTable,
-    addr: u64,
-) -> Result<(), Error> {
-    wreg32(p, ips.reg_at(r.pf_default_lo)?, (addr >> 12) as u32);
-    wreg32(p, ips.reg_at(r.pf_default_hi)?, (addr >> 44) as u32);
-    Ok(())
-}
-
-pub(crate) fn set_dummy_page<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    dummy_page_addr: u64,
-) -> Result<(), Error> {
-    if dummy_page_addr == 0 {
-        return Err(ErrorKind::InvalidArgument.at("dummy page dma address", 0u8, 0u8));
-    }
-    for r in [&MMHUB_REGS, &GFXHUB_REGS] {
-        write_pf_default(r, p, ips, dummy_page_addr)?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn init_mmhub<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    cfg: &GmcConfig,
-    scratch: Page,
-    vmid0_pt: Page,
-    dummy_page_dma_addr: u64,
-) -> Result<(), Error> {
-    init_hub(
-        &MMHUB_REGS,
-        p,
-        ips,
-        cfg,
-        scratch,
-        vmid0_pt,
-        dummy_page_dma_addr,
-    )?;
-    flush_mmhub_tlb(p, ips, 1).await
-}
-
-pub(crate) async fn init_gfxhub<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    cfg: &GmcConfig,
-    scratch: Page,
-    vmid0_pt: Page,
-    dummy_page_dma_addr: u64,
-) -> Result<(), Error> {
-    init_hub(
-        &GFXHUB_REGS,
-        p,
-        ips,
-        cfg,
-        scratch,
-        vmid0_pt,
-        dummy_page_dma_addr,
-    )?;
-    flush_gfxhub_tlb(p, ips, 0xffff).await
-}
-
-fn init_hub<P: Platform>(
-    r: &HubRegs,
-    p: &P,
-    ips: &IpTable,
-    cfg: &GmcConfig,
-    scratch: Page,
-    vmid0_pt: Page,
-    dummy_page_dma_addr: u64,
-) -> Result<(), Error> {
-    check_hub_inputs(cfg, dummy_page_dma_addr)?;
-    init_hub_apertures(r, p, ips, cfg, scratch, dummy_page_dma_addr)?;
-    init_hub_cache(r, p, ips)?;
-    init_hub_invalidation(r, p, ips)?;
-    init_hub_contexts(r, p, ips, cfg, vmid0_pt)
-}
-
-pub(crate) fn adopt_invalidation<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
-    init_hub_invalidation(&MMHUB_REGS, p, ips)?;
-    init_hub_invalidation(&GFXHUB_REGS, p, ips)
-}
-
-/// Give the engine the driver invalidates with all of memory as its range
-/// (`mmhub_v4_1_0_program_invalidation`). An engine forgets only within
-/// its range, and answers all the same: left as a reset leaves it, every
-/// invalidation is acknowledged and none is done.
-fn init_hub_invalidation<P: Platform>(r: &HubRegs, p: &P, ips: &IpTable) -> Result<(), Error> {
-    let [lo, hi] = r.inv.range;
-    wreg32(p, ips.reg_at(lo)?, 0xffff_ffff);
-    wreg32(p, ips.reg_at(hi)?, 0x0000_001f);
-    Ok(())
-}
-
-fn init_hub_apertures<P: Platform>(
-    r: &HubRegs,
-    p: &P,
-    ips: &IpTable,
-    cfg: &GmcConfig,
-    scratch: Page,
-    dummy_page_dma_addr: u64,
-) -> Result<(), Error> {
-    let fb_end = cfg.fb_base + cfg.vram_size - 1;
-    // Disable AGP aperture by placing BOT > TOP (matches amdgpu no-AGP).
-    wreg32(p, ips.reg_at(r.agp_base)?, 0);
-    wreg32(p, ips.reg_at(r.agp_bot)?, 0x00ff_ffff);
-    wreg32(p, ips.reg_at(r.agp_top)?, 0);
-
-    wreg32(p, ips.reg_at(r.sys_low)?, (cfg.fb_base >> 18) as u32);
-    wreg32(p, ips.reg_at(r.sys_high)?, (fb_end >> 18) as u32);
-
-    let default_addr = cfg.vram_to_phys(scratch.offset());
-    wreg32(
-        p,
-        ips.reg_at(r.sys_default_lsb)?,
-        (default_addr >> 12) as u32,
-    );
-    wreg32(
-        p,
-        ips.reg_at(r.sys_default_msb)?,
-        (default_addr >> 44) as u32,
-    );
-
-    // Redirect protection faults to host DMA dummy page (never VRAM 0 / scanout).
-    write_pf_default(r, p, ips, dummy_page_dma_addr)?;
-    let pf2_reg = ips.reg_at(r.pf_cntl2)?;
-    let pf2 = r.pf_cntl2_retry.set(rreg32(p, pf2_reg), 1);
-    wreg32(p, pf2_reg, pf2);
-    Ok(())
-}
-
-fn init_hub_cache<P: Platform>(r: &HubRegs, p: &P, ips: &IpTable) -> Result<(), Error> {
-    let l1_reg = ips.reg_at(r.l1_cntl)?;
-    let mut l1 = rreg32(p, l1_reg);
-    l1 = r.l1_enable.set(l1, 1);
-    l1 = r.l1_sys_access.set(l1, 3);
-    l1 = r.l1_unmapped.set(l1, 0);
-    l1 = r.l1_adv_model.set(l1, 1);
-    l1 = r.l1_mtype.set(l1, MTYPE_UC as u32);
-    wreg32(p, l1_reg, l1);
-
-    let l2_reg = ips.reg_at(r.l2_cntl)?;
-    let mut l2 = rreg32(p, l2_reg);
-    l2 = r.l2_enable.set(l2, 1);
-    l2 = r.l2_frag.set(l2, 0);
-    l2 = r.l2_default_sys.set(l2, 1);
-    l2 = r.l2_pde0_tag.set(l2, 0);
-    l2 = r.l2_pde_fault.set(l2, 0);
-    l2 = r.l2_ctx1_id.set(l2, 1);
-    l2 = r.l2_id_frag.set(l2, 0);
-    wreg32(p, l2_reg, l2);
-
-    let l2_2_reg = ips.reg_at(r.l2_cntl2)?;
-    let mut l2_2 = rreg32(p, l2_2_reg);
-    l2_2 = r.l2_inv_l1.set(l2_2, 1);
-    l2_2 = r.l2_inv_l2.set(l2_2, 1);
-    wreg32(p, l2_2_reg, l2_2);
-
-    let mut l2_3 = r.l2_cntl3_default;
-    l2_3 = r.l2_bank_select.set(l2_3, 9);
-    l2_3 = r.l2_bigk_frag.set(l2_3, 6);
-    wreg32(p, ips.reg_at(r.l2_cntl3)?, l2_3);
-
-    let mut l2_4 = r.l2_cntl4_default;
-    l2_4 = r.l2_tap_pde.set(l2_4, 0);
-    l2_4 = r.l2_tap_pte.set(l2_4, 0);
-    wreg32(p, ips.reg_at(r.l2_cntl4)?, l2_4);
-
-    let l2_5 = r.l2_smallk_frag.set(r.l2_cntl5_default, 0);
-    wreg32(p, ips.reg_at(r.l2_cntl5)?, l2_5);
-
-    const VALS: [u32; 6] = [0xffff_ffff, 0x0000_000f, 0, 0, 0, 0];
-    for (reg, val) in r.identity_aperture.into_iter().zip(VALS) {
-        wreg32(p, ips.reg_at(reg)?, val);
-    }
-    Ok(())
-}
-
-fn init_hub_contexts<P: Platform>(
-    r: &HubRegs,
-    p: &P,
-    ips: &IpTable,
-    cfg: &GmcConfig,
-    vmid0_pt: Page,
-) -> Result<(), Error> {
-    // Point VMID 0 at a real zeroed 4 KiB flat page table (`START=0, END=0`,
-    // `PAGE_TABLE_DEPTH=0`, `BASE=vram_to_phys(vmid0_pt) | VALID`), matching
-    // `mmhub_v4_1_0.c:135-150` and `amdgpu_gmc_pd_addr` (`gmc_v12_0.c:488-490`).
-    // VRAM MC addresses in `[fb_base, fb_end]` stay outside `[0, 4 KiB)` and hit flat VRAM.
-    let pt_base = cfg.vram_to_phys(vmid0_pt.offset()) | AMDGPU_PTE_VALID;
-    wreg32(p, ips.reg_at(r.ctx0_start_lo)?, 0);
-    wreg32(p, ips.reg_at(r.ctx0_start_hi)?, 0);
-    wreg32(p, ips.reg_at(r.ctx0_end_lo)?, 0);
-    wreg32(p, ips.reg_at(r.ctx0_end_hi)?, 0);
-    wreg32(p, ips.reg_at(r.ctx0_base_lo)?, pt_base as u32);
-    wreg32(p, ips.reg_at(r.ctx0_base_hi)?, (pt_base >> 32) as u32);
-
-    let ctx0_reg = ips.reg_at(r.ctx0_cntl)?;
-    let mut ctx0 = rreg32(p, ctx0_reg);
-    ctx0 = r.ctx0_enable.set(ctx0, 1);
-    ctx0 = r.ctx0_depth.set(ctx0, 0);
-    ctx0 = r.ctx0_retry.set(ctx0, 0);
-    wreg32(p, ctx0_reg, ctx0);
-
-    let ctx1_base = ips.reg_at(r.ctx1_cntl)?;
-    let start_lo = ips.reg_at(r.ctx1_start_lo)?;
-    let start_hi = ips.reg_at(r.ctx1_start_hi)?;
-    let end_lo = ips.reg_at(r.ctx1_end_lo)?;
-    let end_hi = ips.reg_at(r.ctx1_end_hi)?;
-    let max_pfn = MAX_VM_PFN - 1;
-
-    for i in 0..15u32 {
-        wreg32(p, ctx1_base.after(i), cfg.vm_cntx_cntl);
-        wreg32(p, start_lo.after(i * 2), 0);
-        wreg32(p, start_hi.after(i * 2), 0);
-        wreg32(p, end_lo.after(i * 2), max_pfn as u32);
-        wreg32(p, end_hi.after(i * 2), (max_pfn >> 32) as u32);
-    }
-    Ok(())
-}
-
-/// Invalidate TLBs for `vmid_mask` on GFXHUB 12.0 using engine 17 without semaphore
-/// (`gmc_v12_0_use_invalidate_semaphore` returns false for GFXHUB).
-pub(crate) async fn flush_gfxhub_tlb<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    vmid_mask: u16,
-) -> Result<(), Error> {
-    flush_hub_tlb(&GFXHUB_REGS, p, ips, vmid_mask).await
-}
-
 pub(crate) async fn point_mmhub_context<P: Platform>(
-    p: &P,
-    ips: &IpTable,
+    bus: Bus<'_, P>,
     context: MmhubContext,
     base: u64,
 ) -> Result<(), Error> {
-    let mm = |reg| ips.reg_at(reg);
     let pair = 2 * context.number();
-    wreg32(
-        p,
-        mm(mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32)?.after(pair),
-        base as u32,
-    );
-    wreg32(
-        p,
-        mm(mh::MMVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32)?.after(pair),
-        (base >> 32) as u32,
-    );
-    flush_mmhub_tlb(p, ips, context.mask()).await
+    bus.set(&halves(
+        MMHUB.context0_base.map(|reg| reg.after(pair)),
+        base,
+        0,
+    ))?;
+    MMHUB.flush_tlb(bus, context.mask()).await
 }
 
 #[repr(transparent)]
@@ -614,88 +396,21 @@ impl MmhubContext {
     }
 }
 
-pub(crate) async fn flush_mmhub_tlb<P: Platform>(
-    p: &P,
-    ips: &IpTable,
-    vmid_mask: u16,
-) -> Result<(), Error> {
-    flush_hub_tlb(&MMHUB_REGS, p, ips, vmid_mask).await
-}
-
-async fn flush_hub_tlb<P: Platform>(
-    r: &HubRegs,
-    p: &P,
-    ips: &IpTable,
-    vmid_mask: u16,
-) -> Result<(), Error> {
-    let sem = r.inv.sem.map(|reg| ips.reg_at(reg)).transpose()?;
-    let req = ips.reg_at(r.inv.req)?;
-    let ack = ips.reg_at(r.inv.ack)?;
-    // A gone card reads all ones, which no answer can be.
-    let held = |got: u32| got == mh::MMVM_INVALIDATE_ENG0_SEM_SEMAPHORE.mask();
-    let fields = mh::MMVM_INVALIDATE_ENG0_ACK_PER_VMID_INVALIDATE_ACK.mask()
-        | mh::MMVM_INVALIDATE_ENG0_ACK_SEMAPHORE.mask();
-    let want = vmid_mask as u32;
-    let acked = |got: u32| got & !fields == 0 && got & want == want;
-
-    if let Some(sem_reg) = sem {
-        step::until(
-            p,
-            Wait::HubSemaphore,
-            (1, 10_000),
-            || rreg32(p, sem_reg),
-            held,
-        )
-        .await
-        .map_err(|got| ErrorKind::GmcTimeout.at("tlb invalidate semaphore", sem_reg, got))?;
-    }
-
-    let mut req_val = 0u32;
-    req_val = mh::MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ.set(req_val, vmid_mask as u32);
-    req_val = mh::MMVM_INVALIDATE_ENG0_REQ_FLUSH_TYPE.set(req_val, 0);
-    req_val = mh::MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PTES.set(req_val, 1);
-    req_val = mh::MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE0.set(req_val, 1);
-    req_val = mh::MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE1.set(req_val, 1);
-    req_val = mh::MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L2_PDE2.set(req_val, 1);
-    req_val = mh::MMVM_INVALIDATE_ENG0_REQ_INVALIDATE_L1_PTES.set(req_val, 1);
-    req_val = mh::MMVM_INVALIDATE_ENG0_REQ_CLEAR_PROTECTION_FAULT_STATUS_ADDR.set(req_val, 0);
-    wreg32(p, req, req_val);
-
-    let answer = step::until(
-        p,
-        Wait::TlbInvalidate,
-        (1, 10_000),
-        || rreg32(p, ack),
-        acked,
-    )
-    .await;
-    if let Some(sem_reg) = sem {
-        wreg32(p, sem_reg, 0);
-    }
-
-    if let Err(got) = answer {
-        return Err(ErrorKind::GmcTimeout
-            .at("tlb invalidate ack", ack, got)
-            .want(want));
-    }
-    Ok(())
-}
-
 pub(crate) const MMHUB_SHOWN: Block = Block::new(
     "mmhub",
     &[
-        shown!(mh::MMVM_L2_PROTECTION_FAULT_STATUS_LO32),
-        shown!(mh::MMVM_L2_PROTECTION_FAULT_ADDR_HI32),
-        shown!(mh::MMVM_L2_PROTECTION_FAULT_ADDR_LO32),
+        shown!(mh::VM_L2_PROTECTION_FAULT_STATUS_LO32),
+        shown!(mh::VM_L2_PROTECTION_FAULT_ADDR_HI32),
+        shown!(mh::VM_L2_PROTECTION_FAULT_ADDR_LO32),
     ],
 );
 
 pub(crate) const GFXHUB_SHOWN: Block = Block::new(
     "gfxhub",
     &[
-        shown!(gh::GCVM_L2_PROTECTION_FAULT_STATUS_LO32),
-        shown!(gh::GCVM_L2_PROTECTION_FAULT_ADDR_HI32),
-        shown!(gh::GCVM_L2_PROTECTION_FAULT_ADDR_LO32),
+        shown!(gh::VM_L2_PROTECTION_FAULT_STATUS_LO32),
+        shown!(gh::VM_L2_PROTECTION_FAULT_ADDR_HI32),
+        shown!(gh::VM_L2_PROTECTION_FAULT_ADDR_LO32),
     ],
 );
 
@@ -703,34 +418,38 @@ pub(crate) const GFXHUB_SHOWN: Block = Block::new(
 /// fault until `PROTECTION_FAULT_CNTL`'s clear bit is written, as amdgpu does
 /// once it has read it (`gmc_v12_0_process_interrupt`). A status that cannot
 /// be read counts as held. Only call once GC is powered.
-pub(crate) fn fault_held<P: Platform>(p: &P, ips: &IpTable) -> bool {
+pub(crate) fn fault_held<P: Platform>(bus: Bus<'_, P>) -> bool {
     [
-        mh::MMVM_L2_PROTECTION_FAULT_STATUS_LO32,
-        gh::GCVM_L2_PROTECTION_FAULT_STATUS_LO32,
+        mh::VM_L2_PROTECTION_FAULT_STATUS_LO32,
+        gh::VM_L2_PROTECTION_FAULT_STATUS_LO32,
     ]
     .into_iter()
-    .any(|reg| ips.reg_at(reg).map(|r| rreg32(p, r)).ok() != Some(0))
+    .any(|reg| bus.read(reg) != Ok(0))
 }
 
-pub(crate) const fn build_vm_cntx_cntl() -> u32 {
-    let mut v = 0u32;
-    v = gh::GCVM_CONTEXT1_CNTL_ENABLE_CONTEXT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_PAGE_TABLE_DEPTH.set(v, GFX12_PAGE_TABLE_DEPTH);
-    v = gh::GCVM_CONTEXT1_CNTL_RANGE_PROTECTION_FAULT_ENABLE_INTERRUPT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_RANGE_PROTECTION_FAULT_ENABLE_DEFAULT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_DUMMY_PAGE_PROTECTION_FAULT_ENABLE_INTERRUPT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_DUMMY_PAGE_PROTECTION_FAULT_ENABLE_DEFAULT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_PDE0_PROTECTION_FAULT_ENABLE_INTERRUPT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_PDE0_PROTECTION_FAULT_ENABLE_DEFAULT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_VALID_PROTECTION_FAULT_ENABLE_INTERRUPT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_VALID_PROTECTION_FAULT_ENABLE_DEFAULT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_READ_PROTECTION_FAULT_ENABLE_INTERRUPT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_READ_PROTECTION_FAULT_ENABLE_DEFAULT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_WRITE_PROTECTION_FAULT_ENABLE_INTERRUPT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_WRITE_PROTECTION_FAULT_ENABLE_DEFAULT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_EXECUTE_PROTECTION_FAULT_ENABLE_INTERRUPT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_EXECUTE_PROTECTION_FAULT_ENABLE_DEFAULT.set(v, 1);
-    v = gh::GCVM_CONTEXT1_CNTL_PAGE_TABLE_BLOCK_SIZE.set(v, 0);
-    v = gh::GCVM_CONTEXT1_CNTL_RETRY_PERMISSION_OR_INVALID_PAGE_FAULT.set(v, 0);
-    v
+const fn build_vm_cntx_cntl() -> u32 {
+    let ones = [
+        gh::VM_CONTEXT1_CNTL_ENABLE_CONTEXT,
+        gh::VM_CONTEXT1_CNTL_RANGE_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        gh::VM_CONTEXT1_CNTL_RANGE_PROTECTION_FAULT_ENABLE_DEFAULT,
+        gh::VM_CONTEXT1_CNTL_DUMMY_PAGE_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        gh::VM_CONTEXT1_CNTL_DUMMY_PAGE_PROTECTION_FAULT_ENABLE_DEFAULT,
+        gh::VM_CONTEXT1_CNTL_PDE0_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        gh::VM_CONTEXT1_CNTL_PDE0_PROTECTION_FAULT_ENABLE_DEFAULT,
+        gh::VM_CONTEXT1_CNTL_VALID_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        gh::VM_CONTEXT1_CNTL_VALID_PROTECTION_FAULT_ENABLE_DEFAULT,
+        gh::VM_CONTEXT1_CNTL_READ_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        gh::VM_CONTEXT1_CNTL_READ_PROTECTION_FAULT_ENABLE_DEFAULT,
+        gh::VM_CONTEXT1_CNTL_WRITE_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        gh::VM_CONTEXT1_CNTL_WRITE_PROTECTION_FAULT_ENABLE_DEFAULT,
+        gh::VM_CONTEXT1_CNTL_EXECUTE_PROTECTION_FAULT_ENABLE_INTERRUPT,
+        gh::VM_CONTEXT1_CNTL_EXECUTE_PROTECTION_FAULT_ENABLE_DEFAULT,
+    ];
+    let mut word = gh::VM_CONTEXT1_CNTL_PAGE_TABLE_DEPTH.set(0, GFX12_PAGE_TABLE_DEPTH);
+    let mut i = 0;
+    while i < ones.len() {
+        word = ones[i].set(word, 1);
+        i += 1;
+    }
+    word
 }

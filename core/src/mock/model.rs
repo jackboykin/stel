@@ -246,7 +246,7 @@ impl OracleState {
             || addr == reg_addr!(BASE_GC, gc::CP_MES_CNTL)
             || addr == reg_addr!(BASE_GC, gc::CP_MES_INSTR_PNTR)
             || addr == reg_addr!(BASE_GC, gc::CP_MES_GP3_LO)
-            || addr == reg_addr!(BASE_GC, gh::GCVM_L2_PROTECTION_FAULT_STATUS_LO32)
+            || addr == reg_addr!(BASE_GC, gh::VM_L2_PROTECTION_FAULT_STATUS_LO32)
     }
 
     pub(super) fn rom_read(&mut self, at: u32) -> Option<u32> {
@@ -281,9 +281,9 @@ impl OracleState {
             return;
         }
         // Detect illegal bare-metal overwrite of GFXHUB FB location registers.
-        if addr == reg_addr!(BASE_GC, gh::GCMC_VM_FB_LOCATION_BASE)
-            || addr == reg_addr!(BASE_GC, gh::GCMC_VM_FB_LOCATION_TOP)
-            || addr == reg_addr!(BASE_GC, gh::GCMC_VM_FB_OFFSET)
+        if addr == reg_addr!(BASE_GC, gh::MC_VM_FB_LOCATION_BASE)
+            || addr == reg_addr!(BASE_GC, gh::MC_VM_FB_LOCATION_TOP)
+            || addr == reg_addr!(BASE_GC, gh::MC_VM_FB_OFFSET)
         {
             self.gfxhub_fb_overwritten = true;
         }
@@ -408,11 +408,10 @@ impl OracleState {
             }
             return;
         }
-        let gc_eng_dist =
-            gh::GCVM_INVALIDATE_ENG1_REQ.offset() - gh::GCVM_INVALIDATE_ENG0_REQ.offset();
-        if addr == reg_addr!(BASE_GC, gh::GCVM_INVALIDATE_ENG0_REQ) + gc_eng_dist * 17 {
+        let gc_eng_dist = gh::VM_INVALIDATE_ENG1_REQ.offset() - gh::VM_INVALIDATE_ENG0_REQ.offset();
+        if addr == reg_addr!(BASE_GC, gh::VM_INVALIDATE_ENG0_REQ) + gc_eng_dist * 17 {
             self.regs.insert(
-                reg_addr!(BASE_GC, gh::GCVM_INVALIDATE_ENG0_ACK) + gc_eng_dist * 17,
+                reg_addr!(BASE_GC, gh::VM_INVALIDATE_ENG0_ACK) + gc_eng_dist * 17,
                 val & 0xffff,
             );
             return;
