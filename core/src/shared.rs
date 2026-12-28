@@ -698,7 +698,7 @@ fn pre_reset_open_refuses_submit_and_flush_after_slot_reuse() {
 
 #[test]
 fn ended_device_refuses_gfx_submit() {
-    use super::device::Device;
+    use super::device::solo::Device;
     use super::pm4::Ring;
 
     let p = MockPlatform::new(false, false);
@@ -715,7 +715,7 @@ fn ended_device_refuses_gfx_submit() {
         ErrorKind::Lost
     );
 
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 

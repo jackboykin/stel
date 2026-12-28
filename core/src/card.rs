@@ -30,7 +30,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::bits::Bits;
 use super::dcn::v4_1_0::Scan;
-use super::device::{Pipe, Showing, VideoQueue, Whole, Work};
+use super::device::{Pipe, Showing, VideoQueue, Whole};
 use super::edid::Mode;
 use super::error::{Error, ErrorKind};
 use super::iface::{Engine, MAX_QUEUES};
@@ -215,6 +215,13 @@ impl<W> Slot<W> {
             other => other,
         };
     }
+}
+
+/// A process's queue: a ring of its own on the graphics block, or a turn
+/// on the video block's one ring.
+enum Work {
+    Graphics(Ring),
+    Video(VideoQueue),
 }
 
 struct VideoPart {

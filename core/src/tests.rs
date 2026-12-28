@@ -7,7 +7,8 @@ use super::dcn::micro_defs::{
 use super::dcn::v4_1_0::{Plug, Scan, Seen};
 use super::dcn::v4_1_0_regs as dcn;
 use super::dcn::v4_1_0_regs::{DCN_1_0__SRCID__DC_HPD1_INT, DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT};
-use super::device::{CURSOR_SIDE, CursorAt, Device, Found, Work, handoff_record};
+use super::device::solo::Device;
+use super::device::{CURSOR_SIDE, CursorAt, Found, handoff_record};
 use super::discovery::parse_discovery_binary;
 use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
 use super::dp::edid::{self, BLOCK};
@@ -33,7 +34,7 @@ use super::mock::{
     What, Which, vram_at,
 };
 use super::platform::{Bar, Platform, block, rreg32, wreg32};
-use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, Ring};
+use super::pm4::{GFX_RING_BYTES, HANG_MS, Pm4Builder, QueueKind, Ring};
 use super::props::{Axis, ConnectorKind, DeviceProps, FORMATS, IpVersion, Pixels, Scanout, Timing};
 use super::psp::gfx_if_defs::{
     GFX_CMD_ID_LOAD_IP_FW, GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_DMUB,
@@ -281,8 +282,8 @@ fn two_address_spaces_share_the_first_blocks_address_and_no_other() {
     assert!(one.end <= other.start || other.end <= one.start);
     assert!(one.end.max(other.end) <= 1 << 47);
     assert!(one.start.min(other.start) > USER_VA_BASE);
-    for space in spaces {
-        dev.destroy_address_space(space).unwrap();
+    for mut space in spaces {
+        dev.destroy_address_space(&mut space).unwrap();
     }
     dev.shutdown().unwrap();
 }
@@ -450,7 +451,8 @@ fn handoff_adopts_live_card_keeps_display_lit_and_runs_pm4() {
         dev.destroy_gfx_queue(queue, &mut space)
             .expect("destroy queue");
         dev.unmap_and_free(&mut space, va, 1).expect("free");
-        dev.destroy_address_space(space).expect("destroy space");
+        dev.destroy_address_space(&mut space)
+            .expect("destroy space");
 
         card = dev.handoff().expect("handoff");
     }
@@ -537,7 +539,7 @@ fn an_adopted_card_invalidates_whatever_brought_it_up() {
         assert_eq!(dev.platform().vram_read32(block.at(VIDEO_WRITTEN)), value);
         dev.destroy_video_queue(queue, &mut space).unwrap();
         dev.unmap_and_free(&mut space, va, 1).unwrap();
-        dev.destroy_address_space(space).unwrap();
+        dev.destroy_address_space(&mut space).unwrap();
     }
 }
 
@@ -683,7 +685,7 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
             .mes_opcodes()
             .contains(&(0, MES_SCH_API_REMOVE_QUEUE))
     );
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
 
     let mock = dev.shutdown().expect("clean shutdown");
     assert_eq!(mock.vram_read32(vram_at(0)), 0x5ca0_1234);
@@ -969,14 +971,14 @@ fn a_picture_is_sent_the_same_from_every_format() {
 #[test]
 fn seventy_thousand_opens_never_share_or_zero_a_pasid() {
     let mut dev = Device::bring_up(MockPlatform::new(false, true)).expect("cold bring-up");
-    let held = dev.create_address_space().unwrap();
+    let mut held = dev.create_address_space().unwrap();
     for _ in 0..70_000 {
-        let space = dev.create_address_space().unwrap();
+        let mut space = dev.create_address_space().unwrap();
         assert_ne!(space.pasid, 0);
         assert_ne!(space.pasid, held.pasid);
-        dev.destroy_address_space(space).unwrap();
+        dev.destroy_address_space(&mut space).unwrap();
     }
-    dev.destroy_address_space(held).unwrap();
+    dev.destroy_address_space(&mut held).unwrap();
 }
 
 #[test]
@@ -1466,10 +1468,10 @@ fn a_refused_call_leaves_nothing_behind() {
     assert_eq!(queue.base_va, first);
     dev.destroy_gfx_queue(queue, &mut space).unwrap();
 
-    for space in spaces {
-        dev.destroy_address_space(space).unwrap();
+    for mut space in spaces {
+        dev.destroy_address_space(&mut space).unwrap();
     }
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -1535,7 +1537,7 @@ fn an_ended_device_hands_nothing_out_and_asks_nothing_of_the_card() {
     refused(dev.alloc_blocks(&mut [VramBlock(0)], false));
     refused(dev.create_address_space().map(drop));
     dev.free_blocks(&blk);
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     assert_eq!(dev.platform().choices_made(), asked);
     assert!(dev.platform().trace() == written, "the card was written");
 
@@ -1578,14 +1580,13 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     assert_eq!(kind(dev.watch(&mut ring, 1)), Err(ErrorKind::Lost));
     let refused = dev.submit(&mut ring, &[]).map_err(|e| e.kind);
     assert_eq!(refused, Err(ErrorKind::Lost));
-    let work = Work::Graphics(ring);
-    let hung = dev.queue_state(&space, &work);
-    assert!(hung.done < hung.submitted);
-    assert_eq!(hung.stood_ms, Some(HANG_MS));
+    assert!(ring.completed() < ring.submitted());
+    assert_eq!(ring.stood_ms(), Some(HANG_MS));
 
     // Another queue runs beside it, and on its slot once it is destroyed.
     let mut beside = Ring::new(dev.create_gfx_queue(&mut space, 1).unwrap());
-    dev.destroy_work(work, &mut space).unwrap();
+    dev.destroy_gfx_queue(ring.into_queue(), &mut space)
+        .unwrap();
     let mut after = Ring::new(dev.create_gfx_queue(&mut space, 0).unwrap());
     for ring in [&mut beside, &mut after] {
         dev.submit(ring, &[]).unwrap();
@@ -1596,7 +1597,7 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
         .unwrap();
     dev.destroy_gfx_queue(after.into_queue(), &mut space)
         .unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -1738,72 +1739,6 @@ fn the_microcontrollers_image_says_what_memory_it_wants() {
     assert_eq!(kind(&silent), Ok(()), "the sizes are not the magic");
     silent[..len - PSP_FOOTER_BYTES_256].fill(0x99);
     assert_eq!(kind(&silent), Err(ErrorKind::FirmwareMalformed));
-}
-
-#[test]
-fn a_link_trains_through_the_microcontroller_and_drops_cleanly() {
-    let mock = MockPlatform::new(false, false);
-    let mut sink = super::mock::sink::Sink::monitor(vec![]);
-    sink.live_needs = Some((2, 1));
-    sink.dpcd.insert(0x600, 2);
-    mock.plug(0, 2, Some(sink));
-
-    let mut dev = Device::bring_up(mock.clone()).unwrap();
-    dev.start_micro().unwrap();
-    assert!(!dev.phy_stands(2).unwrap());
-
-    let caps = block(&mock, super::dp::caps::Caps::read(&mut dev.aux(2).unwrap())).unwrap();
-    let link = super::dp::caps::Link {
-        lane_mbps: 2700,
-        lanes: 4,
-    };
-    let drive = dev.train_link(2, &caps, link).unwrap();
-    assert_eq!(
-        drive,
-        super::dp::train::Drive {
-            swing: 2,
-            emphasis: 1,
-        }
-    );
-    assert!(dev.phy_stands(2).unwrap());
-    assert!(dev.link_holds(2, link).unwrap());
-    assert_eq!(mock.sink(0).unwrap().dpcd.get(&0x600), Some(&1));
-
-    dev.drop_link(2).unwrap();
-    assert!(!dev.phy_stands(2).unwrap());
-    assert!(!dev.link_holds(2, link).unwrap());
-    assert_eq!(mock.sink(0).unwrap().dpcd.get(&0x600), Some(&2));
-    dev.drop_link(2).unwrap();
-
-    assert_eq!(mock.take_refused(), None);
-    mock.assert_never_violated();
-    dev.shutdown().unwrap();
-}
-
-#[test]
-fn a_link_that_fails_or_unplugs_still_leaves_the_phy_taken_down() {
-    let mock = MockPlatform::new(false, false);
-    let mut sink = super::mock::sink::Sink::monitor(vec![]);
-    sink.live_needs = Some((3, 1));
-    mock.plug(0, 2, Some(sink));
-
-    let mut dev = Device::bring_up(mock.clone()).unwrap();
-    dev.start_micro().unwrap();
-    let caps = block(&mock, super::dp::caps::Caps::read(&mut dev.aux(2).unwrap())).unwrap();
-    let link = super::dp::caps::Link {
-        lane_mbps: 2700,
-        lanes: 4,
-    };
-    let err = dev.train_link(2, &caps, link).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::LinkFailed);
-    assert!(!dev.link_holds(2, link).unwrap());
-
-    mock.plug(0, 2, None);
-    dev.drop_link(2).unwrap();
-    assert!(!dev.phy_stands(2).unwrap());
-    assert_eq!(mock.take_refused(), None);
-    mock.assert_never_violated();
-    dev.shutdown().unwrap();
 }
 
 #[test]
@@ -2374,7 +2309,7 @@ fn a_stale_video_hang_report_does_not_kill_a_later_job() {
     assert!(!dev.pump_video().unwrap());
     dev.destroy_video_queue(q1, &mut space).unwrap();
     dev.destroy_video_queue(q2, &mut space).unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -2404,7 +2339,7 @@ fn a_video_job_ending_at_a_reused_wptr_starts_a_fresh_hang_clock() {
     dev.platform().run_gpu();
     assert!(!dev.pump_video().unwrap());
     dev.destroy_video_queue(queue, &mut space).unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -2487,7 +2422,7 @@ fn video_jobs_wait_their_turn() {
     }
     assert_eq!(a.completed(), 4);
     dev.destroy_video_queue(a, &mut space).unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     mock.assert_never_violated();
     dev.shutdown().unwrap();
 }
@@ -2558,7 +2493,7 @@ fn state_shows_vcn_only_while_powered() {
         dev.watch_video(ms).unwrap();
     }
     assert!(!has_vcn(&mut dev));
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -3205,12 +3140,12 @@ fn a_submission_takes_the_ring_less_its_preamble_and_no_more() {
 
     // A space is not taken apart under its queue.
     let pasid = space.pasid;
-    let refused = dev.destroy_address_space_in_place(&mut space);
+    let refused = dev.destroy_address_space(&mut space);
     assert_eq!(refused.map_err(|e| e.kind), Err(ErrorKind::InvalidArgument));
     assert_eq!(space.pasid, pasid);
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -3248,14 +3183,14 @@ fn a_release_that_sends_no_data_writes_nothing() {
 fn a_space_destroyed_twice_gives_back_nothing_more() {
     let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
     let mut a = dev.create_address_space().unwrap();
-    dev.destroy_address_space_in_place(&mut a).unwrap();
-    let b = dev.create_address_space().unwrap();
-    dev.destroy_address_space_in_place(&mut a).unwrap();
-    let c = dev.create_address_space().unwrap();
+    dev.destroy_address_space(&mut a).unwrap();
+    let mut b = dev.create_address_space().unwrap();
+    dev.destroy_address_space(&mut a).unwrap();
+    let mut c = dev.create_address_space().unwrap();
     let held = [b.root, b.proc_ctx];
     assert!(!held.contains(&c.root) && !held.contains(&c.proc_ctx));
-    dev.destroy_address_space(c).unwrap();
-    dev.destroy_address_space(b).unwrap();
+    dev.destroy_address_space(&mut c).unwrap();
+    dev.destroy_address_space(&mut b).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -3394,7 +3329,7 @@ fn gpu_write_to_ring_or_wptr_is_refused() {
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
     dev.unmap_and_free(&mut space, client_va, 1).unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -3403,7 +3338,7 @@ fn compute_eop_requires_execute_permission() {
     let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
     let mut irq = dev.irq_handler();
     let mut space = dev.create_address_space().unwrap();
-    let queue = dev.create_compute_queue(&mut space, 0).unwrap();
+    let queue = dev.create_queue(&mut space, QueueKind::Compute, 0).unwrap();
     let base_va = queue.base_va;
     let ptb = space.mapped_ptb(dev.platform(), base_va).unwrap().unwrap();
     let read_pte = |page: u64| dev.platform().vram_read64(ptb.at(page * 8));
@@ -3454,7 +3389,7 @@ fn compute_eop_requires_execute_permission() {
 
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -3547,7 +3482,7 @@ fn empty_submit_bad_ib_and_forged_fence_stay_harmless() {
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
     dev.unmap_and_free(&mut space, client_va, 1).unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -3648,7 +3583,7 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
     dev.unmap_and_free(&mut space, client_va, 1).unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -3702,7 +3637,7 @@ fn unmapping_a_shared_block_leaves_it_allocated() {
     assert_eq!(other.mapped_block(dev.platform(), va).unwrap(), Some(block));
     dev.unmap(&mut other, va, 1).unwrap();
     assert_eq!(other.mapped_block(dev.platform(), va).unwrap(), None);
-    dev.destroy_address_space(other).unwrap();
+    dev.destroy_address_space(&mut other).unwrap();
 
     let fresh = alloc(&mut dev, &mut space);
     let at = |va| space.mapped_block(dev.platform(), va).unwrap();
@@ -3710,7 +3645,7 @@ fn unmapping_a_shared_block_leaves_it_allocated() {
     assert_eq!(at(held), Some(block));
     dev.unmap_and_free(&mut space, fresh, 1).unwrap();
     dev.unmap_and_free(&mut space, held, 1).unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 
@@ -3890,9 +3825,9 @@ fn host_pages_map_scatter_and_huge_and_fault_past_end_or_on_ro() {
         dev.platform().run_gpu();
     };
 
-    let p0 = dev.platform_mut().dma_alloc(4096, 4096).unwrap();
-    let p1 = dev.platform_mut().dma_alloc(4096, 4096).unwrap();
-    let p2 = dev.platform_mut().dma_alloc(4096, 4096).unwrap();
+    let p0 = dev.platform().dma_alloc(4096, 4096).unwrap();
+    let p1 = dev.platform().dma_alloc(4096, 4096).unwrap();
+    let p2 = dev.platform().dma_alloc(4096, 4096).unwrap();
     let runs = [
         BusRun::new(p0.device_addr, 1),
         BusRun::new(p1.device_addr, 1),
@@ -3949,11 +3884,11 @@ fn host_pages_map_scatter_and_huge_and_fault_past_end_or_on_ro() {
     dev.unmap(&mut space, host_va, 1).unwrap();
     assert_eq!(space.mapped_ptb(dev.platform(), host_va).unwrap(), None);
     for buf in [p0, p1, p2] {
-        dev.platform_mut().dma_free(buf);
+        dev.platform().dma_free(buf);
     }
 
     let huge = dev
-        .platform_mut()
+        .platform()
         .dma_alloc(BLOCK_SIZE as usize, BLOCK_SIZE as usize)
         .unwrap();
     let free_before = dev.free_vram_bytes();
@@ -3992,7 +3927,7 @@ fn host_pages_map_scatter_and_huge_and_fault_past_end_or_on_ro() {
     );
 
     dev.unmap(&mut space, huge_va, 1).unwrap();
-    dev.platform_mut().dma_free(huge);
+    dev.platform().dma_free(huge);
 
     let before = dev.free_vram_bytes();
     assert_eq!(
@@ -4028,7 +3963,7 @@ fn host_pages_map_scatter_and_huge_and_fault_past_end_or_on_ro() {
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
     dev.unmap_and_free(&mut space, ib_va, 1).unwrap();
-    dev.destroy_address_space(space).unwrap();
+    dev.destroy_address_space(&mut space).unwrap();
     dev.shutdown().unwrap();
 }
 

@@ -414,19 +414,6 @@ pub(crate) const GFXHUB_SHOWN: Block = Block::new(
     ],
 );
 
-/// Whether either hub holds a protection fault. The status latches the first
-/// fault until `PROTECTION_FAULT_CNTL`'s clear bit is written, as amdgpu does
-/// once it has read it (`gmc_v12_0_process_interrupt`). A status that cannot
-/// be read counts as held. Only call once GC is powered.
-pub(crate) fn fault_held<P: Platform>(bus: Bus<'_, P>) -> bool {
-    [
-        mh::VM_L2_PROTECTION_FAULT_STATUS_LO32,
-        gh::VM_L2_PROTECTION_FAULT_STATUS_LO32,
-    ]
-    .into_iter()
-    .any(|reg| bus.read(reg) != Ok(0))
-}
-
 const fn build_vm_cntx_cntl() -> u32 {
     let ones = [
         gh::VM_CONTEXT1_CNTL_ENABLE_CONTEXT,

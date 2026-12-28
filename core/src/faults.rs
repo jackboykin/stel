@@ -10,7 +10,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::string::String;
 use std::vec::Vec;
 
-use super::device::Device;
+use super::device::solo::Device;
 use super::error::ErrorKind;
 use super::iface::{Blocks, Engine, Interface, MemType};
 use super::local::Local;
