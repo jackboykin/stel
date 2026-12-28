@@ -14,25 +14,33 @@ use super::vm_defs::{
     MTYPE_UC,
 };
 
-/// Default base VA handed out to client allocations (4 GiB, leaving low addresses unmapped
-/// so null-pointer GPU dereferences fault cleanly).
+/// The first block of every address space is here, so that a register the
+/// whole card shares can name it. Low addresses stay unmapped, so a null
+/// pointer faults.
 pub const USER_VA_BASE: u64 = 0x1_0000_0000;
 
 pub const MAX_VM_PFN: u64 = 1u64 << 36;
 
 const GFX12_MTYPE_SHIFT: u64 = 54;
 
-/// The window an address space hands out va from, from `USER_VA_BASE`: as
-/// many 2 MiB blocks as the block bitmap holds, twice this card's vram.
+/// The rest of an address space, as many 2 MiB blocks as the block bitmap
+/// holds, twice this card's vram.
 /// Every mapping is vram, so live va never exceeds it, and freed va is
 /// reused, so the tables stay within the window's.
+///
+/// Each space has its own, which comes back after `WINDOWS` more. The
+/// card's caches know a process only by its vmid, which the scheduler may
+/// hand to another in the middle of a submission: at an address both use,
+/// one would run the other's shaders.
 const VA_WINDOW_BLOCKS: usize = MAX_BLOCKS;
 
 pub const VA_WINDOW_BYTES: u64 = VA_WINDOW_BLOCKS as u64 * BLOCK_SIZE;
 
-/// Page-table pages an address space can need: the root, the PDB1 pages
-/// and the PDB0 pages (each 1 GiB of 2 MiB entries) the window spans, one
-/// more of each where the window is not aligned to them.
+const WINDOWS: u64 = (1 << 47) / VA_WINDOW_BYTES - 1;
+
+/// Page-table pages an address space can need: the root, the PDB1 page and
+/// the PDB0 pages (each 1 GiB of 2 MiB entries) of its window, and one of
+/// each for the first block.
 const MAX_TRACKED_PT_PAGES: usize =
     1 + 2 + (VA_WINDOW_BLOCKS * BLOCK_SIZE as usize).div_ceil(1 << 30) + 1;
 
@@ -359,17 +367,35 @@ impl AddressSpace {
                 .want(VA_WINDOW_BLOCKS)
         };
         let count = u32::try_from(num_blocks).map_err(|_| full())?;
-        let first = self.va.alloc_contiguous(count).map_err(|_| full())?;
-        Ok(USER_VA_BASE + first.offset())
+        // The first block is not next to the second.
+        let apart = (count > 1 && !self.va.is_used(0)).then(|| self.va.alloc_block());
+        let first = self.va.alloc_contiguous(count);
+        if let Some(Ok(apart)) = apart {
+            self.va.free_block(apart);
+        }
+        Ok(self.va_of(first.map_err(|_| full())?.0))
+    }
+
+    fn window(&self) -> u64 {
+        (1 + u64::from(self.pasid) % WINDOWS) * VA_WINDOW_BYTES
+    }
+
+    fn va_of(&self, block: u32) -> u64 {
+        match block {
+            0 => USER_VA_BASE,
+            _ => self.window() + u64::from(block) * BLOCK_SIZE,
+        }
     }
 
     pub(super) fn release_va(&mut self, va: u64, num_blocks: usize) {
-        let Some(first) = va.checked_sub(USER_VA_BASE) else {
-            return;
+        let first = match va {
+            USER_VA_BASE => 0,
+            _ => va.wrapping_sub(self.window()) / BLOCK_SIZE,
         };
         for i in 0..num_blocks as u64 {
-            let block = (first / BLOCK_SIZE).wrapping_add(i);
-            self.va.free_block(VramBlock(block as u32));
+            if let Ok(block) = u32::try_from(first.wrapping_add(i)) {
+                self.va.free_block(VramBlock(block));
+            }
         }
     }
 
@@ -561,7 +587,7 @@ impl AddressSpace {
         }
         for b in 0..VA_WINDOW_BLOCKS as u32 {
             if self.va.is_used(b)
-                && let Ok(Some(ptb)) = self.mapped_ptb(p, USER_VA_BASE + (b as u64) * BLOCK_SIZE)
+                && let Ok(Some(ptb)) = self.mapped_ptb(p, self.va_of(b))
             {
                 carver.free_page(vram, ptb);
             }

@@ -51,7 +51,7 @@ use super::smu::v14_0_2_defs::{
 use super::vcn::messages::{framed, write_memory};
 use super::vcn::messages_defs as msg;
 use super::vcn::v5_0_0::VIDEO_IDLE_MS;
-use super::vm::{AddressSpace, BusRun, MemType, PagePerms, USER_VA_BASE};
+use super::vm::{AddressSpace, BusRun, MemType, PagePerms, USER_VA_BASE, VA_WINDOW_BYTES};
 use super::vm_defs::{
     AMDGPU_PDE_PTE_GFX12, AMDGPU_PTE_EXECUTABLE, AMDGPU_PTE_READABLE, AMDGPU_PTE_VALID,
     AMDGPU_PTE_WRITEABLE, MTYPE_NC, MTYPE_UC,
@@ -212,8 +212,7 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
 
     // A mapping across a gigabyte has a table on each side of it.
     let far = space.reserve_va(1024).unwrap();
-    assert!(far.is_multiple_of(1 << 30));
-    let edge = far + 511 * BLOCK_SIZE;
+    let edge = far.next_multiple_of(1 << 30) - BLOCK_SIZE;
     space
         .ensure_tables(&p, &mut vram, &mut carver, hdp, edge, 2)
         .unwrap();
@@ -222,6 +221,29 @@ fn gfx12_page_tables_map_2mib_huge_pdes_and_reject_conflicts() {
         .map_block(&p, edge + BLOCK_SIZE, b1, MemType::Uc)
         .unwrap();
     space.destroy_in_place(&mut vram, &mut carver);
+}
+
+#[test]
+fn two_address_spaces_share_the_first_blocks_address_and_no_other() {
+    let mut dev = Device::bring_up(MockPlatform::new(false, false)).unwrap();
+    let mut spaces = [(); 2].map(|()| dev.create_address_space().unwrap());
+    let blocks = VA_WINDOW_BYTES as usize / BLOCK_SIZE as usize - 1;
+    let [one, other] = spaces.each_mut().map(|space| {
+        let run = space.reserve_va(blocks).unwrap();
+        assert_eq!(space.reserve_va(1), Ok(USER_VA_BASE));
+        let full = space.reserve_va(1).map_err(|e| e.kind);
+        assert_eq!(full, Err(ErrorKind::AddressSpaceFull));
+        space.release_va(run, blocks);
+        assert_eq!(space.reserve_va(blocks), Ok(run));
+        run..run + VA_WINDOW_BYTES - BLOCK_SIZE
+    });
+    assert!(one.end <= other.start || other.end <= one.start);
+    assert!(one.end.max(other.end) <= 1 << 47);
+    assert!(one.start.min(other.start) > USER_VA_BASE);
+    for space in spaces {
+        dev.destroy_address_space(space).unwrap();
+    }
+    dev.shutdown().unwrap();
 }
 
 /// A physical address has a place in vram from the first byte of vram to
@@ -960,8 +982,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1675, 0xfe8b_0cfb_e6d6_d978), "cold");
-    assert_eq!(run(true), (1297, 0x354c_8130_3cb1_e632), "warm");
+    assert_eq!(run(false), (1678, 0xda2e_4162_71cb_57e3), "cold");
+    assert_eq!(run(true), (1300, 0x3b8e_a53f_0628_893f), "warm");
 }
 
 #[test]
@@ -1360,9 +1382,8 @@ fn a_refused_call_leaves_nothing_behind() {
     // Every free block can be had at once.
     let all = (dev.free_vram_bytes() / BLOCK_SIZE) as u32;
     let whole = dev.alloc_and_map(&mut space, all, false, MemType::Uc);
-    assert_eq!(whole, Ok(first));
     assert_eq!(dev.free_vram_bytes(), 0);
-    dev.unmap_and_free(&mut space, first, all).unwrap();
+    dev.unmap_and_free(&mut space, whole.unwrap(), all).unwrap();
     let queue = dev.create_gfx_queue(&mut space, 0).unwrap();
     assert_eq!(queue.base_va, first);
     dev.destroy_gfx_queue(queue, &mut space).unwrap();

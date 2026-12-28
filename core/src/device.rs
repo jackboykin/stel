@@ -2002,7 +2002,7 @@ impl<R: RawLock> Whole<R> {
             return Err(e);
         }
         for (i, &block) in blocks.iter().enumerate() {
-            let at = va.saturating_add(i as u64 * BLOCK_SIZE);
+            let at = va.saturating_add((i as u64).saturating_mul(BLOCK_SIZE));
             space
                 .map_block(p, at, block, mtype)
                 .map_err(|e| self.end(e))?;
