@@ -343,6 +343,48 @@ pub enum Lane {
     Val(Val),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Addr {
+    Scalar { base: Val, soffset: Option<Val> },
+    Buffer { rsrc: Val, voff: Option<Val> },
+    Global { base: Option<Val>, addr: Val },
+    Scratch { voff: Option<Val> },
+    Shared { addr: Val },
+}
+
+impl Addr {
+    pub fn dwords(self, offset: i32, width: u8) -> Access {
+        Access {
+            at: self,
+            offset,
+            width,
+            part: Part::Dwords,
+            coherent: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Access {
+    pub at: Addr,
+    pub offset: i32,
+    pub width: u8,
+    pub part: Part,
+    pub coherent: bool,
+}
+
+impl Access {
+    pub fn info(&self) -> ValInfo {
+        match self.at {
+            Addr::Scalar { .. } => ValInfo::sgpr(self.width),
+            Addr::Buffer { .. }
+            | Addr::Global { .. }
+            | Addr::Scratch { .. }
+            | Addr::Shared { .. } => ValInfo::vgpr(self.width),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Op {
     Const(u32),
@@ -442,31 +484,8 @@ pub enum Op {
         of: Factors,
     },
 
-    SLoad {
-        base: Val,
-        soffset: Option<Val>,
-        offset: i32,
-        width: u8,
-        part: Part,
-        coherent: bool,
-    },
-    BufferLoad {
-        rsrc: Val,
-        voff: Option<Val>,
-        offset: u32,
-        width: u8,
-        part: Part,
-        coherent: bool,
-    },
-    BufferStore {
-        rsrc: Val,
-        voff: Option<Val>,
-        data: Val,
-        offset: u32,
-        width: u8,
-        part: Part,
-        coherent: bool,
-    },
+    Load(Access),
+    Store(Access, Val),
     BufferAtomic {
         op: BufAtomic,
         rsrc: Val,
@@ -541,36 +560,6 @@ pub enum Op {
         data: Val,
         offset: i32,
     },
-    GlobalLoad {
-        base: Option<Val>,
-        addr: Val,
-        offset: i32,
-        width: u8,
-        part: Part,
-        coherent: bool,
-    },
-    GlobalStore {
-        base: Option<Val>,
-        addr: Val,
-        data: Val,
-        offset: i32,
-        width: u8,
-        part: Part,
-        coherent: bool,
-    },
-    ScratchLoad {
-        voff: Option<Val>,
-        offset: i32,
-        width: u8,
-        part: Part,
-    },
-    ScratchStore {
-        voff: Option<Val>,
-        data: Val,
-        offset: i32,
-        width: u8,
-        part: Part,
-    },
     /// Change a dword of lds and return what it held. `Cmpswap` takes the
     /// value to store and the one to compare with as two dwords.
     DsAtomic {
@@ -585,20 +574,6 @@ pub enum Op {
         addr: Val,
         data: Val,
     },
-    DsLoad {
-        vaddr: Val,
-        offset: u16,
-        width: u8,
-        part: Part,
-    },
-    DsStore {
-        vaddr: Val,
-        data: Val,
-        offset: u16,
-        width: u8,
-        part: Part,
-    },
-
     SetM0(Val),
     /// An attribute of the provoking vertex, in every lane of its quad.
     LdsParamLoad {
@@ -643,6 +618,31 @@ pub enum Op {
     ExecWqm,
 }
 
+macro_rules! each_part {
+    ($access:expr, $f:expr, $iter:ident) => {{
+        let Access { at, .. } = $access;
+        match at {
+            Addr::Scalar {
+                base,
+                soffset: word,
+            }
+            | Addr::Buffer {
+                rsrc: base,
+                voff: word,
+            } => {
+                $f(base);
+                word.$iter().for_each(&mut $f);
+            }
+            Addr::Global { base, addr } => {
+                base.$iter().for_each(&mut $f);
+                $f(addr);
+            }
+            Addr::Scratch { voff } => voff.$iter().for_each(&mut $f),
+            Addr::Shared { addr } => $f(addr),
+        }
+    }};
+}
+
 /// The values an operation reads, in one order for reading and rewriting:
 /// `$iter` is `iter` over `&Op` and `iter_mut` over `&mut Op`.
 macro_rules! each_use {
@@ -669,7 +669,6 @@ macro_rules! each_use {
             | Op::Un(_, a)
             | Op::BfeU32 { src: a, .. }
             | Op::BfeI32 { src: a, .. }
-            | Op::DsLoad { vaddr: a, .. }
             | Op::Derivative { src: a, .. }
             | Op::SetM0(a)
             | Op::ExecSaveAnd(a)
@@ -692,9 +691,6 @@ macro_rules! each_use {
             Op::Bin(_, a, b)
             | Op::Cmp(_, a, b)
             | Op::VLshlAddU32 { a, b, .. }
-            | Op::DsStore {
-                vaddr: a, data: b, ..
-            }
             | Op::DsAtomic {
                 vaddr: a, data: b, ..
             }
@@ -722,18 +718,12 @@ macro_rules! each_use {
                 f(b);
                 f(c);
             }
-            Op::SLoad { base, soffset, .. } => {
-                f(base);
-                soffset.$iter().for_each(f);
+            Op::Load(from) => each_part!(from, f, $iter),
+            Op::Store(to, data) => {
+                each_part!(to, f, $iter);
+                f(data);
             }
-            Op::BufferLoad { rsrc, voff, .. } => {
-                f(rsrc);
-                voff.$iter().for_each(f);
-            }
-            Op::BufferStore {
-                rsrc, voff, data, ..
-            }
-            | Op::BufferAtomic {
+            Op::BufferAtomic {
                 rsrc, voff, data, ..
             } => {
                 f(rsrc);
@@ -773,23 +763,11 @@ macro_rules! each_use {
                 f(samp);
                 coords.$iter().for_each(f);
             }
-            Op::GlobalLoad { base, addr, .. } => {
-                base.$iter().for_each(&mut f);
-                f(addr);
-            }
-            Op::GlobalStore {
-                base, addr, data, ..
-            }
-            | Op::GlobalAtomic {
+            Op::GlobalAtomic {
                 base, addr, data, ..
             } => {
                 base.$iter().for_each(&mut f);
                 f(addr);
-                f(data);
-            }
-            Op::ScratchLoad { voff, .. } => voff.$iter().for_each(f),
-            Op::ScratchStore { voff, data, .. } => {
-                voff.$iter().for_each(&mut f);
                 f(data);
             }
             Op::Exp { srcs, .. } => srcs.$iter().flatten().for_each(f),
@@ -807,15 +785,12 @@ impl Op {
     pub fn has_side_effects(&self) -> bool {
         matches!(
             self,
-            Self::BufferStore { .. }
+            Self::Store(..)
                 | Self::BufferAtomic { .. }
                 | Self::BufferStoreFormat { .. }
                 | Self::ImageStore { .. }
                 | Self::ImageAtomic { .. }
                 | Self::GlobalAtomic { .. }
-                | Self::GlobalStore { .. }
-                | Self::ScratchStore { .. }
-                | Self::DsStore { .. }
                 | Self::DsAtomic { .. }
                 | Self::RowStore { .. }
                 | Self::SetM0(_)
@@ -844,24 +819,36 @@ impl Op {
     pub fn is_load(&self) -> bool {
         matches!(
             self,
-            Self::SLoad { .. }
-                | Self::BufferLoad { .. }
-                | Self::BufferLoadFormat { .. }
-                | Self::ImageLoad { .. }
-                | Self::GlobalLoad { .. }
-                | Self::ScratchLoad { .. }
-                | Self::DsLoad { .. }
+            Self::Load(_) | Self::BufferLoadFormat { .. } | Self::ImageLoad { .. }
+        )
+    }
+
+    pub fn is_constant_load(&self) -> bool {
+        matches!(
+            self,
+            Self::Load(Access {
+                at: Addr::Scalar { .. },
+                coherent: false,
+                ..
+            })
         )
     }
 
     pub fn global_address(&mut self) -> Option<GlobalAddrMut<'_>> {
         match self {
-            Self::GlobalLoad {
-                base, addr, offset, ..
-            }
-            | Self::GlobalStore {
-                base, addr, offset, ..
-            }
+            Self::Load(Access {
+                at: Addr::Global { base, addr },
+                offset,
+                ..
+            })
+            | Self::Store(
+                Access {
+                    at: Addr::Global { base, addr },
+                    offset,
+                    ..
+                },
+                _,
+            )
             | Self::GlobalAtomic {
                 base, addr, offset, ..
             } => Some(GlobalAddrMut { base, addr, offset }),
@@ -1097,9 +1084,8 @@ impl Function {
             | Op::VFmaMix { .. }
             | Op::Dot4 { .. }
             | Op::Wmma { .. }
-            | Op::SLoad { .. }
-            | Op::BufferLoad { .. }
-            | Op::BufferStore { .. }
+            | Op::Load(_)
+            | Op::Store(..)
             | Op::BufferAtomic { .. }
             | Op::BufferLoadFormat { .. }
             | Op::BufferStoreFormat { .. }
@@ -1109,12 +1095,6 @@ impl Function {
             | Op::ImageSample { .. }
             | Op::Derivative { .. }
             | Op::GlobalAtomic { .. }
-            | Op::GlobalLoad { .. }
-            | Op::GlobalStore { .. }
-            | Op::ScratchLoad { .. }
-            | Op::ScratchStore { .. }
-            | Op::DsLoad { .. }
-            | Op::DsStore { .. }
             | Op::DsAtomic { .. }
             | Op::Bpermute { .. }
             | Op::ReadLane { .. }
@@ -1150,6 +1130,14 @@ impl Function {
 
     pub fn emit_void(&mut self, blk: BlockId, op: Op) {
         self.blocks[blk.0].insts.push(Inst { dst: None, op });
+    }
+
+    pub fn load(&mut self, blk: BlockId, from: Access) -> Val {
+        self.emit(blk, from.info(), Op::Load(from))
+    }
+
+    pub fn store(&mut self, blk: BlockId, to: Access, data: Val) {
+        self.emit_void(blk, Op::Store(to, data));
     }
 
     pub fn reorder_blocks(&mut self, order: &[BlockId]) {

@@ -5,7 +5,7 @@ use super::stage::{Located, UserSgprs, entry_point, located};
 use super::xfb::{Capture, Source, Wave};
 use super::{LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, reach};
 use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
-use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Term, Val, ValInfo};
+use crate::ir::{Addr, BinOp, BlockId, CmpOp, Function, Op, Term, Val, ValInfo};
 use crate::record::{
     CompileError, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc, VERTEX_ENTRY_DWORDS, VertexUserData,
 };
@@ -241,20 +241,11 @@ impl LowerCtx<'_> {
         if let Some(vt_va) = vtx_table_va {
             for shares in input_locs.chunk_by(|a, b| a.location == b.location) {
                 let at = i32::from(shares[0].location) * VERTEX_ENTRY_DWORDS as i32 * 4;
-                let mut load = |offset| {
-                    self.func.emit(
-                        entry,
-                        ValInfo::S4,
-                        Op::SLoad {
-                            base: vt_va,
-                            soffset: None,
-                            offset,
-                            width: 4,
-                            part: crate::ir::Part::Dwords,
-                            coherent: false,
-                        },
-                    )
+                let base = Addr::Scalar {
+                    base: vt_va,
+                    soffset: None,
                 };
+                let mut load = |offset| self.func.load(entry, base.dwords(offset, 4));
                 let rsrc = load(at);
                 let step = load(at + 16);
                 vtx_rsrcs.push(VertexAttrRsrc { shares, rsrc, step });

@@ -2,7 +2,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::{IncompletePhi, LocalVarInfo, LowerCtx, LoweredVal, Ptr, Rows, VarDefKey, insts};
-use crate::ir::{Bank, BlockId, Lane, Op, Phi, Val, ValInfo};
+use crate::ir::{Addr, Bank, BlockId, Lane, Op, Phi, Val, ValInfo};
 use crate::record::CompileError;
 use crate::spirv::{SpvFunc, SpvType};
 use crate::spirv_defs as spv;
@@ -255,16 +255,8 @@ impl LowerCtx<'_> {
         let data = self.ensure_bank(blk, val, info.bank);
         if let Some(base) = scratch {
             let offset = (base + 4 * comp as u32) as i32;
-            self.func.emit_void(
-                blk,
-                Op::ScratchStore {
-                    voff: None,
-                    data,
-                    offset,
-                    width: 1,
-                    part: crate::ir::Part::Dwords,
-                },
-            );
+            let to = Addr::Scratch { voff: None }.dwords(offset, 1);
+            self.func.store(blk, to, data);
         } else if let Some(rows) = rows {
             let (row, lane) = self.row_of(rows, comp);
             self.func.emit_void(blk, Op::RowStore { row, lane, data });
@@ -283,16 +275,8 @@ impl LowerCtx<'_> {
     pub(super) fn read_var(&mut self, blk: BlockId, slot: usize, comp: usize) -> Val {
         if let Some(base) = self.local_vars[slot].scratch {
             let offset = (base + 4 * comp as u32) as i32;
-            return self.func.emit(
-                blk,
-                ValInfo::V1,
-                Op::ScratchLoad {
-                    voff: None,
-                    offset,
-                    width: 1,
-                    part: crate::ir::Part::Dwords,
-                },
-            );
+            let from = Addr::Scratch { voff: None }.dwords(offset, 1);
+            return self.func.load(blk, from);
         }
         if let Some(rows) = self.local_vars[slot].rows {
             let (row, lane) = self.row_of(rows, comp);

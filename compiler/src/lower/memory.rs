@@ -4,7 +4,9 @@ use alloc::vec::Vec;
 use super::{
     AddrExpr, Elem, LowerCtx, LoweredVal, Mem, Passed, Ptr, Rows, Slot, need_op, need_result,
 };
-use crate::ir::{Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Lane, Op, Part, Val, ValInfo};
+use crate::ir::{
+    Access, Addr, Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Lane, Op, Part, Val, ValInfo,
+};
 use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES};
 use crate::spirv::{Lay, SpvInst, SpvType};
 use crate::spirv_defs as spv;
@@ -48,15 +50,8 @@ impl LowerCtx<'_> {
             }
             Elem::Chosen(blk, k) => (blk, Some(self.scale_by_const(blk, k, stride))),
         };
-        let load = Op::SLoad {
-            base,
-            soffset,
-            offset: offset as i32,
-            width: dwords,
-            part: Part::Dwords,
-            coherent: false,
-        };
-        let v = self.func.emit(blk, ValInfo::sgpr(dwords), load);
+        let from = Addr::Scalar { base, soffset }.dwords(offset as i32, dwords);
+        let v = self.func.load(blk, from);
         self.descriptors.insert((at, skip), v);
         Ok(v)
     }
@@ -931,7 +926,7 @@ impl LowerCtx<'_> {
                 offset,
                 ..
             } => {
-                let (voff, offset) = self.split_buffer_addr(blk, offset);
+                let (voff, offset) = self.split_addr(blk, offset, 1 << 24);
                 let atomic = Op::BufferAtomic {
                     op,
                     rsrc,
@@ -1061,16 +1056,8 @@ impl LowerCtx<'_> {
                 let mut vs = Vec::with_capacity(width);
                 for c in 0..width {
                     let offset = (sbase + 4 * (base + c) as u32) as i32;
-                    vs.push(self.func.emit(
-                        blk,
-                        ValInfo::V1,
-                        Op::ScratchLoad {
-                            voff: Some(voff),
-                            offset,
-                            width: 1,
-                            part: Part::Dwords,
-                        },
-                    ));
+                    let from = Addr::Scratch { voff: Some(voff) }.dwords(offset, 1);
+                    vs.push(self.func.load(blk, from));
                 }
                 Ok(LoweredVal::from_components(vs))
             }
@@ -1259,6 +1246,42 @@ impl LowerCtx<'_> {
         self.gathered(blk, &addr)
     }
 
+    fn per_lane(
+        &mut self,
+        blk: BlockId,
+        mem: Mem,
+        at: AddrExpr,
+        part: Part,
+        width: u8,
+    ) -> Result<Access, CompileError> {
+        let access = match mem {
+            Mem::Buffer { rsrc, coherent, .. } => {
+                let (voff, offset) = self.split_addr(blk, at, 1 << 24);
+                Access {
+                    coherent,
+                    ..Addr::Buffer { rsrc, voff }.dwords(offset as i32, width)
+                }
+            }
+            Mem::Global { base, coherent, .. } => {
+                let addr = self.global_addr(blk, base, at);
+                Access {
+                    coherent,
+                    ..Addr::Global { base: None, addr }.dwords(0, width)
+                }
+            }
+            Mem::Workgroup => {
+                let (addr, offset) = self.split_ds_addr(blk, at);
+                Addr::Shared { addr }.dwords(offset.into(), width)
+            }
+            Mem::PushConst => {
+                return Err(CompileError::new(
+                    "cannot store to read-only or non-writable pointer",
+                ));
+            }
+        };
+        Ok(Access { part, ..access })
+    }
+
     pub(super) fn load_run(
         &mut self,
         blk: BlockId,
@@ -1270,102 +1293,56 @@ impl LowerCtx<'_> {
         if part != Part::Dwords && matches!(mem, Mem::PushConst) {
             return Err(CompileError::new("a narrow value in push constants"));
         }
-        let loaded = match mem {
-            Mem::PushConst => {
-                if let Some(va) = self.push_indirect_va {
-                    let mem = self.constant_memory(blk, va);
-                    return self.load_run(blk, mem, at, width, part);
-                }
-                let AddrExpr::Const(at) = at else {
-                    return Err(CompileError::new(
-                        "push constants in registers indexed as the shader runs",
-                    ));
-                };
-                let first = (at / 4) as usize;
-                let words = self.push_inline_sgprs.get(first..first + width);
-                return words.map(<[Val]>::to_vec).ok_or_else(|| {
-                    CompileError::new("push constant offset out of pipeline layout range")
-                });
+        if matches!(mem, Mem::PushConst) {
+            if let Some(va) = self.push_indirect_va {
+                let mem = self.constant_memory(blk, va);
+                return self.load_run(blk, mem, at, width, part);
             }
+            let AddrExpr::Const(at) = at else {
+                return Err(CompileError::new(
+                    "push constants in registers indexed as the shader runs",
+                ));
+            };
+            let first = (at / 4) as usize;
+            let words = self.push_inline_sgprs.get(first..first + width);
+            return words.map(<[Val]>::to_vec).ok_or_else(|| {
+                CompileError::new("push constant offset out of pipeline layout range")
+            });
+        }
+        let width = width as u8;
+        let scalar = match mem {
+            // A scalar load is bounded by whole dwords, so a byte or half in a
+            // partial last dword would read as zero.
             Mem::Buffer {
                 rsrc,
                 coherent,
                 readonly,
-            } => {
-                // A scalar load is bounded by whole dwords: a byte or a half
-                // in the last, partial dword of its range would read as zero.
-                if part == Part::Dwords
-                    && let Some((soffset, offset)) = self.smem_offset(readonly, coherent, part, &at)
-                {
-                    let load = Op::SLoad {
-                        base: rsrc,
-                        soffset,
-                        offset,
-                        width: width as u8,
-                        part,
-                        coherent: false,
-                    };
-                    self.func.emit(blk, ValInfo::sgpr(width as u8), load)
-                } else {
-                    let (voff, offset) = self.split_buffer_addr(blk, at);
-                    let load = Op::BufferLoad {
-                        rsrc,
-                        voff,
-                        offset,
-                        width: width as u8,
-                        part,
-                        coherent,
-                    };
-                    self.func.emit(blk, ValInfo::vgpr(width as u8), load)
-                }
+            } if part == Part::Dwords => {
+                let word = self.smem_offset(readonly, coherent, part, &at);
+                word.map(|word| (rsrc, word))
             }
             Mem::Global {
                 base,
                 coherent,
                 readonly,
                 align,
-            } => {
-                let uniform = base.iter().all(|&b| self.func.info(b).bank == Bank::Sgpr);
-                if uniform
-                    && align >= part_align(part)
-                    && let Some((soffset, offset)) = self.smem_offset(readonly, coherent, part, &at)
-                {
-                    let base = self
-                        .func
-                        .emit(blk, ValInfo::S2, Op::Combine(Vec::from(base)));
-                    let load = Op::SLoad {
-                        base,
-                        soffset,
-                        offset,
-                        width: width as u8,
-                        part,
-                        coherent: false,
-                    };
-                    self.func.emit(blk, ValInfo::sgpr(width as u8), load)
-                } else {
-                    let addr = self.global_addr(blk, base, at);
-                    let load = Op::GlobalLoad {
-                        base: None,
-                        addr,
-                        offset: 0,
-                        width: width as u8,
-                        part,
-                        coherent,
-                    };
-                    self.func.emit(blk, ValInfo::vgpr(width as u8), load)
-                }
+            } if align >= part_align(part)
+                && base.iter().all(|&b| self.func.info(b).bank == Bank::Sgpr) =>
+            {
+                let word = self.smem_offset(readonly, coherent, part, &at);
+                let base = Op::Combine(Vec::from(base));
+                word.map(|word| (self.func.emit(blk, ValInfo::S2, base), word))
             }
-            Mem::Workgroup => {
-                let (vaddr, offset) = self.split_ds_addr(blk, at);
-                let load = Op::DsLoad {
-                    vaddr,
-                    offset,
-                    width: width as u8,
-                    part,
-                };
-                self.func.emit(blk, ValInfo::vgpr(width as u8), load)
-            }
+            _ => None,
         };
+        let from = match scalar {
+            Some((base, (soffset, offset))) => Access {
+                part,
+                ..Addr::Scalar { base, soffset }.dwords(offset, width)
+            },
+            None => self.per_lane(blk, mem, at, part, width)?,
+        };
+        let loaded = self.func.load(blk, from);
         if width == 1 {
             return Ok(Vec::from([loaded]));
         }
@@ -1374,7 +1351,7 @@ impl LowerCtx<'_> {
             width: 1,
         };
         Ok((0..width)
-            .map(|i| self.func.emit(blk, one, Op::Extract(loaded, i as u8)))
+            .map(|i| self.func.emit(blk, one, Op::Extract(loaded, i)))
             .collect())
     }
 
@@ -1420,16 +1397,8 @@ impl LowerCtx<'_> {
                 for (c, v) in comps.into_iter().enumerate() {
                     let data = self.ensure_vgpr(blk, v);
                     let offset = (sbase + 4 * (base + c) as u32) as i32;
-                    self.func.emit_void(
-                        blk,
-                        Op::ScratchStore {
-                            voff: Some(voff),
-                            data,
-                            offset,
-                            width: 1,
-                            part: Part::Dwords,
-                        },
-                    );
+                    let to = Addr::Scratch { voff: Some(voff) }.dwords(offset, 1);
+                    self.func.store(blk, to, data);
                 }
                 Ok(())
             }
@@ -1559,54 +1528,9 @@ impl LowerCtx<'_> {
         if part != Part::Dwords && matches!(mem, Mem::PushConst) {
             return Err(CompileError::new("a narrow value in push constants"));
         }
-        let width = comps.len() as u8;
-        match mem {
-            Mem::Buffer { rsrc, coherent, .. } => {
-                let (voff, offset) = self.split_buffer_addr(blk, at);
-                let data = self.gathered(blk, comps);
-                let store = Op::BufferStore {
-                    rsrc,
-                    voff,
-                    data,
-                    offset,
-                    width,
-                    part,
-                    coherent,
-                };
-                self.func.emit_void(blk, store);
-            }
-            Mem::Global { base, coherent, .. } => {
-                let addr = self.global_addr(blk, base, at);
-                let data = self.gathered(blk, comps);
-                let store = Op::GlobalStore {
-                    base: None,
-                    addr,
-                    data,
-                    offset: 0,
-                    width,
-                    part,
-                    coherent,
-                };
-                self.func.emit_void(blk, store);
-            }
-            Mem::Workgroup => {
-                let (vaddr, offset) = self.split_ds_addr(blk, at);
-                let data = self.gathered(blk, comps);
-                let store = Op::DsStore {
-                    vaddr,
-                    data,
-                    offset,
-                    width,
-                    part,
-                };
-                self.func.emit_void(blk, store);
-            }
-            Mem::PushConst => {
-                return Err(CompileError::new(
-                    "cannot store to read-only or non-writable pointer",
-                ));
-            }
-        }
+        let to = self.per_lane(blk, mem, at, part, comps.len() as u8)?;
+        let data = self.gathered(blk, comps);
+        self.func.store(blk, to, data);
         Ok(())
     }
 
@@ -1631,47 +1555,30 @@ impl LowerCtx<'_> {
         }
     }
 
-    fn split_buffer_addr(&mut self, blk: BlockId, addr: AddrExpr) -> (Option<Val>, u32) {
+    fn split_addr(&mut self, blk: BlockId, addr: AddrExpr, most: u32) -> (Option<Val>, u32) {
         match addr {
-            AddrExpr::Const(c) if c < (1 << 24) => (None, c),
+            AddrExpr::Const(c) if c < most => (None, c),
             AddrExpr::Const(c) => {
                 let cv = self.emit_const_s(blk, c);
                 (Some(self.ensure_vgpr(blk, cv)), 0)
             }
-            AddrExpr::Dyn { val, offset, .. } if offset < (1 << 24) => {
+            AddrExpr::Dyn { val, offset, .. } if offset < most => {
                 (Some(self.ensure_vgpr(blk, val)), offset)
             }
             AddrExpr::Dyn { val, offset, .. } => {
                 let cv = self.emit_const_s(blk, offset);
-                let sum = self
-                    .func
-                    .emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, val, cv));
-                (Some(sum), 0)
+                (Some(self.bin(blk, ValInfo::V1, BinOp::Add, val, cv)), 0)
             }
         }
     }
 
     fn split_ds_addr(&mut self, blk: BlockId, addr: AddrExpr) -> (Val, u16) {
-        match addr {
-            AddrExpr::Const(c) if c <= u16::MAX as u32 => {
-                let z = self.emit_const_s(blk, 0);
-                (self.ensure_vgpr(blk, z), c as u16)
-            }
-            AddrExpr::Const(c) => {
-                let cv = self.emit_const_s(blk, c);
-                (self.ensure_vgpr(blk, cv), 0)
-            }
-            AddrExpr::Dyn { val, offset, .. } if offset <= u16::MAX as u32 => {
-                (self.ensure_vgpr(blk, val), offset as u16)
-            }
-            AddrExpr::Dyn { val, offset, .. } => {
-                let cv = self.emit_const_s(blk, offset);
-                let sum = self
-                    .func
-                    .emit(blk, ValInfo::V1, Op::Bin(BinOp::Add, val, cv));
-                (sum, 0)
-            }
-        }
+        let (word, offset) = self.split_addr(blk, addr, 1 << 16);
+        let addr = word.unwrap_or_else(|| {
+            let zero = self.emit_const_s(blk, 0);
+            self.ensure_vgpr(blk, zero)
+        });
+        (addr, offset as u16)
     }
 }
 

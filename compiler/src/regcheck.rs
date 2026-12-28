@@ -5,8 +5,8 @@ use core::fmt;
 
 use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
 use crate::ir::{
-    Bank, BinOp, BlockId, EdgeCopy, Function, Inst, Lane, Op, Phi, PhysLoc, RegAlloc, Term, UnOp,
-    Val,
+    Addr, Bank, BinOp, BlockId, EdgeCopy, Function, Inst, Lane, Op, Phi, PhysLoc, RegAlloc, Term,
+    UnOp, Val,
 };
 use crate::record::CompileError;
 
@@ -766,6 +766,36 @@ fn validate_inst_static(
     check_inst_constraints(func, ra, block, ii, inst)
 }
 
+fn address(
+    func: &Function,
+    ra: At<'_>,
+    block: BlockId,
+    site: Site,
+    at: Addr,
+) -> Result<(), CheckError> {
+    let word = |v: Option<Val>| match v {
+        Some(v) => require_vgpr(func, ra, block, site, v).map(drop),
+        None => Ok(()),
+    };
+    match at {
+        Addr::Scalar { base, soffset } => {
+            let align = if func.info(base).width == 4 { 4 } else { 2 };
+            require_sgpr(func, ra, block, site, base, align)?;
+            if let Some(s) = soffset {
+                require_sgpr(func, ra, block, site, s, 1)?;
+            }
+            Ok(())
+        }
+        Addr::Buffer { rsrc, voff } => {
+            require_sgpr(func, ra, block, site, rsrc, 4)?;
+            word(voff)
+        }
+        Addr::Global { base, addr } => global_address(func, ra, block, site, base, addr),
+        Addr::Scratch { voff } => word(voff),
+        Addr::Shared { addr } => word(Some(addr)),
+    }
+}
+
 fn global_address(
     func: &Function,
     ra: At<'_>,
@@ -1019,22 +1049,10 @@ fn check_inst_constraints(
                 require_sgpr(func, ra, block, site, *cond, 1)?;
             }
         }
-        Op::SLoad {
-            base,
-            soffset,
-            width,
-            ..
-        } => {
-            let base_align = match func.info(*base).width {
-                4 => 4,
-                _ => 2,
-            };
-            require_sgpr(func, ra, block, site, *base, base_align)?;
-            if let Some(s) = soffset {
-                require_sgpr(func, ra, block, site, *s, 1)?;
-            }
-            if let Some(d) = inst.dst {
-                let dst_align = match *width {
+        Op::Load(from) => {
+            address(func, ra, block, site, from.at)?;
+            if let (Addr::Scalar { .. }, Some(d)) = (from.at, inst.dst) {
+                let dst_align = match from.width {
                     0 | 1 => 1,
                     2 => 2,
                     _ => 4,
@@ -1042,19 +1060,8 @@ fn check_inst_constraints(
                 require_sgpr(func, ra, block, site, d, dst_align)?;
             }
         }
-        Op::BufferLoad { rsrc, voff, .. } => {
-            require_sgpr(func, ra, block, site, *rsrc, 4)?;
-            if let Some(v) = voff {
-                require_vgpr(func, ra, block, site, *v)?;
-            }
-        }
-        Op::BufferStore {
-            rsrc, voff, data, ..
-        } => {
-            require_sgpr(func, ra, block, site, *rsrc, 4)?;
-            if let Some(v) = voff {
-                require_vgpr(func, ra, block, site, *v)?;
-            }
+        Op::Store(to, data) => {
+            address(func, ra, block, site, to.at)?;
             require_vgpr(func, ra, block, site, *data)?;
         }
         Op::BufferAtomic {
@@ -1150,14 +1157,11 @@ fn check_inst_constraints(
                 require_vgpr(func, ra, block, site, c)?;
             }
         }
-        Op::Derivative { src, .. } | Op::DsLoad { vaddr: src, .. } => {
+        Op::Derivative { src, .. } => {
             require_vgpr(func, ra, block, site, *src)?;
         }
-        Op::DsStore { vaddr, data, .. }
-        | Op::Bpermute {
-            addr: vaddr, data, ..
-        } => {
-            require_vgpr(func, ra, block, site, *vaddr)?;
+        Op::Bpermute { addr, data } => {
+            require_vgpr(func, ra, block, site, *addr)?;
             require_vgpr(func, ra, block, site, *data)?;
         }
         Op::DsAtomic {
@@ -1173,24 +1177,6 @@ fn check_inst_constraints(
                     msg: "DsAtomic width differs from its operation's",
                 });
             }
-        }
-        Op::GlobalLoad { base, addr, .. } => global_address(func, ra, block, site, *base, *addr)?,
-        Op::GlobalStore {
-            base, addr, data, ..
-        } => {
-            global_address(func, ra, block, site, *base, *addr)?;
-            require_vgpr(func, ra, block, site, *data)?;
-        }
-        Op::ScratchLoad { voff, .. } => {
-            if let Some(v) = voff {
-                require_vgpr(func, ra, block, site, *v)?;
-            }
-        }
-        Op::ScratchStore { voff, data, .. } => {
-            if let Some(v) = voff {
-                require_vgpr(func, ra, block, site, *v)?;
-            }
-            require_vgpr(func, ra, block, site, *data)?;
         }
         Op::GlobalAtomic {
             op,
@@ -1526,9 +1512,8 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::ReadFirstLane(_)
         | Op::Extract(_, _)
         | Op::Wmma { .. }
-        | Op::SLoad { .. }
-        | Op::BufferLoad { .. }
-        | Op::BufferStore { .. }
+        | Op::Load(_)
+        | Op::Store(..)
         | Op::BufferLoadFormat { .. }
         | Op::BufferStoreFormat { .. }
         | Op::ImageLoad { .. }
@@ -1537,12 +1522,6 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
         | Op::GlobalAtomic { .. }
-        | Op::GlobalLoad { .. }
-        | Op::GlobalStore { .. }
-        | Op::ScratchLoad { .. }
-        | Op::ScratchStore { .. }
-        | Op::DsLoad { .. }
-        | Op::DsStore { .. }
         | Op::DsAtomic { .. }
         | Op::Bpermute { .. }
         | Op::ReadLane { .. }
@@ -1605,9 +1584,8 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::VFmaMix { .. }
         | Op::Dot4 { .. }
         | Op::Wmma { .. }
-        | Op::SLoad { .. }
-        | Op::BufferLoad { .. }
-        | Op::BufferStore { .. }
+        | Op::Load(_)
+        | Op::Store(..)
         | Op::BufferAtomic { .. }
         | Op::BufferLoadFormat { .. }
         | Op::BufferStoreFormat { .. }
@@ -1617,12 +1595,6 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
         | Op::GlobalAtomic { .. }
-        | Op::GlobalLoad { .. }
-        | Op::GlobalStore { .. }
-        | Op::ScratchLoad { .. }
-        | Op::ScratchStore { .. }
-        | Op::DsLoad { .. }
-        | Op::DsStore { .. }
         | Op::DsAtomic { .. }
         | Op::Bpermute { .. }
         | Op::ReadLane { .. }
@@ -2393,27 +2365,25 @@ mod tests {
         let wide = func.emit(
             b0,
             ValInfo::V4,
-            Op::BufferLoad {
-                rsrc,
-                voff: Some(lid),
-                offset: 0,
-                width: 4,
-                part: crate::ir::Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Buffer {
+                    rsrc,
+                    voff: Some(lid),
+                }
+                .dwords(0, 4),
+            ),
         );
         let clob = func.emit(b0, ValInfo::V1, Op::Bin(BinOp::Add, live, c1));
         func.emit_void(
             b0,
-            Op::BufferStore {
-                rsrc,
-                voff: Some(clob),
-                data: wide,
-                offset: 0,
-                width: 4,
-                part: crate::ir::Part::Dwords,
-                coherent: false,
-            },
+            Op::Store(
+                Addr::Buffer {
+                    rsrc,
+                    voff: Some(clob),
+                }
+                .dwords(0, 4),
+                wide,
+            ),
         );
         func.blocks[b0.0].term = Term::EndPgm;
 
@@ -2830,14 +2800,13 @@ mod tests {
         let _ld = f_sload.emit(
             b0,
             ValInfo::S1,
-            Op::SLoad {
-                base: base_p,
-                soffset: None,
-                offset: 0,
-                width: 1,
-                part: crate::ir::Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Scalar {
+                    base: base_p,
+                    soffset: None,
+                }
+                .dwords(0, 1),
+            ),
         );
         f_sload.blocks[b0.0].term = Term::EndPgm;
         let mut ra = regalloc::allocate(&f_sload).unwrap();
@@ -2860,14 +2829,13 @@ mod tests {
         let _ld = f_align.emit(
             b0,
             ValInfo::S1,
-            Op::SLoad {
-                base: pair,
-                soffset: None,
-                offset: 0,
-                width: 1,
-                part: crate::ir::Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Scalar {
+                    base: pair,
+                    soffset: None,
+                }
+                .dwords(0, 1),
+            ),
         );
         f_align.blocks[b0.0].term = Term::EndPgm;
         let mut ra = regalloc::allocate(&f_align).unwrap();
@@ -2970,14 +2938,13 @@ mod tests {
         let wide = func.emit(
             b0,
             ValInfo::V2,
-            Op::BufferLoad {
-                rsrc,
-                voff: Some(lid),
-                offset: 0,
-                width: 2,
-                part: crate::ir::Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Buffer {
+                    rsrc,
+                    voff: Some(lid),
+                }
+                .dwords(0, 2),
+            ),
         );
         func.blocks[b0.0].term = Term::Branch(b1);
 
@@ -2988,15 +2955,14 @@ mod tests {
         });
         func.emit_void(
             b1,
-            Op::BufferStore {
-                rsrc,
-                voff: Some(lid),
-                data: phi_w,
-                offset: 0,
-                width: 2,
-                part: crate::ir::Part::Dwords,
-                coherent: false,
-            },
+            Op::Store(
+                Addr::Buffer {
+                    rsrc,
+                    voff: Some(lid),
+                }
+                .dwords(0, 2),
+                phi_w,
+            ),
         );
         func.blocks[b1.0].term = Term::EndPgm;
 

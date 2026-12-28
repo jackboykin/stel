@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::{AddrExpr, Elem, LowerCtx, LoweredCompute, LoweredVal, Mem, Ptr, Slot, analyze, reach};
-use crate::ir::{BinOp, BlockId, CmpOp, Function, Op, Part, Phi, Term, UnOp, Val, ValInfo};
+use crate::ir::{Addr, BinOp, BlockId, CmpOp, Function, Op, Phi, Term, UnOp, Val, ValInfo};
 use crate::record::{
     CompileError, ComputeUserData, MAX_COMPUTE_USER_SGPRS, MAX_SETS, PipelineLayoutDesc, PushLoc,
 };
@@ -391,16 +391,8 @@ impl LowerCtx<'_> {
             .emit(body, ValInfo::V1, Op::Bin(BinOp::Shl, cur, two));
         let zero = self.emit_const_s(body, 0);
         let zero_v = self.ensure_vgpr(body, zero);
-        self.func.emit_void(
-            body,
-            Op::DsStore {
-                vaddr: addr,
-                data: zero_v,
-                offset: 0,
-                width: 1,
-                part: Part::Dwords,
-            },
-        );
+        let to = Addr::Shared { addr }.dwords(0, 1);
+        self.func.store(body, to, zero_v);
         let step = self.emit_const_s(body, wg_size);
         let next = self
             .func

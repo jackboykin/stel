@@ -16,7 +16,7 @@ use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ir::{Bank, BinOp, Block, Function, Inst, Op, UnOp, Val, ValInfo};
+use crate::ir::{Addr, Bank, BinOp, Block, Function, Inst, Op, UnOp, Val, ValInfo};
 
 /// Live VGPR dwords past which freeing a register comes before starting a
 /// value. 128 is 12 waves a SIMD, and the least measured to keep a block's
@@ -246,14 +246,12 @@ fn op_timing(inst: &Inst, values: &[ValInfo]) -> (u32, u32) {
         | Op::LocalIdPacked
         | Op::Extract(_, _)
         | Op::Combine(_) => (0, 0),
-        Op::BufferLoad { .. }
-        | Op::BufferLoadFormat { .. }
-        | Op::GlobalLoad { .. }
-        | Op::ImageLoad { .. }
-        | Op::ImageSample { .. }
-        | Op::ScratchLoad { .. } => (75, 2),
-        Op::SLoad { .. } => (27, 2),
-        Op::DsLoad { .. } => (20, 2),
+        Op::Load(from) => match from.at {
+            Addr::Scalar { .. } => (27, 2),
+            Addr::Shared { .. } => (20, 2),
+            Addr::Buffer { .. } | Addr::Global { .. } | Addr::Scratch { .. } => (75, 2),
+        },
+        Op::BufferLoadFormat { .. } | Op::ImageLoad { .. } | Op::ImageSample { .. } => (75, 2),
         Op::Wmma { .. } => (16, 16),
         Op::Un(
             UnOp::Rcp | UnOp::Rsq | UnOp::Sqrt | UnOp::Exp2 | UnOp::Log2 | UnOp::Sin | UnOp::Cos,
@@ -263,12 +261,12 @@ fn op_timing(inst: &Inst, values: &[ValInfo]) -> (u32, u32) {
             (8, 4)
         }
         Op::Bin(BinOp::Mul, _, _) => (3, 2),
-        Op::BufferStore { .. }
-        | Op::BufferStoreFormat { .. }
-        | Op::GlobalStore { .. }
-        | Op::ScratchStore { .. }
-        | Op::ImageStore { .. } => (1, 6),
-        Op::DsStore { .. } | Op::DsAtomic { .. } => (1, 2),
+        Op::Store(to, _) => match to.at {
+            Addr::Shared { .. } => (1, 2),
+            _ => (1, 6),
+        },
+        Op::BufferStoreFormat { .. } | Op::ImageStore { .. } => (1, 6),
+        Op::DsAtomic { .. } => (1, 2),
         _ if bank == Some(Bank::Vgpr) => (5, 1),
         _ => (2, 1),
     }

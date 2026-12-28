@@ -1638,7 +1638,7 @@ struct LiveAfter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{BinOp, CmpOp, Factors, Phi, Term, ValInfo};
+    use crate::ir::{Addr, BinOp, CmpOp, Factors, Phi, Term, ValInfo};
     use crate::regcheck;
 
     fn reg(ra: &RegAlloc, v: Val) -> u8 {
@@ -1836,7 +1836,6 @@ mod tests {
 
     #[test]
     fn scalar_defragment_packs_fragmented_file_for_wide_def() {
-        use crate::ir::Part;
         let mut func = Function::new(0, 0, 1);
         func.regs.sgprs = 14;
         let b0 = func.new_block();
@@ -1853,14 +1852,13 @@ mod tests {
         let wide = func.emit(
             b0,
             ValInfo::sgpr(8),
-            Op::SLoad {
-                base,
-                soffset: None,
-                offset: 0,
-                width: 8,
-                part: Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Scalar {
+                    base,
+                    soffset: None,
+                }
+                .dwords(0, 8),
+            ),
         );
         let e0 = func.emit(b0, ValInfo::S1, Op::Extract(wide, 0));
         let s1 = func.emit(b0, ValInfo::S1, Op::Bin(BinOp::Add, e0, keep_a));
@@ -1876,7 +1874,6 @@ mod tests {
 
     #[test]
     fn scalar_defragment_reconciles_across_branches_and_loops() {
-        use crate::ir::Part;
         let mut func = Function::new(0, 0, 1);
         func.regs.sgprs = 14;
         let b0 = func.new_block();
@@ -1903,14 +1900,13 @@ mod tests {
         let wide = func.emit(
             b1,
             ValInfo::sgpr(8),
-            Op::SLoad {
-                base,
-                soffset: None,
-                offset: 0,
-                width: 8,
-                part: Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Scalar {
+                    base,
+                    soffset: None,
+                }
+                .dwords(0, 8),
+            ),
         );
         let w0 = func.emit(b1, ValInfo::S1, Op::Extract(wide, 0));
         let sum1 = func.emit(b1, ValInfo::S1, Op::Bin(BinOp::Add, w0, carried));
@@ -1946,7 +1942,6 @@ mod tests {
 
     #[test]
     fn scalar_defragment_relocates_laminar_aliases_and_dying_uses() {
-        use crate::ir::Part;
         let mut func = Function::new(0, 0, 1);
         func.regs.sgprs = 14;
         let b0 = func.new_block();
@@ -1956,14 +1951,13 @@ mod tests {
         let quad = func.emit(
             b0,
             ValInfo::sgpr(4),
-            Op::SLoad {
-                base,
-                soffset: None,
-                offset: 0,
-                width: 4,
-                part: Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Scalar {
+                    base,
+                    soffset: None,
+                }
+                .dwords(0, 4),
+            ),
         );
         let elem = func.emit(b0, ValInfo::S1, Op::Extract(quad, 1));
         // `base` dies at the 8-wide load below while `quad` and its alias
@@ -1973,14 +1967,13 @@ mod tests {
         let wide = func.emit(
             b0,
             ValInfo::sgpr(8),
-            Op::SLoad {
-                base,
-                soffset: None,
-                offset: 16,
-                width: 8,
-                part: Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Scalar {
+                    base,
+                    soffset: None,
+                }
+                .dwords(16, 8),
+            ),
         );
         let q0 = func.emit(b0, ValInfo::S1, Op::Extract(quad, 0));
         let w0 = func.emit(b0, ValInfo::S1, Op::Extract(wide, 0));
@@ -1995,7 +1988,6 @@ mod tests {
 
     #[test]
     fn scalar_phi_defragment_syncs_home_location() {
-        use crate::ir::Part;
         let mut func = Function::new(0, 0, 1);
         func.regs.sgprs = 14;
         let b0 = func.new_block();
@@ -2007,14 +1999,13 @@ mod tests {
         let q0 = func.emit(
             b0,
             ValInfo::sgpr(8),
-            Op::SLoad {
-                base,
-                soffset: None,
-                offset: 0,
-                width: 8,
-                part: Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Scalar {
+                    base,
+                    soffset: None,
+                }
+                .dwords(0, 8),
+            ),
         );
         let cond = func.emit(b0, ValInfo::SCC, Op::Cmp(CmpOp::EqU32, a, c1));
         func.blocks[b0.0].term = Term::CondBranchScc {
@@ -2027,14 +2018,13 @@ mod tests {
         let q1 = func.emit(
             b1,
             ValInfo::sgpr(8),
-            Op::SLoad {
-                base,
-                soffset: None,
-                offset: 32,
-                width: 8,
-                part: Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Scalar {
+                    base,
+                    soffset: None,
+                }
+                .dwords(32, 8),
+            ),
         );
         func.blocks[b1.0].term = Term::Branch(b2);
 

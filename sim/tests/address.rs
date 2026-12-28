@@ -280,10 +280,11 @@ fn a_coherent_block_by_address_is_reached_coherently() {
         let spv = SpvModule::parse(&module(name), &Default::default(), WaveSize::W32).unwrap();
         let lowered = lower_compute(&spv, "main", &layout(), 0).unwrap();
         let insts = lowered.func.blocks.iter().flat_map(|b| &b.insts);
+        let global = |a: ir::Access| matches!(a.at, ir::Addr::Global { .. });
         let mut reached: Vec<(&str, bool)> = insts
             .filter_map(|inst| match inst.op {
-                ir::Op::GlobalLoad { coherent, .. } => Some(("load", coherent)),
-                ir::Op::GlobalStore { coherent, .. } => Some(("store", coherent)),
+                ir::Op::Load(a) if global(a) => Some(("load", a.coherent)),
+                ir::Op::Store(a, _) if global(a) => Some(("store", a.coherent)),
                 _ => None,
             })
             .collect();

@@ -2,7 +2,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::ir::{
-    Bank, Block, BlockId, Function, Inst, Lane, Op, Part, PhysLoc, Term, Val, ValInfo,
+    Access, Addr, Bank, Block, BlockId, Function, Inst, Lane, Op, Part, PhysLoc, Term, Val, ValInfo,
 };
 use crate::record::CompileError;
 use crate::regalloc::Flow;
@@ -166,13 +166,10 @@ fn made(func: &Function) -> Vec<Option<&Op>> {
 /// attribute has no other home: it lies in lanes that may not run, where a
 /// store to scratch would not take it.
 fn recipe(made: &[Option<&Op>], v: Val) -> Option<Op> {
-    let load = |v: Val| match made[v.0 as usize] {
-        Some(
-            op @ Op::SLoad {
-                coherent: false, ..
-            },
-        ) => Some(op.clone()),
-        _ => None,
+    let load = |v: Val| {
+        made[v.0 as usize]
+            .filter(|op| op.is_constant_load())
+            .cloned()
     };
     match *made[v.0 as usize]? {
         Op::Const(c) => Some(Op::Const(c)),
@@ -183,24 +180,14 @@ fn recipe(made: &[Option<&Op>], v: Val) -> Option<Op> {
 }
 
 fn dword(load: &Op, i: u8) -> Option<Op> {
-    match *load {
-        Op::SLoad {
-            base,
-            soffset,
-            offset,
-            width,
-            part: Part::Dwords,
-            coherent,
-        } if i < width && offset + 4 * i32::from(i) < 1 << 23 => Some(Op::SLoad {
-            base,
-            soffset,
-            offset: offset + 4 * i32::from(i),
-            width: 1,
-            part: Part::Dwords,
-            coherent,
-        }),
-        _ => None,
-    }
+    let Op::Load(from) = *load else { return None };
+    let offset = from.offset + 4 * i32::from(i);
+    let held = from.part == Part::Dwords && i < from.width && offset < 1 << 23;
+    held.then_some(Op::Load(Access {
+        offset,
+        width: 1,
+        ..from
+    }))
 }
 
 fn collect_stats(func: &Function, flow: &Flow<'_>, unspillable: &[bool]) -> Stats {
@@ -668,13 +655,7 @@ fn emit_scratch_store(
     if width <= 4 {
         out.push(Inst {
             dst: None,
-            op: Op::ScratchStore {
-                voff: None,
-                data,
-                offset: slot,
-                width,
-                part: Part::Dwords,
-            },
+            op: Op::Store(Addr::Scratch { voff: None }.dwords(slot, width), data),
         });
         return;
     }
@@ -704,13 +685,10 @@ fn emit_scratch_store(
         };
         out.push(Inst {
             dst: None,
-            op: Op::ScratchStore {
-                voff: None,
-                data: pack,
-                offset: slot + 4 * i32::from(at),
-                width: chunk,
-                part: Part::Dwords,
-            },
+            op: Op::Store(
+                Addr::Scratch { voff: None }.dwords(slot + 4 * i32::from(at), chunk),
+                pack,
+            ),
         });
         at += chunk;
     }
@@ -740,12 +718,7 @@ fn load_into(
     if width <= 4 {
         out.push(Inst {
             dst: Some(whole),
-            op: Op::ScratchLoad {
-                voff: None,
-                offset: slot,
-                width,
-                part: Part::Dwords,
-            },
+            op: Op::Load(Addr::Scratch { voff: None }.dwords(slot, width)),
         });
         return;
     }
@@ -757,12 +730,7 @@ fn load_into(
         unspillable.push(true);
         out.push(Inst {
             dst: Some(loaded),
-            op: Op::ScratchLoad {
-                voff: None,
-                offset: slot + 4 * i32::from(at),
-                width: chunk,
-                part: Part::Dwords,
-            },
+            op: Op::Load(Addr::Scratch { voff: None }.dwords(slot + 4 * i32::from(at), chunk)),
         });
         if chunk == 1 {
             parts.push(loaded);
@@ -816,7 +784,7 @@ mod tests {
         let (mut live, mut peak) = (0usize, 0usize);
         for inst in &out {
             match inst.op {
-                Op::ScratchLoad { offset, .. } => {
+                Op::Load(Access { offset, .. }) => {
                     vals[inst.dst.unwrap().0 as usize] = slots[offset as usize / 4];
                     live += 1;
                 }
@@ -824,7 +792,7 @@ mod tests {
                     vals[inst.dst.unwrap().0 as usize] = c;
                     live += 1;
                 }
-                Op::ScratchStore { data, offset, .. } => {
+                Op::Store(Access { offset, .. }, data) => {
                     slots[offset as usize / 4] = vals[data.0 as usize];
                     live -= usize::from(data != kept);
                 }
@@ -858,14 +826,13 @@ mod tests {
         let base = func.emit(b0, ValInfo::S2, Op::UserSgpr { idx: 0, width: 2 });
         let mut rows = Vec::new();
         for k in 0..40 {
-            let load = Op::SLoad {
-                base,
-                soffset: None,
-                offset: 16 * k,
-                width: 4,
-                part: Part::Dwords,
-                coherent: false,
-            };
+            let load = Op::Load(
+                Addr::Scalar {
+                    base,
+                    soffset: None,
+                }
+                .dwords(16 * k, 4),
+            );
             rows.push(func.emit(b0, ValInfo::sgpr(4), load));
         }
         let mut acc = func.emit(b0, ValInfo::S1, Op::Extract(rows[0], 0));
@@ -968,26 +935,24 @@ mod tests {
         let samp = func.emit(
             b0,
             ValInfo::sgpr(4),
-            Op::SLoad {
-                base: u2,
-                soffset: None,
-                offset: 0,
-                width: 4,
-                part: Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Scalar {
+                    base: u2,
+                    soffset: None,
+                }
+                .dwords(0, 4),
+            ),
         );
         let img = func.emit(
             b0,
             ValInfo::sgpr(8),
-            Op::SLoad {
-                base: u2,
-                soffset: None,
-                offset: 16,
-                width: 8,
-                part: Part::Dwords,
-                coherent: false,
-            },
+            Op::Load(
+                Addr::Scalar {
+                    base: u2,
+                    soffset: None,
+                }
+                .dwords(16, 8),
+            ),
         );
         let i0 = func.emit(b0, ValInfo::S1, Op::Extract(img, 0));
         let s0 = func.emit(b0, ValInfo::S1, Op::Extract(samp, 0));

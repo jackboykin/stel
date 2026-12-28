@@ -2475,28 +2475,19 @@ OpFunctionEnd
         let base = ir::Op::UserSgpr { idx: 0, width: 2 };
         let base = func.emit(b0, ir::ValInfo::S2, base);
         let mut load = |offset| {
-            let op = ir::Op::SLoad {
-                base,
-                soffset: None,
-                offset,
-                width: 4,
-                part: ir::Part::Dwords,
-                coherent: false,
-            };
+            let op = ir::Op::Load(
+                ir::Addr::Scalar {
+                    base,
+                    soffset: None,
+                }
+                .dwords(offset, 4),
+            );
             func.emit(b0, ir::ValInfo::S4, op)
         };
         let (looped, after) = (load(0), load(16));
         for (blk, rsrc) in [(b1, looped), (b2, after)] {
             let data = func.emit(blk, ir::ValInfo::V1, ir::Op::Const(0));
-            let store = ir::Op::BufferStore {
-                rsrc,
-                voff: None,
-                data,
-                offset: 0,
-                width: 1,
-                part: crate::ir::Part::Dwords,
-                coherent: false,
-            };
+            let store = ir::Op::Store(ir::Addr::Buffer { rsrc, voff: None }.dwords(0, 1), data);
             func.emit_void(blk, store);
         }
         func.blocks[b0.0].term = ir::Term::Branch(b1);
@@ -2507,7 +2498,7 @@ OpFunctionEnd
         opt::optimize(&mut func);
         let loads = |b: ir::BlockId| {
             let dsts = func.blocks[b.0].insts.iter();
-            let loads = dsts.filter(|i| matches!(i.op, ir::Op::SLoad { .. }));
+            let loads = dsts.filter(|i| i.op.is_constant_load());
             loads.filter_map(|i| i.dst).collect::<Vec<_>>()
         };
         assert_eq!(

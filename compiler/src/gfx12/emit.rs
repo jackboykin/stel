@@ -13,8 +13,8 @@ use crate::gfx12::encode::{
 use crate::gfx12::inst::{Cpol, Dst, EXEC_HI, Img, M0, Mem, NULL, Src, TTMP0};
 use crate::gfx12::isa_defs as d;
 use crate::ir::{
-    Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Factors, Function, Lane, Op, Part, Term, UnOp,
-    Val,
+    Access, Addr, Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Factors, Function, Lane, Op,
+    Part, Term, UnOp, Val,
 };
 use crate::lower::{LoweredCompute, LoweredPixel, LoweredVertex};
 use crate::record::{CompileError, ComputeShader, PixelShader, VertexShader};
@@ -39,30 +39,34 @@ fn read(at: PhysLoc) -> Result<Src, CompileError> {
     }
 }
 
+fn each_address_register(at: Addr, f: impl FnMut(Val)) {
+    let word = match at {
+        Addr::Scalar { .. } => None,
+        Addr::Buffer { voff: word, .. } | Addr::Scratch { voff: word } => word,
+        Addr::Global { addr, .. } | Addr::Shared { addr } => Some(addr),
+    };
+    word.into_iter().for_each(f);
+}
+
 /// The operands `op`'s instruction reads from a register and can never take
 /// inline.
 fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
     match op {
-        Op::BufferStore { data, voff, .. }
-        | Op::BufferAtomic { data, voff, .. }
-        | Op::ScratchStore { data, voff, .. } => {
+        Op::Load(from) => each_address_register(from.at, f),
+        Op::Store(to, data) => {
+            f(*data);
+            each_address_register(to.at, f);
+        }
+        Op::BufferAtomic { data, voff, .. } => {
             f(*data);
             voff.iter().for_each(|v| f(*v));
         }
-        Op::BufferLoad { voff: Some(v), .. }
-        | Op::GlobalLoad { addr: v, .. }
-        | Op::ScratchLoad { voff: Some(v), .. }
-        | Op::DsLoad { vaddr: v, .. }
-        | Op::ReadFirstLane(v)
+        Op::ReadFirstLane(v)
         | Op::Extract(v, _)
         | Op::ReadLane { src: v, .. }
         | Op::BufferLoadFormat { vindex: v, .. } => f(*v),
-        Op::DsStore { vaddr, data, .. }
-        | Op::DsAtomic { vaddr, data, .. }
+        Op::DsAtomic { vaddr, data, .. }
         | Op::Bpermute {
-            addr: vaddr, data, ..
-        }
-        | Op::GlobalStore {
             addr: vaddr, data, ..
         }
         | Op::GlobalAtomic {
@@ -1330,58 +1334,8 @@ impl<'a> Emitter<'a> {
                 }
             }
 
-            Op::SLoad {
-                base,
-                soffset,
-                offset,
-                width,
-                part,
-                coherent,
-            } => {
-                let buffer = self.func.info(base).width == 4;
-                let smem_op = match (buffer, part, width) {
-                    (false, Part::Dwords, 8) => d::Op::SLoadB256,
-                    (false, Part::Dwords, 16) => d::Op::SLoadB512,
-                    (true, Part::Dwords, 8) => d::Op::SBufferLoadB256,
-                    (true, Part::Dwords, 16) => d::Op::SBufferLoadB512,
-                    (false, ..) => moving(part, width, "SMEM load", S_LOAD)?,
-                    (true, ..) => moving(part, width, "SMEM buffer load", S_BUFFER_LOAD)?,
-                };
-                let mem = Mem {
-                    base: self.sgpr(base)?,
-                    soffset: self.sgpr_or_null(soffset)?,
-                    offset: offset as u32,
-                    ..Mem::default()
-                };
-                let to = self.sdst(dst, "SLoad")?;
-                self.asm.mem(smem_op, to, mem, cpol(coherent));
-            }
-            Op::BufferLoad {
-                rsrc,
-                voff,
-                offset,
-                width,
-                part,
-                coherent,
-            } => {
-                let op = moving(part, width, "buffer load", BUFFER_LOAD)?;
-                let (vdata, cpol) = (self.vdst(dst, "BufferLoad")?, cpol(coherent));
-                let vaddr = voff.map(|v| self.vgpr(v)).transpose()?;
-                self.raw_buffer(op, vdata, vaddr, rsrc, offset, cpol)?;
-            }
-            Op::BufferStore {
-                rsrc,
-                voff,
-                data,
-                offset,
-                width,
-                part,
-                coherent,
-            } => {
-                let op = moving(part, width, "buffer store", BUFFER_STORE)?;
-                let vaddr = voff.map(|v| self.vgpr(v)).transpose()?;
-                self.raw_buffer(op, self.vgpr(data)?, vaddr, rsrc, offset, cpol(coherent))?;
-            }
+            Op::Load(from) => self.emit_access(from, None, dst)?,
+            Op::Store(to, data) => self.emit_access(to, Some(data), None)?,
             Op::BufferAtomic {
                 op,
                 rsrc,
@@ -1389,20 +1343,18 @@ impl<'a> Emitter<'a> {
                 data,
                 offset,
             } => {
-                let mut vaddr = voff.map(|v| self.vgpr(v)).transpose()?;
+                let mut mem = self.place(Addr::Buffer { rsrc, voff }, offset as i32)?;
                 let from = self.vgpr(data)?;
                 let w = op.dwords();
                 let (vdata, cpol) = self.exchanged(dst, from)?;
-                if let Some(v) = vaddr
-                    && dst.is_some()
-                    && (vdata..vdata + w).contains(&v)
-                {
+                if mem.offen && dst.is_some() && (vdata..vdata + w).contains(&mem.vaddr) {
                     let sv = self.scratch_vgpr();
-                    self.emit_v_mov(sv, Src::Vgpr(v));
-                    vaddr = Some(sv);
+                    self.emit_v_mov(sv, Src::Vgpr(mem.vaddr));
+                    mem.vaddr = sv;
                 }
                 self.copy_vgpr_range(vdata, from, w);
-                self.raw_buffer(buffer_atomic(op), vdata, vaddr, rsrc, offset, cpol)?;
+                mem.data = vdata;
+                self.asm.mem(buffer_atomic(op), Dst::None, mem, cpol);
             }
             Op::BufferLoadFormat {
                 rsrc,
@@ -1419,7 +1371,7 @@ impl<'a> Emitter<'a> {
                     ..Mem::default()
                 };
                 self.asm.mem(
-                    sized(width, "buffer format load", &BUFFER_LOAD_FORMAT)?,
+                    moving(Part::Dwords, width, BUFFER_LOAD_FORMAT)?,
                     Dst::None,
                     mem,
                     Cpol::DEFAULT,
@@ -1588,123 +1540,18 @@ impl<'a> Emitter<'a> {
                     None => (Dst::None, Cpol::DEFAULT),
                 };
                 let mem = Mem {
-                    base: self.sgpr_or_null(base)?,
-                    vaddr: self.vgpr(addr)?,
                     data: self.vgpr(data)?,
-                    offset: offset as u32,
-                    ..Mem::default()
+                    ..self.place(Addr::Global { base, addr }, offset)?
                 };
                 self.asm.mem(global_atomic(op), dst, mem, cpol);
             }
-            Op::GlobalLoad {
-                base,
-                addr,
-                offset,
-                width,
-                part,
-                coherent,
-            } => {
-                let mem = Mem {
-                    base: self.sgpr_or_null(base)?,
-                    vaddr: self.vgpr(addr)?,
-                    offset: offset as u32,
-                    ..Mem::default()
-                };
-                self.asm.mem(
-                    moving(part, width, "global load", GLOBAL_LOAD)?,
-                    Dst::Vgpr(self.vdst(dst, "GlobalLoad")?),
-                    mem,
-                    cpol(coherent),
-                );
-            }
-            Op::GlobalStore {
-                base,
-                addr,
-                data,
-                offset,
-                width,
-                part,
-                coherent,
-            } => {
-                let mem = Mem {
-                    base: self.sgpr_or_null(base)?,
-                    vaddr: self.vgpr(addr)?,
-                    data: self.vgpr(data)?,
-                    offset: offset as u32,
-                    ..Mem::default()
-                };
-                self.asm.mem(
-                    moving(part, width, "global store", GLOBAL_STORE)?,
-                    Dst::None,
-                    mem,
-                    cpol(coherent),
-                );
-            }
-            Op::ScratchLoad {
-                voff,
-                offset,
-                width,
-                part,
-            } => {
-                let vaddr = voff.map(|v| self.vgpr(v)).transpose()?;
-                let mem = Mem {
-                    vaddr: vaddr.unwrap_or(0),
-                    offset: offset as u32,
-                    offen: vaddr.is_some(),
-                    ..Mem::default()
-                };
-                self.asm.mem(
-                    moving(part, width, "scratch load", SCRATCH_LOAD)?,
-                    Dst::Vgpr(self.vdst(dst, "ScratchLoad")?),
-                    mem,
-                    Cpol::DEFAULT,
-                );
-            }
-            Op::ScratchStore {
-                voff,
-                data,
-                offset,
-                width,
-                part,
-            } => {
-                let vaddr = voff.map(|v| self.vgpr(v)).transpose()?;
-                let mem = Mem {
-                    vaddr: vaddr.unwrap_or(0),
-                    data: self.vgpr(data)?,
-                    offset: offset as u32,
-                    offen: vaddr.is_some(),
-                    ..Mem::default()
-                };
-                self.asm.mem(
-                    moving(part, width, "scratch store", SCRATCH_STORE)?,
-                    Dst::None,
-                    mem,
-                    Cpol::DEFAULT,
-                );
-            }
-            Op::DsLoad {
-                vaddr,
-                offset,
-                width,
-                part,
-            } => {
-                let op = moving(part, width, "LDS load", DS_LOAD)?;
-                let to = Dst::Vgpr(self.vdst(dst, "DsLoad")?);
-                self.shared(op, to, vaddr, [0; 2], offset)?;
-            }
             Op::Bpermute { addr, data } => {
                 let to = Dst::Vgpr(self.vdst(dst, "Bpermute")?);
-                self.shared(d::Op::DsBpermuteB32, to, addr, [self.vgpr(data)?, 0], 0)?;
-            }
-            Op::DsStore {
-                vaddr,
-                data,
-                offset,
-                width,
-                part,
-            } => {
-                let op = moving(part, width, "LDS store", DS_STORE)?;
-                self.shared(op, Dst::None, vaddr, [self.vgpr(data)?, 0], offset)?;
+                let mem = Mem {
+                    data: self.vgpr(data)?,
+                    ..self.place(Addr::Shared { addr }, 0)?
+                };
+                self.asm.mem(d::Op::DsBpermuteB32, to, mem, Cpol::DEFAULT);
             }
             Op::DsAtomic {
                 op,
@@ -1713,10 +1560,15 @@ impl<'a> Emitter<'a> {
                 offset,
             } => {
                 let to = Dst::Vgpr(self.vdst(dst, "DsAtomic")?);
-                let from = self.vgpr(data)?;
-                // Only compare-and-swap reads a second data register; llvm rejects non-zero on the rest.
-                let second = if op.dwords() > 1 { from + 1 } else { 0 };
-                self.shared(ds_atomic(op), to, vaddr, [from, second], offset)?;
+                let data = self.vgpr(data)?;
+                let mem = Mem {
+                    data,
+                    // Only compare-and-swap reads a second data register; llvm
+                    // rejects non-zero on the rest.
+                    data1: if op.dwords() > 1 { data + 1 } else { 0 },
+                    ..self.place(Addr::Shared { addr: vaddr }, offset.into())?
+                };
+                self.asm.mem(ds_atomic(op), to, mem, Cpol::DEFAULT);
             }
 
             // aco waits the same counters out at a memory barrier
@@ -1760,43 +1612,76 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    fn raw_buffer(
-        &mut self,
-        op: d::Op,
-        vdata: u8,
-        vaddr: Option<u8>,
-        rsrc: Val,
-        offset: u32,
-        cpol: Cpol,
-    ) -> Result<(), CompileError> {
+    fn place(&self, at: Addr, offset: i32) -> Result<Mem, CompileError> {
         let mem = Mem {
-            base: self.sgpr(rsrc)?,
-            vaddr: vaddr.unwrap_or(0),
-            data: vdata,
-            offset,
-            offen: vaddr.is_some(),
+            offset: offset as u32,
             ..Mem::default()
         };
-        self.asm.mem(op, Dst::None, mem, cpol);
-        Ok(())
+        let added = |v: Option<Val>| v.map_or(Ok(0), |v| self.vgpr(v));
+        Ok(match at {
+            Addr::Scalar { base, soffset } => Mem {
+                base: self.sgpr(base)?,
+                soffset: self.sgpr_or_null(soffset)?,
+                ..mem
+            },
+            Addr::Buffer { rsrc, voff } => Mem {
+                base: self.sgpr(rsrc)?,
+                vaddr: added(voff)?,
+                offen: voff.is_some(),
+                ..mem
+            },
+            Addr::Global { base, addr } => Mem {
+                base: self.sgpr_or_null(base)?,
+                vaddr: self.vgpr(addr)?,
+                ..mem
+            },
+            Addr::Scratch { voff } => Mem {
+                vaddr: added(voff)?,
+                offen: voff.is_some(),
+                ..mem
+            },
+            Addr::Shared { addr } => Mem {
+                base: self.vgpr(addr)?,
+                ..mem
+            },
+        })
     }
 
-    fn shared(
+    fn emit_access(
         &mut self,
-        op: d::Op,
-        dst: Dst,
-        vaddr: Val,
-        [data, data1]: [u8; 2],
-        offset: u16,
+        m: Access,
+        data: Option<Val>,
+        dst: Option<Val>,
     ) -> Result<(), CompileError> {
-        let mem = Mem {
-            base: self.vgpr(vaddr)?,
-            data,
-            data1,
-            offset: offset.into(),
-            ..Mem::default()
+        let row = match (m.at, data) {
+            (Addr::Scalar { base, .. }, None) if self.func.info(base).width == 4 => S_BUFFER_LOAD,
+            (Addr::Scalar { .. }, None) => S_LOAD,
+            (Addr::Scalar { .. }, Some(_)) => {
+                return Err(CompileError::new("a store through scalar memory"));
+            }
+            (Addr::Buffer { .. }, None) => BUFFER_LOAD,
+            (Addr::Buffer { .. }, Some(_)) => BUFFER_STORE,
+            (Addr::Global { .. }, None) => GLOBAL_LOAD,
+            (Addr::Global { .. }, Some(_)) => GLOBAL_STORE,
+            (Addr::Scratch { .. }, None) => SCRATCH_LOAD,
+            (Addr::Scratch { .. }, Some(_)) => SCRATCH_STORE,
+            (Addr::Shared { .. }, None) => DS_LOAD,
+            (Addr::Shared { .. }, Some(_)) => DS_STORE,
         };
-        self.asm.mem(op, dst, mem, Cpol::DEFAULT);
+        let op = moving(m.part, m.width, row)?;
+        let mut mem = self.place(m.at, m.offset)?;
+        let mut to = Dst::None;
+        if let Some(data) = data {
+            mem.data = self.vgpr(data)?;
+        } else {
+            let d = Self::need_dst(dst, "a load")?;
+            match m.at {
+                Addr::Scalar { .. } => to = Dst::Sgpr(self.sgpr(d)?),
+                Addr::Buffer { .. } => mem.data = self.vgpr(d)?,
+                _ => to = Dst::Vgpr(self.vgpr(d)?),
+            }
+        }
+        self.asm.mem(op, to, mem, cpol(m.coherent));
         Ok(())
     }
 
@@ -1836,23 +1721,27 @@ impl<'a> Emitter<'a> {
     }
 }
 
-const S_LOAD: Row = [
+const S_LOAD: Row = &[
     d::Op::SLoadB32,
     d::Op::SLoadB64,
     d::Op::SLoadB96,
     d::Op::SLoadB128,
     d::Op::SLoadU16,
     d::Op::SLoadU8,
+    d::Op::SLoadB256,
+    d::Op::SLoadB512,
 ];
-const S_BUFFER_LOAD: Row = [
+const S_BUFFER_LOAD: Row = &[
     d::Op::SBufferLoadB32,
     d::Op::SBufferLoadB64,
     d::Op::SBufferLoadB96,
     d::Op::SBufferLoadB128,
     d::Op::SBufferLoadU16,
     d::Op::SBufferLoadU8,
+    d::Op::SBufferLoadB256,
+    d::Op::SBufferLoadB512,
 ];
-const BUFFER_LOAD: Row = [
+const BUFFER_LOAD: Row = &[
     d::Op::BufferLoadB32,
     d::Op::BufferLoadB64,
     d::Op::BufferLoadB96,
@@ -1860,7 +1749,7 @@ const BUFFER_LOAD: Row = [
     d::Op::BufferLoadU16,
     d::Op::BufferLoadU8,
 ];
-const BUFFER_STORE: Row = [
+const BUFFER_STORE: Row = &[
     d::Op::BufferStoreB32,
     d::Op::BufferStoreB64,
     d::Op::BufferStoreB96,
@@ -1868,13 +1757,13 @@ const BUFFER_STORE: Row = [
     d::Op::BufferStoreB16,
     d::Op::BufferStoreB8,
 ];
-const BUFFER_LOAD_FORMAT: [d::Op; 4] = [
+const BUFFER_LOAD_FORMAT: Row = &[
     d::Op::BufferLoadFormatX,
     d::Op::BufferLoadFormatXy,
     d::Op::BufferLoadFormatXyz,
     d::Op::BufferLoadFormatXyzw,
 ];
-const GLOBAL_LOAD: Row = [
+const GLOBAL_LOAD: Row = &[
     d::Op::GlobalLoadB32,
     d::Op::GlobalLoadB64,
     d::Op::GlobalLoadB96,
@@ -1882,7 +1771,7 @@ const GLOBAL_LOAD: Row = [
     d::Op::GlobalLoadU16,
     d::Op::GlobalLoadU8,
 ];
-const GLOBAL_STORE: Row = [
+const GLOBAL_STORE: Row = &[
     d::Op::GlobalStoreB32,
     d::Op::GlobalStoreB64,
     d::Op::GlobalStoreB96,
@@ -1890,7 +1779,7 @@ const GLOBAL_STORE: Row = [
     d::Op::GlobalStoreB16,
     d::Op::GlobalStoreB8,
 ];
-const SCRATCH_LOAD: Row = [
+const SCRATCH_LOAD: Row = &[
     d::Op::ScratchLoadB32,
     d::Op::ScratchLoadB64,
     d::Op::ScratchLoadB96,
@@ -1898,7 +1787,7 @@ const SCRATCH_LOAD: Row = [
     d::Op::ScratchLoadU16,
     d::Op::ScratchLoadU8,
 ];
-const SCRATCH_STORE: Row = [
+const SCRATCH_STORE: Row = &[
     d::Op::ScratchStoreB32,
     d::Op::ScratchStoreB64,
     d::Op::ScratchStoreB96,
@@ -1906,7 +1795,7 @@ const SCRATCH_STORE: Row = [
     d::Op::ScratchStoreB16,
     d::Op::ScratchStoreB8,
 ];
-const DS_LOAD: Row = [
+const DS_LOAD: Row = &[
     d::Op::DsLoadB32,
     d::Op::DsLoadB64,
     d::Op::DsLoadB96,
@@ -1914,7 +1803,7 @@ const DS_LOAD: Row = [
     d::Op::DsLoadU16,
     d::Op::DsLoadU8,
 ];
-const DS_STORE: Row = [
+const DS_STORE: Row = &[
     d::Op::DsStoreB32,
     d::Op::DsStoreB64,
     d::Op::DsStoreB96,
@@ -1923,21 +1812,19 @@ const DS_STORE: Row = [
     d::Op::DsStoreB8,
 ];
 
-/// The ops that move one to four dwords, then a half, then a byte.
-type Row = [d::Op; 6];
+type Row = &'static [d::Op];
 
-fn moving(part: Part, width: u8, what: &str, row: Row) -> Result<d::Op, CompileError> {
-    match part {
-        Part::Dwords => sized(width, what, &row[..4]),
-        Part::Half => Ok(row[4]),
-        Part::Byte => Ok(row[5]),
-    }
-}
-
-fn sized(width: u8, what: &str, ops: &[d::Op]) -> Result<d::Op, CompileError> {
-    let op = usize::from(width).checked_sub(1).and_then(|k| ops.get(k));
-    op.copied()
-        .ok_or_else(|| CompileError::new(format!("unsupported {what} width {width}")))
+fn moving(part: Part, width: u8, row: Row) -> Result<d::Op, CompileError> {
+    let at = match (part, width) {
+        (Part::Dwords, 1..=4) => Some(usize::from(width) - 1),
+        (Part::Dwords, 8) => Some(6),
+        (Part::Dwords, 16) => Some(7),
+        (Part::Dwords, _) => None,
+        (Part::Half, _) => Some(4),
+        (Part::Byte, _) => Some(5),
+    };
+    let op = at.and_then(|at| row.get(at)).copied();
+    op.ok_or_else(|| CompileError::new(format!("{} of {width} dwords", row[0].name())))
 }
 
 fn buffer_atomic(op: BufAtomic) -> d::Op {

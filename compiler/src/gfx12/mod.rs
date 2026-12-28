@@ -133,9 +133,8 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::VFmaMix { .. }
         | Op::Dot4 { .. }
         | Op::Wmma { .. }
-        | Op::SLoad { .. }
-        | Op::BufferLoad { .. }
-        | Op::BufferStore { .. }
+        | Op::Load(_)
+        | Op::Store(..)
         | Op::BufferAtomic { .. }
         | Op::BufferLoadFormat { .. }
         | Op::BufferStoreFormat { .. }
@@ -145,12 +144,6 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::ImageSample { .. }
         | Op::Derivative { .. }
         | Op::GlobalAtomic { .. }
-        | Op::GlobalLoad { .. }
-        | Op::GlobalStore { .. }
-        | Op::ScratchLoad { .. }
-        | Op::ScratchStore { .. }
-        | Op::DsLoad { .. }
-        | Op::DsStore { .. }
         | Op::DsAtomic { .. }
         | Op::Bpermute { .. }
         | Op::ReadLane { .. }

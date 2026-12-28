@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use crate::dom;
-use crate::ir::{Bank, BlockId, Function, Inst, Lane, Op, Part, Phi, Term, Val};
+use crate::ir::{Access, Addr, Bank, BlockId, Function, Inst, Lane, Op, Part, Phi, Term, Val};
 use crate::record::CompileError;
 
 type Atom = u32;
@@ -86,14 +86,13 @@ impl Atoms {
                 }
                 (all.len() == usize::from(width)).then_some(all)?
             }
-            Op::SLoad {
-                base,
-                soffset,
+            Op::Load(Access {
+                at: Addr::Scalar { base, soffset },
                 offset,
                 part,
                 coherent: false,
                 ..
-            } if part == Part::Dwords || one => {
+            }) if part == Part::Dwords || one => {
                 let base = of(base)?;
                 let soffset = match soffset {
                     Some(s) => Some(*of(s)?.first()?),
@@ -188,8 +187,10 @@ impl<'a> Check<'a> {
         row >= self.before.rows
     }
 
-    fn is_slot_byte(&self, voff: Option<Val>, offset: i32, part: Part) -> bool {
-        voff.is_none() && part == Part::Dwords && offset >= self.before.scratch_bytes as i32
+    fn is_slot_byte(&self, of: Access) -> bool {
+        of.at == Addr::Scratch { voff: None }
+            && of.part == Part::Dwords
+            && of.offset >= self.before.scratch_bytes as i32
     }
 
     /// The blocks whose lanes arrive at `b` with what they stored.
@@ -316,18 +317,9 @@ impl<'a> Check<'a> {
                     slots.rows.known.insert((row, l), cell.unwrap_or_default());
                     continue;
                 }
-                (
-                    None,
-                    &Op::ScratchStore {
-                        voff,
-                        data,
-                        offset,
-                        width,
-                        part,
-                    },
-                ) if self.is_slot_byte(voff, offset, part) => {
+                (None, &Op::Store(to, data)) if self.is_slot_byte(to) => {
                     let data = cells(made, data).unwrap_or_default();
-                    for k in 0..width {
+                    for k in 0..to.width {
                         let cell = data.get(usize::from(k)).cloned().unwrap_or_default();
                         let raw = |&a: &Atom| a != ANY && self.atoms.raw[a as usize];
                         if judge && cell.iter().any(raw) {
@@ -336,7 +328,10 @@ impl<'a> Check<'a> {
                                 at(inst)
                             )));
                         }
-                        slots.scratch.known.insert(offset + 4 * i32::from(k), cell);
+                        slots
+                            .scratch
+                            .known
+                            .insert(to.offset + 4 * i32::from(k), cell);
                     }
                     continue;
                 }
@@ -456,14 +451,9 @@ impl<'a> Check<'a> {
                 row,
                 lane: Lane::Imm(l),
             } if self.is_slot_row(row) => Some(vec![slots.rows.get((row, l))]),
-            Op::ScratchLoad {
-                voff,
-                offset,
-                width,
-                part,
-            } if self.is_slot_byte(voff, offset, part) => {
-                let cell = |k: u8| slots.scratch.get(offset + 4 * i32::from(k));
-                Some((0..width).map(cell).collect())
+            Op::Load(from) if self.is_slot_byte(from) => {
+                let cell = |k: u8| slots.scratch.get(from.offset + 4 * i32::from(k));
+                Some((0..from.width).map(cell).collect())
             }
             _ => self.moves(made, width, op),
         }
@@ -541,13 +531,9 @@ fn remade(inst: &Inst) -> bool {
         Op::Const(_)
             | Op::Undef
             | Op::Extract(..)
-            | Op::SLoad {
-                coherent: false,
-                ..
-            }
             | Op::LdsParamLoad { .. }
             | Op::LdsParamRaw { .. }
-    );
+    ) || inst.op.is_constant_load();
     pure && inst.dst.is_some()
 }
 
@@ -582,7 +568,7 @@ pub(crate) fn check(before: &Function, after: &Function) -> Result<(), CompileEr
                 Some(op) => {
                     let mut waits = false;
                     op.visit_uses(|u| waits |= was[u.0 as usize].is_none());
-                    let moves = matches!(*op, Op::Extract(..) | Op::Combine(_) | Op::SLoad { .. });
+                    let moves = matches!(*op, Op::Extract(..) | Op::Combine(_) | Op::Load(_));
                     if waits && moves {
                         continue;
                     }

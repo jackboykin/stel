@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::LowerCtx;
-use crate::ir::{Atomic, BinOp, BlockId, BufAtomic, CmpOp, Op, Part, Term, Val, ValInfo};
+use crate::ir::{Addr, Atomic, BinOp, BlockId, BufAtomic, CmpOp, Op, Term, Val, ValInfo};
 use crate::record::{CompileError, XFB_BUFFERS};
 use crate::spirv::{Decorations, SpvModule, SpvType};
 use crate::spirv_defs as spv;
@@ -264,17 +264,11 @@ impl LowerCtx<'_> {
                 width: 2,
             },
         );
-        let mut load = |offset: i32, width: u8| {
-            let op = Op::SLoad {
-                base,
-                soffset: None,
-                offset,
-                width,
-                part: crate::ir::Part::Dwords,
-                coherent: false,
-            };
-            self.func.emit(blk, ValInfo::sgpr(width), op)
+        let base = Addr::Scalar {
+            base,
+            soffset: None,
         };
+        let mut load = |offset, width| self.func.load(blk, base.dwords(offset, width));
         let mut descs = [None; XFB_BUFFERS];
         for b in cap.written() {
             descs[b] = Some(load(16 * b as i32, 4));
@@ -314,14 +308,8 @@ impl LowerCtx<'_> {
         let at = self.bin(blk, ValInfo::V1, BinOp::Mul, feed.tid, bytes);
         for (k, &v) in vals.iter().enumerate() {
             let data = self.ensure_vgpr(blk, v);
-            let op = Op::DsStore {
-                vaddr: at,
-                data,
-                offset: lds_dword(k),
-                width: 1,
-                part: Part::Dwords,
-            };
-            self.func.emit_void(blk, op);
+            let to = Addr::Shared { addr: at }.dwords(lds_dword(k), 1);
+            self.func.store(blk, to, data);
         }
     }
 
@@ -423,14 +411,9 @@ impl LowerCtx<'_> {
         self.func.emit_void(share, Op::Barrier { meet: true });
         let at = self.emit_const_s(share, 0);
         let at = self.ensure_vgpr(share, at);
-        let ds_load = |offset| Op::DsLoad {
-            vaddr: at,
-            offset,
-            width: 4,
-            part: Part::Dwords,
-        };
-        let offsets = self.func.emit(share, ValInfo::V4, ds_load(0));
-        let fits = self.func.emit(share, ValInfo::V4, ds_load(16));
+        let at = Addr::Shared { addr: at };
+        let offsets = self.func.load(share, at.dwords(0, 4));
+        let fits = self.func.load(share, at.dwords(16, 4));
         let mut each = Vec::new();
         for &(b, _) in &bytes {
             each.push(
@@ -553,14 +536,8 @@ impl LowerCtx<'_> {
         let two = self.emit_const_s(at, 2);
         let slot = self.bin(at, V, BinOp::Shl, lane, two);
         for (data, base) in [(offset, 0), (fit, 16)] {
-            let op = Op::DsStore {
-                vaddr: slot,
-                data,
-                offset: base,
-                width: 1,
-                part: Part::Dwords,
-            };
-            self.func.emit_void(at, op);
+            let to = Addr::Shared { addr: slot }.dwords(base, 1);
+            self.func.store(at, to, data);
         }
         self.branch(at, Term::Branch(share));
         Ok(())
@@ -674,28 +651,19 @@ impl LowerCtx<'_> {
             let at = self.bin(blk, ValInfo::V1, BinOp::Mul, vertex, bytes);
             let mut vals = Vec::with_capacity(cap.dwords.len());
             for k in 0..cap.dwords.len() {
-                let op = Op::DsLoad {
-                    vaddr: at,
-                    offset: lds_dword(k),
-                    width: 1,
-                    part: Part::Dwords,
-                };
-                vals.push(self.func.emit(blk, ValInfo::V1, op));
+                let from = Addr::Shared { addr: at }.dwords(lds_dword(k), 1);
+                vals.push(self.func.load(blk, from));
             }
             for (d, data) in cap.dwords.iter().zip(vals) {
                 let (Some(rsrc), Some(voff)) = (feed.descs[d.buffer], bases[d.buffer]) else {
                     return Err(CompileError::new("a captured dword's buffer is not loaded"));
                 };
-                let op = Op::BufferStore {
+                let at = Addr::Buffer {
                     rsrc,
                     voff: Some(voff),
-                    data,
-                    offset: j as u32 * cap.strides[d.buffer] + d.offset,
-                    width: 1,
-                    part: Part::Dwords,
-                    coherent: false,
                 };
-                self.func.emit_void(blk, op);
+                let offset = j as u32 * cap.strides[d.buffer] + d.offset;
+                self.func.store(blk, at.dwords(offset as i32, 1), data);
             }
             let Some(&after) = blocks.get(j + 1) else {
                 self.branch(blk, Term::Branch(done));
@@ -716,8 +684,8 @@ impl LowerCtx<'_> {
 }
 
 /// Where the `k`th captured dword of a vertex lies in lds, past its start.
-fn lds_dword(k: usize) -> u16 {
-    (SCRATCH as usize + 4 * k) as u16
+fn lds_dword(k: usize) -> i32 {
+    (SCRATCH as usize + 4 * k) as i32
 }
 
 #[cfg(test)]
