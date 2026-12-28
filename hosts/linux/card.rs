@@ -76,7 +76,6 @@ unsafe extern "C" {
     fn stel_glue_queue_release(file: *mut DrmFile, queue: *mut CQueue, off: bool);
     fn stel_glue_queue_get(queue: *mut CQueue);
     fn stel_glue_queue_put(queue: *mut CQueue);
-    fn stel_glue_seq_write(m: *mut c_void, s: *const u8, len: usize);
 }
 
 #[repr(C)]
@@ -98,7 +97,6 @@ struct CQueuePage {
 pub(crate) struct CBars {
     regs: *mut u8,
     regs_len: u64,
-    regs_bus: u64,
     doorbells: *mut u8,
     doorbells_len: u64,
     doorbells_bus: u64,
@@ -1248,8 +1246,7 @@ extern "C" fn stel_card_show_last_end(p: *mut Card, m: *mut c_void) {
     let c = card(p);
     c.run(async |kp, free| {
         let text = c.last_end.take(kp, free).await;
-        // SAFETY: `m` is the seq_file debugfs is showing.
-        unsafe { stel_glue_seq_write(m, text.as_ptr(), text.len()) };
+        Seq(m).bytes(&text);
     });
 }
 
@@ -1281,10 +1278,16 @@ impl fmt::Write for Text<'_> {
 
 struct Seq(*mut c_void);
 
+impl Seq {
+    fn bytes(&self, b: &[u8]) {
+        // SAFETY: `self.0` is the seq_file of the show this runs under.
+        unsafe { bindings::seq_write(self.0.cast(), b.as_ptr().cast(), b.len()) };
+    }
+}
+
 impl fmt::Write for Seq {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        // SAFETY: `self.0` is the seq_file of the show this runs under.
-        unsafe { stel_glue_seq_write(self.0, s.as_ptr(), s.len()) };
+        self.bytes(s.as_bytes());
         Ok(())
     }
 }

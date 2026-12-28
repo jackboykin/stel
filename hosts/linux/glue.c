@@ -999,8 +999,6 @@ void stel_glue_watch(struct drm_device *dev)
 	drm_dev_exit(idx);
 }
 
-static void stel_wake(struct stel_device *sd);
-
 /*
  * The card's video ring, then each open's queues, under the file list's lock
  * so none is freed meanwhile: a file leaves the list before the driver's
@@ -2245,11 +2243,6 @@ static void stel_reset_work_fn(struct work_struct *work)
 	drm_dev_exit(idx);
 }
 
-void stel_glue_seq_write(void *m, const char *s, size_t len)
-{
-	seq_write(m, s, len);
-}
-
 static int stel_debugfs_state(struct seq_file *m, void *data)
 {
 	struct drm_debugfs_entry *entry = m->private;
@@ -2430,8 +2423,17 @@ static int stel_map_bars(struct pci_dev *pdev, struct stel_bars *b)
 	b->doorbells_len = pci_resource_len(pdev, 2);
 	b->doorbells_bus = pci_resource_start(pdev, 2);
 	b->regs_len = pci_resource_len(pdev, 5);
-	b->regs_bus = pci_resource_start(pdev, 5);
 	return 0;
+}
+
+static void stel_quiet(struct stel_device *sd)
+{
+	free_irq(sd->irq, sd);
+	cancel_work_sync(&sd->reset_work);
+	cancel_work_sync(&sd->video_work);
+	cancel_work_sync(&sd->plug_work);
+	cancel_work_sync(&sd->pulse_work);
+	cancel_delayed_work_sync(&sd->watch_work);
 }
 
 static uint host_mib;
@@ -2561,12 +2563,7 @@ static void stel_remove(struct pci_dev *pdev)
 
 	drm_dev_unplug(&sd->drm);
 	stel_wake(sd);
-	free_irq(sd->irq, sd);
-	cancel_work_sync(&sd->reset_work);
-	cancel_work_sync(&sd->video_work);
-	cancel_work_sync(&sd->plug_work);
-	cancel_work_sync(&sd->pulse_work);
-	cancel_delayed_work_sync(&sd->watch_work);
+	stel_quiet(sd);
 	if (!warm)
 		drm_atomic_helper_shutdown(&sd->drm);
 	pci_free_irq_vectors(pdev);
@@ -2595,12 +2592,7 @@ static void stel_shutdown(struct pci_dev *pdev)
 {
 	struct stel_device *sd = pci_get_drvdata(pdev);
 
-	free_irq(sd->irq, sd);
-	cancel_work_sync(&sd->reset_work);
-	cancel_work_sync(&sd->video_work);
-	cancel_work_sync(&sd->plug_work);
-	cancel_work_sync(&sd->pulse_work);
-	cancel_delayed_work_sync(&sd->watch_work);
+	stel_quiet(sd);
 	stel_card_halt(sd->card);
 }
 

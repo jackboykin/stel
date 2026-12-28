@@ -25,7 +25,6 @@ struct stel_queue;
 struct stel_bars {
 	void __iomem *regs;
 	u64 regs_len;
-	u64 regs_bus;
 	void __iomem *doorbells;
 	u64 doorbells_len;
 	u64 doorbells_bus;
@@ -117,7 +116,6 @@ void stel_open_note_end(struct stel_card *card, struct stel_open *open);
 void stel_card_show(struct stel_card *card, void *m);
 void stel_open_show(struct stel_card *card, struct stel_open *open, void *m);
 void stel_card_show_last_end(struct stel_card *card, void *m);
-void stel_glue_seq_write(void *m, const char *s, size_t len);
 
 struct stel_sensed {
 	s64 socket_uw;
