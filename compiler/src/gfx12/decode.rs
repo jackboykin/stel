@@ -12,13 +12,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use super::isa_defs as d;
-pub use super::isa_defs::{ATOMIC, LOAD, MASK, Op, STORE, Shape, TRANS};
-use super::isa_defs::{
-    BRANCH, CONDITIONAL, EXEC, MATRIX, SMEM, SOP1, SOP2, SOPC, SOPK, SOPP, TERMINATOR, VBUFFER,
-    VDS, VDSDIR, VGLOBAL, VIMAGE, VINTERP, VOP1, VOP2, VOP3, VOP3_SDST, VOP3P, VOPC, VOPDXY,
-    VSAMPLE, VSCRATCH,
-};
+pub use super::inst::*;
+pub use super::isa_defs::{ATOMIC, Enc, LOAD, MASK, Op, STORE, Shape, TRANS, VSAMPLE};
+use super::isa_defs::{BRANCH, CONDITIONAL, EXEC, MATRIX, TERMINATOR};
 use crate::WaveSize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,220 +70,6 @@ pub const DIM_2D_ARRAY: u8 = 5;
 pub const DIM_2D_MSAA: u8 = 6;
 pub const DIM_2D_MSAA_ARRAY: u8 = 7;
 
-/// DPP16 source marker in VOP1/VOP2 src0 (AMD's XML).
-const SRC_DPP16: u32 = 250;
-
-pub const VCC_LO: u8 = 106;
-pub const VCC_HI: u8 = 107;
-pub const NULL: u8 = 124;
-pub const M0: u8 = 125;
-pub const EXEC_LO: u8 = 126;
-pub const EXEC_HI: u8 = 127;
-
-/// A source operand. Inline constants keep their code: their value
-/// depends on the width the instruction reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Src {
-    Sgpr(u8),
-    Vgpr(u8),
-    Inline(u8),
-    Lit(u32),
-    Scc,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dst {
-    None,
-    Sgpr(u8),
-    Vgpr(u8),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mem {
-    pub base: u8,
-    pub soffset: u8,
-    pub vaddr: u8,
-    pub data: u8,
-    /// The second data register of a DS instruction.
-    pub data1: u8,
-    pub offset: u32,
-    pub offen: bool,
-    pub idxen: bool,
-    pub tfe: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Img {
-    pub rsrc: u8,
-    pub samp: u8,
-    pub addr: [u8; 5],
-    pub data: u8,
-    pub dmask: u8,
-    pub dim: u8,
-    pub r128: bool,
-    pub d16: bool,
-    pub a16: bool,
-    pub tfe: bool,
-    pub lwe: bool,
-    pub unrm: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Exp {
-    pub target: u8,
-    pub vsrc: [u8; 4],
-    pub en: u8,
-    pub done: bool,
-    pub row_en: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LdsDir {
-    pub wait_vdst: u8,
-    pub wait_vsrc: bool,
-    pub attr: u8,
-    pub chan: u8,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
-    Salu,
-    Sopp,
-    Smem,
-    Valu,
-    Buffer,
-    /// A `global_*` instruction: `mem.base` its 64-bit base, `mem.vaddr`
-    /// its offset, `mem.data` its source, `dst` what it returns if anything.
-    Global,
-    /// A `scratch_*` instruction: per-lane private memory at
-    /// `(mem.vaddr if mem.offen) + (mem.base if != NULL) + mem.offset`.
-    Scratch,
-    Lds,
-    Image,
-    Export,
-    LdsDir,
-}
-
-/// The second (Y-slot) operation of a VOPD dual-issue VALU instruction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Dual {
-    pub op: Op,
-    pub dst: u8,
-    pub src: [Src; 3],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Inst {
-    pub op: Op,
-    pub unit: Unit,
-    pub words: u8,
-    pub dst: Dst,
-    pub sdst: Dst,
-    pub src: [Src; 3],
-    pub dual: Option<Dual>,
-    pub neg: u8,
-    pub abs: u8,
-    pub clamp: bool,
-    pub omod: u8,
-    pub opsel: u8,
-    pub dpp: bool,
-    pub wait_exp: u8,
-    pub imm: u16,
-    pub mem: Mem,
-    pub img: Img,
-    pub exp: Exp,
-    pub ldsdir: LdsDir,
-}
-
-impl Inst {
-    fn new(op: Op, unit: Unit, words: u8) -> Inst {
-        Inst {
-            op,
-            unit,
-            words,
-            dst: Dst::None,
-            sdst: Dst::None,
-            src: [Src::Inline(128); 3],
-            dual: None,
-            neg: 0,
-            abs: 0,
-            clamp: false,
-            omod: 0,
-            opsel: 0,
-            dpp: false,
-            wait_exp: 7,
-            imm: 0,
-            mem: Mem::default(),
-            img: Img::default(),
-            exp: Exp::default(),
-            ldsdir: LdsDir::default(),
-        }
-    }
-}
-
-fn bits(w: u32, hi: u32, lo: u32) -> u32 {
-    (w >> lo) & ((1u32 << (hi - lo + 1)) - 1)
-}
-
-fn find(table: &[(u32, Op)], code: u32, enc: &str, pc: usize) -> Result<Op, DecodeError> {
-    table
-        .iter()
-        .find(|(c, _)| *c == code)
-        .map(|(_, op)| *op)
-        .ok_or_else(|| {
-            DecodeError(format!(
-                "unknown {enc} opcode {code:#x} at byte {:#x}",
-                pc * 4
-            ))
-        })
-}
-
-struct Words<'a> {
-    code: &'a [u32],
-    pc: usize,
-}
-
-impl Words<'_> {
-    fn at(&self, i: usize) -> Result<u32, DecodeError> {
-        self.code.get(self.pc + i).copied().ok_or_else(|| {
-            DecodeError(format!(
-                "instruction at byte {:#x} runs past the code",
-                self.pc * 4
-            ))
-        })
-    }
-
-    fn src(&self, code: u32, base: usize, lit: &mut bool) -> Result<Src, DecodeError> {
-        Ok(match code {
-            0..=105 | 106..=123 | 125..=127 => Src::Sgpr(code as u8),
-            124 => Src::Sgpr(NULL),
-            128..=208 | 240..=248 => Src::Inline(code as u8),
-            253 => Src::Scc,
-            255 => {
-                *lit = true;
-                Src::Lit(self.at(base)?)
-            }
-            256..=511 => Src::Vgpr((code - 256) as u8),
-            _ => {
-                return Err(DecodeError(format!(
-                    "source operand {code} (dpp, aperture or reserved) at byte {:#x}",
-                    self.pc * 4
-                )));
-            }
-        })
-    }
-
-    fn sdst(&self, code: u32) -> Result<Dst, DecodeError> {
-        match code {
-            0..=127 => Ok(Dst::Sgpr(code as u8)),
-            _ => Err(DecodeError(format!(
-                "scalar destination {code} at byte {:#x}",
-                self.pc * 4
-            ))),
-        }
-    }
-}
-
 pub fn insts(code: &[u32]) -> impl Iterator<Item = Result<(usize, Inst), DecodeError>> + '_ {
     let mut pc = 0;
     core::iter::from_fn(move || {
@@ -303,359 +85,14 @@ pub fn insts(code: &[u32]) -> impl Iterator<Item = Result<(usize, Inst), DecodeE
 }
 
 pub fn decode(code: &[u32], pc: usize) -> Result<Inst, DecodeError> {
-    let w = Words { code, pc };
-    let w0 = w.at(0)?;
-    match (w0 >> 23, w0 >> 24, w0 >> 25, w0 >> 26, w0 >> 28, w0 >> 30) {
-        (0b1_0111_1101, ..) => sop1(&w, w0),
-        (0b1_0111_1110, ..) => sopc(&w, w0),
-        (0b1_0111_1111, ..) => sopp(&w, w0),
-        (_, 0b1100_1100, ..) => vop3p(&w, w0),
-        (_, 0b1100_1101, ..) => vinterp(&w, w0),
-        (_, 0b1100_1110, ..) => ldsdir(&w, w0),
-        (_, _, 0b011_1111, ..) => vop1(&w, w0),
-        (_, _, 0b011_1110, ..) => vopc(&w, w0),
-        (_, _, _, 0b11_0101, ..) => vop3(&w, w0),
-        (_, _, _, 0b11_0010, ..) => vopd(&w, w0),
-        (_, _, _, 0b11_1101, ..) => smem(&w, w0),
-        (_, _, _, 0b11_1110, ..) => exp(&w, w0),
-        (_, _, _, 0b11_0001, ..) => vbuffer(&w, w0),
-        (_, 0b1110_1110, ..) => vglobal(&w, w0),
-        (_, 0b1110_1101, ..) => vscratch(&w, w0),
-        (_, _, _, 0b11_0110, ..) => ds(&w, w0),
-        (_, _, _, 0b11_0100, ..) => vimage(&w, w0),
-        (_, _, _, 0b11_1001, ..) => vsample(&w, w0),
-        (_, _, _, _, 0b1011, _) => sopk(&w, w0),
-        (_, _, _, _, _, 0b10) => sop2(&w, w0),
-        _ if w0 >> 31 == 0 => vop2(&w, w0),
-        _ => Err(DecodeError(format!(
-            "unknown encoding {w0:#010x} at byte {:#x}",
+    let from = code.get(pc..).unwrap_or(&[]);
+    Inst::read(from).map_err(|e| {
+        DecodeError(format!(
+            "{e}: {:#010x} at byte {:#x}",
+            from.first().unwrap_or(&0),
             pc * 4
-        ))),
-    }
-}
-
-fn salu(
-    w: &Words,
-    op: Op,
-    base: usize,
-    srcs: &[u32],
-    dst: Option<u32>,
-) -> Result<Inst, DecodeError> {
-    let mut lit = false;
-    let mut i = Inst::new(op, Unit::Salu, 1);
-    for (k, &s) in srcs.iter().enumerate() {
-        i.src[k] = w.src(s, base, &mut lit)?;
-    }
-    if let Some(dst) = dst {
-        i.dst = w.sdst(dst)?;
-    }
-    i.words += u8::from(lit);
-    Ok(i)
-}
-
-fn sop1(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(SOP1, bits(w0, 15, 8), "SOP1", w.pc)?;
-    let dst = if matches!(op, Op::SSetpcB64 | Op::SBarrierSignal) {
-        None
-    } else {
-        Some(bits(w0, 22, 16))
-    };
-    let srcs: &[u32] = if op == Op::SGetpcB64 {
-        &[]
-    } else {
-        &[bits(w0, 7, 0)]
-    };
-    salu(w, op, 1, srcs, dst)
-}
-
-fn sop2(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(SOP2, bits(w0, 29, 23), "SOP2", w.pc)?;
-    let srcs = [bits(w0, 7, 0), bits(w0, 15, 8)];
-    salu(w, op, 1, &srcs, Some(bits(w0, 22, 16)))
-}
-
-fn sopc(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(SOPC, bits(w0, 22, 16), "SOPC", w.pc)?;
-    salu(w, op, 1, &[bits(w0, 7, 0), bits(w0, 15, 8)], None)
-}
-
-fn sopk(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(SOPK, bits(w0, 27, 23), "SOPK", w.pc)?;
-    let mut i = salu(w, op, 1, &[], Some(bits(w0, 22, 16)))?;
-    i.imm = w0 as u16;
-    Ok(i)
-}
-
-fn sopp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(SOPP, bits(w0, 22, 16), "SOPP", w.pc)?;
-    let mut i = Inst::new(op, Unit::Sopp, 1);
-    i.imm = w0 as u16;
-    Ok(i)
-}
-
-fn smem(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(SMEM, bits(w0, 18, 13), "SMEM", w.pc)?;
-    let w1 = w.at(1)?;
-    let mut i = Inst::new(op, Unit::Smem, 2);
-    i.dst = w.sdst(bits(w0, 12, 6))?;
-    // ioffset is a signed 24-bit byte offset.
-    let off = ((bits(w1, 23, 0) << 8) as i32 >> 8) as u32;
-    i.mem = Mem {
-        base: (bits(w0, 5, 0) * 2) as u8,
-        soffset: bits(w1, 31, 25) as u8,
-        offset: off,
-        ..Mem::default()
-    };
-    Ok(i)
-}
-
-fn vop1(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VOP1, bits(w0, 16, 9), "VOP1", w.pc)?;
-    let mut lit = false;
-    let mut i = Inst::new(op, Unit::Valu, 1);
-    let src0 = bits(w0, 8, 0);
-    if src0 == SRC_DPP16 {
-        let w1 = w.at(1)?;
-        i.src[0] = Src::Vgpr(bits(w1, 7, 0) as u8);
-        i.neg = bits(w1, 20, 20) as u8;
-        i.abs = bits(w1, 21, 21) as u8;
-        i.dpp = true;
-        i.words = 2;
-    } else {
-        i.src[0] = w.src(src0, 1, &mut lit)?;
-        i.words += u8::from(lit);
-    }
-    let vdst = bits(w0, 24, 17);
-    i.dst = if op == Op::VReadfirstlaneB32 {
-        w.sdst(vdst)?
-    } else {
-        Dst::Vgpr(vdst as u8)
-    };
-    if op == Op::VNop {
-        i.dst = Dst::None;
-    }
-    Ok(i)
-}
-
-fn vop2(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VOP2, bits(w0, 30, 25), "VOP2", w.pc)?;
-    let mut lit = false;
-    let mut i = Inst::new(op, Unit::Valu, 1);
-    let vdst = bits(w0, 24, 17) as u8;
-    let src0 = bits(w0, 8, 0);
-    if src0 == SRC_DPP16 {
-        let w1 = w.at(1)?;
-        i.src[0] = Src::Vgpr(bits(w1, 7, 0) as u8);
-        i.neg = (bits(w1, 20, 20) | (bits(w1, 22, 22) << 1)) as u8;
-        i.abs = (bits(w1, 21, 21) | (bits(w1, 23, 23) << 1)) as u8;
-        i.dpp = true;
-        i.words = 2;
-    } else {
-        i.src[0] = w.src(src0, 1, &mut lit)?;
-        i.words += u8::from(lit);
-    }
-    i.src[1] = Src::Vgpr(bits(w0, 16, 9) as u8);
-    i.dst = Dst::Vgpr(vdst);
-    i.src[2] = match op {
-        Op::VCndmaskB32 | Op::VAddCoCiU32 => Src::Sgpr(VCC_LO),
-        Op::VFmacF32 => Src::Vgpr(vdst),
-        _ => Src::Inline(128),
-    };
-    if op == Op::VAddCoCiU32 {
-        i.sdst = Dst::Sgpr(VCC_LO);
-    }
-    Ok(i)
-}
-
-fn dual_base(op: Op, pc: usize) -> Result<Op, DecodeError> {
-    Ok(match op {
-        Op::VDualFmacF32 => Op::VFmacF32,
-        Op::VDualMulF32 => Op::VMulF32,
-        Op::VDualAddF32 => Op::VAddF32,
-        Op::VDualSubF32 => Op::VSubF32,
-        Op::VDualSubrevF32 => Op::VSubrevF32,
-        Op::VDualMovB32 => Op::VMovB32,
-        Op::VDualMaxNumF32 => Op::VMaxNumF32,
-        Op::VDualMinNumF32 => Op::VMinNumF32,
-        Op::VDualAddNcU32 => Op::VAddNcU32,
-        Op::VDualLshlrevB32 => Op::VLshlrevB32,
-        Op::VDualAndB32 => Op::VAndB32,
-        _ => {
-            return Err(DecodeError(format!(
-                "unsupported VOPD op {} at byte {:#x}",
-                op.name(),
-                pc * 4
-            )));
-        }
+        ))
     })
-}
-
-fn vopd(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let opx = dual_base(find(VOPDXY, bits(w0, 25, 22), "VOPDX", w.pc)?, w.pc)?;
-    let opy = dual_base(find(VOPDXY, bits(w0, 21, 17), "VOPDY", w.pc)?, w.pc)?;
-    let w1 = w.at(1)?;
-    let mut lit = false;
-    let srcx0 = w.src(bits(w0, 8, 0), 2, &mut lit)?;
-    let srcy0 = w.src(bits(w1, 8, 0), 2, &mut lit)?;
-    let vdstx = bits(w1, 31, 24) as u8;
-    let vdsty = ((bits(w1, 23, 17) as u8) << 1) | ((vdstx & 1) ^ 1);
-    let make_src = |op: Op, s0: Src, v1: u8, vd: u8| {
-        let s1 = if op == Op::VMovB32 {
-            Src::Inline(128)
-        } else {
-            Src::Vgpr(v1)
-        };
-        let s2 = if op == Op::VFmacF32 {
-            Src::Vgpr(vd)
-        } else {
-            Src::Inline(128)
-        };
-        [s0, s1, s2]
-    };
-    let mut i = Inst::new(opx, Unit::Valu, 2 + u8::from(lit));
-    i.dst = Dst::Vgpr(vdstx);
-    i.src = make_src(opx, srcx0, bits(w0, 16, 9) as u8, vdstx);
-    i.dual = Some(Dual {
-        op: opy,
-        dst: vdsty,
-        src: make_src(opy, srcy0, bits(w1, 16, 9) as u8, vdsty),
-    });
-    Ok(i)
-}
-
-fn vopc(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VOPC, bits(w0, 24, 17), "VOPC", w.pc)?;
-    let mut lit = false;
-    let mut i = Inst::new(op, Unit::Valu, 1);
-    i.src[0] = w.src(bits(w0, 8, 0), 1, &mut lit)?;
-    i.src[1] = Src::Vgpr(bits(w0, 16, 9) as u8);
-    i.sdst = Dst::Sgpr(VCC_LO);
-    i.words += u8::from(lit);
-    Ok(i)
-}
-
-fn vop3_op(code: u32, pc: usize) -> Result<(Op, usize), DecodeError> {
-    let op = match code {
-        d::VOP3_FROM_VOPC..d::VOP3_FROM_VOP2 => {
-            find(VOPC, code - d::VOP3_FROM_VOPC, "VOP3 (VOPC)", pc)?
-        }
-        d::VOP3_FROM_VOP2..d::VOP3_FROM_VOP1 => {
-            find(VOP2, code - d::VOP3_FROM_VOP2, "VOP3 (VOP2)", pc)?
-        }
-        d::VOP3_FROM_VOP1..0x200 => find(VOP1, code - d::VOP3_FROM_VOP1, "VOP3 (VOP1)", pc)?,
-        _ => match VOP3_SDST.iter().find(|(c, _)| *c == code) {
-            Some(&(_, op)) => op,
-            None => find(VOP3, code, "VOP3", pc)?,
-        },
-    };
-    Ok((op, usize::from(op.shape().srcs)))
-}
-
-fn vop3(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let (op, n) = vop3_op(bits(w0, 25, 16), w.pc)?;
-    let w1 = w.at(1)?;
-    let mut lit = false;
-    let mut i = Inst::new(op, Unit::Valu, 2);
-    for (k, s) in i.src.iter_mut().enumerate().take(n) {
-        *s = w.src(bits(w1, 9 * k as u32 + 8, 9 * k as u32), 2, &mut lit)?;
-    }
-    if op == Op::VFmacF32 {
-        i.src[2] = Src::Vgpr(bits(w0, 7, 0) as u8);
-    }
-    i.neg = bits(w1, 31, 29) as u8;
-    i.omod = bits(w1, 28, 27) as u8;
-    i.clamp = bits(w0, 15, 15) != 0;
-    let vdst = bits(w0, 7, 0);
-    let sd = op == Op::VAddCoCiU32 || VOP3_SDST.iter().any(|(_, o)| *o == op);
-    if sd {
-        i.sdst = w.sdst(bits(w0, 14, 8))?;
-    } else {
-        i.abs = bits(w0, 10, 8) as u8;
-        i.opsel = bits(w0, 14, 11) as u8;
-    }
-    let cmp = VOPC.iter().any(|(_, o)| *o == op);
-    i.dst = match op {
-        Op::VNop => Dst::None,
-        _ if cmp => Dst::None,
-        Op::VReadfirstlaneB32 | Op::VReadlaneB32 => w.sdst(vdst)?,
-        _ => Dst::Vgpr(vdst as u8),
-    };
-    if cmp {
-        i.sdst = w.sdst(vdst)?;
-    }
-    i.words += u8::from(lit);
-    Ok(i)
-}
-
-fn vop3p(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VOP3P, bits(w0, 22, 16), "VOP3P", w.pc)?;
-    let w1 = w.at(1)?;
-    let mut lit = false;
-    let mut i = Inst::new(op, Unit::Valu, 2);
-    i.dst = Dst::Vgpr(bits(w0, 7, 0) as u8);
-    for (k, s) in i.src.iter_mut().enumerate() {
-        *s = w.src(bits(w1, 9 * k as u32 + 8, 9 * k as u32), 2, &mut lit)?;
-    }
-    i.abs = bits(w0, 10, 8) as u8;
-    i.opsel = (bits(w0, 13, 11) | (bits(w1, 28, 27) << 3) | (bits(w0, 14, 14) << 5)) as u8;
-    i.neg = bits(w1, 31, 29) as u8;
-    i.clamp = bits(w0, 15, 15) != 0;
-    i.words += u8::from(lit);
-    Ok(i)
-}
-
-fn vinterp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VINTERP, bits(w0, 22, 16), "VINTERP", w.pc)?;
-    let w1 = w.at(1)?;
-    let mut lit = false;
-    let mut i = Inst::new(op, Unit::Valu, 2);
-    i.dst = Dst::Vgpr(bits(w0, 7, 0) as u8);
-    i.wait_exp = bits(w0, 10, 8) as u8;
-    i.opsel = bits(w0, 14, 11) as u8;
-    i.clamp = bits(w0, 15, 15) != 0;
-    for (k, s) in i.src.iter_mut().enumerate() {
-        *s = w.src(bits(w1, 9 * k as u32 + 8, 9 * k as u32), 2, &mut lit)?;
-    }
-    i.neg = bits(w1, 31, 29) as u8;
-    if lit {
-        return Err(DecodeError(format!(
-            "{} cannot take a literal at byte {:#x}",
-            op.name(),
-            w.pc * 4
-        )));
-    }
-    Ok(i)
-}
-
-fn ldsdir(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VDSDIR, bits(w0, 21, 20), "LDSDIR", w.pc)?;
-    let mut i = Inst::new(op, Unit::LdsDir, 1);
-    i.dst = Dst::Vgpr(bits(w0, 7, 0) as u8);
-    i.ldsdir = LdsDir {
-        wait_vdst: bits(w0, 19, 16) as u8,
-        wait_vsrc: bits(w0, 23, 23) != 0,
-        attr: bits(w0, 15, 10) as u8,
-        chan: bits(w0, 9, 8) as u8,
-    };
-    Ok(i)
-}
-
-fn exp(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let w1 = w.at(1)?;
-    let mut i = Inst::new(Op::Export, Unit::Export, 2);
-    i.exp = self::Exp {
-        target: bits(w0, 9, 4) as u8,
-        vsrc: [
-            bits(w1, 7, 0) as u8,
-            bits(w1, 15, 8) as u8,
-            bits(w1, 23, 16) as u8,
-            bits(w1, 31, 24) as u8,
-        ],
-        en: bits(w0, 3, 0) as u8,
-        done: bits(w0, 11, 11) != 0,
-        row_en: bits(w0, 13, 13) != 0,
-    };
-    Ok(i)
 }
 
 pub fn image_data_dwords(op: Op, img: Img, is_store: bool) -> u8 {
@@ -688,142 +125,11 @@ pub fn image_returns_nothing(inst: &Inst) -> bool {
 
 /// Whether an image instruction reads through a sampler.
 pub fn is_image_sample(op: Op) -> bool {
-    VSAMPLE.iter().any(|t| t.1 == op)
+    op.enc() == Enc::VSAMPLE
 }
 
 pub fn ds_reads_data(op: Op) -> bool {
     op.is(STORE | ATOMIC) || op == Op::DsBpermuteB32
-}
-
-fn vbuffer(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VBUFFER, bits(w0, 21, 14), "VBUFFER", w.pc)?;
-    let (w1, w2) = (w.at(1)?, w.at(2)?);
-    let mut i = Inst::new(op, Unit::Buffer, 3);
-    i.mem = Mem {
-        base: bits(w1, 17, 9) as u8,
-        soffset: bits(w0, 6, 0) as u8,
-        vaddr: bits(w2, 7, 0) as u8,
-        data: bits(w1, 7, 0) as u8,
-        data1: 0,
-        offset: bits(w2, 31, 8),
-        offen: bits(w1, 30, 30) != 0,
-        idxen: bits(w1, 31, 31) != 0,
-        tfe: bits(w0, 22, 22) != 0,
-    };
-    if op.is(ATOMIC) && bits(w1, 20, 20) != 0 {
-        i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
-    }
-    Ok(i)
-}
-
-fn vglobal(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VGLOBAL, bits(w0, 21, 14), "VGLOBAL", w.pc)?;
-    let (w1, w2) = (w.at(1)?, w.at(2)?);
-    let mut i = Inst::new(op, Unit::Global, 3);
-    i.mem = Mem {
-        base: bits(w0, 6, 0) as u8,
-        soffset: NULL,
-        vaddr: bits(w2, 7, 0) as u8,
-        data: bits(w1, 30, 23) as u8,
-        offset: ((w2 as i32) >> 8) as u32,
-        ..Mem::default()
-    };
-    // Loads always write vdst; atomics return when TH_ATOMIC_RETURN is set.
-    if op.is(LOAD) || (op.is(ATOMIC) && bits(w1, 20, 20) != 0) {
-        i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
-    }
-    Ok(i)
-}
-
-fn vscratch(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VSCRATCH, bits(w0, 21, 14), "VSCRATCH", w.pc)?;
-    let (w1, w2) = (w.at(1)?, w.at(2)?);
-    let mut i = Inst::new(op, Unit::Scratch, 3);
-    i.mem = Mem {
-        base: bits(w0, 6, 0) as u8,
-        soffset: NULL,
-        vaddr: bits(w2, 7, 0) as u8,
-        data: bits(w1, 30, 23) as u8,
-        offset: ((w2 as i32) >> 8) as u32,
-        offen: bits(w1, 17, 17) != 0,
-        ..Mem::default()
-    };
-    if op.is(LOAD) {
-        i.dst = Dst::Vgpr(bits(w1, 7, 0) as u8);
-    }
-    Ok(i)
-}
-
-fn ds(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VDS, bits(w0, 25, 18), "DS", w.pc)?;
-    let w1 = w.at(1)?;
-    let mut i = Inst::new(op, Unit::Lds, 2);
-    i.mem = Mem {
-        base: bits(w1, 7, 0) as u8,
-        data: bits(w1, 15, 8) as u8,
-        data1: bits(w1, 23, 16) as u8,
-        offset: bits(w0, 15, 0),
-        ..Mem::default()
-    };
-    i.dst = Dst::Vgpr(bits(w1, 31, 24) as u8);
-    Ok(i)
-}
-
-fn vimage(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VIMAGE, bits(w0, 21, 14), "VIMAGE", w.pc)?;
-    let (w1, w2) = (w.at(1)?, w.at(2)?);
-    let mut i = Inst::new(op, Unit::Image, 3);
-    i.img = Img {
-        rsrc: bits(w1, 17, 9) as u8,
-        samp: 0,
-        addr: [
-            w2 as u8,
-            (w2 >> 8) as u8,
-            (w2 >> 16) as u8,
-            (w2 >> 24) as u8,
-            (w1 >> 24) as u8,
-        ],
-        data: w1 as u8,
-        dmask: bits(w0, 25, 22) as u8,
-        dim: bits(w0, 2, 0) as u8,
-        r128: bits(w0, 4, 4) != 0,
-        d16: bits(w0, 5, 5) != 0,
-        a16: bits(w0, 6, 6) != 0,
-        tfe: bits(w1, 23, 23) != 0,
-        lwe: false,
-        unrm: false,
-    };
-    if op.is(ATOMIC) && bits(w1, 20, 20) != 0 {
-        i.dst = Dst::Vgpr(w1 as u8);
-    }
-    Ok(i)
-}
-
-fn vsample(w: &Words, w0: u32) -> Result<Inst, DecodeError> {
-    let op = find(VSAMPLE, bits(w0, 21, 14), "VSAMPLE", w.pc)?;
-    let (w1, w2) = (w.at(1)?, w.at(2)?);
-    let mut i = Inst::new(op, Unit::Image, 3);
-    i.img = Img {
-        rsrc: bits(w1, 17, 9) as u8,
-        samp: bits(w1, 31, 23) as u8,
-        addr: [
-            w2 as u8,
-            (w2 >> 8) as u8,
-            (w2 >> 16) as u8,
-            (w2 >> 24) as u8,
-            0,
-        ],
-        data: w1 as u8,
-        dmask: bits(w0, 25, 22) as u8,
-        dim: bits(w0, 2, 0) as u8,
-        r128: bits(w0, 4, 4) != 0,
-        d16: bits(w0, 5, 5) != 0,
-        a16: bits(w0, 6, 6) != 0,
-        tfe: bits(w0, 3, 3) != 0,
-        lwe: bits(w1, 8, 8) != 0,
-        unrm: bits(w0, 13, 13) != 0,
-    };
-    Ok(i)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1007,7 +313,7 @@ pub(crate) fn image_coord_count(op: Op, dim: u8) -> usize {
     match op {
         Op::ImageGetResinfo => 1,
         Op::ImageLoadMip => base + 1,
-        _ if !VSAMPLE.iter().any(|t| t.1 == op) => base,
+        _ if op.enc() != Enc::VSAMPLE => base,
         _ if all < 9 => base + all - 3,
         _ => {
             let changing = match dim {
@@ -1107,19 +413,19 @@ pub(super) mod tests {
             | Op::VWmmaF3216x16x16Bf8Fp8
             | Op::VWmmaF3216x16x16Bf8Bf8 => vec![format!("{n} {v5}, {v7}, {v9}, {v11}")],
             Op::VWmmaI3216x16x16Iu8 => vec![format!("{n} {v5}, {v7}, {v9}, {v11} neg_lo:[1,0,0]")],
-            _ if VOP1.iter().any(|t| t.1 == op) => {
+            _ if op.enc() == Enc::VOP1 => {
                 vec![
                     format!("{n}_e32 {v5}, {v7}"),
                     format!("{n}_e64 {v5}, {}", s(7, 0)),
                 ]
             }
-            _ if VOP2.iter().any(|t| t.1 == op) => {
+            _ if op.enc() == Enc::VOP2 => {
                 vec![
                     format!("{n}_e32 {v5}, {v7}, {v9}"),
                     format!("{n}_e64 {v5}, {}, {v9}", s(7, 0)),
                 ]
             }
-            _ if VOPC.iter().any(|t| t.1 == op) => {
+            _ if op.enc() == Enc::VOPC => {
                 vec![
                     format!("{n}_e32 vcc_lo, {v7}, {v9}"),
                     format!("{n}_e64 s5, {v7}, {}", s(9, 1)),
@@ -1133,7 +439,7 @@ pub(super) mod tests {
         let n = op.name();
         let one = |s: String| vec![s];
         let (result, source) = op.dwords();
-        let of = |table: &[(u32, Op)], flag| table.iter().any(|t| t.1 == op) && op.is(flag);
+        let of = |enc, flag| op.enc() == enc && op.is(flag);
         let s = |r: u8, dwords: u8| match dwords {
             1 => format!("s{r}"),
             _ => format!("s[{r}:{}]", r + dwords - 1),
@@ -1157,7 +463,7 @@ pub(super) mod tests {
             Op::ImageAtomicCmpswap => one(format!(
                 "{n} v[4:5], [v1, v2], s[8:15] dmask:0x3 dim:SQ_RSRC_IMG_2D th:TH_ATOMIC_RETURN"
             )),
-            _ if of(VIMAGE, ATOMIC) => vec![
+            _ if of(Enc::VIMAGE, ATOMIC) => vec![
                 format!("{n} v4, [v1, v2, v3], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D_ARRAY"),
                 format!(
                     "{n} v4, [v1, v2], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D th:TH_ATOMIC_RETURN"
@@ -1168,7 +474,7 @@ pub(super) mod tests {
             )),
             // A sample of a 2D image: its addresses past the third are one
             // run of registers.
-            _ if VSAMPLE.iter().any(|t| t.1 == op) => {
+            _ if op.enc() == Enc::VSAMPLE => {
                 let count = image_coord_count(op, 1);
                 let mut at: Vec<String> = (1..=count.min(3)).map(|v| format!("v{v}")).collect();
                 match count {
@@ -1188,22 +494,26 @@ pub(super) mod tests {
             }
             Op::DsDirectLoad => one("ds_direct_load v5 wait_va_vdst:1 wait_vm_vsrc:0".into()),
             Op::Export => one("export mrt0, v1, v2, v3, v4 done".into()),
-            _ if SOP1.iter().any(|t| t.1 == op) => one(format!("{n} {s4}, {s6}")),
-            _ if SOP2.iter().any(|t| t.1 == op) => one(format!("{n} {s4}, {s6}, 0x12345")),
-            _ if SOPK.iter().any(|t| t.1 == op) => one(format!("{n} s5, 0x1234")),
-            _ if SOPC.iter().any(|t| t.1 == op) => one(format!("{n} {s6}, 17")),
-            _ if SOPP.iter().any(|t| t.1 == op) => one(sopp_sample(op)),
-            _ if SMEM.iter().any(|t| t.1 == op) => {
+            _ if op.enc() == Enc::SOP1 => one(format!("{n} {s4}, {s6}")),
+            _ if op.enc() == Enc::SOP2 => one(format!("{n} {s4}, {s6}, 0x12345")),
+            _ if op.enc() == Enc::SOPK => one(format!("{n} s5, 0x1234")),
+            _ if op.enc() == Enc::SOPC => one(format!("{n} {s6}, 17")),
+            _ if op.enc() == Enc::SOPP => one(sopp_sample(op)),
+            _ if op.enc() == Enc::SMEM => {
                 let base = s(if source[0] == 4 { 4 } else { 2 }, source[0]);
                 one(format!("{n} {}, {base}, 0x10", data('s', op)))
             }
-            _ if of(VGLOBAL, LOAD) => one(format!("{n} {}, v[2:3], off offset:16", data('v', op))),
-            _ if of(VGLOBAL, STORE) => one(format!("{n} v[2:3], {}, off offset:16", data('v', op))),
-            _ if of(VSCRATCH, LOAD) => vec![
+            _ if of(Enc::VGLOBAL, LOAD) => {
+                one(format!("{n} {}, v[2:3], off offset:16", data('v', op)))
+            }
+            _ if of(Enc::VGLOBAL, STORE) => {
+                one(format!("{n} v[2:3], {}, off offset:16", data('v', op)))
+            }
+            _ if of(Enc::VSCRATCH, LOAD) => vec![
                 format!("{n} {}, off, off offset:16", data('v', op)),
                 format!("{n} {}, v7, s9 offset:-16", data('v', op)),
             ],
-            _ if of(VSCRATCH, STORE) => vec![
+            _ if of(Enc::VSCRATCH, STORE) => vec![
                 format!("{n} off, {}, off offset:16", data('v', op)),
                 format!("{n} v7, {}, s9 offset:-16", data('v', op)),
             ],
@@ -1213,18 +523,18 @@ pub(super) mod tests {
             Op::GlobalAtomicOrderedAddB64 => one(format!(
                 "{n} v[2:3], v7, v[4:5], s[8:9] th:TH_ATOMIC_RETURN"
             )),
-            _ if of(VGLOBAL, ATOMIC) => vec![
+            _ if of(Enc::VGLOBAL, ATOMIC) => vec![
                 format!("{n} v7, v5, s[8:9] offset:-4"),
                 format!("{n} v9, v[2:3], v5, off th:TH_ATOMIC_RETURN"),
             ],
-            _ if VBUFFER.iter().any(|t| t.1 == op) => one(format!(
+            _ if op.enc() == Enc::VBUFFER => one(format!(
                 "{n} {}, v7, s[8:11], s3 offen offset:12",
                 data('v', op)
             )),
             _ if n.starts_with("ds_load") => one(format!("{n} {}, v7 offset:16", data('v', op))),
             _ if n.starts_with("ds_store_") => one(format!("{n} v7, {} offset:16", data('v', op))),
             Op::DsCmpstoreRtnB32 => one(format!("{n} v5, v7, v6, v8 offset:16")),
-            _ if of(VDS, LOAD | STORE | ATOMIC) && ds_reads_data(op) => {
+            _ if of(Enc::VDS, LOAD | STORE | ATOMIC) && ds_reads_data(op) => {
                 one(format!("{n} v5, v7, v6 offset:16"))
             }
             _ => valu_sample(op),
@@ -1232,20 +542,40 @@ pub(super) mod tests {
     }
 
     pub(in crate::gfx12) fn samples() -> Vec<(Op, String)> {
-        [
-            SOP1, SOP2, SOPK, SOPC, SOPP, SMEM, VOP1, VOP2, VOP3, VOP3_SDST, VOPC, VINTERP,
-            VBUFFER, VGLOBAL, VDS, VIMAGE, VSAMPLE, VDSDIR,
-        ]
-        .iter()
-        .flat_map(|t| t.iter())
-        .flat_map(|&(_, op)| sample(op).into_iter().map(move |s| (op, s)))
-        .chain(sample(Op::Export).into_iter().map(|s| (Op::Export, s)))
-        .collect()
+        let whole = Enc::ALL.iter().filter(|&&e| e != Enc::VOPDXY);
+        whole
+            .flat_map(|e| e.table())
+            .flat_map(|&(_, op)| sample(op).into_iter().map(move |s| (op, s)))
+            .collect()
     }
 
     fn decode_all(words: &[u32]) -> Vec<Inst> {
         let each = insts(words).map(|r| r.unwrap_or_else(|e| panic!("{e}")).1);
         each.collect()
+    }
+
+    #[test]
+    fn what_llvm_assembles_is_written_back_as_the_same_words() {
+        let pairs = [
+            "v_dual_mov_b32 v2, v5 :: v_dual_add_f32 v3, s4, v7",
+            "v_dual_fmac_f32 v4, 0xaf123456, v8 :: v_dual_lshlrev_b32 v7, 3, v9",
+            "v_dual_subrev_f32 v1, vcc_lo, v0 :: v_dual_and_b32 v0, v3, v5",
+        ];
+        let samples = samples();
+        let text = samples.iter().map(|(_, line)| line.as_str());
+        let text: Vec<&str> = text.chain(pairs).collect();
+        let words = assemble(&text.join("\n"));
+        let insts: Vec<_> = insts(&words).map(Result::unwrap).collect();
+        assert_eq!(insts.len(), text.len());
+        for ((pc, inst), line) in insts.into_iter().zip(text) {
+            let (got, n) = inst.encode().unwrap_or_else(|e| panic!("{line}: {e}"));
+            let want = &words[pc..pc + usize::from(inst.words)];
+            assert_eq!(
+                format!("{:08x?}", &got[..n]),
+                format!("{want:08x?}"),
+                "{line}"
+            );
+        }
     }
 
     #[test]

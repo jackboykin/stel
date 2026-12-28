@@ -383,15 +383,15 @@ pub(super) fn plan(code: &[u32], wave: WaveSize) -> Result<Vec<(usize, u16)>, De
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gfx12::encode::{Asm, Cpol, Sdst, Src as S, VBuffer};
-    use crate::gfx12::isa_defs as d;
+    use crate::gfx12::encode::{Asm, sopp};
+    use crate::gfx12::inst::{Cpol, Mem, Src as S};
 
     fn hints(build: impl FnOnce(&mut Asm)) -> Vec<(usize, u16)> {
         let mut a = Asm::new();
         build(&mut a);
         let bare = a.dwords().to_vec();
         a.delay_alu(WaveSize::W32).unwrap();
-        let hint = (0b101111111u32 << 23) | (d::OP_S_DELAY_ALU << 16);
+        let hint = sopp(Op::SDelayAlu, 0);
         let mut out = Vec::new();
         for &w in a.dwords() {
             if w & 0xffff_0000 == hint {
@@ -406,11 +406,11 @@ mod tests {
     #[test]
     fn an_instruction_waits_on_the_results_it_reads_and_no_others() {
         let got = hints(|a| {
-            a.vop2(d::OP_V_ADD_NC_U32, 1, S::Vgpr(0), 0);
-            a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(1), 1);
-            a.vop2(d::OP_V_OR_B32, 3, S::Vgpr(1), 0);
-            a.vop2(d::OP_V_AND_B32, 4, S::Vgpr(0), 0);
-            a.vop2(d::OP_V_AND_B32, 5, S::Vgpr(3), 0);
+            a.vop2(Op::VAddNcU32, 1, S::Vgpr(0), 0);
+            a.vop2(Op::VXorB32, 2, S::Vgpr(1), 1);
+            a.vop2(Op::VOrB32, 3, S::Vgpr(1), 0);
+            a.vop2(Op::VAndB32, 4, S::Vgpr(0), 0);
+            a.vop2(Op::VAndB32, 5, S::Vgpr(3), 0);
         });
         assert_eq!(got, [(1, VALU_DEP_1), (4, VALU_DEP_1 + 1)]);
     }
@@ -418,22 +418,22 @@ mod tests {
     #[test]
     fn a_scalar_result_is_waited_on_by_cycles() {
         let got = hints(|a| {
-            a.sop2(d::OP_S_ADD_CO_U32, Sdst::Sgpr(2), S::Sgpr(2), S::Sgpr(3));
-            a.sop2(d::OP_S_LSHL_B32, Sdst::Sgpr(4), S::Sgpr(2), S::Sgpr(3));
+            a.sop2(Op::SAddCoU32, Dst::Sgpr(2), S::Sgpr(2), S::Sgpr(3));
+            a.sop2(Op::SLshlB32, Dst::Sgpr(4), S::Sgpr(2), S::Sgpr(3));
         });
         assert_eq!(got, [(1, SALU_CYCLE_1)]);
     }
 
     #[test]
     fn a_branch_outlasts_what_was_on_its_way() {
-        for branch in [d::OP_S_CBRANCH_SCC0, d::OP_S_CBRANCH_SCC1] {
+        for branch in [Op::SCbranchScc0, Op::SCbranchScc1] {
             let got = hints(|a| {
                 let over = a.new_label();
-                a.vop1(d::OP_V_SQRT_F32, 1, S::Vgpr(0));
+                a.vop1(Op::VSqrtF32, 1, S::Vgpr(0));
                 a.sopp_branch(branch, over);
-                a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(1), 1);
+                a.vop2(Op::VXorB32, 2, S::Vgpr(1), 1);
                 a.bind(over);
-                a.vop2(d::OP_V_OR_B32, 3, S::Vgpr(1), 1);
+                a.vop2(Op::VOrB32, 3, S::Vgpr(1), 1);
             });
             assert_eq!(got, []);
         }
@@ -442,9 +442,9 @@ mod tests {
     #[test]
     fn nothing_is_on_its_way_where_no_instruction_falls() {
         let got = hints(|a| {
-            a.vop2(d::OP_V_ADD_NC_U32, 1, S::Vgpr(0), 0);
-            a.sopp(d::OP_S_ENDPGM, 0);
-            a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(1), 1);
+            a.vop2(Op::VAddNcU32, 1, S::Vgpr(0), 0);
+            a.sopp(Op::SEndpgm, 0);
+            a.vop2(Op::VXorB32, 2, S::Vgpr(1), 1);
         });
         assert_eq!(got, []);
     }
@@ -452,51 +452,60 @@ mod tests {
     #[test]
     fn a_scalar_multiply_is_there_in_three_cycles_and_issues_for_two() {
         let got = hints(|a| {
-            a.sop2(d::OP_S_MUL_I32, Sdst::Sgpr(2), S::Sgpr(2), S::Sgpr(3));
-            a.sop2(d::OP_S_LSHL_B32, Sdst::Sgpr(4), S::Sgpr(2), S::Sgpr(3));
+            a.sop2(Op::SMulI32, Dst::Sgpr(2), S::Sgpr(2), S::Sgpr(3));
+            a.sop2(Op::SLshlB32, Dst::Sgpr(4), S::Sgpr(2), S::Sgpr(3));
         });
         assert_eq!(got, [(1, SALU_CYCLE_1)]);
-        let after_two = |op: u32| {
+        let after_two = |op: Op| {
             hints(|a| {
-                a.vop2(d::OP_V_ADD_NC_U32, 1, S::Vgpr(0), 0);
-                a.sop2(op, Sdst::Sgpr(2), S::Sgpr(3), S::Sgpr(3));
-                a.sop2(op, Sdst::Sgpr(4), S::Sgpr(3), S::Sgpr(3));
-                a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(1), 1);
+                a.vop2(Op::VAddNcU32, 1, S::Vgpr(0), 0);
+                a.sop2(op, Dst::Sgpr(2), S::Sgpr(3), S::Sgpr(3));
+                a.sop2(op, Dst::Sgpr(4), S::Sgpr(3), S::Sgpr(3));
+                a.vop2(Op::VXorB32, 2, S::Vgpr(1), 1);
             })
         };
-        assert_eq!(after_two(d::OP_S_ADD_CO_U32), [(3, VALU_DEP_1)]);
-        assert_eq!(after_two(d::OP_S_MUL_I32), []);
+        assert_eq!(after_two(Op::SAddCoU32), [(3, VALU_DEP_1)]);
+        assert_eq!(after_two(Op::SMulI32), []);
     }
 
     #[test]
     fn a_load_over_a_register_ends_the_wait_on_what_it_held() {
         let load = |a: &mut Asm, vdata: u8| {
-            a.vbuffer(VBuffer {
-                op: d::OP_BUFFER_LOAD_B32,
-                vdata,
-                vaddr: 0,
-                srsrc: 4,
-                soffset: Sdst::Null,
-                offset: 0,
-                offen: false,
-                idxen: false,
-                cpol: Cpol::DEFAULT,
-            });
+            a.mem(
+                Op::BufferLoadB32,
+                Dst::None,
+                Mem {
+                    base: 4,
+                    vaddr: 0,
+                    data: vdata,
+                    offen: false,
+                    ..Mem::default()
+                },
+                Cpol::DEFAULT,
+            );
         };
         let read_after_load_to = |vdata: u8| {
             hints(|a| {
-                a.vop2(d::OP_V_ADD_NC_U32, 1, S::Vgpr(0), 0);
+                a.vop2(Op::VAddNcU32, 1, S::Vgpr(0), 0);
                 load(a, vdata);
-                a.sopp(d::OP_S_WAIT_LOADCNT, 0);
-                a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(1), 1);
+                a.sopp(Op::SWaitLoadcnt, 0);
+                a.vop2(Op::VXorB32, 2, S::Vgpr(1), 1);
             })
         };
         assert_eq!(read_after_load_to(3), [(5, VALU_DEP_1)]);
         assert_eq!(read_after_load_to(1), []);
         let got = hints(|a| {
-            a.vop2(d::OP_V_ADD_NC_U32, 26, S::Vgpr(0), 0);
-            a.smem_load(d::OP_S_LOAD_B32, 26, 0, 0, Sdst::Null, Cpol::DEFAULT);
-            a.vop2(d::OP_V_XOR_B32, 2, S::Vgpr(26), 26);
+            a.vop2(Op::VAddNcU32, 26, S::Vgpr(0), 0);
+            a.mem(
+                Op::SLoadB32,
+                Dst::Sgpr(26),
+                Mem {
+                    base: 0,
+                    ..Mem::default()
+                },
+                Cpol::DEFAULT,
+            );
+            a.vop2(Op::VXorB32, 2, S::Vgpr(26), 26);
         });
         assert_eq!(got, [(3, VALU_DEP_1)]);
     }

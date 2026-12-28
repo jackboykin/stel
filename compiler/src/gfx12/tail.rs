@@ -2,10 +2,10 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use crate::gfx12::encode::{
-    Asm, EXP_DUAL_SRC_BLEND0, EXP_DUAL_SRC_BLEND1, EXP_MRT0, EXP_MRTZ, Sdst, Src, Vop3Mods,
-    WAIT_ALU_VA_VCC_0,
+    Asm, EXP_DUAL_SRC_BLEND0, EXP_DUAL_SRC_BLEND1, EXP_MRT0, EXP_MRTZ, Vop3Mods, WAIT_ALU_VA_VCC_0,
 };
-use crate::gfx12::isa_defs as d;
+use crate::gfx12::inst::{Dst, Src};
+use crate::gfx12::isa_defs::Op;
 use crate::record::{CompileError, ExportFormat, MAX_COLOR_TARGETS, PixelTail, PixelTailKey};
 
 /// Compile a format-matched GFX12 pixel export tail (`aco_select_ps_epilog.cpp` rules).
@@ -54,27 +54,23 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             }
             ExportFormat::Fp16Abgr => {
                 *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
-                asm.vop2(d::OP_V_CVT_PK_RTZ_F16_F32, v[0], Src::Vgpr(v[0]), v[1]);
-                asm.vop2(d::OP_V_CVT_PK_RTZ_F16_F32, v[1], Src::Vgpr(v[2]), v[3]);
+                asm.vop2(Op::VCvtPkRtzF16F32, v[0], Src::Vgpr(v[0]), v[1]);
+                asm.vop2(Op::VCvtPkRtzF16F32, v[1], Src::Vgpr(v[2]), v[3]);
                 // GFX11+ compressed 16-bit exports use enabled_mask = 0x3 (no COMPR bit).
                 Some(([v[0], v[1], 0, 0], 0x3))
             }
             ExportFormat::Unorm16Abgr => {
                 *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
                 asm.vop3(
-                    d::OP_V_CVT_PK_NORM_U16_F32,
-                    v[0],
-                    Src::Vgpr(v[0]),
-                    Src::Vgpr(v[1]),
-                    Src::imm_u32(0),
+                    Op::VCvtPkNormU16F32,
+                    Dst::Vgpr(v[0]),
+                    [Src::Vgpr(v[0]), Src::Vgpr(v[1]), Src::imm_u32(0)],
                     Vop3Mods::default(),
                 );
                 asm.vop3(
-                    d::OP_V_CVT_PK_NORM_U16_F32,
-                    v[1],
-                    Src::Vgpr(v[2]),
-                    Src::Vgpr(v[3]),
-                    Src::imm_u32(0),
+                    Op::VCvtPkNormU16F32,
+                    Dst::Vgpr(v[1]),
+                    [Src::Vgpr(v[2]), Src::Vgpr(v[3]), Src::imm_u32(0)],
                     Vop3Mods::default(),
                 );
                 Some(([v[0], v[1], 0, 0], 0x3))
@@ -82,19 +78,15 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             ExportFormat::Snorm16Abgr => {
                 *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
                 asm.vop3(
-                    d::OP_V_CVT_PK_NORM_I16_F32,
-                    v[0],
-                    Src::Vgpr(v[0]),
-                    Src::Vgpr(v[1]),
-                    Src::imm_u32(0),
+                    Op::VCvtPkNormI16F32,
+                    Dst::Vgpr(v[0]),
+                    [Src::Vgpr(v[0]), Src::Vgpr(v[1]), Src::imm_u32(0)],
                     Vop3Mods::default(),
                 );
                 asm.vop3(
-                    d::OP_V_CVT_PK_NORM_I16_F32,
-                    v[1],
-                    Src::Vgpr(v[2]),
-                    Src::Vgpr(v[3]),
-                    Src::imm_u32(0),
+                    Op::VCvtPkNormI16F32,
+                    Dst::Vgpr(v[1]),
+                    [Src::Vgpr(v[2]), Src::Vgpr(v[3]), Src::imm_u32(0)],
                     Vop3Mods::default(),
                 );
                 Some(([v[0], v[1], 0, 0], 0x3))
@@ -105,23 +97,19 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
                     let max_rgb = if is_int8 { 255u32 } else { 1023u32 };
                     for (ci, &vc) in v.iter().enumerate() {
                         let lim = if ci == 3 && is_int10 { 3 } else { max_rgb };
-                        asm.vop2(d::OP_V_MIN_U32, vc, Src::imm_u32(lim), vc);
+                        asm.vop2(Op::VMinU32, vc, Src::imm_u32(lim), vc);
                     }
                 }
                 asm.vop3(
-                    d::OP_V_CVT_PK_U16_U32,
-                    v[0],
-                    Src::Vgpr(v[0]),
-                    Src::Vgpr(v[1]),
-                    Src::imm_u32(0),
+                    Op::VCvtPkU16U32,
+                    Dst::Vgpr(v[0]),
+                    [Src::Vgpr(v[0]), Src::Vgpr(v[1]), Src::imm_u32(0)],
                     Vop3Mods::default(),
                 );
                 asm.vop3(
-                    d::OP_V_CVT_PK_U16_U32,
-                    v[1],
-                    Src::Vgpr(v[2]),
-                    Src::Vgpr(v[3]),
-                    Src::imm_u32(0),
+                    Op::VCvtPkU16U32,
+                    Dst::Vgpr(v[1]),
+                    [Src::Vgpr(v[2]), Src::Vgpr(v[3]), Src::imm_u32(0)],
                     Vop3Mods::default(),
                 );
                 Some(([v[0], v[1], 0, 0], 0x3))
@@ -140,24 +128,20 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
                         } else {
                             (min_rgb, max_rgb)
                         };
-                        asm.vop2(d::OP_V_MIN_I32, vc, Src::imm_u32(hi as u32), vc);
-                        asm.vop2(d::OP_V_MAX_I32, vc, Src::imm_u32(lo as u32), vc);
+                        asm.vop2(Op::VMinI32, vc, Src::imm_u32(hi as u32), vc);
+                        asm.vop2(Op::VMaxI32, vc, Src::imm_u32(lo as u32), vc);
                     }
                 }
                 asm.vop3(
-                    d::OP_V_CVT_PK_I16_I32,
-                    v[0],
-                    Src::Vgpr(v[0]),
-                    Src::Vgpr(v[1]),
-                    Src::imm_u32(0),
+                    Op::VCvtPkI16I32,
+                    Dst::Vgpr(v[0]),
+                    [Src::Vgpr(v[0]), Src::Vgpr(v[1]), Src::imm_u32(0)],
                     Vop3Mods::default(),
                 );
                 asm.vop3(
-                    d::OP_V_CVT_PK_I16_I32,
-                    v[1],
-                    Src::Vgpr(v[2]),
-                    Src::Vgpr(v[3]),
-                    Src::imm_u32(0),
+                    Op::VCvtPkI16I32,
+                    Dst::Vgpr(v[1]),
+                    [Src::Vgpr(v[2]), Src::Vgpr(v[3]), Src::imm_u32(0)],
                     Vop3Mods::default(),
                 );
                 Some(([v[0], v[1], 0, 0], 0x3))
@@ -186,14 +170,14 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             let n = m0.count_ones() as usize;
             max_vgpr = max_vgpr.max(free as u32 + n as u32);
             let mut firsts = [0u8; 4];
-            asm.sop1(d::OP_S_MOV_B32, Sdst::VccLo, Src::imm_u32(0x5555_5555));
+            asm.sop1(Op::SMovB32, Dst::VCC, Src::imm_u32(0x5555_5555));
             for k in 0..n {
                 firsts[k] = free + k as u8;
-                asm.vop2_dpp(d::OP_V_CNDMASK_B32, firsts[k], v1[k], v0[k], NEIGHBOUR);
+                asm.vop2_dpp(Op::VCndmaskB32, firsts[k], v1[k], v0[k], NEIGHBOUR);
             }
-            asm.sop1(d::OP_S_MOV_B32, Sdst::VccLo, Src::imm_u32(0xaaaa_aaaa));
+            asm.sop1(Op::SMovB32, Dst::VCC, Src::imm_u32(0xaaaa_aaaa));
             for k in 0..n {
-                asm.vop2_dpp(d::OP_V_CNDMASK_B32, v1[k], v0[k], v1[k], NEIGHBOUR);
+                asm.vop2_dpp(Op::VCndmaskB32, v1[k], v0[k], v1[k], NEIGHBOUR);
             }
             mrts.push(PackedMrt {
                 target: EXP_DUAL_SRC_BLEND0,
@@ -243,17 +227,15 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
     if key.writes_mask && key.mask_kills {
         let bit = max_vgpr as u8;
         max_vgpr += 1;
-        asm.vop2(d::OP_V_AND_B32, bit, Src::imm_u32(1), mask);
+        asm.vop2(Op::VAndB32, bit, Src::imm_u32(1), mask);
         asm.vop3(
-            d::OP_V_CMP_NE_U32,
-            Sdst::VccLo.enc() as u8,
-            Src::Vgpr(bit),
-            Src::imm_u32(0),
-            Src::imm_u32(0),
+            Op::VCmpNeU32,
+            Dst::VCC,
+            [Src::Vgpr(bit), Src::imm_u32(0), Src::imm_u32(0)],
             Vop3Mods::default(),
         );
-        asm.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_VA_VCC_0);
-        asm.sop2(d::OP_S_AND_B32, Sdst::ExecLo, Src::ExecLo, Src::VccLo);
+        asm.sopp(Op::SWaitAlu, WAIT_ALU_VA_VCC_0);
+        asm.sop2(Op::SAndB32, Dst::EXEC, Src::EXEC, Src::VCC);
     }
 
     // `MRTZ` is (depth, stencil, sample mask, alpha of the first target), all
@@ -271,20 +253,20 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             .enumerate()
             .fold(0, |m, (c, v)| m | (v.is_some() as u8) << c);
         let done = mrts.is_empty();
-        asm.exp(EXP_MRTZ, z.map(|v| v.unwrap_or(0)), channels, done, false);
+        asm.exp(EXP_MRTZ, z.map(|v| v.unwrap_or(0)), channels, done);
     }
 
     if mrts.is_empty() && !exports_z {
         // GFX11+ null export: `exp mrt0 off, off, off, off done`.
-        asm.exp(EXP_MRT0, [0, 0, 0, 0], 0x0, true, false);
+        asm.exp(EXP_MRT0, [0, 0, 0, 0], 0x0, true);
     } else {
         let last = mrts.len().saturating_sub(1);
         for (i, m) in mrts.iter().enumerate() {
-            asm.exp(m.target, m.vsrcs, m.mask, i == last, false);
+            asm.exp(m.target, m.vsrcs, m.mask, i == last);
         }
     }
 
-    asm.sopp(d::OP_S_ENDPGM, 0);
+    asm.sopp(Op::SEndpgm, 0);
     let (code, exec_size) = asm
         .finish()
         .map_err(|err| CompileError::new(format!("gfx12 pixel tail assembly failed: {err}")))?;

@@ -3,7 +3,6 @@ use alloc::vec::Vec;
 use super::decode::{self, Op, Unit};
 use super::effects::VGPR_BASE;
 use super::encode::sopp;
-use super::isa_defs as d;
 use super::settle::At;
 
 #[derive(Clone, Copy)]
@@ -19,33 +18,33 @@ enum Counter {
 use Counter::{Ds, Exp, Km, Load, Sample, Store};
 
 struct Wait {
-    op: u32,
+    op: Op,
     most: u8,
 }
 
 const WAITS: [Wait; 6] = [
     Wait {
-        op: d::OP_S_WAIT_LOADCNT,
+        op: Op::SWaitLoadcnt,
         most: 62,
     },
     Wait {
-        op: d::OP_S_WAIT_DSCNT,
+        op: Op::SWaitDscnt,
         most: 62,
     },
     Wait {
-        op: d::OP_S_WAIT_SAMPLECNT,
+        op: Op::SWaitSamplecnt,
         most: 62,
     },
     Wait {
-        op: d::OP_S_WAIT_STORECNT,
+        op: Op::SWaitStorecnt,
         most: 62,
     },
     Wait {
-        op: d::OP_S_WAIT_KMCNT,
+        op: Op::SWaitKmcnt,
         most: 30,
     },
     Wait {
-        op: d::OP_S_WAIT_EXPCNT,
+        op: Op::SWaitExpcnt,
         most: 6,
     },
 ];
@@ -101,7 +100,9 @@ impl State {
 
     pub(super) fn step(&mut self, at: &At<'_>, out: &mut Vec<u32>) {
         let inst = at.inst;
-        self.settle(Exp as usize, inst.wait_exp);
+        if inst.wait_exp < 7 {
+            self.settle(Exp as usize, inst.wait_exp);
+        }
         let ends = inst.op == Op::SEndpgm;
         let drain = at.drain || ends || inst.op == Op::SSetpcB64;
         let need: [u8; 6] = core::array::from_fn(|counter| {
@@ -120,7 +121,7 @@ impl State {
         let both = load != NO_WAIT && ds != NO_WAIT;
         if both {
             let left = u16::from(load) << 8 | u16::from(ds);
-            out.push(sopp(d::OP_S_WAIT_LOADCNT_DSCNT, left));
+            out.push(sopp(Op::SWaitLoadcntDscnt, left));
         }
         for (counter, left) in need.into_iter().enumerate() {
             if left != NO_WAIT {

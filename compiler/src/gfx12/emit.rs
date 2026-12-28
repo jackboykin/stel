@@ -7,9 +7,10 @@ use super::rsrc::{
 };
 use crate::WaveSize;
 use crate::gfx12::encode::{
-    Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Cpol, Label, MAX_SGPRS, MAX_VGPRS, Sdst,
-    Src, VBuffer, VGlobal, VImage, VSample, VScratch, Vop3Mods, Vop3pMods,
+    Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Label, MAX_SGPRS, MAX_VGPRS, Vop3Mods,
+    Vop3pMods,
 };
+use crate::gfx12::inst::{Cpol, Dst, EXEC_HI, Img, M0, Mem, NULL, Src, TTMP0};
 use crate::gfx12::isa_defs as d;
 use crate::ir::{
     Atomic, Bank, BinOp, BlockId, BufAtomic, CmpOp, Factors, Function, Lane, Op, Part, Term, UnOp,
@@ -19,9 +20,18 @@ use crate::lower::{LoweredCompute, LoweredPixel, LoweredVertex};
 use crate::record::{CompileError, ComputeShader, PixelShader, VertexShader};
 use crate::regalloc::{self, EdgeCopy, PhysLoc, RegAlloc};
 
+fn own_sgpr(r: u8) -> Result<u8, CompileError> {
+    if r < MAX_SGPRS {
+        return Ok(r);
+    }
+    Err(CompileError::new(format!(
+        "gfx12 emit: s{r} is not the allocator's to give"
+    )))
+}
+
 fn read(at: PhysLoc) -> Result<Src, CompileError> {
     match at {
-        PhysLoc::Sgpr(r) => Ok(Src::Sgpr(r)),
+        PhysLoc::Sgpr(r) => Ok(Src::Sgpr(own_sgpr(r)?)),
         PhysLoc::Vgpr(r) => Ok(Src::Vgpr(r)),
         PhysLoc::Scc => Err(CompileError::new(
             "gfx12 emit: cannot read Scc directly as Src",
@@ -368,15 +378,14 @@ impl<'a> Emitter<'a> {
     fn read_lane(&mut self, v: u8, l: Src, dst: Option<Val>) -> Result<(), CompileError> {
         let v = Src::Vgpr(v);
         let sd = self.sdst(dst, "a lane read")?;
-        let (op, unread) = (d::OP_V_READLANE_B32, Src::Sgpr(0));
-        self.asm
-            .vop3(op, sd.enc() as u8, v, l, unread, Vop3Mods::default());
+        let (op, unread) = (d::Op::VReadlaneB32, Src::Sgpr(0));
+        self.asm.vop3(op, sd, [v, l, unread], Vop3Mods::default());
         Ok(())
     }
 
     fn sgpr(&self, v: Val) -> Result<u8, CompileError> {
         match self.loc_of(v)? {
-            PhysLoc::Sgpr(r) => Ok(r),
+            PhysLoc::Sgpr(r) => own_sgpr(r),
             other => Err(CompileError::new(format!(
                 "gfx12 emit: expected Sgpr for {v:?}, got {other:?}"
             ))),
@@ -392,20 +401,20 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn sdst(&self, dst: Option<Val>, what: &str) -> Result<Sdst, CompileError> {
-        Ok(Sdst::Sgpr(self.sgpr(Self::need_dst(dst, what)?)?))
+    fn sdst(&self, dst: Option<Val>, what: &str) -> Result<Dst, CompileError> {
+        Ok(Dst::Sgpr(self.sgpr(Self::need_dst(dst, what)?)?))
     }
 
     fn vdst(&self, dst: Option<Val>, what: &str) -> Result<u8, CompileError> {
         self.vgpr(Self::need_dst(dst, what)?)
     }
 
-    fn base(&self, base: Option<Val>) -> Result<Sdst, CompileError> {
-        base.map_or(Ok(Sdst::Null), |b| Ok(Sdst::Sgpr(self.sgpr(b)?)))
+    fn sgpr_or_null(&self, v: Option<Val>) -> Result<u8, CompileError> {
+        v.map_or(Ok(NULL), |v| self.sgpr(v))
     }
 
-    fn coords<const N: usize>(&self, coords: &[Val]) -> Result<[u8; N], CompileError> {
-        let mut at = [0; N];
+    fn coords(&self, coords: &[Val]) -> Result<[u8; 5], CompileError> {
+        let mut at = [0; 5];
         for (at, &c) in at.iter_mut().zip(coords) {
             *at = self.vgpr(c)?;
         }
@@ -418,7 +427,7 @@ impl<'a> Emitter<'a> {
                 let w = self.func.info(d).width;
                 if src != Src::Sgpr(r) {
                     self.asm
-                        .sop1(over(&SOP1, d::OP_S_MOV_B32, w)?, Sdst::Sgpr(r), src);
+                        .sop1(over(&SOP1, d::Op::SMovB32, w)?, Dst::Sgpr(r), src);
                 }
             }
             PhysLoc::Vgpr(r) => {
@@ -439,14 +448,14 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_v_mov(&mut self, vdst: u8, src: Src) {
-        self.asm.vop1(d::OP_V_MOV_B32, vdst, src);
+        self.asm.vop1(d::Op::VMovB32, vdst, src);
     }
 
-    fn emit_s_mov(&mut self, dst: Sdst, src: Src) {
-        self.asm.sop1(d::OP_S_MOV_B32, dst, src);
+    fn emit_s_mov(&mut self, dst: Dst, src: Src) {
+        self.asm.sop1(d::Op::SMovB32, dst, src);
     }
 
-    fn on_lanes(&self, twins: &[Twin], op: u32) -> Result<u32, CompileError> {
+    fn on_lanes(&self, twins: &[Twin], op: d::Op) -> Result<d::Op, CompileError> {
         over(twins, op, self.func.wave.mask_dwords())
     }
 
@@ -457,39 +466,30 @@ impl<'a> Emitter<'a> {
             (Some(x), Some(y)) if x != y => {
                 self.used_scratch_sgpr = true;
                 let scratch = self.ra.scratch_sgpr;
-                self.emit_s_mov(Sdst::Sgpr(scratch), b);
+                self.emit_s_mov(Dst::Sgpr(scratch), b);
                 Src::Sgpr(scratch)
             }
             _ => b,
         }
     }
 
-    fn emit_sop2(&mut self, op: u32, dst: Sdst, a: Src, b: Src) {
+    fn emit_sop2(&mut self, op: d::Op, dst: Dst, a: Src, b: Src) {
         let b = self.one_literal(a, b);
         self.asm.sop2(op, dst, a, b);
     }
 
-    fn emit_sopc(&mut self, op: u32, a: Src, b: Src) {
+    fn emit_sopc(&mut self, op: d::Op, a: Src, b: Src) {
         let b = self.one_literal(a, b);
         self.asm.sopc(op, a, b);
     }
 
-    /// Emit a binary VALU op whose VOP2 opcode is `vop2_op` (and VOP3 opcode is
-    /// `vop2_op + d::VOP3_FROM_VOP2`). Uses VOP2 when `b` is a VGPR, else promotes to VOP3.
-    fn emit_valu_bin(&mut self, vop2_op: u32, vdst: u8, a: Src, b: Src, commutative: bool) {
+    fn emit_valu_bin(&mut self, vop2_op: d::Op, vdst: u8, a: Src, b: Src, commutative: bool) {
         if let Some(vb) = b.vgpr_index() {
             self.asm.vop2(vop2_op, vdst, a, vb);
         } else if commutative && let Some(va) = a.vgpr_index() {
             self.asm.vop2(vop2_op, vdst, b, va);
         } else {
-            self.emit_vop3(
-                vop2_op + d::VOP3_FROM_VOP2,
-                vdst,
-                a,
-                b,
-                Src::imm_u32(0),
-                Vop3Mods::default(),
-            );
+            self.emit_vop3(vop2_op, vdst, a, b, Src::imm_u32(0), Vop3Mods::default());
         }
     }
 
@@ -499,17 +499,16 @@ impl<'a> Emitter<'a> {
     /// that one goes to the scratch sgpr, which the bus then has room for.
     /// The third operand may be a lane mask (`v_cndmask_b32`), which must stay
     /// scalar, so it takes its place on the bus first.
-    fn emit_vop3(&mut self, vop3_op: u32, dst: u8, a: Src, b: Src, c: Src, mods: Vop3Mods) {
+    fn emit_vop3(&mut self, vop3_op: d::Op, dst: u8, a: Src, b: Src, c: Src, mods: Vop3Mods) {
         let [a, b, c] = self.valu_sources([a, b, c]);
-        self.asm.vop3(vop3_op, dst, a, b, c, mods);
+        self.asm.vop3(vop3_op, Dst::Vgpr(dst), [a, b, c], mods);
     }
 
     fn valu_sources(&mut self, [mut a, mut b, mut c]: [Src; 3]) -> [Src; 3] {
-        let is_const_bus = |s: Src| {
-            matches!(
-                s,
-                Src::Sgpr(_) | Src::VccLo | Src::VccHi | Src::Ttmp(_) | Src::ExecLo | Src::Lit(_)
-            )
+        let is_const_bus = |s: Src| match s {
+            Src::Sgpr(r) => !matches!(r, NULL | M0 | EXEC_HI),
+            Src::Lit(_) => true,
+            Src::Vgpr(_) | Src::Inline(_) | Src::Scc => false,
         };
         let mut bus_count = 0;
         let mut lit_val: Option<u32> = None;
@@ -525,7 +524,7 @@ impl<'a> Emitter<'a> {
             } else if over {
                 self.used_scratch_sgpr = true;
                 let ss = self.ra.scratch_sgpr;
-                self.emit_s_mov(Sdst::Sgpr(ss), *s);
+                self.emit_s_mov(Dst::Sgpr(ss), *s);
                 *s = Src::Sgpr(ss);
             }
             bus_count += is_const_bus(*s) as u32;
@@ -566,7 +565,7 @@ impl<'a> Emitter<'a> {
         }
         let pc_sgpr = self.sgpr(pc)?;
         self.asm
-            .sop1(d::OP_S_SETPC_B64, Sdst::Sgpr(0), Src::Sgpr(pc_sgpr));
+            .sop1(d::Op::SSetpcB64, Dst::Sgpr(0), Src::Sgpr(pc_sgpr));
         Ok(())
     }
 
@@ -593,14 +592,14 @@ impl<'a> Emitter<'a> {
 
             match &blk.term {
                 Term::EndPgm => {
-                    self.asm.sopp(d::OP_S_ENDPGM, 0);
+                    self.asm.sopp(d::Op::SEndpgm, 0);
                 }
                 Term::TailJump { pc, outputs } => self.emit_tail_jump(*pc, outputs)?,
                 Term::Branch(target) => {
                     let target = *target;
                     self.emit_edge_copies(cur, target)?;
                     if next_fallthrough != Some(target) {
-                        self.asm.sopp_branch(d::OP_S_BRANCH, self.labels[target.0]);
+                        self.asm.sopp_branch(d::Op::SBranch, self.labels[target.0]);
                     }
                 }
                 Term::CondBranchScc {
@@ -608,8 +607,8 @@ impl<'a> Emitter<'a> {
                 } => self.emit_cond_branch(
                     cur,
                     next_fallthrough,
-                    (d::OP_S_CBRANCH_SCC1, *if_true),
-                    (d::OP_S_CBRANCH_SCC0, *if_false),
+                    (d::Op::SCbranchScc1, *if_true),
+                    (d::Op::SCbranchScc0, *if_false),
                 )?,
                 Term::CondBranchExecZ {
                     if_zero,
@@ -617,8 +616,8 @@ impl<'a> Emitter<'a> {
                 } => self.emit_cond_branch(
                     cur,
                     next_fallthrough,
-                    (d::OP_S_CBRANCH_EXECZ, *if_zero),
-                    (d::OP_S_CBRANCH_EXECNZ, *if_nonzero),
+                    (d::Op::SCbranchExecz, *if_zero),
+                    (d::Op::SCbranchExecnz, *if_nonzero),
                 )?,
             }
         }
@@ -634,8 +633,8 @@ impl<'a> Emitter<'a> {
         &mut self,
         cur: BlockId,
         next: Option<BlockId>,
-        a: (u32, BlockId),
-        b: (u32, BlockId),
+        a: (d::Op, BlockId),
+        b: (d::Op, BlockId),
     ) -> Result<(), CompileError> {
         let copies_a = self.ra.edge_copies.get(&(cur, a.1)).cloned();
         let copies_b = self.ra.edge_copies.get(&(cur, b.1)).cloned();
@@ -647,7 +646,7 @@ impl<'a> Emitter<'a> {
                 self.asm.sopp_branch(b.0, label_b);
             } else {
                 self.asm.sopp_branch(a.0, label_a);
-                self.asm.sopp_branch(d::OP_S_BRANCH, label_b);
+                self.asm.sopp_branch(d::Op::SBranch, label_b);
             }
             return Ok(());
         }
@@ -656,13 +655,13 @@ impl<'a> Emitter<'a> {
         if let Some(cs) = copies_a {
             self.emit_copy_list(&cs)?;
         }
-        self.asm.sopp_branch(d::OP_S_BRANCH, label_a);
+        self.asm.sopp_branch(d::Op::SBranch, label_a);
         self.asm.bind(on_b);
         if let Some(cs) = copies_b {
             self.emit_copy_list(&cs)?;
         }
         if next != Some(b.1) {
-            self.asm.sopp_branch(d::OP_S_BRANCH, label_b);
+            self.asm.sopp_branch(d::Op::SBranch, label_b);
         }
         Ok(())
     }
@@ -697,7 +696,7 @@ impl<'a> Emitter<'a> {
             for k in 0..c.width {
                 match (c.dst, c.src) {
                     (PhysLoc::Sgpr(d), PhysLoc::Sgpr(s)) => {
-                        self.emit_s_mov(Sdst::Sgpr(d + k), Src::Sgpr(s + k));
+                        self.emit_s_mov(Dst::Sgpr(d + k), Src::Sgpr(s + k));
                     }
                     (PhysLoc::Vgpr(d), PhysLoc::Vgpr(s)) => {
                         self.emit_v_mov(d + k, Src::Vgpr(s + k));
@@ -727,10 +726,10 @@ impl<'a> Emitter<'a> {
                 let vd = self.vdst(dst, "LaneId")?;
                 let (all, zero) = (Src::imm_u32(!0), Src::imm_u32(0));
                 let mods = Vop3Mods::default();
-                self.emit_vop3(d::OP_V_MBCNT_LO_U32_B32, vd, all, zero, zero, mods);
+                self.emit_vop3(d::Op::VMbcntLoU32B32, vd, all, zero, zero, mods);
                 if self.func.wave == WaveSize::W64 {
                     let low = Src::Vgpr(vd);
-                    self.emit_vop3(d::OP_V_MBCNT_HI_U32_B32, vd, all, low, zero, mods);
+                    self.emit_vop3(d::Op::VMbcntHiU32B32, vd, all, low, zero, mods);
                 }
             }
             Op::Const(c) => {
@@ -741,10 +740,10 @@ impl<'a> Emitter<'a> {
                 match self.loc_of(d)? {
                     PhysLoc::Sgpr(r) => {
                         let w = self.func.info(d).width;
-                        self.emit_s_mov(Sdst::Sgpr(r), Src::imm_u32(c));
+                        self.emit_s_mov(Dst::Sgpr(r), Src::imm_u32(c));
                         if w == 2 {
                             let sign = Src::imm_u32((c as i32 >> 31) as u32);
-                            self.emit_s_mov(Sdst::Sgpr(r + 1), sign);
+                            self.emit_s_mov(Dst::Sgpr(r + 1), sign);
                         }
                     }
                     PhysLoc::Vgpr(r) => {
@@ -761,23 +760,28 @@ impl<'a> Emitter<'a> {
                 // s_getpc_b64 gives 48 bits, which GFX12 leaves unextended.
                 let from = self.asm.getpc(r);
                 let hi = Src::Sgpr(r + 1);
-                self.asm.sop1(d::OP_S_SEXT_I32_I16, Sdst::Sgpr(r + 1), hi);
+                self.asm.sop1(d::Op::SSextI32I16, Dst::Sgpr(r + 1), hi);
                 self.asm.add_data_offset(r, from);
-                self.emit_sop2(
-                    d::OP_S_ADD_CO_CI_U32,
-                    Sdst::Sgpr(r + 1),
-                    hi,
-                    Src::Inline(0x80),
-                );
+                self.emit_sop2(d::Op::SAddCoCiU32, Dst::Sgpr(r + 1), hi, Src::Inline(0x80));
             }
             Op::WorkgroupId(axis) => {
                 // GFX12: workgroup IDs arrive in read-only trap-temp registers:
                 // X = ttmp9[31:0], Y = ttmp7[15:0], Z = ttmp7[31:16].
                 let sd = self.sdst(dst, "WorkgroupId")?;
                 match axis {
-                    0 => self.emit_s_mov(sd, Src::Ttmp(9)),
-                    1 => self.emit_sop2(d::OP_S_BFE_U32, sd, Src::Ttmp(7), Src::Lit(0x0010_0000)),
-                    2 => self.emit_sop2(d::OP_S_BFE_U32, sd, Src::Ttmp(7), Src::Lit(0x0010_0010)),
+                    0 => self.emit_s_mov(sd, Src::Sgpr(TTMP0 + 9)),
+                    1 => self.emit_sop2(
+                        d::Op::SBfeU32,
+                        sd,
+                        Src::Sgpr(TTMP0 + 7),
+                        Src::Lit(0x0010_0000),
+                    ),
+                    2 => self.emit_sop2(
+                        d::Op::SBfeU32,
+                        sd,
+                        Src::Sgpr(TTMP0 + 7),
+                        Src::Lit(0x0010_0010),
+                    ),
                     other => {
                         return Err(CompileError::new(format!(
                             "gfx12 emit: invalid WorkgroupId axis {other}"
@@ -807,9 +811,10 @@ impl<'a> Emitter<'a> {
             }
             Op::RowStore { row, lane, data } => {
                 let (x, l) = (self.src_of(data)?, self.lane_src(lane)?);
-                let (op, unread) = (d::OP_V_WRITELANE_B32, Src::Sgpr(0));
+                let (op, unread) = (d::Op::VWritelaneB32, Src::Sgpr(0));
                 let mods = Vop3Mods::default();
-                self.asm.vop3(op, self.ra.row_vgpr(row), x, l, unread, mods);
+                self.asm
+                    .vop3(op, Dst::Vgpr(self.ra.row_vgpr(row)), [x, l, unread], mods);
             }
             Op::Combine(ref elems) => {
                 // The elements move into `base + i` in parallel: one may sit where
@@ -856,7 +861,7 @@ impl<'a> Emitter<'a> {
                 {
                     match to {
                         Src::Vgpr(r) => self.emit_v_mov(r, from),
-                        Src::Sgpr(r) => self.emit_s_mov(Sdst::Sgpr(r), from),
+                        Src::Sgpr(r) => self.emit_s_mov(Dst::Sgpr(r), from),
                         _ => return Err(CompileError::new("gfx12 emit: move into a constant")),
                     }
                 }
@@ -878,44 +883,32 @@ impl<'a> Emitter<'a> {
                     let zero = Src::imm_u32(0);
                     let vop1 = match op {
                         _ if self.func.info(d).width == 2 => match op {
-                            UnOp::Floor => d::OP_V_FLOOR_F64,
-                            UnOp::Ceil => d::OP_V_CEIL_F64,
-                            UnOp::Trunc => d::OP_V_TRUNC_F64,
-                            UnOp::Rndne => d::OP_V_RNDNE_F64,
-                            UnOp::FrexpMant => d::OP_V_FREXP_MANT_F64,
-                            UnOp::CvtF64I32 => d::OP_V_CVT_F64_I32,
-                            UnOp::CvtF64U32 => d::OP_V_CVT_F64_U32,
-                            UnOp::CvtF64F32 => d::OP_V_CVT_F64_F32,
+                            UnOp::Floor => d::Op::VFloorF64,
+                            UnOp::Ceil => d::Op::VCeilF64,
+                            UnOp::Trunc => d::Op::VTruncF64,
+                            UnOp::Rndne => d::Op::VRndneF64,
+                            UnOp::FrexpMant => d::Op::VFrexpMantF64,
+                            UnOp::CvtF64I32 => d::Op::VCvtF64I32,
+                            UnOp::CvtF64U32 => d::Op::VCvtF64U32,
+                            UnOp::CvtF64F32 => d::Op::VCvtF64F32,
                             _ => return Err(no_form("double", op)),
                         },
                         UnOp::Neg => {
-                            self.emit_valu_bin(d::OP_V_SUB_NC_U32, vd, zero, sa, false);
+                            self.emit_valu_bin(d::Op::VSubNcU32, vd, zero, sa, false);
                             return Ok(());
                         }
                         UnOp::Abs => {
                             let sv = self.scratch_vgpr();
-                            self.emit_valu_bin(d::OP_V_SUB_NC_U32, sv, zero, sa, false);
-                            self.emit_valu_bin(d::OP_V_MAX_I32, vd, sa, Src::Vgpr(sv), true);
+                            self.emit_valu_bin(d::Op::VSubNcU32, sv, zero, sa, false);
+                            self.emit_valu_bin(d::Op::VMaxI32, vd, sa, Src::Vgpr(sv), true);
                             return Ok(());
                         }
                         UnOp::NegF => {
-                            self.emit_valu_bin(
-                                d::OP_V_XOR_B32,
-                                vd,
-                                Src::Lit(0x8000_0000),
-                                sa,
-                                true,
-                            );
+                            self.emit_valu_bin(d::Op::VXorB32, vd, Src::Lit(0x8000_0000), sa, true);
                             return Ok(());
                         }
                         UnOp::AbsF => {
-                            self.emit_valu_bin(
-                                d::OP_V_AND_B32,
-                                vd,
-                                Src::Lit(0x7fff_ffff),
-                                sa,
-                                true,
-                            );
+                            self.emit_valu_bin(d::Op::VAndB32, vd, Src::Lit(0x7fff_ffff), sa, true);
                             return Ok(());
                         }
                         // The half-precision side is the low half of its
@@ -923,7 +916,7 @@ impl<'a> Emitter<'a> {
                         // 256 VGPRs; a constant there would read as f16, so
                         // one comes in through a VGPR.
                         UnOp::CvtF16F32 => {
-                            let op = d::OP_V_CVT_F16_F32 + d::VOP3_FROM_VOP1;
+                            let op = d::Op::VCvtF16F32;
                             self.emit_vop3(op, vd, sa, zero, zero, Vop3Mods::default());
                             return Ok(());
                         }
@@ -935,25 +928,25 @@ impl<'a> Emitter<'a> {
                                 sa = Src::Vgpr(sv);
                             }
                             let base = match op {
-                                UnOp::CvtF32F16 => d::OP_V_CVT_F32_F16,
-                                UnOp::CvtF32Fp8 => d::OP_V_CVT_F32_FP8,
-                                _ => d::OP_V_CVT_F32_BF8,
+                                UnOp::CvtF32F16 => d::Op::VCvtF32F16,
+                                UnOp::CvtF32Fp8 => d::Op::VCvtF32Fp8,
+                                _ => d::Op::VCvtF32Bf8,
                             };
-                            let op = base + d::VOP3_FROM_VOP1;
+                            let op = base;
                             self.emit_vop3(op, vd, sa, zero, zero, Vop3Mods::default());
                             return Ok(());
                         }
                         UnOp::CvtFp8F32 | UnOp::CvtBf8F32 => {
                             let hw = match op {
-                                UnOp::CvtFp8F32 => d::OP_V_CVT_PK_FP8_F32,
-                                _ => d::OP_V_CVT_PK_BF8_F32,
+                                UnOp::CvtFp8F32 => d::Op::VCvtPkFp8F32,
+                                _ => d::Op::VCvtPkBf8F32,
                             };
                             self.emit_vop3(hw, vd, sa, sa, zero, Vop3Mods::default());
                             return Ok(());
                         }
                         UnOp::BitCount => {
                             self.emit_vop3(
-                                d::OP_V_BCNT_U32_B32,
+                                d::Op::VBcntU32B32,
                                 vd,
                                 sa,
                                 Src::Inline(0x80),
@@ -962,47 +955,52 @@ impl<'a> Emitter<'a> {
                             );
                             return Ok(());
                         }
-                        UnOp::BitReverse => d::OP_V_BFREV_B32,
-                        UnOp::Ctz => d::OP_V_CTZ_I32_B32,
-                        UnOp::Clz => d::OP_V_CLZ_I32_U32,
-                        UnOp::Not => d::OP_V_NOT_B32,
-                        UnOp::Rcp => d::OP_V_RCP_F32,
-                        UnOp::Rsq => d::OP_V_RSQ_F32,
-                        UnOp::Sqrt => d::OP_V_SQRT_F32,
-                        UnOp::Exp2 => d::OP_V_EXP_F32,
-                        UnOp::Log2 => d::OP_V_LOG_F32,
-                        UnOp::Sin => d::OP_V_SIN_F32,
-                        UnOp::Cos => d::OP_V_COS_F32,
-                        UnOp::Floor => d::OP_V_FLOOR_F32,
-                        UnOp::Ceil => d::OP_V_CEIL_F32,
-                        UnOp::Trunc => d::OP_V_TRUNC_F32,
-                        UnOp::Rndne => d::OP_V_RNDNE_F32,
-                        UnOp::FrexpMant => d::OP_V_FREXP_MANT_F32,
-                        UnOp::FrexpExp if self.func.info(a).width == 2 => d::OP_V_FREXP_EXP_I32_F64,
-                        UnOp::FrexpExp => d::OP_V_FREXP_EXP_I32_F32,
-                        UnOp::CvtF32I32 => d::OP_V_CVT_F32_I32,
-                        UnOp::CvtF32U32 => d::OP_V_CVT_F32_U32,
-                        UnOp::CvtF32Ubyte(k) => d::OP_V_CVT_F32_UBYTE0 + u32::from(k),
-                        UnOp::CvtI32F32 => d::OP_V_CVT_I32_F32,
-                        UnOp::CvtU32F32 => d::OP_V_CVT_U32_F32,
-                        UnOp::CvtI32F64 => d::OP_V_CVT_I32_F64,
-                        UnOp::CvtU32F64 => d::OP_V_CVT_U32_F64,
-                        UnOp::CvtF32F64 => d::OP_V_CVT_F32_F64,
+                        UnOp::BitReverse => d::Op::VBfrevB32,
+                        UnOp::Ctz => d::Op::VCtzI32B32,
+                        UnOp::Clz => d::Op::VClzI32U32,
+                        UnOp::Not => d::Op::VNotB32,
+                        UnOp::Rcp => d::Op::VRcpF32,
+                        UnOp::Rsq => d::Op::VRsqF32,
+                        UnOp::Sqrt => d::Op::VSqrtF32,
+                        UnOp::Exp2 => d::Op::VExpF32,
+                        UnOp::Log2 => d::Op::VLogF32,
+                        UnOp::Sin => d::Op::VSinF32,
+                        UnOp::Cos => d::Op::VCosF32,
+                        UnOp::Floor => d::Op::VFloorF32,
+                        UnOp::Ceil => d::Op::VCeilF32,
+                        UnOp::Trunc => d::Op::VTruncF32,
+                        UnOp::Rndne => d::Op::VRndneF32,
+                        UnOp::FrexpMant => d::Op::VFrexpMantF32,
+                        UnOp::FrexpExp if self.func.info(a).width == 2 => d::Op::VFrexpExpI32F64,
+                        UnOp::FrexpExp => d::Op::VFrexpExpI32F32,
+                        UnOp::CvtF32I32 => d::Op::VCvtF32I32,
+                        UnOp::CvtF32U32 => d::Op::VCvtF32U32,
+                        UnOp::CvtF32Ubyte(k) => match k {
+                            0 => d::Op::VCvtF32Ubyte0,
+                            1 => d::Op::VCvtF32Ubyte1,
+                            2 => d::Op::VCvtF32Ubyte2,
+                            _ => d::Op::VCvtF32Ubyte3,
+                        },
+                        UnOp::CvtI32F32 => d::Op::VCvtI32F32,
+                        UnOp::CvtU32F32 => d::Op::VCvtU32F32,
+                        UnOp::CvtI32F64 => d::Op::VCvtI32F64,
+                        UnOp::CvtU32F64 => d::Op::VCvtU32F64,
+                        UnOp::CvtF32F64 => d::Op::VCvtF32F64,
                         UnOp::CvtF64I32 | UnOp::CvtF64U32 | UnOp::CvtF64F32 => {
                             return Err(no_form("single", op));
                         }
                     };
                     self.asm.vop1(vop1, vd, sa);
                 } else {
-                    let sd = Sdst::Sgpr(self.sgpr(d)?);
+                    let sd = Dst::Sgpr(self.sgpr(d)?);
                     let sop1 = match op {
-                        UnOp::Not => d::OP_S_NOT_B32,
-                        UnOp::Ctz => d::OP_S_CTZ_I32_B32,
-                        UnOp::Clz => d::OP_S_CLZ_I32_U32,
-                        UnOp::BitCount => d::OP_S_BCNT1_I32_B32,
-                        UnOp::BitReverse => d::OP_S_BREV_B32,
+                        UnOp::Not => d::Op::SNotB32,
+                        UnOp::Ctz => d::Op::SCtzI32B32,
+                        UnOp::Clz => d::Op::SClzI32U32,
+                        UnOp::BitCount => d::Op::SBcnt1I32B32,
+                        UnOp::BitReverse => d::Op::SBrevB32,
                         UnOp::Neg if self.func.info(a).width == 1 => {
-                            self.emit_sop2(d::OP_S_SUB_CO_I32, sd, Src::imm_u32(0), sa);
+                            self.emit_sop2(d::Op::SSubCoI32, sd, Src::imm_u32(0), sa);
                             return Ok(());
                         }
                         _ => return Err(no_form("scalar", op)),
@@ -1020,72 +1018,68 @@ impl<'a> Emitter<'a> {
                     let mods = Vop3Mods::default();
                     match op {
                         _ if self.func.info(d).width == 2 => match op {
-                            BinOp::AddF => self.emit_valu_bin(d::OP_V_ADD_F64, vd, sa, sb, true),
+                            BinOp::AddF => self.emit_valu_bin(d::Op::VAddF64, vd, sa, sb, true),
                             BinOp::SubF => {
-                                let op = d::OP_V_ADD_F64 + d::VOP3_FROM_VOP2;
+                                let op = d::Op::VAddF64;
                                 let neg = [false, true, false];
                                 self.emit_vop3(op, vd, sa, sb, zero, Vop3Mods { neg, ..mods });
                             }
-                            BinOp::MulF => self.emit_valu_bin(d::OP_V_MUL_F64, vd, sa, sb, true),
-                            BinOp::MinF => {
-                                self.emit_valu_bin(d::OP_V_MIN_NUM_F64, vd, sa, sb, true)
-                            }
-                            BinOp::MaxF => {
-                                self.emit_valu_bin(d::OP_V_MAX_NUM_F64, vd, sa, sb, true)
-                            }
+                            BinOp::MulF => self.emit_valu_bin(d::Op::VMulF64, vd, sa, sb, true),
+                            BinOp::MinF => self.emit_valu_bin(d::Op::VMinNumF64, vd, sa, sb, true),
+                            BinOp::MaxF => self.emit_valu_bin(d::Op::VMaxNumF64, vd, sa, sb, true),
                             BinOp::Ldexp => {
-                                self.emit_vop3(d::OP_V_LDEXP_F64, vd, sa, sb, zero, mods)
+                                self.emit_vop3(d::Op::VLdexpF64, vd, sa, sb, zero, mods)
                             }
                             _ => return Err(no_form("double", op)),
                         },
-                        BinOp::Add => self.emit_valu_bin(d::OP_V_ADD_NC_U32, vd, sa, sb, true),
+                        BinOp::Add => self.emit_valu_bin(d::Op::VAddNcU32, vd, sa, sb, true),
                         BinOp::Sub => {
-                            self.emit_v_sub(d::OP_V_SUB_NC_U32, d::OP_V_SUBREV_NC_U32, vd, sa, sb)
+                            self.emit_v_sub(d::Op::VSubNcU32, d::Op::VSubrevNcU32, vd, sa, sb)
                         }
-                        BinOp::Mul => self.emit_vop3(d::OP_V_MUL_LO_U32, vd, sa, sb, zero, mods),
-                        BinOp::MulU24 => self.emit_valu_bin(d::OP_V_MUL_U32_U24, vd, sa, sb, true),
-                        BinOp::MulHiU => self.emit_vop3(d::OP_V_MUL_HI_U32, vd, sa, sb, zero, mods),
-                        BinOp::MulHiI => self.emit_vop3(d::OP_V_MUL_HI_I32, vd, sa, sb, zero, mods),
-                        BinOp::Ldexp => self.emit_vop3(d::OP_V_LDEXP_F32, vd, sa, sb, zero, mods),
-                        BinOp::And => self.emit_valu_bin(d::OP_V_AND_B32, vd, sa, sb, true),
-                        BinOp::Or => self.emit_valu_bin(d::OP_V_OR_B32, vd, sa, sb, true),
-                        BinOp::Xor => self.emit_valu_bin(d::OP_V_XOR_B32, vd, sa, sb, true),
+                        BinOp::Mul => self.emit_vop3(d::Op::VMulLoU32, vd, sa, sb, zero, mods),
+                        BinOp::MulU24 => self.emit_valu_bin(d::Op::VMulU32U24, vd, sa, sb, true),
+                        BinOp::MulHiU => self.emit_vop3(d::Op::VMulHiU32, vd, sa, sb, zero, mods),
+                        BinOp::MulHiI => self.emit_vop3(d::Op::VMulHiI32, vd, sa, sb, zero, mods),
+                        BinOp::Ldexp => self.emit_vop3(d::Op::VLdexpF32, vd, sa, sb, zero, mods),
+                        BinOp::And => self.emit_valu_bin(d::Op::VAndB32, vd, sa, sb, true),
+                        BinOp::Or => self.emit_valu_bin(d::Op::VOrB32, vd, sa, sb, true),
+                        BinOp::Xor => self.emit_valu_bin(d::Op::VXorB32, vd, sa, sb, true),
                         // The vector shifts take the shift first, the value second.
-                        BinOp::Shl => self.emit_valu_bin(d::OP_V_LSHLREV_B32, vd, sb, sa, false),
-                        BinOp::Lshr => self.emit_valu_bin(d::OP_V_LSHRREV_B32, vd, sb, sa, false),
-                        BinOp::Ashr => self.emit_valu_bin(d::OP_V_ASHRREV_I32, vd, sb, sa, false),
-                        BinOp::MinI => self.emit_valu_bin(d::OP_V_MIN_I32, vd, sa, sb, true),
-                        BinOp::MaxI => self.emit_valu_bin(d::OP_V_MAX_I32, vd, sa, sb, true),
-                        BinOp::MinU => self.emit_valu_bin(d::OP_V_MIN_U32, vd, sa, sb, true),
-                        BinOp::MaxU => self.emit_valu_bin(d::OP_V_MAX_U32, vd, sa, sb, true),
-                        BinOp::AddF => self.emit_valu_bin(d::OP_V_ADD_F32, vd, sa, sb, true),
+                        BinOp::Shl => self.emit_valu_bin(d::Op::VLshlrevB32, vd, sb, sa, false),
+                        BinOp::Lshr => self.emit_valu_bin(d::Op::VLshrrevB32, vd, sb, sa, false),
+                        BinOp::Ashr => self.emit_valu_bin(d::Op::VAshrrevI32, vd, sb, sa, false),
+                        BinOp::MinI => self.emit_valu_bin(d::Op::VMinI32, vd, sa, sb, true),
+                        BinOp::MaxI => self.emit_valu_bin(d::Op::VMaxI32, vd, sa, sb, true),
+                        BinOp::MinU => self.emit_valu_bin(d::Op::VMinU32, vd, sa, sb, true),
+                        BinOp::MaxU => self.emit_valu_bin(d::Op::VMaxU32, vd, sa, sb, true),
+                        BinOp::AddF => self.emit_valu_bin(d::Op::VAddF32, vd, sa, sb, true),
                         BinOp::SubF => {
-                            self.emit_v_sub(d::OP_V_SUB_F32, d::OP_V_SUBREV_F32, vd, sa, sb)
+                            self.emit_v_sub(d::Op::VSubF32, d::Op::VSubrevF32, vd, sa, sb)
                         }
-                        BinOp::MulF => self.emit_valu_bin(d::OP_V_MUL_F32, vd, sa, sb, true),
-                        BinOp::MinF => self.emit_valu_bin(d::OP_V_MIN_NUM_F32, vd, sa, sb, true),
-                        BinOp::MaxF => self.emit_valu_bin(d::OP_V_MAX_NUM_F32, vd, sa, sb, true),
+                        BinOp::MulF => self.emit_valu_bin(d::Op::VMulF32, vd, sa, sb, true),
+                        BinOp::MinF => self.emit_valu_bin(d::Op::VMinNumF32, vd, sa, sb, true),
+                        BinOp::MaxF => self.emit_valu_bin(d::Op::VMaxNumF32, vd, sa, sb, true),
                         BinOp::AndN2 => return Err(no_form("vector", op)),
                     }
                 } else {
-                    let sd = Sdst::Sgpr(self.sgpr(d)?);
+                    let sd = Dst::Sgpr(self.sgpr(d)?);
                     let sop2 = match op {
-                        BinOp::Add => d::OP_S_ADD_CO_U32,
-                        BinOp::Sub => d::OP_S_SUB_CO_U32,
-                        BinOp::Mul | BinOp::MulU24 => d::OP_S_MUL_I32,
-                        BinOp::MulHiU => d::OP_S_MUL_HI_U32,
-                        BinOp::MulHiI => d::OP_S_MUL_HI_I32,
-                        BinOp::And => d::OP_S_AND_B32,
-                        BinOp::Or => d::OP_S_OR_B32,
-                        BinOp::Xor => d::OP_S_XOR_B32,
-                        BinOp::AndN2 => d::OP_S_AND_NOT1_B32,
-                        BinOp::Shl => d::OP_S_LSHL_B32,
-                        BinOp::Lshr => d::OP_S_LSHR_B32,
-                        BinOp::Ashr => d::OP_S_ASHR_I32,
-                        BinOp::MinI => d::OP_S_MIN_I32,
-                        BinOp::MaxI => d::OP_S_MAX_I32,
-                        BinOp::MinU => d::OP_S_MIN_U32,
-                        BinOp::MaxU => d::OP_S_MAX_U32,
+                        BinOp::Add => d::Op::SAddCoU32,
+                        BinOp::Sub => d::Op::SSubCoU32,
+                        BinOp::Mul | BinOp::MulU24 => d::Op::SMulI32,
+                        BinOp::MulHiU => d::Op::SMulHiU32,
+                        BinOp::MulHiI => d::Op::SMulHiI32,
+                        BinOp::And => d::Op::SAndB32,
+                        BinOp::Or => d::Op::SOrB32,
+                        BinOp::Xor => d::Op::SXorB32,
+                        BinOp::AndN2 => d::Op::SAndNot1B32,
+                        BinOp::Shl => d::Op::SLshlB32,
+                        BinOp::Lshr => d::Op::SLshrB32,
+                        BinOp::Ashr => d::Op::SAshrI32,
+                        BinOp::MinI => d::Op::SMinI32,
+                        BinOp::MaxI => d::Op::SMaxI32,
+                        BinOp::MinU => d::Op::SMinU32,
+                        BinOp::MaxU => d::Op::SMaxU32,
                         _ => return Err(no_form("scalar", op)),
                     };
                     self.emit_sop2(over(&SOP2, sop2, self.func.info(d).width)?, sd, sa, sb);
@@ -1103,15 +1097,14 @@ impl<'a> Emitter<'a> {
                     let clash = [h, g].contains(&Src::Vgpr(vd));
                     let lo = if clash { self.scratch_vgpr() } else { vd };
                     let low = self.valu_sources([x, y, Src::imm_u32(0)]);
-                    self.asm.vop3_sdst(d::OP_V_ADD_CO_U32, lo, Sdst::VccLo, low);
-                    let ci = d::OP_V_ADD_CO_CI_U32;
+                    self.asm.vop3_sdst(d::Op::VAddCoU32, lo, Dst::VCC, low);
+                    let ci = d::Op::VAddCoCiU32;
                     let in_vgpr = |a: Src, b: Src| Some((a, b.vgpr_index()?));
                     if let Some((s0, v1)) = in_vgpr(h, g).or(in_vgpr(g, h)) {
                         self.asm.vop2(ci, vd + 1, s0, v1);
                     } else {
-                        let srcs = self.valu_sources([h, g, Src::VccLo]);
-                        let ci = ci + d::VOP3_FROM_VOP2;
-                        self.asm.vop3_sdst(ci, vd + 1, Sdst::VccLo, srcs);
+                        let srcs = self.valu_sources([h, g, Src::VCC]);
+                        self.asm.vop3_sdst(ci, vd + 1, Dst::VCC, srcs);
                     }
                     if clash {
                         self.emit_v_mov(vd, Src::Vgpr(lo));
@@ -1121,10 +1114,10 @@ impl<'a> Emitter<'a> {
                     let clash = [h, g].contains(&Src::Sgpr(sd));
                     let lo = if clash { self.ra.scratch_sgpr } else { sd };
                     self.used_scratch_sgpr |= clash;
-                    self.emit_sop2(d::OP_S_ADD_CO_U32, Sdst::Sgpr(lo), x, y);
-                    self.emit_sop2(d::OP_S_ADD_CO_CI_U32, Sdst::Sgpr(sd + 1), h, g);
+                    self.emit_sop2(d::Op::SAddCoU32, Dst::Sgpr(lo), x, y);
+                    self.emit_sop2(d::Op::SAddCoCiU32, Dst::Sgpr(sd + 1), h, g);
                     if clash {
-                        self.emit_s_mov(Sdst::Sgpr(sd), Src::Sgpr(lo));
+                        self.emit_s_mov(Dst::Sgpr(sd), Src::Sgpr(lo));
                     }
                 }
             }
@@ -1135,18 +1128,18 @@ impl<'a> Emitter<'a> {
                 if self.func.info(d).bank == Bank::Vgpr {
                     let vd = self.vgpr(d)?;
                     let vop3 = if signed {
-                        d::OP_V_BFE_I32
+                        d::Op::VBfeI32
                     } else {
-                        d::OP_V_BFE_U32
+                        d::Op::VBfeU32
                     };
                     let (off, len) = (Src::imm_u32(offset as u32), Src::imm_u32(width as u32));
                     self.emit_vop3(vop3, vd, sa, off, len, Vop3Mods::default());
                 } else {
-                    let sd = Sdst::Sgpr(self.sgpr(d)?);
+                    let sd = Dst::Sgpr(self.sgpr(d)?);
                     let sop2 = if signed {
-                        d::OP_S_BFE_I32
+                        d::Op::SBfeI32
                     } else {
-                        d::OP_S_BFE_U32
+                        d::Op::SBfeU32
                     };
                     let imm = (offset as u32) | ((width as u32) << 16);
                     self.emit_sop2(sop2, sd, sa, Src::imm_u32(imm));
@@ -1156,7 +1149,7 @@ impl<'a> Emitter<'a> {
                 let (sa, sb) = (self.src_of(a)?, self.src_of(b)?);
                 let vd = self.vdst(dst, "VLshlAddU32")?;
                 self.emit_vop3(
-                    d::OP_V_LSHL_ADD_U32,
+                    d::Op::VLshlAddU32,
                     vd,
                     sa,
                     Src::imm_u32(shift as u32),
@@ -1170,12 +1163,12 @@ impl<'a> Emitter<'a> {
                 let sc = self.src_of(c)?;
                 let vd = self.vdst(dst, "VTern")?;
                 let hw = match op {
-                    crate::ir::TernOp::Add3 => d::OP_V_ADD3_U32,
-                    crate::ir::TernOp::Or3 => d::OP_V_OR3_B32,
-                    crate::ir::TernOp::AndOr => d::OP_V_AND_OR_B32,
-                    crate::ir::TernOp::LshlOr => d::OP_V_LSHL_OR_B32,
-                    crate::ir::TernOp::AddLshl => d::OP_V_ADD_LSHL_U32,
-                    crate::ir::TernOp::MadU24 => d::OP_V_MAD_U32_U24,
+                    crate::ir::TernOp::Add3 => d::Op::VAdd3U32,
+                    crate::ir::TernOp::Or3 => d::Op::VOr3B32,
+                    crate::ir::TernOp::AndOr => d::Op::VAndOrB32,
+                    crate::ir::TernOp::LshlOr => d::Op::VLshlOrB32,
+                    crate::ir::TernOp::AddLshl => d::Op::VAddLshlU32,
+                    crate::ir::TernOp::MadU24 => d::Op::VMadU32U24,
                 };
                 self.emit_vop3(hw, vd, sa, sb, sc, Vop3Mods::default());
             }
@@ -1187,7 +1180,7 @@ impl<'a> Emitter<'a> {
                     neg_lo: [signed[0], signed[1], false],
                     ..Vop3pMods::default()
                 };
-                self.asm.vop3p(d::OP_V_DOT4_I32_IU8, vd, src, mods);
+                self.asm.vop3p(d::Op::VDot4I32Iu8, vd, src, mods);
             }
             Op::Wmma { a, b, acc, of } => {
                 let va = self.vgpr(a)?;
@@ -1196,21 +1189,21 @@ impl<'a> Emitter<'a> {
                 let vd = self.vdst(dst, "Wmma")?;
                 let src = [va, vb, vc].map(Src::Vgpr);
                 let (op, neg_lo) = match of {
-                    Factors::Halves => (d::OP_V_WMMA_F32_16X16X16_F16, [false; 3]),
+                    Factors::Halves => (d::Op::VWmmaF3216x16x16F16, [false; 3]),
                     Factors::Bytes { signed: [a, b] } => {
-                        (d::OP_V_WMMA_I32_16X16X16_IU8, [a, b, false])
+                        (d::Op::VWmmaI3216x16x16Iu8, [a, b, false])
                     }
                     Factors::Fp8 {
                         bf8: [false, false],
-                    } => (d::OP_V_WMMA_F32_16X16X16_FP8_FP8, [false; 3]),
+                    } => (d::Op::VWmmaF3216x16x16Fp8Fp8, [false; 3]),
                     Factors::Fp8 { bf8: [false, true] } => {
-                        (d::OP_V_WMMA_F32_16X16X16_FP8_BF8, [false; 3])
+                        (d::Op::VWmmaF3216x16x16Fp8Bf8, [false; 3])
                     }
                     Factors::Fp8 { bf8: [true, false] } => {
-                        (d::OP_V_WMMA_F32_16X16X16_BF8_FP8, [false; 3])
+                        (d::Op::VWmmaF3216x16x16Bf8Fp8, [false; 3])
                     }
                     Factors::Fp8 { bf8: [true, true] } => {
-                        (d::OP_V_WMMA_F32_16X16X16_BF8_BF8, [false; 3])
+                        (d::Op::VWmmaF3216x16x16Bf8Bf8, [false; 3])
                     }
                 };
                 let mods = Vop3pMods {
@@ -1226,13 +1219,13 @@ impl<'a> Emitter<'a> {
                 let d = Self::need_dst(dst, "VFma")?;
                 let vd = self.vgpr(d)?;
                 if self.func.info(d).width == 2 {
-                    self.emit_vop3(d::OP_V_FMA_F64, vd, sa, sb, sc, Vop3Mods::default());
+                    self.emit_vop3(d::Op::VFmaF64, vd, sa, sb, sc, Vop3Mods::default());
                 } else if sc.vgpr_index() == Some(vd)
                     && (sb.vgpr_index().is_some() || sa.vgpr_index().is_some())
                 {
-                    self.emit_valu_bin(d::OP_V_FMAC_F32, vd, sa, sb, true);
+                    self.emit_valu_bin(d::Op::VFmacF32, vd, sa, sb, true);
                 } else {
-                    self.emit_vop3(d::OP_V_FMA_F32, vd, sa, sb, sc, Vop3Mods::default());
+                    self.emit_vop3(d::Op::VFmaF32, vd, sa, sb, sc, Vop3Mods::default());
                 }
             }
             Op::VFmaMix { src, f16, hi } => {
@@ -1249,76 +1242,70 @@ impl<'a> Emitter<'a> {
                     op_sel_hi: [bit(f16, 0), bit(f16, 1), bit(f16, 2)],
                     ..Vop3pMods::default()
                 };
-                self.asm.vop3p(d::OP_V_FMA_MIX_F32, vd, srcs, mods);
+                self.asm.vop3p(d::Op::VFmaMixF32, vd, srcs, mods);
             }
             Op::Cmp(cmp, a, b) => {
                 let (sa, sb) = (self.src_of(a)?, self.src_of(b)?);
                 let d = Self::need_dst(dst, "Cmp")?;
                 if self.func.info(d).bank == Bank::Scc {
                     let sopc_op = match cmp {
-                        CmpOp::EqI32 => d::OP_S_CMP_EQ_I32,
-                        CmpOp::NeI32 => d::OP_S_CMP_LG_I32,
-                        CmpOp::LtI32 => d::OP_S_CMP_LT_I32,
-                        CmpOp::LeI32 => d::OP_S_CMP_LE_I32,
-                        CmpOp::GtI32 => d::OP_S_CMP_GT_I32,
-                        CmpOp::GeI32 => d::OP_S_CMP_GE_I32,
-                        CmpOp::EqU32 => d::OP_S_CMP_EQ_U32,
-                        CmpOp::NeU32 => d::OP_S_CMP_LG_U32,
-                        CmpOp::LtU32 => d::OP_S_CMP_LT_U32,
-                        CmpOp::LeU32 => d::OP_S_CMP_LE_U32,
-                        CmpOp::GtU32 => d::OP_S_CMP_GT_U32,
-                        CmpOp::GeU32 => d::OP_S_CMP_GE_U32,
+                        CmpOp::EqI32 => d::Op::SCmpEqI32,
+                        CmpOp::NeI32 => d::Op::SCmpLgI32,
+                        CmpOp::LtI32 => d::Op::SCmpLtI32,
+                        CmpOp::LeI32 => d::Op::SCmpLeI32,
+                        CmpOp::GtI32 => d::Op::SCmpGtI32,
+                        CmpOp::GeI32 => d::Op::SCmpGeI32,
+                        CmpOp::EqU32 => d::Op::SCmpEqU32,
+                        CmpOp::NeU32 => d::Op::SCmpLgU32,
+                        CmpOp::LtU32 => d::Op::SCmpLtU32,
+                        CmpOp::LeU32 => d::Op::SCmpLeU32,
+                        CmpOp::GtU32 => d::Op::SCmpGtU32,
+                        CmpOp::GeU32 => d::Op::SCmpGeU32,
                         _ => return Err(CompileError::new("float compare requires VALU")),
                     };
                     self.emit_sopc(over(&SOPC, sopc_op, self.func.info(a).width)?, sa, sb);
                     return Ok(());
                 }
-                let sd = Sdst::Sgpr(self.sgpr(d)?);
+                let sd = Dst::Sgpr(self.sgpr(d)?);
                 let vopc_op = match cmp {
                     _ if self.func.info(a).width == 2 => match cmp {
-                        CmpOp::EqF | CmpOp::UnordEqF => d::OP_V_CMP_EQ_F64,
-                        CmpOp::NeF => d::OP_V_CMP_LG_F64,
-                        CmpOp::UnordNeF => d::OP_V_CMP_NEQ_F64,
-                        CmpOp::LtF | CmpOp::UnordLtF => d::OP_V_CMP_LT_F64,
-                        CmpOp::LeF | CmpOp::UnordLeF => d::OP_V_CMP_LE_F64,
-                        CmpOp::GtF | CmpOp::UnordGtF => d::OP_V_CMP_GT_F64,
-                        CmpOp::GeF | CmpOp::UnordGeF => d::OP_V_CMP_GE_F64,
+                        CmpOp::EqF | CmpOp::UnordEqF => d::Op::VCmpEqF64,
+                        CmpOp::NeF => d::Op::VCmpLgF64,
+                        CmpOp::UnordNeF => d::Op::VCmpNeqF64,
+                        CmpOp::LtF | CmpOp::UnordLtF => d::Op::VCmpLtF64,
+                        CmpOp::LeF | CmpOp::UnordLeF => d::Op::VCmpLeF64,
+                        CmpOp::GtF | CmpOp::UnordGtF => d::Op::VCmpGtF64,
+                        CmpOp::GeF | CmpOp::UnordGeF => d::Op::VCmpGeF64,
                         _ => return Err(no_form("double", cmp)),
                     },
-                    CmpOp::EqI32 => d::OP_V_CMP_EQ_I32,
-                    CmpOp::NeI32 => d::OP_V_CMP_NE_I32,
-                    CmpOp::LtI32 => d::OP_V_CMP_LT_I32,
-                    CmpOp::LeI32 => d::OP_V_CMP_LE_I32,
-                    CmpOp::GtI32 => d::OP_V_CMP_GT_I32,
-                    CmpOp::GeI32 => d::OP_V_CMP_GE_I32,
-                    CmpOp::EqU32 => d::OP_V_CMP_EQ_U32,
-                    CmpOp::NeU32 => d::OP_V_CMP_NE_U32,
-                    CmpOp::LtU32 => d::OP_V_CMP_LT_U32,
-                    CmpOp::LeU32 => d::OP_V_CMP_LE_U32,
-                    CmpOp::GtU32 => d::OP_V_CMP_GT_U32,
-                    CmpOp::GeU32 => d::OP_V_CMP_GE_U32,
-                    CmpOp::EqF => d::OP_V_CMP_EQ_F32,
-                    CmpOp::NeF => d::OP_V_CMP_LG_F32,
-                    CmpOp::LtF => d::OP_V_CMP_LT_F32,
-                    CmpOp::LeF => d::OP_V_CMP_LE_F32,
-                    CmpOp::GtF => d::OP_V_CMP_GT_F32,
-                    CmpOp::GeF => d::OP_V_CMP_GE_F32,
-                    CmpOp::UnordEqF => d::OP_V_CMP_EQ_F32,
-                    CmpOp::UnordNeF => d::OP_V_CMP_NEQ_F32,
-                    CmpOp::UnordLtF => d::OP_V_CMP_LT_F32,
-                    CmpOp::UnordLeF => d::OP_V_CMP_LE_F32,
-                    CmpOp::UnordGtF => d::OP_V_CMP_GT_F32,
-                    CmpOp::UnordGeF => d::OP_V_CMP_GE_F32,
+                    CmpOp::EqI32 => d::Op::VCmpEqI32,
+                    CmpOp::NeI32 => d::Op::VCmpNeI32,
+                    CmpOp::LtI32 => d::Op::VCmpLtI32,
+                    CmpOp::LeI32 => d::Op::VCmpLeI32,
+                    CmpOp::GtI32 => d::Op::VCmpGtI32,
+                    CmpOp::GeI32 => d::Op::VCmpGeI32,
+                    CmpOp::EqU32 => d::Op::VCmpEqU32,
+                    CmpOp::NeU32 => d::Op::VCmpNeU32,
+                    CmpOp::LtU32 => d::Op::VCmpLtU32,
+                    CmpOp::LeU32 => d::Op::VCmpLeU32,
+                    CmpOp::GtU32 => d::Op::VCmpGtU32,
+                    CmpOp::GeU32 => d::Op::VCmpGeU32,
+                    CmpOp::EqF => d::Op::VCmpEqF32,
+                    CmpOp::NeF => d::Op::VCmpLgF32,
+                    CmpOp::LtF => d::Op::VCmpLtF32,
+                    CmpOp::LeF => d::Op::VCmpLeF32,
+                    CmpOp::GtF => d::Op::VCmpGtF32,
+                    CmpOp::GeF => d::Op::VCmpGeF32,
+                    CmpOp::UnordEqF => d::Op::VCmpEqF32,
+                    CmpOp::UnordNeF => d::Op::VCmpNeqF32,
+                    CmpOp::UnordLtF => d::Op::VCmpLtF32,
+                    CmpOp::UnordLeF => d::Op::VCmpLeF32,
+                    CmpOp::UnordGtF => d::Op::VCmpGtF32,
+                    CmpOp::UnordGeF => d::Op::VCmpGeF32,
                 };
                 // The VOP3 form writes the mask to any sgpr and takes any operand mix.
-                self.emit_vop3(
-                    vopc_op,
-                    sd.enc() as u8,
-                    sa,
-                    sb,
-                    Src::imm_u32(0),
-                    Vop3Mods::default(),
-                );
+                let src = self.valu_sources([sa, sb, Src::ZERO]);
+                self.asm.vop3(vopc_op, sd, src, Vop3Mods::default());
             }
             Op::Select {
                 cond,
@@ -1332,12 +1319,13 @@ impl<'a> Emitter<'a> {
                     let st = self.src_of(if_true)?;
                     let vd = self.vgpr(d)?;
                     let [sf, st, sc] = self.valu_sources([sf, st, sc]);
-                    let op = d::OP_V_CNDMASK_B32 + d::VOP3_FROM_VOP2;
-                    self.asm.vop3(op, vd, sf, st, sc, Vop3Mods::default());
+                    let op = d::Op::VCndmaskB32;
+                    self.asm
+                        .vop3(op, Dst::Vgpr(vd), [sf, st, sc], Vop3Mods::default());
                 } else {
                     let (st, sf) = (self.src_of(if_true)?, self.src_of(if_false)?);
-                    let sd = Sdst::Sgpr(self.sgpr(d)?);
-                    let op = over(&SOP2, d::OP_S_CSELECT_B32, self.func.info(d).width)?;
+                    let sd = Dst::Sgpr(self.sgpr(d)?);
+                    let op = over(&SOP2, d::Op::SCselectB32, self.func.info(d).width)?;
                     self.emit_sop2(op, sd, st, sf);
                 }
             }
@@ -1350,23 +1338,23 @@ impl<'a> Emitter<'a> {
                 part,
                 coherent,
             } => {
-                let sbase = self.sgpr(base)?;
                 let buffer = self.func.info(base).width == 4;
-                let soff = match soffset {
-                    Some(s) => Sdst::Sgpr(self.sgpr(s)?),
-                    None => Sdst::Null,
-                };
-                let sdst = self.sgpr(Self::need_dst(dst, "SLoad")?)?;
                 let smem_op = match (buffer, part, width) {
-                    (false, Part::Dwords, 8) => d::OP_S_LOAD_B256,
-                    (false, Part::Dwords, 16) => d::OP_S_LOAD_B512,
-                    (true, Part::Dwords, 8) => d::OP_S_BUFFER_LOAD_B256,
-                    (true, Part::Dwords, 16) => d::OP_S_BUFFER_LOAD_B512,
+                    (false, Part::Dwords, 8) => d::Op::SLoadB256,
+                    (false, Part::Dwords, 16) => d::Op::SLoadB512,
+                    (true, Part::Dwords, 8) => d::Op::SBufferLoadB256,
+                    (true, Part::Dwords, 16) => d::Op::SBufferLoadB512,
                     (false, ..) => moving(part, width, "SMEM load", S_LOAD)?,
                     (true, ..) => moving(part, width, "SMEM buffer load", S_BUFFER_LOAD)?,
                 };
-                let cpol = cpol(coherent);
-                self.asm.smem_load(smem_op, sdst, sbase, offset, soff, cpol);
+                let mem = Mem {
+                    base: self.sgpr(base)?,
+                    soffset: self.sgpr_or_null(soffset)?,
+                    offset: offset as u32,
+                    ..Mem::default()
+                };
+                let to = self.sdst(dst, "SLoad")?;
+                self.asm.mem(smem_op, to, mem, cpol(coherent));
             }
             Op::BufferLoad {
                 rsrc,
@@ -1422,16 +1410,20 @@ impl<'a> Emitter<'a> {
                 offset,
                 width,
             } => {
-                let i = VBuffer {
-                    op: sized(width, "buffer format load", &BUFFER_LOAD_FORMAT)?,
-                    vdata: self.vdst(dst, "BufferLoadFormat")?,
+                let mem = Mem {
+                    base: self.sgpr(rsrc)?,
                     vaddr: self.vgpr(vindex)?,
-                    srsrc: self.sgpr(rsrc)?,
+                    data: self.vdst(dst, "BufferLoadFormat")?,
                     offset,
                     idxen: true,
-                    ..VBuffer::default()
+                    ..Mem::default()
                 };
-                self.asm.vbuffer(i);
+                self.asm.mem(
+                    sized(width, "buffer format load", &BUFFER_LOAD_FORMAT)?,
+                    Dst::None,
+                    mem,
+                    Cpol::DEFAULT,
+                );
             }
             Op::BufferStoreFormat {
                 rsrc,
@@ -1441,18 +1433,17 @@ impl<'a> Emitter<'a> {
                 offset,
                 coherent,
             } => {
-                let i = VBuffer {
-                    op: d::OP_BUFFER_STORE_FORMAT_XYZW,
-                    vdata: self.vgpr(data)?,
+                let mem = Mem {
+                    base: self.sgpr(rsrc)?,
+                    soffset: self.sgpr(soffset)?,
                     vaddr: self.vgpr(vindex)?,
-                    srsrc: self.sgpr(rsrc)?,
-                    soffset: Sdst::Sgpr(self.sgpr(soffset)?),
+                    data: self.vgpr(data)?,
                     offset,
-                    offen: false,
                     idxen: true,
-                    cpol: cpol(coherent),
+                    ..Mem::default()
                 };
-                self.asm.vbuffer(i);
+                self.asm
+                    .mem(d::Op::BufferStoreFormatXyzw, Dst::None, mem, cpol(coherent));
             }
             Op::ImageLoad {
                 op,
@@ -1462,16 +1453,16 @@ impl<'a> Emitter<'a> {
                 dmask,
                 coherent,
             } => {
-                let i = VImage {
-                    op,
-                    vdata: self.vdst(dst, "ImageLoad")?,
-                    vaddrs: self.coords(coords)?,
-                    srsrc: self.sgpr(rsrc)?,
+                let img = Img {
+                    rsrc: self.sgpr(rsrc)?,
+                    addr: self.coords(coords)?,
+                    data: self.vdst(dst, "ImageLoad")?,
                     dmask,
                     dim,
-                    cpol: cpol(coherent),
+                    ..Img::default()
                 };
-                self.asm.vimage(i);
+                self.asm
+                    .image(image_op(op, d::Enc::VIMAGE)?, img, cpol(coherent));
             }
             Op::ImageStore {
                 rsrc,
@@ -1481,16 +1472,15 @@ impl<'a> Emitter<'a> {
                 dmask,
                 coherent,
             } => {
-                let i = VImage {
-                    op: d::OP_IMAGE_STORE,
-                    vdata: self.vgpr(data)?,
-                    vaddrs: self.coords(coords)?,
-                    srsrc: self.sgpr(rsrc)?,
+                let img = Img {
+                    rsrc: self.sgpr(rsrc)?,
+                    addr: self.coords(coords)?,
+                    data: self.vgpr(data)?,
                     dmask,
                     dim,
-                    cpol: cpol(coherent),
+                    ..Img::default()
                 };
-                self.asm.vimage(i);
+                self.asm.image(d::Op::ImageStore, img, cpol(coherent));
             }
             Op::ImageAtomic {
                 op,
@@ -1501,17 +1491,16 @@ impl<'a> Emitter<'a> {
             } => {
                 let from = self.vgpr(data)?;
                 let (vdata, cpol) = self.exchanged(dst, from)?;
-                let i = VImage {
-                    op: image_atomic(op),
-                    vdata,
-                    vaddrs: self.coords(coords)?,
-                    srsrc: self.sgpr(rsrc)?,
+                self.copy_vgpr_range(vdata, from, op.dwords());
+                let img = Img {
+                    rsrc: self.sgpr(rsrc)?,
+                    addr: self.coords(coords)?,
+                    data: vdata,
                     dmask: (1 << op.dwords()) - 1,
                     dim,
-                    cpol,
+                    ..Img::default()
                 };
-                self.copy_vgpr_range(vdata, from, op.dwords());
-                self.asm.vimage(i);
+                self.asm.image(image_atomic(op), img, cpol);
             }
             Op::ImageSample {
                 op,
@@ -1524,36 +1513,37 @@ impl<'a> Emitter<'a> {
                 if coords.len() > 4 {
                     return Err(CompileError::new("a sample takes at most 4 addresses"));
                 }
-                let i = VSample {
-                    op,
-                    vdata: self.vdst(dst, "ImageSample")?,
-                    vaddrs: self.coords(coords)?,
-                    srsrc: self.sgpr(rsrc)?,
-                    ssamp: self.sgpr(samp)?,
+                let img = Img {
+                    rsrc: self.sgpr(rsrc)?,
+                    samp: self.sgpr(samp)?,
+                    addr: self.coords(coords)?,
+                    data: self.vdst(dst, "ImageSample")?,
                     dmask,
                     dim,
+                    ..Img::default()
                 };
-                self.asm.vsample(i);
+                self.asm
+                    .image(image_op(op, d::Enc::VSAMPLE)?, img, Cpol::DEFAULT);
             }
             Op::Derivative { src, sub, spread } => {
                 let s = self.vgpr(src)?;
                 let vd = self.vdst(dst, "Derivative")?;
-                self.asm.vop2_dpp(d::OP_V_SUBREV_F32, vd, s, s, sub);
-                self.asm.vop1_dpp(d::OP_V_MOV_B32, vd, vd, spread);
+                self.asm.vop2_dpp(d::Op::VSubrevF32, vd, s, s, sub);
+                self.asm.vop1_dpp(d::Op::VMovB32, vd, vd, spread);
             }
-            Op::ExecWqm => self.asm.sop1(d::OP_S_WQM_B32, Sdst::ExecLo, Src::ExecLo),
+            Op::ExecWqm => self.asm.sop1(d::Op::SWqmB32, Dst::EXEC, Src::EXEC),
             Op::SetM0(s) => {
                 let ss = self.src_of(s)?;
-                self.emit_s_mov(Sdst::M0, ss);
+                self.emit_s_mov(Dst::Sgpr(M0), ss);
             }
             Op::LdsParamLoad { attr, chan } => {
                 let vd = self.vdst(dst, "LdsParamLoad")?;
-                self.asm.lds_param_load(vd, attr, chan, 0, false);
-                self.asm.vop1_dpp(d::OP_V_MOV_B32, vd, vd, 0x00);
+                self.asm.lds_param_load(vd, attr, chan);
+                self.asm.vop1_dpp(d::Op::VMovB32, vd, vd, 0x00);
             }
             Op::LdsParamRaw { attr, chan } => {
                 let vd = self.vdst(dst, "LdsParamRaw")?;
-                self.asm.lds_param_load(vd, attr, chan, 0, false);
+                self.asm.lds_param_load(vd, attr, chan);
             }
             Op::VInterpP10 { p, i } => {
                 // `v_interp_inreg` encodes `wait_exp: 0`, draining `expcnt` before operands.
@@ -1561,7 +1551,7 @@ impl<'a> Emitter<'a> {
                 let vi = self.vgpr(i)?;
                 let vd = self.vdst(dst, "VInterpP10")?;
                 self.asm
-                    .v_interp_inreg(d::OP_V_INTERP_P10_F32, vd, vp, vi, vp);
+                    .v_interp_inreg(d::Op::VInterpP10F32, vd, [vp, vi, vp]);
             }
             Op::VInterpP2 { p, j, acc } => {
                 // `v_interp_inreg` encodes `wait_exp: 0`, draining `expcnt` before operands.
@@ -1570,7 +1560,7 @@ impl<'a> Emitter<'a> {
                 let vacc = self.vgpr(acc)?;
                 let vd = self.vdst(dst, "VInterpP2")?;
                 self.asm
-                    .v_interp_inreg(d::OP_V_INTERP_P2_F32, vd, vp, vj, vacc);
+                    .v_interp_inreg(d::Op::VInterpP2F32, vd, [vp, vj, vacc]);
             }
             Op::Exp {
                 dest,
@@ -1584,7 +1574,7 @@ impl<'a> Emitter<'a> {
                         vsrcs[i] = self.vgpr(v)?;
                     }
                 }
-                self.asm.exp(dest, vsrcs, enabled_mask, done, false);
+                self.asm.exp(dest, vsrcs, enabled_mask, done);
             }
             Op::GlobalAtomic {
                 op,
@@ -1593,20 +1583,18 @@ impl<'a> Emitter<'a> {
                 data,
                 offset,
             } => {
-                let (vdst, cpol) = match dst {
-                    Some(d) => (self.vgpr(d)?, Cpol::ATOMIC_RETURN),
-                    None => (0, Cpol::DEFAULT),
+                let (dst, cpol) = match dst {
+                    Some(d) => (Dst::Vgpr(self.vgpr(d)?), Cpol::ATOMIC_RETURN),
+                    None => (Dst::None, Cpol::DEFAULT),
                 };
-                let i = VGlobal {
-                    op: global_atomic(op),
-                    vdst,
+                let mem = Mem {
+                    base: self.sgpr_or_null(base)?,
                     vaddr: self.vgpr(addr)?,
-                    vsrc: self.vgpr(data)?,
-                    saddr: self.base(base)?,
-                    offset,
-                    cpol,
+                    data: self.vgpr(data)?,
+                    offset: offset as u32,
+                    ..Mem::default()
                 };
-                self.asm.vglobal(i);
+                self.asm.mem(global_atomic(op), dst, mem, cpol);
             }
             Op::GlobalLoad {
                 base,
@@ -1616,16 +1604,18 @@ impl<'a> Emitter<'a> {
                 part,
                 coherent,
             } => {
-                let i = VGlobal {
-                    op: moving(part, width, "global load", GLOBAL_LOAD)?,
-                    vdst: self.vdst(dst, "GlobalLoad")?,
+                let mem = Mem {
+                    base: self.sgpr_or_null(base)?,
                     vaddr: self.vgpr(addr)?,
-                    vsrc: 0,
-                    saddr: self.base(base)?,
-                    offset,
-                    cpol: cpol(coherent),
+                    offset: offset as u32,
+                    ..Mem::default()
                 };
-                self.asm.vglobal(i);
+                self.asm.mem(
+                    moving(part, width, "global load", GLOBAL_LOAD)?,
+                    Dst::Vgpr(self.vdst(dst, "GlobalLoad")?),
+                    mem,
+                    cpol(coherent),
+                );
             }
             Op::GlobalStore {
                 base,
@@ -1636,16 +1626,19 @@ impl<'a> Emitter<'a> {
                 part,
                 coherent,
             } => {
-                let i = VGlobal {
-                    op: moving(part, width, "global store", GLOBAL_STORE)?,
-                    vdst: 0,
+                let mem = Mem {
+                    base: self.sgpr_or_null(base)?,
                     vaddr: self.vgpr(addr)?,
-                    vsrc: self.vgpr(data)?,
-                    saddr: self.base(base)?,
-                    offset,
-                    cpol: cpol(coherent),
+                    data: self.vgpr(data)?,
+                    offset: offset as u32,
+                    ..Mem::default()
                 };
-                self.asm.vglobal(i);
+                self.asm.mem(
+                    moving(part, width, "global store", GLOBAL_STORE)?,
+                    Dst::None,
+                    mem,
+                    cpol(coherent),
+                );
             }
             Op::ScratchLoad {
                 voff,
@@ -1653,14 +1646,19 @@ impl<'a> Emitter<'a> {
                 width,
                 part,
             } => {
-                let i = VScratch {
-                    op: moving(part, width, "scratch load", SCRATCH_LOAD)?,
-                    vdst: self.vdst(dst, "ScratchLoad")?,
-                    vaddr: voff.map(|v| self.vgpr(v)).transpose()?,
-                    offset,
-                    ..VScratch::default()
+                let vaddr = voff.map(|v| self.vgpr(v)).transpose()?;
+                let mem = Mem {
+                    vaddr: vaddr.unwrap_or(0),
+                    offset: offset as u32,
+                    offen: vaddr.is_some(),
+                    ..Mem::default()
                 };
-                self.asm.vscratch(i);
+                self.asm.mem(
+                    moving(part, width, "scratch load", SCRATCH_LOAD)?,
+                    Dst::Vgpr(self.vdst(dst, "ScratchLoad")?),
+                    mem,
+                    Cpol::DEFAULT,
+                );
             }
             Op::ScratchStore {
                 voff,
@@ -1669,14 +1667,20 @@ impl<'a> Emitter<'a> {
                 width,
                 part,
             } => {
-                let i = VScratch {
-                    op: moving(part, width, "scratch store", SCRATCH_STORE)?,
-                    vaddr: voff.map(|v| self.vgpr(v)).transpose()?,
-                    vsrc: self.vgpr(data)?,
-                    offset,
-                    ..VScratch::default()
+                let vaddr = voff.map(|v| self.vgpr(v)).transpose()?;
+                let mem = Mem {
+                    vaddr: vaddr.unwrap_or(0),
+                    data: self.vgpr(data)?,
+                    offset: offset as u32,
+                    offen: vaddr.is_some(),
+                    ..Mem::default()
                 };
-                self.asm.vscratch(i);
+                self.asm.mem(
+                    moving(part, width, "scratch store", SCRATCH_STORE)?,
+                    Dst::None,
+                    mem,
+                    Cpol::DEFAULT,
+                );
             }
             Op::DsLoad {
                 vaddr,
@@ -1685,13 +1689,12 @@ impl<'a> Emitter<'a> {
                 part,
             } => {
                 let op = moving(part, width, "LDS load", DS_LOAD)?;
-                let (vd, va) = (self.vdst(dst, "DsLoad")?, self.vgpr(vaddr)?);
-                self.asm.ds(op, vd, va, [0; 2], offset);
+                let to = Dst::Vgpr(self.vdst(dst, "DsLoad")?);
+                self.shared(op, to, vaddr, [0; 2], offset)?;
             }
             Op::Bpermute { addr, data } => {
-                let (vd, va) = (self.vdst(dst, "Bpermute")?, self.vgpr(addr)?);
-                let data = [self.vgpr(data)?, 0];
-                self.asm.ds(d::OP_DS_BPERMUTE_B32, vd, va, data, 0);
+                let to = Dst::Vgpr(self.vdst(dst, "Bpermute")?);
+                self.shared(d::Op::DsBpermuteB32, to, addr, [self.vgpr(data)?, 0], 0)?;
             }
             Op::DsStore {
                 vaddr,
@@ -1701,8 +1704,7 @@ impl<'a> Emitter<'a> {
                 part,
             } => {
                 let op = moving(part, width, "LDS store", DS_STORE)?;
-                let (va, data) = (self.vgpr(vaddr)?, [self.vgpr(data)?, 0]);
-                self.asm.ds(op, 0, va, data, offset);
+                self.shared(op, Dst::None, vaddr, [self.vgpr(data)?, 0], offset)?;
             }
             Op::DsAtomic {
                 op,
@@ -1710,11 +1712,11 @@ impl<'a> Emitter<'a> {
                 data,
                 offset,
             } => {
-                let (vd, va) = (self.vdst(dst, "DsAtomic")?, self.vgpr(vaddr)?);
+                let to = Dst::Vgpr(self.vdst(dst, "DsAtomic")?);
                 let from = self.vgpr(data)?;
                 // Only compare-and-swap reads a second data register; llvm rejects non-zero on the rest.
                 let second = if op.dwords() > 1 { from + 1 } else { 0 };
-                self.asm.ds(ds_atomic(op), vd, va, [from, second], offset);
+                self.shared(ds_atomic(op), to, vaddr, [from, second], offset)?;
             }
 
             // aco waits the same counters out at a memory barrier
@@ -1724,35 +1726,35 @@ impl<'a> Emitter<'a> {
                 self.asm.drain();
                 if meet {
                     self.asm
-                        .sop1(d::OP_S_BARRIER_SIGNAL, Sdst::Sgpr(0), BARRIER_WORKGROUP_SRC);
-                    self.asm.sopp(d::OP_S_BARRIER_WAIT, BARRIER_WORKGROUP_IMM);
+                        .sop1(d::Op::SBarrierSignal, Dst::Sgpr(0), BARRIER_WORKGROUP_SRC);
+                    self.asm.sopp(d::Op::SBarrierWait, BARRIER_WORKGROUP_IMM);
                 }
             }
             Op::ExecSaveAnd(mask) => {
                 let sm = self.src_of(mask)?;
                 let sd = self.sdst(dst, "ExecSaveAnd")?;
-                let op = self.on_lanes(&SOP1, d::OP_S_AND_SAVEEXEC_B32)?;
+                let op = self.on_lanes(&SOP1, d::Op::SAndSaveexecB32)?;
                 self.asm.sop1(op, sd, sm);
             }
             Op::ExecSet(mask) => {
                 let ss = self.src_of(mask)?;
-                let op = self.on_lanes(&SOP1, d::OP_S_MOV_B32)?;
-                self.asm.sop1(op, Sdst::ExecLo, ss);
+                let op = self.on_lanes(&SOP1, d::Op::SMovB32)?;
+                self.asm.sop1(op, Dst::EXEC, ss);
             }
             Op::ExecOr(mask) => {
                 let ss = self.src_of(mask)?;
-                let op = self.on_lanes(&SOP2, d::OP_S_OR_B32)?;
-                self.emit_sop2(op, Sdst::ExecLo, Src::ExecLo, ss);
+                let op = self.on_lanes(&SOP2, d::Op::SOrB32)?;
+                self.emit_sop2(op, Dst::EXEC, Src::EXEC, ss);
             }
             Op::ExecMaskOff(mask) => {
                 let sm = self.src_of(mask)?;
-                let op = self.on_lanes(&SOP2, d::OP_S_AND_NOT1_B32)?;
-                self.emit_sop2(op, Sdst::ExecLo, Src::ExecLo, sm);
+                let op = self.on_lanes(&SOP2, d::Op::SAndNot1B32)?;
+                self.emit_sop2(op, Dst::EXEC, Src::EXEC, sm);
             }
             Op::ExecRead => {
                 let sd = self.sdst(dst, "ExecRead")?;
-                let op = self.on_lanes(&SOP1, d::OP_S_MOV_B32)?;
-                self.asm.sop1(op, sd, Src::ExecLo);
+                let op = self.on_lanes(&SOP1, d::Op::SMovB32)?;
+                self.asm.sop1(op, sd, Src::EXEC);
             }
         }
         Ok(())
@@ -1760,24 +1762,41 @@ impl<'a> Emitter<'a> {
 
     fn raw_buffer(
         &mut self,
-        op: u32,
+        op: d::Op,
         vdata: u8,
         vaddr: Option<u8>,
         rsrc: Val,
         offset: u32,
         cpol: Cpol,
     ) -> Result<(), CompileError> {
-        let srsrc = self.sgpr(rsrc)?;
-        self.asm.vbuffer(VBuffer {
-            op,
-            vdata,
+        let mem = Mem {
+            base: self.sgpr(rsrc)?,
             vaddr: vaddr.unwrap_or(0),
-            srsrc,
+            data: vdata,
             offset,
             offen: vaddr.is_some(),
-            cpol,
-            ..VBuffer::default()
-        });
+            ..Mem::default()
+        };
+        self.asm.mem(op, Dst::None, mem, cpol);
+        Ok(())
+    }
+
+    fn shared(
+        &mut self,
+        op: d::Op,
+        dst: Dst,
+        vaddr: Val,
+        [data, data1]: [u8; 2],
+        offset: u16,
+    ) -> Result<(), CompileError> {
+        let mem = Mem {
+            base: self.vgpr(vaddr)?,
+            data,
+            data1,
+            offset: offset.into(),
+            ..Mem::default()
+        };
+        self.asm.mem(op, dst, mem, Cpol::DEFAULT);
         Ok(())
     }
 
@@ -1805,109 +1824,109 @@ impl<'a> Emitter<'a> {
 
     /// `a - b` per lane. The two-operand form wants a vgpr second, so with only
     /// `a` in one it is `v_subrev`, which computes its second operand minus its first.
-    fn emit_v_sub(&mut self, sub: u32, subrev: u32, vd: u8, a: Src, b: Src) {
+    fn emit_v_sub(&mut self, sub: d::Op, subrev: d::Op, vd: u8, a: Src, b: Src) {
         if let Some(vb) = b.vgpr_index() {
             self.asm.vop2(sub, vd, a, vb);
         } else if let Some(va) = a.vgpr_index() {
             self.asm.vop2(subrev, vd, b, va);
         } else {
             let zero = Src::imm_u32(0);
-            self.emit_vop3(sub + d::VOP3_FROM_VOP2, vd, a, b, zero, Vop3Mods::default());
+            self.emit_vop3(sub, vd, a, b, zero, Vop3Mods::default());
         }
     }
 }
 
 const S_LOAD: Row = [
-    d::OP_S_LOAD_B32,
-    d::OP_S_LOAD_B64,
-    d::OP_S_LOAD_B96,
-    d::OP_S_LOAD_B128,
-    d::OP_S_LOAD_U16,
-    d::OP_S_LOAD_U8,
+    d::Op::SLoadB32,
+    d::Op::SLoadB64,
+    d::Op::SLoadB96,
+    d::Op::SLoadB128,
+    d::Op::SLoadU16,
+    d::Op::SLoadU8,
 ];
 const S_BUFFER_LOAD: Row = [
-    d::OP_S_BUFFER_LOAD_B32,
-    d::OP_S_BUFFER_LOAD_B64,
-    d::OP_S_BUFFER_LOAD_B96,
-    d::OP_S_BUFFER_LOAD_B128,
-    d::OP_S_BUFFER_LOAD_U16,
-    d::OP_S_BUFFER_LOAD_U8,
+    d::Op::SBufferLoadB32,
+    d::Op::SBufferLoadB64,
+    d::Op::SBufferLoadB96,
+    d::Op::SBufferLoadB128,
+    d::Op::SBufferLoadU16,
+    d::Op::SBufferLoadU8,
 ];
 const BUFFER_LOAD: Row = [
-    d::OP_BUFFER_LOAD_B32,
-    d::OP_BUFFER_LOAD_B64,
-    d::OP_BUFFER_LOAD_B96,
-    d::OP_BUFFER_LOAD_B128,
-    d::OP_BUFFER_LOAD_U16,
-    d::OP_BUFFER_LOAD_U8,
+    d::Op::BufferLoadB32,
+    d::Op::BufferLoadB64,
+    d::Op::BufferLoadB96,
+    d::Op::BufferLoadB128,
+    d::Op::BufferLoadU16,
+    d::Op::BufferLoadU8,
 ];
 const BUFFER_STORE: Row = [
-    d::OP_BUFFER_STORE_B32,
-    d::OP_BUFFER_STORE_B64,
-    d::OP_BUFFER_STORE_B96,
-    d::OP_BUFFER_STORE_B128,
-    d::OP_BUFFER_STORE_B16,
-    d::OP_BUFFER_STORE_B8,
+    d::Op::BufferStoreB32,
+    d::Op::BufferStoreB64,
+    d::Op::BufferStoreB96,
+    d::Op::BufferStoreB128,
+    d::Op::BufferStoreB16,
+    d::Op::BufferStoreB8,
 ];
-const BUFFER_LOAD_FORMAT: [u32; 4] = [
-    d::OP_BUFFER_LOAD_FORMAT_X,
-    d::OP_BUFFER_LOAD_FORMAT_XY,
-    d::OP_BUFFER_LOAD_FORMAT_XYZ,
-    d::OP_BUFFER_LOAD_FORMAT_XYZW,
+const BUFFER_LOAD_FORMAT: [d::Op; 4] = [
+    d::Op::BufferLoadFormatX,
+    d::Op::BufferLoadFormatXy,
+    d::Op::BufferLoadFormatXyz,
+    d::Op::BufferLoadFormatXyzw,
 ];
 const GLOBAL_LOAD: Row = [
-    d::OP_GLOBAL_LOAD_B32,
-    d::OP_GLOBAL_LOAD_B64,
-    d::OP_GLOBAL_LOAD_B96,
-    d::OP_GLOBAL_LOAD_B128,
-    d::OP_GLOBAL_LOAD_U16,
-    d::OP_GLOBAL_LOAD_U8,
+    d::Op::GlobalLoadB32,
+    d::Op::GlobalLoadB64,
+    d::Op::GlobalLoadB96,
+    d::Op::GlobalLoadB128,
+    d::Op::GlobalLoadU16,
+    d::Op::GlobalLoadU8,
 ];
 const GLOBAL_STORE: Row = [
-    d::OP_GLOBAL_STORE_B32,
-    d::OP_GLOBAL_STORE_B64,
-    d::OP_GLOBAL_STORE_B96,
-    d::OP_GLOBAL_STORE_B128,
-    d::OP_GLOBAL_STORE_B16,
-    d::OP_GLOBAL_STORE_B8,
+    d::Op::GlobalStoreB32,
+    d::Op::GlobalStoreB64,
+    d::Op::GlobalStoreB96,
+    d::Op::GlobalStoreB128,
+    d::Op::GlobalStoreB16,
+    d::Op::GlobalStoreB8,
 ];
 const SCRATCH_LOAD: Row = [
-    d::OP_SCRATCH_LOAD_B32,
-    d::OP_SCRATCH_LOAD_B64,
-    d::OP_SCRATCH_LOAD_B96,
-    d::OP_SCRATCH_LOAD_B128,
-    d::OP_SCRATCH_LOAD_U16,
-    d::OP_SCRATCH_LOAD_U8,
+    d::Op::ScratchLoadB32,
+    d::Op::ScratchLoadB64,
+    d::Op::ScratchLoadB96,
+    d::Op::ScratchLoadB128,
+    d::Op::ScratchLoadU16,
+    d::Op::ScratchLoadU8,
 ];
 const SCRATCH_STORE: Row = [
-    d::OP_SCRATCH_STORE_B32,
-    d::OP_SCRATCH_STORE_B64,
-    d::OP_SCRATCH_STORE_B96,
-    d::OP_SCRATCH_STORE_B128,
-    d::OP_SCRATCH_STORE_B16,
-    d::OP_SCRATCH_STORE_B8,
+    d::Op::ScratchStoreB32,
+    d::Op::ScratchStoreB64,
+    d::Op::ScratchStoreB96,
+    d::Op::ScratchStoreB128,
+    d::Op::ScratchStoreB16,
+    d::Op::ScratchStoreB8,
 ];
 const DS_LOAD: Row = [
-    d::OP_DS_LOAD_B32,
-    d::OP_DS_LOAD_B64,
-    d::OP_DS_LOAD_B96,
-    d::OP_DS_LOAD_B128,
-    d::OP_DS_LOAD_U16,
-    d::OP_DS_LOAD_U8,
+    d::Op::DsLoadB32,
+    d::Op::DsLoadB64,
+    d::Op::DsLoadB96,
+    d::Op::DsLoadB128,
+    d::Op::DsLoadU16,
+    d::Op::DsLoadU8,
 ];
 const DS_STORE: Row = [
-    d::OP_DS_STORE_B32,
-    d::OP_DS_STORE_B64,
-    d::OP_DS_STORE_B96,
-    d::OP_DS_STORE_B128,
-    d::OP_DS_STORE_B16,
-    d::OP_DS_STORE_B8,
+    d::Op::DsStoreB32,
+    d::Op::DsStoreB64,
+    d::Op::DsStoreB96,
+    d::Op::DsStoreB128,
+    d::Op::DsStoreB16,
+    d::Op::DsStoreB8,
 ];
 
 /// The ops that move one to four dwords, then a half, then a byte.
-type Row = [u32; 6];
+type Row = [d::Op; 6];
 
-fn moving(part: Part, width: u8, what: &str, row: Row) -> Result<u32, CompileError> {
+fn moving(part: Part, width: u8, what: &str, row: Row) -> Result<d::Op, CompileError> {
     match part {
         Part::Dwords => sized(width, what, &row[..4]),
         Part::Half => Ok(row[4]),
@@ -1915,74 +1934,79 @@ fn moving(part: Part, width: u8, what: &str, row: Row) -> Result<u32, CompileErr
     }
 }
 
-fn sized(width: u8, what: &str, ops: &[u32]) -> Result<u32, CompileError> {
+fn sized(width: u8, what: &str, ops: &[d::Op]) -> Result<d::Op, CompileError> {
     let op = usize::from(width).checked_sub(1).and_then(|k| ops.get(k));
     op.copied()
         .ok_or_else(|| CompileError::new(format!("unsupported {what} width {width}")))
 }
 
-fn buffer_atomic(op: BufAtomic) -> u32 {
+fn buffer_atomic(op: BufAtomic) -> d::Op {
     match op {
-        BufAtomic::Swap => d::OP_BUFFER_ATOMIC_SWAP_B32,
-        BufAtomic::Cmpswap => d::OP_BUFFER_ATOMIC_CMPSWAP_B32,
-        BufAtomic::AddU32 => d::OP_BUFFER_ATOMIC_ADD_U32,
-        BufAtomic::SubU32 => d::OP_BUFFER_ATOMIC_SUB_U32,
-        BufAtomic::MinI32 => d::OP_BUFFER_ATOMIC_MIN_I32,
-        BufAtomic::MaxI32 => d::OP_BUFFER_ATOMIC_MAX_I32,
-        BufAtomic::MinU32 => d::OP_BUFFER_ATOMIC_MIN_U32,
-        BufAtomic::MaxU32 => d::OP_BUFFER_ATOMIC_MAX_U32,
-        BufAtomic::And => d::OP_BUFFER_ATOMIC_AND_B32,
-        BufAtomic::Or => d::OP_BUFFER_ATOMIC_OR_B32,
-        BufAtomic::Xor => d::OP_BUFFER_ATOMIC_XOR_B32,
+        BufAtomic::Swap => d::Op::BufferAtomicSwapB32,
+        BufAtomic::Cmpswap => d::Op::BufferAtomicCmpswapB32,
+        BufAtomic::AddU32 => d::Op::BufferAtomicAddU32,
+        BufAtomic::SubU32 => d::Op::BufferAtomicSubU32,
+        BufAtomic::MinI32 => d::Op::BufferAtomicMinI32,
+        BufAtomic::MaxI32 => d::Op::BufferAtomicMaxI32,
+        BufAtomic::MinU32 => d::Op::BufferAtomicMinU32,
+        BufAtomic::MaxU32 => d::Op::BufferAtomicMaxU32,
+        BufAtomic::And => d::Op::BufferAtomicAndB32,
+        BufAtomic::Or => d::Op::BufferAtomicOrB32,
+        BufAtomic::Xor => d::Op::BufferAtomicXorB32,
     }
 }
 
-fn global_atomic(op: Atomic) -> u32 {
+fn global_atomic(op: Atomic) -> d::Op {
     match op {
-        Atomic::Dword(BufAtomic::Swap) => d::OP_GLOBAL_ATOMIC_SWAP_B32,
-        Atomic::Dword(BufAtomic::Cmpswap) => d::OP_GLOBAL_ATOMIC_CMPSWAP_B32,
-        Atomic::Dword(BufAtomic::AddU32) => d::OP_GLOBAL_ATOMIC_ADD_U32,
-        Atomic::Dword(BufAtomic::SubU32) => d::OP_GLOBAL_ATOMIC_SUB_U32,
-        Atomic::Dword(BufAtomic::MinI32) => d::OP_GLOBAL_ATOMIC_MIN_I32,
-        Atomic::Dword(BufAtomic::MaxI32) => d::OP_GLOBAL_ATOMIC_MAX_I32,
-        Atomic::Dword(BufAtomic::MinU32) => d::OP_GLOBAL_ATOMIC_MIN_U32,
-        Atomic::Dword(BufAtomic::MaxU32) => d::OP_GLOBAL_ATOMIC_MAX_U32,
-        Atomic::Dword(BufAtomic::And) => d::OP_GLOBAL_ATOMIC_AND_B32,
-        Atomic::Dword(BufAtomic::Or) => d::OP_GLOBAL_ATOMIC_OR_B32,
-        Atomic::Dword(BufAtomic::Xor) => d::OP_GLOBAL_ATOMIC_XOR_B32,
-        Atomic::OrderedAddB64 => d::OP_GLOBAL_ATOMIC_ORDERED_ADD_B64,
+        Atomic::Dword(BufAtomic::Swap) => d::Op::GlobalAtomicSwapB32,
+        Atomic::Dword(BufAtomic::Cmpswap) => d::Op::GlobalAtomicCmpswapB32,
+        Atomic::Dword(BufAtomic::AddU32) => d::Op::GlobalAtomicAddU32,
+        Atomic::Dword(BufAtomic::SubU32) => d::Op::GlobalAtomicSubU32,
+        Atomic::Dword(BufAtomic::MinI32) => d::Op::GlobalAtomicMinI32,
+        Atomic::Dword(BufAtomic::MaxI32) => d::Op::GlobalAtomicMaxI32,
+        Atomic::Dword(BufAtomic::MinU32) => d::Op::GlobalAtomicMinU32,
+        Atomic::Dword(BufAtomic::MaxU32) => d::Op::GlobalAtomicMaxU32,
+        Atomic::Dword(BufAtomic::And) => d::Op::GlobalAtomicAndB32,
+        Atomic::Dword(BufAtomic::Or) => d::Op::GlobalAtomicOrB32,
+        Atomic::Dword(BufAtomic::Xor) => d::Op::GlobalAtomicXorB32,
+        Atomic::OrderedAddB64 => d::Op::GlobalAtomicOrderedAddB64,
     }
 }
 
-fn ds_atomic(op: BufAtomic) -> u32 {
+fn ds_atomic(op: BufAtomic) -> d::Op {
     match op {
-        BufAtomic::Swap => d::OP_DS_STOREXCHG_RTN_B32,
-        BufAtomic::Cmpswap => d::OP_DS_CMPSTORE_RTN_B32,
-        BufAtomic::AddU32 => d::OP_DS_ADD_RTN_U32,
-        BufAtomic::SubU32 => d::OP_DS_SUB_RTN_U32,
-        BufAtomic::MinI32 => d::OP_DS_MIN_RTN_I32,
-        BufAtomic::MaxI32 => d::OP_DS_MAX_RTN_I32,
-        BufAtomic::MinU32 => d::OP_DS_MIN_RTN_U32,
-        BufAtomic::MaxU32 => d::OP_DS_MAX_RTN_U32,
-        BufAtomic::And => d::OP_DS_AND_RTN_B32,
-        BufAtomic::Or => d::OP_DS_OR_RTN_B32,
-        BufAtomic::Xor => d::OP_DS_XOR_RTN_B32,
+        BufAtomic::Swap => d::Op::DsStorexchgRtnB32,
+        BufAtomic::Cmpswap => d::Op::DsCmpstoreRtnB32,
+        BufAtomic::AddU32 => d::Op::DsAddRtnU32,
+        BufAtomic::SubU32 => d::Op::DsSubRtnU32,
+        BufAtomic::MinI32 => d::Op::DsMinRtnI32,
+        BufAtomic::MaxI32 => d::Op::DsMaxRtnI32,
+        BufAtomic::MinU32 => d::Op::DsMinRtnU32,
+        BufAtomic::MaxU32 => d::Op::DsMaxRtnU32,
+        BufAtomic::And => d::Op::DsAndRtnB32,
+        BufAtomic::Or => d::Op::DsOrRtnB32,
+        BufAtomic::Xor => d::Op::DsXorRtnB32,
     }
 }
 
-fn image_atomic(op: BufAtomic) -> u32 {
+fn image_op(code: u32, enc: d::Enc) -> Result<d::Op, CompileError> {
+    d::Op::find(enc, code)
+        .ok_or_else(|| CompileError::new(format!("gfx12 emit: no image opcode {code:#x}")))
+}
+
+fn image_atomic(op: BufAtomic) -> d::Op {
     match op {
-        BufAtomic::Swap => d::OP_IMAGE_ATOMIC_SWAP,
-        BufAtomic::Cmpswap => d::OP_IMAGE_ATOMIC_CMPSWAP,
-        BufAtomic::AddU32 => d::OP_IMAGE_ATOMIC_ADD_UINT,
-        BufAtomic::SubU32 => d::OP_IMAGE_ATOMIC_SUB_UINT,
-        BufAtomic::MinI32 => d::OP_IMAGE_ATOMIC_MIN_INT,
-        BufAtomic::MaxI32 => d::OP_IMAGE_ATOMIC_MAX_INT,
-        BufAtomic::MinU32 => d::OP_IMAGE_ATOMIC_MIN_UINT,
-        BufAtomic::MaxU32 => d::OP_IMAGE_ATOMIC_MAX_UINT,
-        BufAtomic::And => d::OP_IMAGE_ATOMIC_AND,
-        BufAtomic::Or => d::OP_IMAGE_ATOMIC_OR,
-        BufAtomic::Xor => d::OP_IMAGE_ATOMIC_XOR,
+        BufAtomic::Swap => d::Op::ImageAtomicSwap,
+        BufAtomic::Cmpswap => d::Op::ImageAtomicCmpswap,
+        BufAtomic::AddU32 => d::Op::ImageAtomicAddUint,
+        BufAtomic::SubU32 => d::Op::ImageAtomicSubUint,
+        BufAtomic::MinI32 => d::Op::ImageAtomicMinInt,
+        BufAtomic::MaxI32 => d::Op::ImageAtomicMaxInt,
+        BufAtomic::MinU32 => d::Op::ImageAtomicMinUint,
+        BufAtomic::MaxU32 => d::Op::ImageAtomicMaxUint,
+        BufAtomic::And => d::Op::ImageAtomicAnd,
+        BufAtomic::Or => d::Op::ImageAtomicOr,
+        BufAtomic::Xor => d::Op::ImageAtomicXor,
     }
 }
 
@@ -1994,38 +2018,39 @@ fn cpol(coherent: bool) -> Cpol {
     }
 }
 
-type Twin = (u32, u32);
+type Twin = (d::Op, d::Op);
 
 const SOP1: [Twin; 6] = [
-    (d::OP_S_MOV_B32, d::OP_S_MOV_B64),
-    (d::OP_S_NOT_B32, d::OP_S_NOT_B64),
-    (d::OP_S_AND_SAVEEXEC_B32, d::OP_S_AND_SAVEEXEC_B64),
-    (d::OP_S_CTZ_I32_B32, d::OP_S_CTZ_I32_B64),
-    (d::OP_S_CLZ_I32_U32, d::OP_S_CLZ_I32_U64),
-    (d::OP_S_BCNT1_I32_B32, d::OP_S_BCNT1_I32_B64),
+    (d::Op::SMovB32, d::Op::SMovB64),
+    (d::Op::SNotB32, d::Op::SNotB64),
+    (d::Op::SAndSaveexecB32, d::Op::SAndSaveexecB64),
+    (d::Op::SCtzI32B32, d::Op::SCtzI32B64),
+    (d::Op::SClzI32U32, d::Op::SClzI32U64),
+    (d::Op::SBcnt1I32B32, d::Op::SBcnt1I32B64),
 ];
 
 const SOP2: [Twin; 7] = [
-    (d::OP_S_AND_B32, d::OP_S_AND_B64),
-    (d::OP_S_OR_B32, d::OP_S_OR_B64),
-    (d::OP_S_XOR_B32, d::OP_S_XOR_B64),
-    (d::OP_S_AND_NOT1_B32, d::OP_S_AND_NOT1_B64),
-    (d::OP_S_CSELECT_B32, d::OP_S_CSELECT_B64),
-    (d::OP_S_LSHL_B32, d::OP_S_LSHL_B64),
-    (d::OP_S_LSHR_B32, d::OP_S_LSHR_B64),
+    (d::Op::SAndB32, d::Op::SAndB64),
+    (d::Op::SOrB32, d::Op::SOrB64),
+    (d::Op::SXorB32, d::Op::SXorB64),
+    (d::Op::SAndNot1B32, d::Op::SAndNot1B64),
+    (d::Op::SCselectB32, d::Op::SCselectB64),
+    (d::Op::SLshlB32, d::Op::SLshlB64),
+    (d::Op::SLshrB32, d::Op::SLshrB64),
 ];
 
 const SOPC: [Twin; 2] = [
-    (d::OP_S_CMP_EQ_U32, d::OP_S_CMP_EQ_U64),
-    (d::OP_S_CMP_LG_U32, d::OP_S_CMP_LG_U64),
+    (d::Op::SCmpEqU32, d::Op::SCmpEqU64),
+    (d::Op::SCmpLgU32, d::Op::SCmpLgU64),
 ];
 
-fn over(twins: &[Twin], op: u32, dwords: u8) -> Result<u32, CompileError> {
+fn over(twins: &[Twin], op: d::Op, dwords: u8) -> Result<d::Op, CompileError> {
     match (dwords, twins.iter().find(|t| t.0 == op)) {
         (1, _) => Ok(op),
         (2, Some(t)) => Ok(t.1),
         _ => Err(CompileError::new(format!(
-            "gfx12 emit: no scalar form of opcode {op} over {dwords} registers"
+            "gfx12 emit: no scalar form of {} over {dwords} registers",
+            op.name()
         ))),
     }
 }

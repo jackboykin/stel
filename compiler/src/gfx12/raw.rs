@@ -108,8 +108,8 @@ fn record(shape: Shape, exec_words: usize, code: &[u32]) -> Result<ComputeShader
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gfx12::encode::{Sdst, Src};
-    use crate::gfx12::isa_defs as d;
+    use crate::gfx12::inst::{Dst, Src};
+    use crate::gfx12::isa_defs::Op;
 
     const SHAPE: Shape = Shape {
         num_vgprs: 8,
@@ -120,8 +120,8 @@ mod tests {
     #[test]
     fn a_module_of_machine_code_is_the_shader_it_holds() {
         let mut a = Asm::new();
-        a.sop1(d::OP_S_MOV_B32, Sdst::Sgpr(8), Src::Sgpr(2));
-        a.sopp(d::OP_S_ENDPGM, 0);
+        a.sop1(Op::SMovB32, Dst::Sgpr(8), Src::Sgpr(2));
+        a.sopp(Op::SEndpgm, 0);
         let words = module(a, SHAPE).unwrap();
         assert_eq!(shape(&words), Some(SHAPE));
         let sh = compute(&words).unwrap().unwrap();

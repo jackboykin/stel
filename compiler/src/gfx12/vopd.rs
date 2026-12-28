@@ -7,9 +7,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::decode::{self, Dst, Inst, Op, Src as DSrc, Unit};
-use super::encode::{Src as ESrc, VopdOp, vopd_words};
-use super::isa_defs as d;
+use super::decode::{self, Dst, Dual, Inst, Op, Src, Unit};
+use super::isa_defs::Enc;
 
 const WINDOW: usize = 128;
 
@@ -17,43 +16,46 @@ const WINDOW: usize = 128;
 struct Node {
     pc: usize,
     words: usize,
-    forms: [Option<VopdOp>; 2],
+    forms: [Option<Dual>; 2],
     opy_only: bool,
     write_v: u8,
     read_v: [Option<u8>; 3],
 }
 
-fn enc_src(s: DSrc) -> Option<ESrc> {
-    Some(match s {
-        DSrc::Sgpr(r @ 0..=105) => ESrc::Sgpr(r),
-        DSrc::Sgpr(106) => ESrc::VccLo,
-        DSrc::Sgpr(107) => ESrc::VccHi,
-        DSrc::Sgpr(r @ 108..=123) => ESrc::Ttmp(r - 108),
-        DSrc::Sgpr(124) => ESrc::Null,
-        DSrc::Sgpr(125) => ESrc::M0,
-        DSrc::Sgpr(126) => ESrc::ExecLo,
-        DSrc::Sgpr(127) => ESrc::ExecHi,
-        DSrc::Sgpr(_) | DSrc::Scc => return None,
-        DSrc::Vgpr(v) => ESrc::Vgpr(v),
-        DSrc::Inline(c) => ESrc::Inline(c),
-        DSrc::Lit(k) => ESrc::Lit(k),
-    })
+fn swapped(op: Op) -> Option<Op> {
+    match op {
+        Op::VSubF32 => Some(Op::VSubrevF32),
+        Op::VSubrevF32 => Some(Op::VSubF32),
+        Op::VMovB32 | Op::VLshlrevB32 => None,
+        other => Some(other),
+    }
 }
 
-fn dual_opcode(op: Op) -> Option<(u32, Option<u32>)> {
-    Some(match op {
-        Op::VFmacF32 => (d::OP_V_DUAL_FMAC_F32, Some(d::OP_V_DUAL_FMAC_F32)),
-        Op::VMulF32 => (d::OP_V_DUAL_MUL_F32, Some(d::OP_V_DUAL_MUL_F32)),
-        Op::VAddF32 => (d::OP_V_DUAL_ADD_F32, Some(d::OP_V_DUAL_ADD_F32)),
-        Op::VSubF32 => (d::OP_V_DUAL_SUB_F32, Some(d::OP_V_DUAL_SUBREV_F32)),
-        Op::VSubrevF32 => (d::OP_V_DUAL_SUBREV_F32, Some(d::OP_V_DUAL_SUB_F32)),
-        Op::VMovB32 => (d::OP_V_DUAL_MOV_B32, None),
-        Op::VMaxNumF32 => (d::OP_V_DUAL_MAX_NUM_F32, Some(d::OP_V_DUAL_MAX_NUM_F32)),
-        Op::VMinNumF32 => (d::OP_V_DUAL_MIN_NUM_F32, Some(d::OP_V_DUAL_MIN_NUM_F32)),
-        Op::VAddNcU32 => (d::OP_V_DUAL_ADD_NC_U32, Some(d::OP_V_DUAL_ADD_NC_U32)),
-        Op::VLshlrevB32 => (d::OP_V_DUAL_LSHLREV_B32, None),
-        Op::VAndB32 => (d::OP_V_DUAL_AND_B32, Some(d::OP_V_DUAL_AND_B32)),
-        _ => return None,
+fn second_only(op: Op) -> bool {
+    op.dual().is_none_or(|o| o.code() >= 16)
+}
+
+fn pair(x: Dual, y: Dual) -> Option<Inst> {
+    let one_bank = |a: Src, b: Src| match (a, b) {
+        (Src::Vgpr(a), Src::Vgpr(b)) => a != b && a & 3 == b & 3,
+        _ => false,
+    };
+    let two_literals = x.src[0].lit().zip(y.src[0].lit());
+    if second_only(x.op)
+        || x.dst & 1 == y.dst & 1
+        || one_bank(x.src[0], y.src[0])
+        || one_bank(x.src[1], y.src[1])
+        || y.src[..2].contains(&Src::Vgpr(x.dst))
+        || two_literals.is_some_and(|(a, b)| a != b)
+    {
+        return None;
+    }
+    Some(Inst {
+        enc: Enc::VOPDXY,
+        dst: Dst::Vgpr(x.dst),
+        src: x.src,
+        dual: Some(y),
+        ..Inst::new(x.op)
     })
 }
 
@@ -73,75 +75,48 @@ fn candidate(pc: usize, inst: &Inst) -> Option<Node> {
     let Dst::Vgpr(vdst) = inst.dst else {
         return None;
     };
-    let (op, swapped_op) = dual_opcode(inst.op)?;
-    let s0 = enc_src(inst.src[0])?;
-    let is_mov = inst.op == Op::VMovB32;
-    let form0 = if is_mov {
-        Some(VopdOp {
+    let op = inst.op;
+    op.dual()?;
+    if inst.src.contains(&Src::Scc) {
+        return None;
+    }
+    let is_mov = op == Op::VMovB32;
+    let [s0, s1, _] = inst.src;
+    let form = |op, a, b: Src| {
+        (is_mov || b.vgpr_index().is_some()).then_some(Dual {
             op,
-            vdst,
-            src0: s0,
-            vsrc1: 0,
+            dst: vdst,
+            src: [a, b, Src::ZERO],
         })
-    } else if let DSrc::Vgpr(v1) = inst.src[1] {
-        Some(VopdOp {
-            op,
-            vdst,
-            src0: s0,
-            vsrc1: v1,
-        })
+    };
+    let plain = form(op, s0, s1);
+    let turned = swapped(op).and_then(|op| form(op, s1, s0));
+    let forms = if plain.is_some() {
+        [plain, turned]
     } else {
-        None
+        [turned, None]
     };
-    let form1 = if let (Some(sop), DSrc::Vgpr(v0)) = (swapped_op, inst.src[0]) {
-        enc_src(inst.src[1]).map(|s1| VopdOp {
-            op: sop,
-            vdst,
-            src0: s1,
-            vsrc1: v0,
-        })
-    } else {
-        None
-    };
-    let forms = match (form0, form1) {
-        (Some(f0), f1) => [Some(f0), f1],
-        (None, Some(f1)) => [Some(f1), None],
-        (None, None) => return None,
-    };
-    let r0 = match inst.src[0] {
-        DSrc::Vgpr(r) => Some(r),
-        _ => None,
-    };
-    let r1 = if is_mov {
-        None
-    } else if let DSrc::Vgpr(r) = inst.src[1] {
-        Some(r)
-    } else {
-        None
-    };
-    let r2 = (inst.op == Op::VFmacF32).then_some(vdst);
+    forms[0]?;
+    let accumulates = op == Op::VFmacF32;
     Some(Node {
         pc,
         words: usize::from(inst.words),
         forms,
-        opy_only: op >= 16,
+        opy_only: second_only(op),
         write_v: vdst,
-        read_v: [r0, r1, r2],
+        read_v: [
+            s0.vgpr_index(),
+            s1.vgpr_index(),
+            accumulates.then_some(vdst),
+        ],
     })
 }
 
-fn try_encode_pair(a: &Node, b: &Node) -> Option<([u32; 3], usize)> {
-    for fa in a.forms.into_iter().flatten() {
-        for fb in b.forms.into_iter().flatten() {
-            if let Some(enc) = vopd_words(fa, fb) {
-                return Some(enc);
-            }
-            if let Some(enc) = vopd_words(fb, fa) {
-                return Some(enc);
-            }
-        }
-    }
-    None
+fn try_pair(a: &Node, b: &Node) -> Option<Inst> {
+    let forms = |n: &Node| n.forms.into_iter().flatten();
+    forms(a)
+        .flat_map(|fa| forms(b).map(move |fb| (fa, fb)))
+        .find_map(|(fa, fb)| pair(fa, fb).or_else(|| pair(fb, fa)))
 }
 
 fn build_deps(run: &[Node]) -> ([u128; WINDOW], [u128; WINDOW]) {
@@ -178,8 +153,7 @@ fn indices(mut mask: u128) -> impl Iterator<Item = usize> {
 struct Pair {
     a: usize,
     b: usize,
-    words: [u32; 3],
-    len: usize,
+    inst: Inst,
     stall: u16,
 }
 
@@ -220,16 +194,10 @@ impl Window<'_> {
                     if score >= rank {
                         continue;
                     }
-                    let Some((words, len)) = try_encode_pair(&self.run[a], &self.run[b]) else {
+                    let Some(inst) = try_pair(&self.run[a], &self.run[b]) else {
                         continue;
                     };
-                    best = Some(Pair {
-                        a,
-                        b,
-                        words,
-                        len,
-                        stall,
-                    });
+                    best = Some(Pair { a, b, inst, stall });
                     rank = score;
                     if rank == (0, false) {
                         return best;
@@ -241,7 +209,11 @@ impl Window<'_> {
     }
 }
 
-fn schedule_window(run: &[Node], src_code: &[u32], out: &mut Vec<u32>) {
+fn schedule_window(
+    run: &[Node],
+    src_code: &[u32],
+    out: &mut Vec<u32>,
+) -> Result<(), decode::DecodeError> {
     let n = run.len();
     let (raw_waw, deps) = build_deps(run);
     let mut win = Window {
@@ -271,7 +243,8 @@ fn schedule_window(run: &[Node], src_code: &[u32], out: &mut Vec<u32>) {
         if let Some(p) = pair
             && (p.stall == 0 || single.0 > 0)
         {
-            out.extend_from_slice(&p.words[..p.len]);
+            let (words, len) = p.inst.encode().map_err(|e| decode::DecodeError(e.into()))?;
+            out.extend_from_slice(&words[..len]);
             win.step += p.stall + 1;
             win.avail[usize::from(run[p.a].write_v)] = win.step + 4;
             win.avail[usize::from(run[p.b].write_v)] = win.step + 4;
@@ -284,6 +257,7 @@ fn schedule_window(run: &[Node], src_code: &[u32], out: &mut Vec<u32>) {
             remaining &= !(1u128 << a);
         }
     }
+    Ok(())
 }
 
 /// Rewrites `code` by pairing independent wave32 VALU instructions into VOPD,
@@ -298,16 +272,19 @@ pub(super) fn pair_code(
     let mut pc_map = vec![0usize; code.len() + 1];
     let mut run: Vec<Node> = Vec::new();
     let flush = |run: &mut Vec<Node>, out: &mut Vec<u32>| {
-        if !run.is_empty() {
-            schedule_window(run, code, out);
-            run.clear();
-        }
+        let done = if run.is_empty() {
+            Ok(())
+        } else {
+            schedule_window(run, code, out)
+        };
+        run.clear();
+        done
     };
 
     for item in decode::insts(code) {
         let (pc, inst) = item?;
         if boundaries[pc] {
-            flush(&mut run, &mut out);
+            flush(&mut run, &mut out)?;
         }
         if let Some(node) = candidate(pc, &inst) {
             if run.is_empty() {
@@ -315,10 +292,10 @@ pub(super) fn pair_code(
             }
             run.push(node);
             if run.len() == WINDOW {
-                flush(&mut run, &mut out);
+                flush(&mut run, &mut out)?;
             }
         } else {
-            flush(&mut run, &mut out);
+            flush(&mut run, &mut out)?;
             let w = usize::from(inst.words);
             for k in 0..w {
                 pc_map[pc + k] = out.len() + k;
@@ -326,7 +303,7 @@ pub(super) fn pair_code(
             out.extend_from_slice(&code[pc..pc + w]);
         }
     }
-    flush(&mut run, &mut out);
+    flush(&mut run, &mut out)?;
     pc_map[code.len()] = out.len();
     Ok((out, pc_map))
 }
@@ -335,22 +312,22 @@ pub(super) fn pair_code(
 mod tests {
     use super::*;
     use crate::WaveSize;
-    use crate::gfx12::encode::{Asm, Src};
+    use crate::gfx12::encode::Asm;
 
     #[test]
     fn pairs_fmac_with_add_and_respects_raw_while_allowing_war() {
         let mut a = Asm::new();
         // v2 = fma(v4, v8, v2); v3 = v5 + v9 -> independent, should pair!
-        a.vop2(d::OP_V_FMAC_F32, 2, Src::Vgpr(4), 8);
-        a.vop2(d::OP_V_ADD_NC_U32, 3, Src::Vgpr(5), 9);
+        a.vop2(Op::VFmacF32, 2, Src::Vgpr(4), 8);
+        a.vop2(Op::VAddNcU32, 3, Src::Vgpr(5), 9);
         // v10 = fma(v6, v3, v10) -> RAW on v3, must come after!
         // v11 = v7 + v10 -> RAW on v10, must come after!
-        a.vop2(d::OP_V_FMAC_F32, 10, Src::Vgpr(6), 3);
-        a.vop2(d::OP_V_ADD_NC_U32, 11, Src::Vgpr(7), 10);
+        a.vop2(Op::VFmacF32, 10, Src::Vgpr(6), 3);
+        a.vop2(Op::VAddNcU32, 11, Src::Vgpr(7), 10);
         // v12 = fma(v14, v11, v12); v11 = v15 + v13 -> WAR on v11, safe to pair!
-        a.vop2(d::OP_V_FMAC_F32, 12, Src::Vgpr(14), 11);
-        a.vop2(d::OP_V_ADD_NC_U32, 11, Src::Vgpr(15), 13);
-        a.sopp(d::OP_S_ENDPGM, 0);
+        a.vop2(Op::VFmacF32, 12, Src::Vgpr(14), 11);
+        a.vop2(Op::VAddNcU32, 11, Src::Vgpr(15), 13);
+        a.sopp(Op::SEndpgm, 0);
         a.pair_vopd(WaveSize::W32).unwrap();
         let insts: Vec<_> = decode::insts(a.dwords()).map(|r| r.unwrap().1).collect();
         let duals = insts.iter().filter(|i| i.dual.is_some()).count();
@@ -367,31 +344,28 @@ mod tests {
 
     #[test]
     fn vopd_forbids_opx_overwriting_opy_source() {
-        let x = VopdOp {
-            op: d::OP_V_DUAL_FMAC_F32,
-            vdst: 11,
-            src0: Src::Vgpr(15),
-            vsrc1: 13,
+        let x = Dual {
+            op: Op::VFmacF32,
+            dst: 11,
+            src: [Src::Vgpr(15), Src::Vgpr(13), Src::ZERO],
         };
-        let y = VopdOp {
-            op: d::OP_V_DUAL_ADD_NC_U32,
-            vdst: 12,
-            src0: Src::Vgpr(14),
-            vsrc1: 11,
+        let y = Dual {
+            op: Op::VAddNcU32,
+            dst: 12,
+            src: [Src::Vgpr(14), Src::Vgpr(11), Src::ZERO],
         };
-        assert!(vopd_words(x, y).is_none(), "OPX overwriting OPY vsrc1");
-        let y_src0 = VopdOp {
-            op: d::OP_V_DUAL_ADD_NC_U32,
-            vdst: 12,
-            src0: Src::Vgpr(11),
-            vsrc1: 14,
+        assert!(pair(x, y).is_none(), "OPX overwriting OPY vsrc1");
+        let y_src0 = Dual {
+            op: Op::VAddNcU32,
+            dst: 12,
+            src: [Src::Vgpr(11), Src::Vgpr(14), Src::ZERO],
         };
-        assert!(vopd_words(x, y_src0).is_none(), "OPX overwriting OPY src0");
+        assert!(pair(x, y_src0).is_none(), "OPX overwriting OPY src0");
 
         let mut a = Asm::new();
-        a.vop2(d::OP_V_ADD_NC_U32, 12, Src::Vgpr(14), 11);
-        a.vop2(d::OP_V_FMAC_F32, 11, Src::Vgpr(15), 13);
-        a.sopp(d::OP_S_ENDPGM, 0);
+        a.vop2(Op::VAddNcU32, 12, Src::Vgpr(14), 11);
+        a.vop2(Op::VFmacF32, 11, Src::Vgpr(15), 13);
+        a.sopp(Op::SEndpgm, 0);
         a.pair_vopd(WaveSize::W32).unwrap();
         let insts: Vec<_> = decode::insts(a.dwords()).map(|r| r.unwrap().1).collect();
         let duals = insts.iter().filter(|i| i.dual.is_some()).count();

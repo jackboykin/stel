@@ -44,6 +44,19 @@ macro_rules! isa {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Op { $($($op,)*)* }
 
+        #[allow(non_camel_case_types)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Enc { $($enc,)* }
+
+        impl Enc {
+            pub const ALL: &[Self] = &[$(Self::$enc,)*];
+
+            pub fn table(self) -> &'static [(u32, Op)] {
+                match self { $(Self::$enc => $enc,)* }
+            }
+        }
+
+        const HOMES: &[(Enc, u32)] = &[$($((Enc::$enc, $value),)*)*];
         const SHAPES: &[Shape] = &[$($(Shape {
             out: $out, ins: [$($in),*], srcs: $srcs, data: $data, mem: $mem, flags: $flags,
         },)*)*];
@@ -51,6 +64,16 @@ macro_rules! isa {
         impl Op {
             pub fn name(self) -> &'static str {
                 match self { $($(Op::$op => $name,)*)* }
+            }
+
+            #[inline]
+            pub fn enc(self) -> Enc {
+                HOMES[self as usize].0
+            }
+
+            #[inline]
+            pub fn code(self) -> u32 {
+                HOMES[self as usize].1
             }
 
             #[inline]

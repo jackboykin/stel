@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use super::decode::{Dst, NULL, Src, Unit, VCC_LO};
 use super::effects::VGPR_BASE;
 use super::encode::{WAIT_ALU_SA_SDST_0, WAIT_ALU_VA_SDST_0, WAIT_ALU_VA_VCC_0, sopp};
-use super::isa_defs as d;
+use super::isa_defs::{MATRIX, Op};
 use super::settle::At;
 
 const SGPRS: usize = NULL as usize;
@@ -12,7 +12,7 @@ const SGPRS: usize = NULL as usize;
 const SAFE: u8 = 11;
 const SAFE_FOR_SALU: u8 = 10;
 const VCC: u128 = 0b11 << VCC_LO;
-const NOP: u32 = 0b011_1111 << 25 | d::OP_V_NOP << 9;
+const NOP: u32 = 0x7e00_0000;
 
 /// `VALUReadSGPRHazard` and `WMMAHazard` (`aco_insert_NOPs.cpp:1603-1743`).
 #[derive(Clone)]
@@ -78,7 +78,7 @@ impl State {
             self.valu &= VCC;
         }
         if imm != u16::MAX {
-            out.push(sopp(d::OP_S_WAIT_ALU, imm));
+            out.push(sopp(Op::SWaitAlu, imm));
         }
 
         let was_read = |r: &&u16| **r < NULL.into() && self.read >> (**r / 2) & 1 != 0;
@@ -98,7 +98,7 @@ impl State {
     /// unless a VALU instruction ran between.
     fn multiply(&mut self, at: &At<'_>, out: &mut Vec<u32>) {
         let wrote = core::mem::take(&mut self.matrix);
-        if !at.inst.op.is(d::MATRIX) {
+        if !at.inst.op.is(MATRIX) {
             return;
         }
         let (_, dwords) = at.inst.op.dwords_in(at.wave);

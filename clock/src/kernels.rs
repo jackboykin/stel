@@ -4,10 +4,10 @@
 
 use stel_compiler::WaveSize;
 use stel_compiler::gfx12::encode::{
-    Asm, Cpol, SALU_CYCLE_1, Sdst, Src, TRANS32_DEP_1, VALU_DEP_1, VBuffer, Vop3Mods,
-    WAIT_ALU_SA_SDST_0,
+    Asm, SALU_CYCLE_1, TRANS32_DEP_1, VALU_DEP_1, Vop3Mods, WAIT_ALU_SA_SDST_0,
 };
-use stel_compiler::gfx12::isa_defs as d;
+use stel_compiler::gfx12::inst::{Cpol, Dst, Mem, Src, TTMP0};
+use stel_compiler::gfx12::isa_defs::Op;
 use stel_compiler::gfx12::raw::{self, Shape};
 
 use crate::{COPIES, RECORD_BYTES, SCRATCH_BYTES, SEGMENTS};
@@ -28,8 +28,8 @@ pub(crate) struct Kernel {
     pub early: bool,
 }
 
-fn s(n: u8) -> Sdst {
-    Sdst::Sgpr(n)
+fn s(n: u8) -> Dst {
+    Dst::Sgpr(n)
 }
 
 fn imm(v: u32) -> Src {
@@ -37,60 +37,69 @@ fn imm(v: u32) -> Src {
 }
 
 fn stamp(a: &mut Asm) {
-    a.sopk(d::OP_S_GETREG_B32, s(10), CYCLES);
-    a.sopp(d::OP_S_WAIT_ALU, WAIT_ALU_SA_SDST_0);
-    a.vop1(d::OP_V_MOV_B32, 9, Src::Sgpr(10));
-    a.vop1(d::OP_V_MOV_B32, 8, Src::Sgpr(11));
-    a.vbuffer(VBuffer {
-        op: d::OP_BUFFER_STORE_B32,
-        vdata: 9,
-        vaddr: 8,
-        srsrc: 4,
-        soffset: Sdst::Null,
-        offset: 0,
-        offen: true,
-        idxen: false,
-        cpol: Cpol::DEFAULT,
-    });
-    a.sop2(d::OP_S_ADD_CO_U32, s(11), Src::Sgpr(11), imm(4));
+    a.sopk(Op::SGetregB32, s(10), CYCLES);
+    a.sopp(Op::SWaitAlu, WAIT_ALU_SA_SDST_0);
+    a.vop1(Op::VMovB32, 9, Src::Sgpr(10));
+    a.vop1(Op::VMovB32, 8, Src::Sgpr(11));
+    a.mem(
+        Op::BufferStoreB32,
+        Dst::None,
+        Mem {
+            base: 4,
+            vaddr: 8,
+            data: 9,
+            offen: true,
+            ..Mem::default()
+        },
+        Cpol::DEFAULT,
+    );
+    a.sop2(Op::SAddCoU32, s(11), Src::Sgpr(11), imm(4));
 }
 
 pub(crate) fn module(k: &Kernel) -> Result<Vec<u32>, String> {
     let mut a = Asm::new();
-    a.smem_load(d::OP_S_LOAD_B128, 4, 0, 0, Sdst::Null, Cpol::DEFAULT);
-    a.sopp(d::OP_S_WAIT_KMCNT, 0);
+    a.mem(
+        Op::SLoadB128,
+        s(4),
+        Mem {
+            base: 0,
+            ..Mem::default()
+        },
+        Cpol::DEFAULT,
+    );
+    a.sopp(Op::SWaitKmcnt, 0);
     let start = if k.float {
         Src::Lit(1f32.to_bits())
     } else {
         imm(3)
     };
     for v in 1..=7 {
-        a.vop1(d::OP_V_MOV_B32, v, start);
+        a.vop1(Op::VMovB32, v, start);
     }
     for n in 16..=23 {
-        a.sop1(d::OP_S_MOV_B32, s(n), imm(3));
+        a.sop1(Op::SMovB32, s(n), imm(3));
     }
     a.sop2(
-        d::OP_S_LSHL_B32,
+        Op::SLshlB32,
         s(11),
-        Src::Ttmp(9),
+        Src::Sgpr(TTMP0 + 9),
         imm(RECORD_BYTES.ilog2()),
     );
     a.sop2(
-        d::OP_S_ADD_CO_U32,
+        Op::SAddCoU32,
         s(11),
         Src::Sgpr(11),
         imm(SCRATCH_BYTES as u32),
     );
-    a.sop1(d::OP_S_MOV_B32, s(9), imm(0));
+    a.sop1(Op::SMovB32, s(9), imm(0));
     stamp(&mut a);
     let (segment, turn) = (a.new_label(), a.new_label());
     a.bind(segment);
-    a.sop2(d::OP_S_LSHL_B32, s(8), Src::Sgpr(2), Src::Sgpr(9));
+    a.sop2(Op::SLshlB32, s(8), Src::Sgpr(2), Src::Sgpr(9));
     // `s_sub_co_u32` sets SCC on borrow (0 -> u32::MAX), so N-1 runs N turns and clears SCC.
-    a.sop2(d::OP_S_SUB_CO_U32, s(8), Src::Sgpr(8), imm(1));
+    a.sop2(Op::SSubCoU32, s(8), Src::Sgpr(8), imm(1));
     a.bind(turn);
-    let count = |a: &mut Asm| a.sop2(d::OP_S_SUB_CO_U32, s(8), Src::Sgpr(8), imm(1));
+    let count = |a: &mut Asm| a.sop2(Op::SSubCoU32, s(8), Src::Sgpr(8), imm(1));
     if k.early {
         count(&mut a);
         (k.turn)(&mut a);
@@ -98,12 +107,12 @@ pub(crate) fn module(k: &Kernel) -> Result<Vec<u32>, String> {
         (k.turn)(&mut a);
         count(&mut a);
     }
-    a.sopp_branch(d::OP_S_CBRANCH_SCC0, turn);
+    a.sopp_branch(Op::SCbranchScc0, turn);
     stamp(&mut a);
-    a.sop2(d::OP_S_ADD_CO_U32, s(9), Src::Sgpr(9), imm(1));
-    a.sopc(d::OP_S_CMP_LT_U32, Src::Sgpr(9), imm(SEGMENTS as u32));
-    a.sopp_branch(d::OP_S_CBRANCH_SCC1, segment);
-    a.sopp(d::OP_S_ENDPGM, 0);
+    a.sop2(Op::SAddCoU32, s(9), Src::Sgpr(9), imm(1));
+    a.sopc(Op::SCmpLtU32, Src::Sgpr(9), imm(SEGMENTS as u32));
+    a.sopp_branch(Op::SCbranchScc1, segment);
+    a.sopp(Op::SEndpgm, 0);
     if k.planned {
         a.delay_alu(WaveSize::W32)
             .map_err(|e| format!("{}: {e}", k.name))?;
@@ -118,11 +127,11 @@ pub(crate) fn module(k: &Kernel) -> Result<Vec<u32>, String> {
 
 #[derive(Clone, Copy)]
 enum Form {
-    Vop1(u32),
-    Vop2(u32),
-    Vop3Two(u32),
-    Vop3(u32),
-    Sop2(u32),
+    Vop1(Op),
+    Vop2(Op),
+    Vop3Two(Op),
+    Vop3(Op),
+    Sop2(Op),
 }
 
 impl Form {
@@ -132,8 +141,8 @@ impl Form {
         match self {
             Form::Vop1(op) => a.vop1(op, dst, vx),
             Form::Vop2(op) => a.vop2(op, dst, vx, y),
-            Form::Vop3Two(op) => a.vop3(op, dst, vx, vy, imm(0), m),
-            Form::Vop3(op) => a.vop3(op, dst, vx, vy, vy, m),
+            Form::Vop3Two(op) => a.vop3(op, Dst::Vgpr(dst), [vx, vy, imm(0)], m),
+            Form::Vop3(op) => a.vop3(op, Dst::Vgpr(dst), [vx, vy, vy], m),
             Form::Sop2(op) => a.sop2(op, s(dst), Src::Sgpr(x), Src::Sgpr(y)),
         }
     }
@@ -156,76 +165,51 @@ const KINDS: [Kind; 15] = {
         }
     }
     [
-        kind(
-            "v_add_nc_u32",
-            false,
-            Form::Vop2(d::OP_V_ADD_NC_U32),
-            VALU_DEP_1,
-        ),
-        kind("v_xor_b32", false, Form::Vop2(d::OP_V_XOR_B32), VALU_DEP_1),
+        kind("v_add_nc_u32", false, Form::Vop2(Op::VAddNcU32), VALU_DEP_1),
+        kind("v_xor_b32", false, Form::Vop2(Op::VXorB32), VALU_DEP_1),
         kind(
             "v_mul_u32_u24",
             false,
-            Form::Vop2(d::OP_V_MUL_U32_U24),
+            Form::Vop2(Op::VMulU32U24),
             VALU_DEP_1,
         ),
         kind(
             "v_mul_lo_u32",
             false,
-            Form::Vop3Two(d::OP_V_MUL_LO_U32),
+            Form::Vop3Two(Op::VMulLoU32),
             VALU_DEP_1,
         ),
         kind(
             "v_mul_hi_u32",
             false,
-            Form::Vop3Two(d::OP_V_MUL_HI_U32),
+            Form::Vop3Two(Op::VMulHiU32),
             VALU_DEP_1,
         ),
-        kind(
-            "v_add3_u32",
-            false,
-            Form::Vop3(d::OP_V_ADD3_U32),
-            VALU_DEP_1,
-        ),
+        kind("v_add3_u32", false, Form::Vop3(Op::VAdd3U32), VALU_DEP_1),
         kind(
             "v_lshl_add_u32",
             false,
-            Form::Vop3(d::OP_V_LSHL_ADD_U32),
+            Form::Vop3(Op::VLshlAddU32),
             VALU_DEP_1,
         ),
         kind(
             "v_mad_u32_u24",
             false,
-            Form::Vop3(d::OP_V_MAD_U32_U24),
+            Form::Vop3(Op::VMadU32U24),
             VALU_DEP_1,
         ),
-        kind("v_add_f32", true, Form::Vop2(d::OP_V_ADD_F32), VALU_DEP_1),
-        kind("v_mul_f32", true, Form::Vop2(d::OP_V_MUL_F32), VALU_DEP_1),
-        kind("v_fma_f32", true, Form::Vop3(d::OP_V_FMA_F32), VALU_DEP_1),
-        kind(
-            "v_rcp_f32",
-            true,
-            Form::Vop1(d::OP_V_RCP_F32),
-            TRANS32_DEP_1,
-        ),
-        kind(
-            "v_sqrt_f32",
-            true,
-            Form::Vop1(d::OP_V_SQRT_F32),
-            TRANS32_DEP_1,
-        ),
+        kind("v_add_f32", true, Form::Vop2(Op::VAddF32), VALU_DEP_1),
+        kind("v_mul_f32", true, Form::Vop2(Op::VMulF32), VALU_DEP_1),
+        kind("v_fma_f32", true, Form::Vop3(Op::VFmaF32), VALU_DEP_1),
+        kind("v_rcp_f32", true, Form::Vop1(Op::VRcpF32), TRANS32_DEP_1),
+        kind("v_sqrt_f32", true, Form::Vop1(Op::VSqrtF32), TRANS32_DEP_1),
         kind(
             "s_add_co_u32",
             false,
-            Form::Sop2(d::OP_S_ADD_CO_U32),
+            Form::Sop2(Op::SAddCoU32),
             SALU_CYCLE_1,
         ),
-        kind(
-            "s_mul_i32",
-            false,
-            Form::Sop2(d::OP_S_MUL_I32),
-            SALU_CYCLE_1,
-        ),
+        kind("s_mul_i32", false, Form::Sop2(Op::SMulI32), SALU_CYCLE_1),
     ]
 };
 
@@ -250,7 +234,7 @@ impl Kind {
             for i in 0..COPIES {
                 let r = reg + (i % usize::from(chains)) as u8;
                 if let Some(imm) = hint {
-                    a.sopp(d::OP_S_DELAY_ALU, imm);
+                    a.sopp(Op::SDelayAlu, imm);
                 }
                 form.emit(a, r, r, reg + 6);
             }
@@ -258,18 +242,19 @@ impl Kind {
     }
 }
 
-fn word(a: &mut Asm, op: u32, v: u8) {
-    a.vbuffer(VBuffer {
+fn word(a: &mut Asm, op: Op, v: u8) {
+    a.mem(
         op,
-        vdata: v,
-        vaddr: 0,
-        srsrc: 4,
-        soffset: Sdst::Null,
-        offset: 0,
-        offen: false,
-        idxen: false,
-        cpol: Cpol::DEFAULT,
-    });
+        Dst::None,
+        Mem {
+            base: 4,
+            vaddr: 0,
+            data: v,
+            offen: false,
+            ..Mem::default()
+        },
+        Cpol::DEFAULT,
+    );
 }
 
 fn loads(flight: usize, scalar: bool, used: bool) -> Emit {
@@ -278,27 +263,35 @@ fn loads(flight: usize, scalar: bool, used: bool) -> Emit {
             let n = (i % flight) as u8;
             if scalar {
                 let to = 24 + n;
-                a.smem_load(d::OP_S_LOAD_B32, to, 0, 0, Sdst::Null, Cpol::DEFAULT);
+                a.mem(
+                    Op::SLoadB32,
+                    s(to),
+                    Mem {
+                        base: 0,
+                        ..Mem::default()
+                    },
+                    Cpol::DEFAULT,
+                );
             } else {
-                word(a, d::OP_BUFFER_LOAD_B32, LOADED as u8 + n);
+                word(a, Op::BufferLoadB32, LOADED as u8 + n);
             }
             if (i + 1) % flight != 0 {
                 continue;
             }
             let wait = if scalar {
-                d::OP_S_WAIT_KMCNT
+                Op::SWaitKmcnt
             } else {
-                d::OP_S_WAIT_LOADCNT
+                Op::SWaitLoadcnt
             };
             a.sopp(wait, 0);
             if used {
-                a.vop2(d::OP_V_ADD_NC_U32, 1, Src::Vgpr(LOADED as u8), 1);
+                a.vop2(Op::VAddNcU32, 1, Src::Vgpr(LOADED as u8), 1);
             }
         }
     })
 }
 
-fn next(a: &mut Asm, branch: u32) {
+fn next(a: &mut Asm, branch: Op) {
     let after = a.new_label();
     a.sopp_branch(branch, after);
     a.bind(after);
@@ -319,33 +312,28 @@ pub(crate) fn all() -> Vec<Kernel> {
             slots: 1,
             ..kernel("empty".into(), false, Box::new(|_| {}), false)
         },
-        kernel(
-            "s_nop".into(),
-            false,
-            each(|a| a.sopp(d::OP_S_NOP, 0)),
-            false,
-        ),
+        kernel("s_nop".into(), false, each(|a| a.sopp(Op::SNop, 0)), false),
         kernel(
             "s_branch".into(),
             false,
-            each(|a| next(a, d::OP_S_BRANCH)),
+            each(|a| next(a, Op::SBranch)),
             false,
         ),
         kernel(
             "s_cbranch.taken".into(),
             false,
-            each(|a| next(a, d::OP_S_CBRANCH_SCC0)),
+            each(|a| next(a, Op::SCbranchScc0)),
             false,
         ),
         kernel(
             "s_cbranch.not".into(),
             false,
-            each(|a| next(a, d::OP_S_CBRANCH_SCC1)),
+            each(|a| next(a, Op::SCbranchScc1)),
             false,
         ),
     ];
     for lead in [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16] {
-        let nops: Emit = Box::new(move |a| (0..lead).for_each(|_| a.sopp(d::OP_S_NOP, 0)));
+        let nops: Emit = Box::new(move |a| (0..lead).for_each(|_| a.sopp(Op::SNop, 0)));
         out.push(Kernel {
             slots: 1,
             early: true,
@@ -373,11 +361,11 @@ pub(crate) fn all() -> Vec<Kernel> {
             false,
         ));
     }
-    let store = |a: &mut Asm| word(a, d::OP_BUFFER_STORE_B32, 1);
+    let store = |a: &mut Asm| word(a, Op::BufferStoreB32, 1);
     out.push(kernel("buffer_store_b32".into(), false, each(store), false));
     let waited: fn(&mut Asm) = |a| {
-        word(a, d::OP_BUFFER_STORE_B32, 1);
-        a.sopp(d::OP_S_WAIT_STORECNT, 0);
+        word(a, Op::BufferStoreB32, 1);
+        a.sopp(Op::SWaitStorecnt, 0);
     };
     out.push(kernel(
         "buffer_store_b32.waited".into(),
