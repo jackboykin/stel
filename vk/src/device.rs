@@ -1091,14 +1091,15 @@ pub(crate) unsafe extern "system" fn device_wait_idle(h: VkDevice) -> VkResult {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use stel_core::iface::{Interface, Memory};
+    use stel_core::mem::BLOCK_SIZE;
     use stel_core::props::DeviceProps;
 
     use super::*;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Call {
+    pub(crate) enum Call {
         Submit,
         Wait,
         Alloc,
@@ -1106,22 +1107,43 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Probe {
-        fail: Option<Call>,
-        submits: u64,
+    pub(crate) struct Probe {
+        pub fail: Option<Call>,
+        pub submits: u64,
+        pub waits: u64,
+        pub created: Vec<Engine>,
     }
 
-    struct ToggleCard {
+    struct FakeCard {
         props: DeviceProps,
         fence: Box<AtomicU64>,
+        blocks: Vec<Vec<u64>>,
+        next_va: u64,
         probe: Arc<Mutex<Probe>>,
     }
 
-    impl ToggleCard {
+    pub(crate) fn shared(probe: &Arc<Mutex<Probe>>) -> Arc<Shared> {
+        let card = FakeCard {
+            props: DeviceProps::new(),
+            fence: Box::default(),
+            blocks: Vec::new(),
+            next_va: BLOCK_SIZE,
+            probe: Arc::clone(probe),
+        };
+        let card = crate::Card {
+            calls: Box::new(card),
+            sleep: None,
+        };
+        Arc::new(Shared::from_card(card).unwrap())
+    }
+
+    impl FakeCard {
         fn call(&self, call: Call) -> Result<u64, Error> {
             let mut probe = self.probe.lock().unwrap();
-            if call == Call::Submit {
-                probe.submits += 1;
+            match call {
+                Call::Submit => probe.submits += 1,
+                Call::Wait => probe.waits += 1,
+                Call::Alloc | Call::Flush => {}
             }
             if probe.fail == Some(call) {
                 probe.fail = None;
@@ -1131,7 +1153,7 @@ mod tests {
         }
     }
 
-    impl Interface for ToggleCard {
+    impl Interface for FakeCard {
         fn props(&self) -> &DeviceProps {
             &self.props
         }
@@ -1140,19 +1162,24 @@ mod tests {
         }
         fn alloc(&mut self, bytes: u64, _b: Blocks, _m: MemType) -> Result<Memory, Error> {
             self.call(Call::Alloc)?;
+            let mut block = vec![0; bytes.div_ceil(8) as usize];
+            let (cpu, va) = (block.as_mut_ptr().cast(), self.next_va);
+            self.blocks.push(block);
+            self.next_va += bytes.next_multiple_of(BLOCK_SIZE);
             Ok(Memory {
-                va: 0x10000,
+                va,
                 bytes,
-                cpu: core::ptr::null_mut(),
-                handle: 1,
+                cpu,
+                handle: va,
                 kind: MemoryKind::Vram,
             })
         }
         fn free(&mut self, _mem: Memory) -> Result<(), Error> {
             Ok(())
         }
-        fn create_queue(&mut self, _engine: Engine) -> Result<CoreQueue, Error> {
-            // SAFETY: `self.fence` stays heap-allocated for the test's lifetime.
+        fn create_queue(&mut self, engine: Engine) -> Result<CoreQueue, Error> {
+            self.probe.lock().unwrap().created.push(engine);
+            // SAFETY: the word is boxed, and the card outlives its queues.
             Ok(unsafe { CoreQueue::from_raw(0, self.fence.as_ptr()) })
         }
         fn destroy_queue(&mut self, _queue: CoreQueue) -> Result<(), Error> {
@@ -1172,18 +1199,7 @@ mod tests {
     }
 
     fn device(probe: &Arc<Mutex<Probe>>) -> Device {
-        let card = ToggleCard {
-            props: DeviceProps::new(),
-            fence: Box::new(AtomicU64::new(0)),
-            probe: Arc::clone(probe),
-        };
-        Device::new(Arc::new(
-            Shared::from_card(crate::Card {
-                calls: Box::new(card),
-                sleep: None,
-            })
-            .unwrap(),
-        ))
+        Device::new(shared(probe))
     }
 
     #[test]
@@ -1244,80 +1260,13 @@ mod tests {
 
     #[test]
     fn compute_only_device_uses_only_compute_queue() {
-        use std::sync::Mutex as StdMutex;
-
         use super::super::vk_defs::{
             VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
             VkDeviceQueueCreateInfo, zeroed,
         };
 
-        struct RecordingCard {
-            props: DeviceProps,
-            fence: Box<AtomicU64>,
-            created: Arc<StdMutex<Vec<Engine>>>,
-            backing: Vec<Box<[u8]>>,
-            next_seq: u64,
-        }
-
-        impl Interface for RecordingCard {
-            fn props(&self) -> &DeviceProps {
-                &self.props
-            }
-            fn free_vram(&mut self) -> u64 {
-                0
-            }
-            fn alloc(&mut self, bytes: u64, _b: Blocks, _m: MemType) -> Result<Memory, Error> {
-                let mut buf = vec![0u8; bytes.max(PAGE) as usize].into_boxed_slice();
-                let cpu = buf.as_mut_ptr();
-                let va = 0x10_0000 + (self.backing.len() as u64) * 0x20_0000;
-                self.backing.push(buf);
-                Ok(Memory {
-                    va,
-                    bytes: bytes.max(PAGE),
-                    cpu,
-                    handle: self.backing.len() as u64,
-                    kind: MemoryKind::Vram,
-                })
-            }
-            fn free(&mut self, _mem: Memory) -> Result<(), Error> {
-                Ok(())
-            }
-            fn create_queue(&mut self, engine: Engine) -> Result<CoreQueue, Error> {
-                self.created.lock().unwrap().push(engine);
-                // SAFETY: `self.fence` stays heap-allocated for the test's lifetime.
-                Ok(unsafe { CoreQueue::from_raw(0, self.fence.as_ptr()) })
-            }
-            fn destroy_queue(&mut self, _queue: CoreQueue) -> Result<(), Error> {
-                Ok(())
-            }
-            fn submit(&mut self, _q: &CoreQueue, _ibs: &[IndirectBuffer]) -> Result<u64, Error> {
-                self.next_seq += 1;
-                Ok(self.next_seq)
-            }
-            fn wait(&mut self, _q: &CoreQueue, value: u64, _ns: u64) -> Result<bool, Error> {
-                self.fence.store(value, Ordering::Release);
-                Ok(true)
-            }
-            fn flush_hdp(&mut self) -> Result<(), Error> {
-                Ok(())
-            }
-        }
-
-        let created = Arc::new(StdMutex::new(Vec::new()));
-        let card = RecordingCard {
-            props: DeviceProps::new(),
-            fence: Box::new(AtomicU64::new(0)),
-            created: Arc::clone(&created),
-            backing: Vec::new(),
-            next_seq: 0,
-        };
-        let shared = Arc::new(
-            Shared::from_card(crate::Card {
-                calls: Box::new(card),
-                sleep: None,
-            })
-            .unwrap(),
-        );
+        let probe = Arc::default();
+        let shared = shared(&probe);
         let phys = new_dispatchable(PhysicalDevice { shared });
         let prio = 1.0f32;
         let mut qci: VkDeviceQueueCreateInfo = zeroed();
@@ -1334,7 +1283,7 @@ mod tests {
         // SAFETY: valid test handles and create infos.
         let r = unsafe { create_device(phys, &dci, core::ptr::null(), &mut dev_h) };
         assert_eq!(r, VK_SUCCESS);
-        assert_eq!(*created.lock().unwrap(), vec![Engine::Compute]);
+        assert_eq!(probe.lock().unwrap().created, [Engine::Compute]);
 
         // SAFETY: `dev_h` is live until destroyed below.
         let dev = unsafe { dispatchable::<Device>(dev_h) };

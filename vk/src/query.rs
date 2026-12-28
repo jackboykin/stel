@@ -536,19 +536,12 @@ pub(crate) unsafe extern "system" fn cmd_copy_query_pool_results(
 mod tests {
     use core::ptr::{null, null_mut};
 
-    use stel_core::error::Error;
-    use stel_core::iface::{
-        Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, MemoryKind, Queue as CoreQueue,
-    };
-    use stel_core::props::DeviceProps;
-
     use super::*;
-    use crate::Shared;
     use crate::cmd::{
         allocate_command_buffers, begin_command_buffer, cmd_execute_commands, create_command_pool,
         destroy_command_pool, end_command_buffer, ended,
     };
-    use crate::device::Device;
+    use crate::device::{Device, tests};
     use crate::draw::Rendering;
     use crate::handle::{drop_dispatchable, new_dispatchable};
     use crate::vk_defs::{
@@ -558,65 +551,9 @@ mod tests {
         VkCommandPoolCreateInfo, zeroed,
     };
 
-    struct MemCard {
-        props: DeviceProps,
-        bufs: Vec<Vec<u8>>,
-    }
-
-    impl Interface for MemCard {
-        fn props(&self) -> &DeviceProps {
-            &self.props
-        }
-        fn free_vram(&mut self) -> u64 {
-            1 << 24
-        }
-        fn alloc(&mut self, bytes: u64, _b: Blocks, _m: MemType) -> Result<Memory, Error> {
-            let mut buf = vec![0u8; bytes as usize];
-            let cpu = buf.as_mut_ptr();
-            let handle = self.bufs.len() as u64 + 1;
-            let va = 0x10000 + handle * 0x10_0000;
-            self.bufs.push(buf);
-            Ok(Memory {
-                va,
-                bytes,
-                cpu,
-                handle,
-                kind: MemoryKind::Vram,
-            })
-        }
-        fn free(&mut self, _mem: Memory) -> Result<(), Error> {
-            Ok(())
-        }
-        fn create_queue(&mut self, _engine: Engine) -> Result<CoreQueue, Error> {
-            unreachable!()
-        }
-        fn destroy_queue(&mut self, _queue: CoreQueue) -> Result<(), Error> {
-            Ok(())
-        }
-        fn submit(&mut self, _queue: &CoreQueue, _ibs: &[IndirectBuffer]) -> Result<u64, Error> {
-            Ok(1)
-        }
-        fn wait(&mut self, _queue: &CoreQueue, _value: u64, _ns: u64) -> Result<bool, Error> {
-            Ok(true)
-        }
-        fn flush_hdp(&mut self) -> Result<(), Error> {
-            Ok(())
-        }
-    }
-
     #[test]
     fn timestamp_in_continuing_secondary_writes_one_query_per_view() {
-        let card = MemCard {
-            props: DeviceProps::new(),
-            bufs: Vec::new(),
-        };
-        let dev = new_dispatchable(Device::new(Arc::new(
-            Shared::from_card(crate::Card {
-                calls: Box::new(card),
-                sleep: None,
-            })
-            .unwrap(),
-        )));
+        let dev = new_dispatchable(Device::new(tests::shared(&Arc::default())));
 
         let mut qci: VkQueryPoolCreateInfo = zeroed();
         qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
