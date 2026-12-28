@@ -285,6 +285,25 @@ impl Card {
         self.now(|kp, free| block(kp, task(kp, free)))
     }
 
+    fn ask<T>(
+        &self,
+        op: Op,
+        f: impl AsyncFnOnce(
+            &Kp,
+            &Whole,
+            &card::Parts<'_, KLock>,
+            &mut Token<level::Whole>,
+            u64,
+        ) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.run(async |kp, free| {
+            let ask = self.core.ask(kp, free, op, async |whole, v, held, epoch| {
+                f(kp, whole, v, held, epoch).await
+            });
+            ask.await
+        })
+    }
+
     /// An entry that cannot wait, as a task of its own.
     fn now<T>(&self, entry: impl FnOnce(&Kp, &mut Token<Free>) -> T) -> T {
         enter(&mut self.kp(), entry)
@@ -320,6 +339,10 @@ pub(crate) fn errno(e: &Error) -> c_int {
         _ => EIO,
     };
     code.to_errno()
+}
+
+fn code(r: Result<c_int, Error>) -> c_int {
+    r.unwrap_or_else(|e| errno(&e))
 }
 
 pub(crate) fn from_errno(what: &'static str, ret: c_int) -> Error {
@@ -457,10 +480,7 @@ extern "C" fn stel_card_finish_reset(p: *mut Card, reset_ok: *mut bool) -> c_int
     });
     // SAFETY: glue.c passes a writable `reset_ok`.
     unsafe { reset_ok.write(reset) };
-    match raised {
-        Ok(()) => 0,
-        Err(e) => errno(&e),
-    }
+    code(raised.map(|()| 0))
 }
 
 #[unsafe(no_mangle)]
@@ -648,29 +668,16 @@ fn mode_of(m: &CMode) -> Option<Mode> {
 extern "C" fn stel_card_edid(p: *mut Card, buf: *mut u8, len: usize) -> c_int {
     // SAFETY: glue.c passes `len` writable bytes.
     let into = unsafe { core::slice::from_raw_parts_mut(buf, len) };
-    let c = card(p);
-    let read = c.run(async |kp, free| {
-        (c.core.ask(kp, free, Op::Edid, async |whole, _, held, _| whole.edid(kp, held, into).await)).await
-    });
-    match read {
-        Ok(n) => n as c_int,
-        Err(e) => errno(&e),
-    }
+    let read = card(p).ask(Op::Edid, async |kp, whole, _, held, _| whole.edid(kp, held, into).await);
+    code(read.map(|n| n as c_int))
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_plugged(p: *mut Card) -> c_int {
-    let c = card(p);
-    let plugged = c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Plugged, async |whole, _, _, _| {
-            whole.plugged(kp, whole.display_connector()?)
-        });
-        ask.await
+    let plugged = card(p).ask(Op::Plugged, async |kp, whole, _, _, _| {
+        whole.plugged(kp, whole.display_connector()?)
     });
-    match plugged {
-        Ok(up) => up.into(),
-        Err(e) => errno(&e),
-    }
+    code(plugged.map(c_int::from))
 }
 
 #[unsafe(no_mangle)]
@@ -679,14 +686,8 @@ extern "C" fn stel_card_takes(p: *mut Card, m: *const CMode) -> c_int {
     let Some(mode) = mode_of(unsafe { &*m }) else {
         return EINVAL.to_errno();
     };
-    let c = card(p);
-    let takes = c.run(async |kp, free| {
-        (c.core.ask(kp, free, Op::Takes, async |whole, _, held, _| whole.takes(kp, held, &mode).await)).await
-    });
-    match takes {
-        Ok(()) => 0,
-        Err(e) => errno(&e),
-    }
+    let takes = card(p).ask(Op::Takes, async |kp, whole, _, held, _| whole.takes(kp, held, &mode).await);
+    code(takes.map(|()| 0))
 }
 
 #[unsafe(no_mangle)]
@@ -707,13 +708,10 @@ extern "C" fn stel_card_settle(p: *mut Card, m: *const CMode) -> c_int {
         Err(e) => return errno(&e),
     };
     *c.scan.write() = scan;
-    match done {
-        Ok(()) => 0,
-        Err(e) => {
-            pr_err!("settle: {}\n", Show(e));
-            errno(&e)
-        }
+    if let Err(e) = done {
+        pr_err!("settle: {}\n", Show(e));
     }
+    code(done.map(|()| 0))
 }
 
 fn settle(
@@ -753,18 +751,12 @@ extern "C" fn stel_card_flip(p: *mut Card, s: *const CSurface) -> c_int {
     let flip = c.now(|kp, free| {
         (c.core).on_pipe(kp, free, Op::Flip, |pipe| pipe.flip(kp, ips, scanout))
     });
-    match flip {
-        Ok(()) => 0,
-        Err(e) => errno(&e),
-    }
+    code(flip.map(|()| 0))
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_flush_hdp(p: *mut Card) -> c_int {
-    match flush_hdp(card(p)) {
-        Ok(()) => 0,
-        Err(e) => errno(&e),
-    }
+    code(flush_hdp(card(p)).map(|()| 0))
 }
 
 #[unsafe(no_mangle)]
@@ -781,10 +773,7 @@ extern "C" fn stel_card_cursor(
     let moved = c.now(|kp, free| {
         (c.core).on_pipe(kp, free, Op::Cursor, |pipe| pipe.cursor(kp, ips, at))
     });
-    match moved {
-        Ok(()) => 0,
-        Err(e) => errno(&e),
-    }
+    code(moved.map(|()| 0))
 }
 
 #[unsafe(no_mangle)]
@@ -836,11 +825,8 @@ extern "C" fn stel_open_watch(
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_watch(p: *mut Card, elapsed_ms: u32) -> bool {
     let c = card(p);
-    let watched = c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Watch, async |whole, v, held, _| {
-            whole.watch_video(kp, held, v, elapsed_ms).await
-        });
-        ask.await
+    let watched = c.ask(Op::Watch, async |kp, whole, v, held, _| {
+        whole.watch_video(kp, held, v, elapsed_ms).await
     });
     watched.unwrap_or_else(|_| !c.core.lost())
 }
@@ -899,39 +885,41 @@ extern "C" fn stel_blocks_alloc(
     // SAFETY: glue.c passes room for `count` blocks; `VramBlock` is a `u32`.
     let out =
         unsafe { core::slice::from_raw_parts_mut(blocks.cast::<VramBlock>(), count as usize) };
-    let c = card(p);
-    let made = c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Alloc, async |whole, _, held, epoch| {
-            whole.alloc_blocks(held, out, contiguous)?;
-            Ok(epoch)
-        });
-        ask.await
+    let made = card(p).ask(Op::Alloc, async |_, whole, _, held, epoch| {
+        whole.alloc_blocks(held, out, contiguous)?;
+        Ok(epoch)
     });
-    match made {
-        Ok(epoch) => {
-            // SAFETY: glue.c passes a writable `gen_out`.
-            unsafe { gen_out.write(epoch) };
-            0
-        }
-        Err(e) => errno(&e),
-    }
+    code(made.map(|epoch| {
+        // SAFETY: glue.c passes a writable `gen_out`.
+        unsafe { gen_out.write(epoch) };
+        0
+    }))
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_blocks_free(p: *mut Card, blocks: *const u32, count: u32, epoch: u64) {
-    let c = card(p);
     // A card that is not live, or not the one the blocks are of, keeps
     // them: a fault can interrupt a revoke, and the reset replaces the
     // allocator once the card can no longer reach them.
-    _ = c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Free, async |whole, _, held, now| {
-            if now == epoch {
-                whole.free_blocks(held, blocks_of(blocks, count));
-            }
-            Ok(())
-        });
-        ask.await
+    _ = card(p).ask(Op::Free, async |_, whole, _, held, now| {
+        if now == epoch {
+            whole.free_blocks(held, blocks_of(blocks, count));
+        }
+        Ok(())
     });
+}
+
+fn placed(mapped: Result<u64, Error>, va: *mut u64) -> c_int {
+    let mapped = mapped.map(|at| {
+        // SAFETY: glue.c passes a writable `va`.
+        unsafe { va.write(at) };
+        0
+    });
+    code(mapped.inspect_err(|&e| pr_debug!("map: {}\n", Show(e))))
+}
+
+fn mtype(uncached: bool) -> MemType {
+    if uncached { MemType::Uc } else { MemType::Nc }
 }
 
 #[unsafe(no_mangle)]
@@ -944,7 +932,7 @@ extern "C" fn stel_open_map(
     uncached: bool,
     va: *mut u64,
 ) -> c_int {
-    let mtype = if uncached { MemType::Uc } else { MemType::Nc };
+    let mtype = mtype(uncached);
     let (c, o) = (card(p), open(o));
     let mapped = c.run(async |kp, free| {
         let enter = c.core.enter(kp, free, Op::Map, &o.core, async |whole, _, held, room| {
@@ -956,17 +944,7 @@ extern "C" fn stel_open_map(
         });
         enter.await
     });
-    match mapped {
-        Ok(at) => {
-            // SAFETY: glue.c passes a writable `va`.
-            unsafe { *va = at };
-            0
-        }
-        Err(e) => {
-            pr_debug!("map: {}\n", Show(e));
-            errno(&e)
-        }
-    }
+    placed(mapped, va)
 }
 
 #[unsafe(no_mangle)]
@@ -990,7 +968,7 @@ extern "C" fn stel_open_map_bus(
     } else {
         PagePerms::Ro
     };
-    let mtype = if uncached { MemType::Uc } else { MemType::Nc };
+    let mtype = mtype(uncached);
     let (c, o) = (card(p), open(o));
     // The card this may have shown the pages to: a map refused leaves
     // nothing behind, and past that it fails only as the card ends.
@@ -1006,19 +984,11 @@ extern "C" fn stel_open_map_bus(
         });
         enter.await
     });
-    match mapped {
-        Ok(at) => {
-            // SAFETY: glue.c passes a writable `va`.
-            unsafe { *va = at };
-            0
-        }
-        Err(e) => {
-            // SAFETY: glue.c supplies a writable generation for a failed open.
-            unsafe { *stuck = exposed };
-            pr_debug!("map_bus: {}\n", Show(e));
-            errno(&e)
-        }
+    if mapped.is_err() {
+        // SAFETY: glue.c supplies a writable generation for a failed open.
+        unsafe { stuck.write(exposed) };
     }
+    placed(mapped, va)
 }
 
 #[unsafe(no_mangle)]
@@ -1182,10 +1152,7 @@ pub(crate) fn props_ref(c: &Card) -> &DeviceProps {
 }
 
 pub(crate) fn free_vram(c: &Card) -> Result<u64, Error> {
-    c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Look, async |whole, _, held, _| Ok(whole.free_vram_bytes(held)));
-        ask.await
-    })
+    c.ask(Op::Look, async |_, whole, _, held, _| Ok(whole.free_vram_bytes(held)))
 }
 
 pub(crate) fn from_c<'a>(p: *mut Card) -> &'a Card {
@@ -1199,10 +1166,7 @@ pub(crate) fn open_from_c<'a>(p: *mut Open) -> &'a Open {
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_sense(p: *mut Card, out: *mut CSensed) -> c_int {
     let c = card(p);
-    let sensed = c.run(async |kp, free| {
-        let ask = c.core.ask(kp, free, Op::Sense, async |whole, _, held, _| whole.metrics(kp, held).await);
-        ask.await
-    });
+    let sensed = c.ask(Op::Sense, async |kp, whole, _, held, _| whole.metrics(kp, held).await);
     let (m, free) = match sensed.and_then(|m| Ok((m, free_vram(c)?))) {
         Ok(read) => read,
         Err(e) => return errno(&e),
