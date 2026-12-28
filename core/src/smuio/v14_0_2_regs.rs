@@ -3,6 +3,7 @@
 //! Generated mechanically from Linux v7.3 (c03c1a14507dfaf8b856c2608f9ac216021fc222).
 //! Source headers:
 //! - `drivers/gpu/drm/amd/include/asic_reg/smuio/smuio_14_0_2_offset.h`
+//! - `drivers/gpu/drm/amd/include/asic_reg/smuio/smuio_14_0_2_sh_mask.h`
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 

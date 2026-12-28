@@ -13,41 +13,37 @@
 use super::super::reg::{Field, Reg};
 
 pub(crate) const IH_RB_CNTL: Reg = Reg::extracted(0, 0x0080);
-pub(crate) const IH_RB_BASE: Reg = Reg::extracted(0, 0x0083);
-pub(crate) const IH_RB_BASE_HI: Reg = Reg::extracted(0, 0x0084);
 pub(crate) const IH_RB_RPTR: Reg = Reg::extracted(0, 0x0081);
 pub(crate) const IH_RB_WPTR: Reg = Reg::extracted(0, 0x0082);
-pub(crate) const IH_RB_WPTR_ADDR_LO: Reg = Reg::extracted(0, 0x0086);
+pub(crate) const IH_RB_BASE: Reg = Reg::extracted(0, 0x0083);
+pub(crate) const IH_RB_BASE_HI: Reg = Reg::extracted(0, 0x0084);
 pub(crate) const IH_RB_WPTR_ADDR_HI: Reg = Reg::extracted(0, 0x0085);
+pub(crate) const IH_RB_WPTR_ADDR_LO: Reg = Reg::extracted(0, 0x0086);
 pub(crate) const IH_DOORBELL_RPTR: Reg = Reg::extracted(0, 0x0087);
 pub(crate) const IH_STORM_CLIENT_LIST_CNTL: Reg = Reg::extracted(0, 0x00aa);
 pub(crate) const IH_INT_FLOOD_CNTL: Reg = Reg::extracted(0, 0x00d5);
-
 pub(crate) const IH_RB_CNTL_RB_ENABLE: Field = Field::extracted(0, 0x00000001);
 pub(crate) const IH_RB_CNTL_RB_SIZE: Field = Field::extracted(1, 0x0000003e);
 pub(crate) const IH_RB_CNTL_WPTR_WRITEBACK_ENABLE: Field = Field::extracted(8, 0x00000100);
-pub(crate) const IH_RB_CNTL_WPTR_OVERFLOW_CLEAR: Field = Field::extracted(31, 0x80000000);
 pub(crate) const IH_RB_CNTL_WPTR_OVERFLOW_ENABLE: Field = Field::extracted(16, 0x00010000);
-pub(crate) const IH_RB_CNTL_MC_SPACE: Field = Field::extracted(28, 0x70000000);
+pub(crate) const IH_RB_CNTL_ENABLE_INTR: Field = Field::extracted(17, 0x00020000);
 pub(crate) const IH_RB_CNTL_MC_SNOOP: Field = Field::extracted(20, 0x00100000);
+pub(crate) const IH_RB_CNTL_RPTR_REARM: Field = Field::extracted(21, 0x00200000);
 pub(crate) const IH_RB_CNTL_MC_RO: Field = Field::extracted(22, 0x00400000);
 pub(crate) const IH_RB_CNTL_MC_VMID: Field = Field::extracted(24, 0x0f000000);
-pub(crate) const IH_RB_CNTL_ENABLE_INTR: Field = Field::extracted(17, 0x00020000);
-pub(crate) const IH_RB_CNTL_RPTR_REARM: Field = Field::extracted(21, 0x00200000);
+pub(crate) const IH_RB_CNTL_MC_SPACE: Field = Field::extracted(28, 0x70000000);
+pub(crate) const IH_RB_CNTL_WPTR_OVERFLOW_CLEAR: Field = Field::extracted(31, 0x80000000);
 pub(crate) const IH_RB_WPTR_RB_OVERFLOW: Field = Field::extracted(0, 0x00000001);
 pub(crate) const IH_DOORBELL_RPTR_OFFSET: Field = Field::extracted(0, 0x03ffffff);
 pub(crate) const IH_DOORBELL_RPTR_ENABLE: Field = Field::extracted(28, 0x10000000);
 pub(crate) const IH_STORM_CLIENT_LIST_CNTL_CLIENT18_IS_STORM_CLIENT: Field = Field::extracted(18, 0x00040000);
 pub(crate) const IH_INT_FLOOD_CNTL_FLOOD_CNTL_ENABLE: Field = Field::extracted(3, 0x00000008);
-
 pub(crate) const SOC15_IH_CLIENTID_DCE: u8 = 0x04;
 pub(crate) const SOC21_IH_CLIENTID_GFX: u8 = 0x0a;
+pub(crate) const SOC21_IH_CLIENTID_VCN: u8 = 0x10;
 #[cfg(any(test, feature = "mock"))]
 pub(crate) const SOC21_IH_CLIENTID_GRBM_CP: u8 = 0x14;
-pub(crate) const SOC21_IH_CLIENTID_VCN: u8 = 0x10;
-
 pub(crate) const GFX_12_0_0__SRCID__UTCL2_FAULT: u8 = 0x00;
 #[cfg(any(test, feature = "mock"))]
 pub(crate) const GFX_12_0_0__SRCID__CP_EOP_INTERRUPT: u8 = 0xb5;
-
 pub(crate) const VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE: u8 = 0x77;

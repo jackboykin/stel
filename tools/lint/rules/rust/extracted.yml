@@ -3,8 +3,8 @@ id: extracted
 language: rust
 severity: error
 message: >-
-  only an extracted table makes a register or a field, so each one comes from a reference: add the
-  name to the extractor's manifest and use the constant it writes
+  only an extracted table makes a register or a field, so each one comes from a reference: use the
+  constant by its header's name and run the extractor, which writes what the code asks for
 ignores:
   - "**/*_regs.rs"
   - "**/*_defs.rs"
