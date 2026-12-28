@@ -15,8 +15,8 @@
 use alloc::vec::Vec;
 
 use super::decode::{self, DecodeError, Dst, Inst, Op, Src, Unit, VCC_HI, VCC_LO};
+use super::effects::{VGPR_BASE, collect_reads_writes};
 use super::encode::{SALU_CYCLE_1, TRANS32_DEP_1, VALU_DEP_1};
-use super::waitcheck::{self, VGPR_BASE};
 use crate::WaveSize;
 
 /// The instruction field can name a VALU result up to 4 instructions back
@@ -368,7 +368,7 @@ pub(super) fn plan(code: &[u32], wave: WaveSize) -> Result<Vec<(usize, u16)>, De
                 pending.pass(alu.kind != Kind::Salu, trans, alu.issue);
             }
             Err(issue) => {
-                waitcheck::collect_reads_writes(&i, wave, &mut reads, &mut writes);
+                collect_reads_writes(&i, wave, &mut reads, &mut writes);
                 pending.overwritten(&writes);
                 pending.pass(false, false, issue);
             }

@@ -1,5 +1,6 @@
 pub mod decode;
 mod delay;
+mod effects;
 pub mod emit;
 pub mod encode;
 mod hazard;

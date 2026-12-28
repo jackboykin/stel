@@ -1020,7 +1020,7 @@ pub(crate) fn image_coord_count(op: Op, dim: u8) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
@@ -1230,7 +1230,7 @@ mod tests {
         }
     }
 
-    fn samples() -> Vec<(Op, String)> {
+    pub(in crate::gfx12) fn samples() -> Vec<(Op, String)> {
         [
             SOP1, SOP2, SOPK, SOPC, SOPP, SMEM, VOP1, VOP2, VOP3, VOP3_SDST, VOPC, VINTERP,
             VBUFFER, VGLOBAL, VDS, VIMAGE, VSAMPLE, VDSDIR,
