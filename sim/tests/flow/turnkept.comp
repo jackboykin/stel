@@ -1,0 +1,17 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+layout(push_constant) uniform P { uint pu0; uint pu1; } p;
+void main() {
+  uint i = gl_GlobalInvocationID.x; uint x = ia[i]; uint most = x & 7u;
+  uint k = 0; uint y; uint z;
+  do { y = k ^ (x - x); z = k + x; k++; } while (k < most);
+  switch (p.pu0) {
+    case 0: x = y + 1u; break;
+    case 1: x = (y & 0xffffu) | (y & 0xffff0000u); break;
+    case 2: x = ia[(y + 3u) & 63u]; break;
+    default: x = z + i;
+  }
+  ou[i] = x;
+}

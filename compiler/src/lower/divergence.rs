@@ -558,21 +558,27 @@ impl Walk<'_> {
     fn live_out(&self) -> BTreeMap<usize, Vec<u32>> {
         let mut out: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
         let mut seen: BTreeSet<(usize, u32)> = BTreeSet::new();
-        for b in self.funcs.iter().flat_map(|f| &f.blocks) {
-            let Some(Some(here)) = self.label_loops.get(b.label as usize) else {
-                continue;
+        let mut read = |o: u32, at: u32| {
+            let (Some(def), Some(Some(here))) = (
+                self.def_loops.get(o as usize),
+                self.label_loops.get(at as usize),
+            ) else {
+                return;
             };
+            for &k in def.iter().filter(|k| !here.contains(k)) {
+                if seen.insert((k, o)) {
+                    out.entry(k).or_default().push(o);
+                }
+            }
+        };
+        for b in self.funcs.iter().flat_map(|f| &f.blocks) {
             for inst in &b.insts {
-                inst.visit_id_operands(|o| {
-                    let Some(def) = self.def_loops.get(o as usize) else {
-                        return;
-                    };
-                    for &k in def.iter().filter(|k| !here.contains(k)) {
-                        if seen.insert((k, o)) {
-                            out.entry(k).or_default().push(o);
-                        }
-                    }
-                });
+                if inst.opcode == spv::OPPHI {
+                    let ways = inst.operands.as_chunks::<2>().0;
+                    ways.iter().for_each(|&[o, from]| read(o, from));
+                } else {
+                    inst.visit_id_operands(|o| read(o, b.label));
+                }
             }
         }
         out

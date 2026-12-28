@@ -282,6 +282,35 @@ fn scalar_counter_read_after_a_divergent_break() {
 }
 
 #[test]
+fn a_count_lanes_leave_with_apart_in_a_branch_always_taken() {
+    for turns in [1, 5] {
+        check("counttaken", [0, turns], |x| {
+            (0..turns).fold(x, |v, _| (v & 7).max(1) - 1)
+        });
+    }
+}
+
+#[test]
+fn a_value_made_of_a_count_is_kept_by_lanes_that_leave_apart() {
+    let ia = inputs();
+    for how in 0..4 {
+        for spv in ["turnkept.spv", "turnkept_o.spv"] {
+            let got = outputs(spv, [how, 0]);
+            for (i, (&x, got)) in ia.iter().zip(got).enumerate() {
+                let y = (x & 7).max(1) - 1;
+                let want = match how {
+                    0 => y + 1,
+                    1 => y,
+                    2 => ia[(y as usize + 3) & 63],
+                    _ => y.wrapping_add(x).wrapping_add(i as u32),
+                };
+                assert_eq!(got, want, "{spv} read as {how}, lane {i}");
+            }
+        }
+    }
+}
+
+#[test]
 fn uniform_switch_with_fallthrough() {
     for pu0 in [0, 1, 2, 3, 7] {
         check("sw", [pu0, 0], |x| match pu0 {
@@ -1892,6 +1921,8 @@ mod wave64 {
         divergent_if_else_chain_with_values
         return_inside_a_loop_inside_an_if
         scalar_counter_read_after_a_divergent_break
+        a_count_lanes_leave_with_apart_in_a_branch_always_taken
+        a_value_made_of_a_count_is_kept_by_lanes_that_leave_apart
         uniform_switch_with_fallthrough
         divergent_break_out_of_a_uniform_switch_that_every_lane_takes
         divergent_switch_with_fallthrough

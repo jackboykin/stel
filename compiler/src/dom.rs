@@ -4,10 +4,19 @@ use alloc::vec::Vec;
 use crate::ir::{BlockId, Function};
 
 pub(crate) fn edges(func: &Function) -> (Vec<Vec<BlockId>>, Vec<Vec<usize>>) {
-    let succs: Vec<_> = func.blocks.iter().map(|b| b.term.succs()).collect();
+    both_ways(func.blocks.iter().map(|b| b.term.succs()).collect())
+}
+
+pub(crate) fn lane_edges(func: &Function) -> (Vec<Vec<BlockId>>, Vec<Vec<usize>>) {
+    both_ways(func.blocks.iter().map(|b| b.lanes.clone()).collect())
+}
+
+fn both_ways(succs: Vec<Vec<BlockId>>) -> (Vec<Vec<BlockId>>, Vec<Vec<usize>>) {
     let mut preds = vec![Vec::new(); succs.len()];
     for (b, to) in succs.iter().enumerate() {
-        to.iter().for_each(|s| preds[s.0].push(b));
+        for s in to {
+            preds[s.0].push(b);
+        }
     }
     (succs, preds)
 }

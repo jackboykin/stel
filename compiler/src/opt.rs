@@ -1,25 +1,26 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::dom::{UNREACHED, dominates, dominators, edges, meet};
+use crate::dom::{UNREACHED, dominates, dominators, edges, lane_edges, meet};
 use crate::ir::{
-    Access, Addr, Bank, BinOp, Block, BlockId, CmpOp, Function, GlobalAddrMut, Inst, Op, Part,
+    Access, Addr, Bank, BinOp, Block, BlockId, CmpOp, Function, GlobalAddrMut, Inst, Op, Part, Phi,
     Term, TernOp, UnOp, Val, ValInfo,
 };
 
 pub fn optimize(func: &mut Function) {
     merge_straight_blocks(func);
     eliminate_trivial_phis(func);
+    let left = close_loops(func);
     fold_constants(func);
-    bytes_reassembled(func);
+    bytes_reassembled(func, &left);
     share_values(func);
     fold_constants(func);
     split_addresses(func);
     share_addresses(func);
     fold_constants(func);
     widen_loads(func);
-    bytes_reassembled(func);
+    bytes_reassembled(func, &left);
     fold_constants(func);
     hoist_invariant(func);
     share_values(func);
@@ -109,7 +110,7 @@ fn merge_straight_blocks(func: &mut Function) {
     }
 }
 
-fn unique_phi_input(phi: &crate::ir::Phi, instead: &[Option<Val>]) -> Option<Val> {
+fn unique_phi_input(phi: &Phi, instead: &[Option<Val>]) -> Option<Val> {
     let mut same: Option<Val> = None;
     for &(_, raw) in &phi.incoming {
         let mut v = raw;
@@ -238,6 +239,90 @@ impl Affine {
         self.add = self.add.wrapping_add(other.add);
         self
     }
+}
+
+/// Adds a phi for each vector value that lanes take out of a loop at different
+/// turns, if it was made from a scalar that changes with the loop. Outside the
+/// loop that scalar holds only what the last lane saw.
+fn close_loops(func: &mut Function) -> BTreeSet<Val> {
+    let (succs, preds) = edges(func);
+    let (idom, _) = dominators(&succs, &preds);
+    let apart = |body: &Vec<bool>| {
+        let mut blocks = func.blocks.iter().zip(body).filter(|(_, within)| **within);
+        blocks.any(|(b, _)| b.insts.iter().any(|i| i.op.writes_exec()))
+    };
+    let mut loops: Vec<Vec<bool>> = loop_bodies(&succs, &preds, &idom).into_values().collect();
+    loops.retain(apart);
+    loops.sort_by_key(|body| body.iter().filter(|within| **within).count());
+    let mut left = BTreeSet::new();
+    if loops.is_empty() {
+        return left;
+    }
+    let (succs, preds) = lane_edges(func);
+    let (idom, _) = dominators(&succs, &preds);
+    let Function { values, blocks, .. } = func;
+    let bank = |values: &[ValInfo], v: Val| values[v.0 as usize].bank;
+    let mut turns: Vec<Option<usize>> = vec![None; values.len()];
+    let mut made: BTreeMap<(Val, usize), Val> = BTreeMap::new();
+    let mut close =
+        |values: &mut Vec<ValInfo>, turns: &mut Vec<Option<usize>>, v: &mut Val, at: usize| {
+            let Some(body) = turns[v.0 as usize].map(|l| &loops[l]) else {
+                return;
+            };
+            if bank(values, *v) != Bank::Vgpr || body[at] || idom[at] == UNREACHED {
+                return;
+            }
+            let mut exit = at;
+            while !body[idom[exit]] {
+                exit = idom[exit];
+            }
+            *v = *made.entry((*v, exit)).or_insert_with(|| {
+                values.push(values[v.0 as usize]);
+                turns.push(None);
+                Val(values.len() as u32 - 1)
+            });
+        };
+    for (b, blk) in blocks.iter_mut().enumerate() {
+        let inner = loops.iter().position(|body| body[b]);
+        for phi in &mut blk.phis {
+            if bank(values, phi.dst) != Bank::Vgpr {
+                turns[phi.dst.0 as usize] = inner;
+                continue;
+            }
+            for (from, v) in &mut phi.incoming {
+                close(values, &mut turns, v, from.0);
+                if loops.iter().any(|body| body[from.0] && !body[b]) {
+                    left.insert(phi.dst);
+                }
+            }
+        }
+        for inst in &mut blk.insts {
+            inst.op.map_uses(|v| close(values, &mut turns, v, b));
+            let Some(dst) = inst.dst else { continue };
+            let mut of = None;
+            inst.op.visit_uses(|v| {
+                of = match (of, turns[v.0 as usize]) {
+                    (Some(a), Some(b)) => Some(usize::min(a, b)),
+                    (a, b) => a.or(b),
+                }
+            });
+            turns[dst.0 as usize] = match reach(&inst.op, bank(values, dst), |v| bank(values, v)) {
+                Some(Reach::Dominated | Reach::Lanes) => {
+                    of.and_then(|l| (l..loops.len()).find(|&l| loops[l][b]))
+                }
+                Some(Reach::Exec) => inner,
+                None if bank(values, dst) == Bank::Vgpr => None,
+                None => inner,
+            };
+        }
+        blk.term.map_uses(|v| close(values, &mut turns, v, b));
+    }
+    for ((v, exit), dst) in made {
+        let incoming = preds[exit].iter().map(|&p| (BlockId(p), v)).collect();
+        blocks[exit].phis.push(Phi { dst, incoming });
+        left.insert(dst);
+    }
+    left
 }
 
 /// What the pass knows of a value from its one definition.
@@ -705,7 +790,7 @@ fn loaded_bytes(op: &Op) -> Option<usize> {
     }
 }
 
-fn bytes_reassembled(func: &mut Function) {
+fn bytes_reassembled(func: &mut Function, left: &BTreeSet<Val>) {
     let n = func.values.len();
     let mut konst: Vec<Option<u32>> = vec![None; n];
     let mut bytes: Vec<Option<Bytes>> = vec![None; n];
@@ -716,7 +801,7 @@ fn bytes_reassembled(func: &mut Function) {
         })
     };
     for blk in &mut func.blocks {
-        for phi in &blk.phis {
+        for phi in blk.phis.iter().filter(|p| !left.contains(&p.dst)) {
             let of = |v: Val| bytes[v.0 as usize].unwrap_or_else(|| own(v));
             let mut ways = phi.incoming.iter().map(|&(_, v)| of(v));
             let first = ways.next().unwrap_or_else(|| own(phi.dst));
@@ -2134,28 +2219,36 @@ struct NaturalLoop {
     blocks: Vec<usize>,
 }
 
+fn loop_bodies(
+    succs: &[Vec<BlockId>],
+    preds: &[Vec<usize>],
+    idom: &[usize],
+) -> BTreeMap<usize, Vec<bool>> {
+    let mut loops: BTreeMap<usize, Vec<bool>> = BTreeMap::new();
+    for latch in (0..succs.len()).filter(|&b| idom[b] != UNREACHED) {
+        for &BlockId(head) in succs[latch].iter().filter(|s| dominates(idom, s.0, latch)) {
+            let body = loops.entry(head).or_insert_with(|| {
+                let mut body = vec![false; succs.len()];
+                body[head] = true;
+                body
+            });
+            let mut work = vec![latch];
+            while let Some(b) = work.pop() {
+                if !core::mem::replace(&mut body[b], true) {
+                    work.extend(preds[b].iter().copied().filter(|&p| idom[p] != UNREACHED));
+                }
+            }
+        }
+    }
+    loops
+}
+
 fn natural_loops(func: &Function) -> Vec<NaturalLoop> {
     let (succs, preds) = edges(func);
     let (idom, _) = dominators(&succs, &preds);
     let n = func.blocks.len();
-    let mut latches: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for latch in (0..n).filter(|&b| idom[b] != UNREACHED) {
-        for &s in &succs[latch] {
-            if dominates(&idom, s.0, latch) {
-                latches.entry(s.0).or_default().push(latch);
-            }
-        }
-    }
     let mut loops = Vec::new();
-    for (head, back) in latches {
-        let mut body = vec![false; n];
-        body[head] = true;
-        let mut work = back;
-        while let Some(b) = work.pop() {
-            if !core::mem::replace(&mut body[b], true) {
-                work.extend(preds[b].iter().copied().filter(|&p| idom[p] != UNREACHED));
-            }
-        }
+    for (head, body) in loop_bodies(&succs, &preds, &idom) {
         let mut outside = preds[head]
             .iter()
             .copied()
@@ -2500,7 +2593,7 @@ fn reassociate_invariant_adds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{CmpOp, Phi};
+    use crate::ir::CmpOp;
 
     fn load(f: &mut Function, b: BlockId, base: Val, addr: Val) -> Val {
         let op = Op::Load(
@@ -2797,7 +2890,7 @@ mod tests {
                 },
             )
         });
-        bytes_reassembled(&mut f);
+        bytes_reassembled(&mut f, &BTreeSet::new());
         let op = |v: Val| {
             f.blocks[0]
                 .insts
@@ -3151,7 +3244,7 @@ mod tests {
         );
         f.blocks[b.0].term = Term::EndPgm;
 
-        bytes_reassembled(&mut f);
+        bytes_reassembled(&mut f, &BTreeSet::new());
         let last = f.blocks[b.0]
             .insts
             .iter()
