@@ -154,7 +154,7 @@ def gated(output, content):
     """A module not exported, each item that only tests or the model ask for
     under their condition, unless all of it is."""
     names = asked(output)
-    whole = next(when for f, when, _ in parts() if f == output)
+    whole = next((when for f, when, _ in parts() if f == output), None)
 
     def gate(m):
         when = names.get(m[2])

@@ -24,8 +24,9 @@ mod spillcheck;
 pub mod spirv;
 #[rustfmt::skip]
 pub mod spirv_defs;
-#[rustfmt::skip]
 pub(crate) mod spirv_operands;
+#[rustfmt::skip]
+mod spirv_shapes_defs;
 mod select;
 pub mod structure;
 mod unroll;
