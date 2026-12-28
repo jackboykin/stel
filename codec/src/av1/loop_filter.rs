@@ -1,6 +1,6 @@
 //! 7.14: loop filter process.
 
-use super::intra::round2;
+use super::math::round2;
 use super::syntax_defs::{CodedFrameHeader, MAX_LOOP_FILTER, SequenceHeader};
 use super::tables_defs;
 use super::tile::FrameDecodeState;

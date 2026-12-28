@@ -1,7 +1,7 @@
 //! 7.12 and 7.13: dequantization, 1D/2D inverse transforms, and reconstruction.
 
 use super::super::Error;
-use super::intra::{clip1, round2};
+use super::math::{clip1, round2};
 use super::tables_defs;
 
 const DCT_DCT: u8 = 0;
@@ -197,7 +197,7 @@ fn inverse_transform_2d(
             t[tw..w].fill(0);
             if rect_scale {
                 for v in &mut t[..w] {
-                    *v = round2_i64(i64::from(*v) * 2896, 12);
+                    *v = round2(i64::from(*v) * 2896, 12) as i32;
                 }
             }
             if lossless {
@@ -271,10 +271,6 @@ fn transform_1d_col(t: &mut [i32; 64], log2_h: usize, r: u32, tx_type: u8) -> Re
     }
 }
 
-fn round2_i64(x: i64, n: u32) -> i32 {
-    ((x + (1i64 << (n - 1))) >> n) as i32
-}
-
 /// 7.13.2.1 (`brev`)
 fn brev(num_bits: usize, x: usize) -> usize {
     let mut t = 0usize;
@@ -316,8 +312,8 @@ fn b_rot(
     let tb = i64::from(t[b]);
     let c = cos128(angle);
     let s = sin128(angle);
-    let na = round2_i64(ta * c - tb * s, 12);
-    let nb = round2_i64(ta * s + tb * c, 12);
+    let na = round2(ta * c - tb * s, 12) as i32;
+    let nb = round2(ta * s + tb * c, 12) as i32;
     let lim = 1i32 << (r - 1);
     if na < -lim || na >= lim || nb < -lim || nb >= lim {
         return Err(Error::Invalid("7.13.2.1: butterfly output exceeds r bits"));
@@ -595,10 +591,10 @@ fn inverse_adst4(t: &mut [i32; 64], r: u32) -> Result<(), Error> {
     let x2 = s2_new;
     let x3 = s0 + s1 - s3_new;
 
-    t[0] = round2_i64(x0, 12);
-    t[1] = round2_i64(x1, 12);
-    t[2] = round2_i64(x2, 12);
-    t[3] = round2_i64(x3, 12);
+    t[0] = round2(x0, 12) as i32;
+    t[1] = round2(x1, 12) as i32;
+    t[2] = round2(x2, 12) as i32;
+    t[3] = round2(x3, 12) as i32;
     Ok(())
 }
 
@@ -702,7 +698,7 @@ fn inverse_identity(t: &mut [i32; 64], n: usize) {
     match n {
         2 => {
             for v in &mut t[..len] {
-                *v = round2_i64(i64::from(*v) * 5793, 12);
+                *v = round2(i64::from(*v) * 5793, 12) as i32;
             }
         }
         3 => {
@@ -712,7 +708,7 @@ fn inverse_identity(t: &mut [i32; 64], n: usize) {
         }
         4 => {
             for v in &mut t[..len] {
-                *v = round2_i64(i64::from(*v) * 11586, 12);
+                *v = round2(i64::from(*v) * 11586, 12) as i32;
             }
         }
         _ => {

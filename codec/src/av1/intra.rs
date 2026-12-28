@@ -1,6 +1,7 @@
 //! 7.11.2, 7.11.4, 7.11.5: intra prediction, palette prediction, and chroma
 //! from luma.
 
+use super::math::{clip1, round2, round2_signed};
 use super::tables_defs;
 
 pub(super) const DC_PRED: u8 = 0;
@@ -36,21 +37,6 @@ pub(super) struct IntraPredParams {
     pub(super) filter_type: bool,
     pub(super) use_filter_intra: bool,
     pub(super) filter_intra_mode: usize,
-}
-
-/// 4.7
-pub(super) fn round2(x: i32, n: u32) -> i32 {
-    if n == 0 { x } else { (x + (1 << (n - 1))) >> n }
-}
-
-/// 4.7
-pub(super) fn round2_signed(x: i32, n: u32) -> i32 {
-    if x >= 0 { round2(x, n) } else { -round2(-x, n) }
-}
-
-/// 4.7
-pub(super) fn clip1(x: i32, bit_depth: i32) -> u16 {
-    x.clamp(0, (1i32 << bit_depth) - 1) as u16
 }
 
 /// 7.11.2.1

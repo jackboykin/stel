@@ -8,16 +8,19 @@ use super::super::{Error, Plane};
 use super::frame::ReferenceStore;
 use super::inter::{
     COMPOUND_AVERAGE, COMPOUND_DIFFWTD, COMPOUND_DISTANCE, COMPOUND_INTRA, COMPOUND_WEDGE,
-    II_DC_PRED, II_H_PRED, II_V_PRED, InterBlockParams, InterPredState, InterRegion, predict_inter,
+    II_DC_PRED, II_H_PRED, II_V_PRED, InterBlockParams, InterPredState, InterRegion, is_scaled,
+    predict_inter,
 };
 use super::intra::{
     CflParams, D67_PRED, DC_PRED, H_PRED, IntraPredParams, SMOOTH_H_PRED, SMOOTH_PRED,
     SMOOTH_V_PRED, UV_CFL_PRED, V_PRED, predict_chroma_from_luma, predict_intra, predict_palette,
 };
+use super::math::{ceil_log2, round2};
 use super::motion::{
     BlockContext, INTRA_FRAME, MvStack, NONE, WarpSamples, find_mv_stack, find_warp_samples,
     has_overlappable_candidates, is_mv_valid, motion_field_estimation,
 };
+use super::restoration::count_units_in_frame;
 use super::scan::get_scan;
 use super::symbol::{CdfState, SymbolDecoder};
 use super::syntax_defs::{
@@ -111,7 +114,6 @@ const LOCALWARP: u8 = 2;
 const COMP_NEWMV_CTXS: usize = 5;
 const MV_INTRABC_CONTEXT: usize = 1;
 const INTRABC_DELAY_PIXELS: i32 = 256;
-const REF_SCALE_SHIFT: u32 = 14;
 
 const MV_JOINT_HNZVZ: usize = 1;
 const MV_JOINT_HZVNZ: usize = 2;
@@ -238,11 +240,11 @@ impl FrameDecodeState {
                 let unit_size = header.loop_restoration_size[plane] as usize;
                 let unit_rows = count_units_in_frame(
                     unit_size,
-                    round2_usize(header.frame_height as usize, sub_y),
+                    round2(header.frame_height as usize, sub_y as u32),
                 );
                 let unit_cols = count_units_in_frame(
                     unit_size,
-                    round2_usize(header.upscaled_width as usize, sub_x),
+                    round2(header.upscaled_width as usize, sub_x as u32),
                 );
                 let n = unit_rows * unit_cols;
                 lr_cols[plane] = unit_cols;
@@ -455,13 +457,9 @@ pub(super) fn decode_tile(
         use_filter_intra: false,
         filter_intra_mode: 0,
         tx_size: TX_4X4,
-        palette_size_y: 0,
-        palette_size_uv: 0,
-        palette_colors_y: [0; PALETTE_COLORS],
-        palette_colors_u: [0; PALETTE_COLORS],
-        palette_colors_v: [0; PALETTE_COLORS],
-        color_map_y: [[0; 64]; 64],
-        color_map_uv: [[0; 64]; 64],
+        palette_size: [0; 2],
+        palette_colors: [[0; PALETTE_COLORS]; 3],
+        color_map: [[[0; 64]; 64]; 2],
         quant: [0; 1024],
     };
 
@@ -566,13 +564,9 @@ struct TileDecoder<'a, 'b> {
     use_filter_intra: bool,
     filter_intra_mode: usize,
     tx_size: usize,
-    palette_size_y: usize,
-    palette_size_uv: usize,
-    palette_colors_y: [u16; PALETTE_COLORS],
-    palette_colors_u: [u16; PALETTE_COLORS],
-    palette_colors_v: [u16; PALETTE_COLORS],
-    color_map_y: [[u8; 64]; 64],
-    color_map_uv: [[u8; 64]; 64],
+    palette_size: [usize; 2],
+    palette_colors: [[u16; PALETTE_COLORS]; 3],
+    color_map: [[[u8; 64]; 64]; 2],
     quant: [i32; 1024],
 }
 
@@ -862,10 +856,10 @@ impl TileDecoder<'_, '_> {
                 self.frame.tx_sizes[idx] = self.tx_size;
                 self.frame.mi_sizes[idx] = self.mi_size;
                 self.frame.segment_ids[idx] = self.segment_id;
-                self.frame.palette_sizes[0][idx] = self.palette_size_y;
-                self.frame.palette_sizes[1][idx] = self.palette_size_uv;
-                self.frame.palette_colors[0][idx] = self.palette_colors_y;
-                self.frame.palette_colors[1][idx] = self.palette_colors_u;
+                for plane in 0..2 {
+                    self.frame.palette_sizes[plane][idx] = self.palette_size[plane];
+                    self.frame.palette_colors[plane][idx] = self.palette_colors[plane];
+                }
                 self.frame.delta_lfs[idx] = self.delta_lf;
             }
         }
@@ -913,6 +907,13 @@ impl TileDecoder<'_, '_> {
         }
     }
 
+    fn block_size4(&self) -> [usize; 2] {
+        [
+            tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size],
+            tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size],
+        ]
+    }
+
     fn seg_feature_active(&self, feature: usize) -> bool {
         self.header.feature(self.segment_id.into(), feature)
     }
@@ -948,8 +949,7 @@ impl TileDecoder<'_, '_> {
             self.interintra = false;
             self.wedge_interintra = false;
             self.compound_type = COMPOUND_AVERAGE;
-            self.palette_size_y = 0;
-            self.palette_size_uv = 0;
+            self.palette_size = [0; 2];
             self.interp_filter = [BILINEAR; 2];
             self.mv_stack = find_mv_stack(&self.block_ctx(), false);
             return self.assign_mv(false);
@@ -974,29 +974,10 @@ impl TileDecoder<'_, '_> {
             as u8;
         self.intra_angle_info_y()?;
 
-        if self.has_chroma {
-            let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
-            let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
-            let cfl_allowed = (self.lossless
-                && self.get_plane_residual_size(self.mi_size, 1) == BLOCK_4X4)
-                || (!self.lossless && bw.max(bh) <= 32);
-            let y_idx = usize::from(self.y_mode);
-            let cdf: &mut [u16] = if cfl_allowed {
-                &mut self.cdfs.uv_mode_cfl_allowed[y_idx]
-            } else {
-                &mut self.cdfs.uv_mode_cfl_not_allowed[y_idx]
-            };
-            self.uv_mode = self.dec.read_symbol(cdf)? as u8;
-            if self.uv_mode == UV_CFL_PRED {
-                self.read_cfl_alphas()?;
-            }
-            self.intra_angle_info_uv()?;
-        }
+        self.read_uv_mode()?;
 
-        self.palette_size_y = 0;
-        self.palette_size_uv = 0;
-        let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
-        let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
+        self.palette_size = [0; 2];
+        let [bw, bh] = self.block_size4().map(|size4| size4 * 4);
         if self.mi_size >= BLOCK_8X8
             && bw <= 64
             && bh <= 64
@@ -1009,8 +990,7 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.10
     fn read_skip_mode(&mut self) -> Result<(), Error> {
-        let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
-        let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
+        let [bw, bh] = self.block_size4().map(|size4| size4 * 4);
         if self.seg_feature_active(SEG_LVL_SKIP)
             || self.seg_feature_active(SEG_LVL_REF_FRAME)
             || self.seg_feature_active(SEG_LVL_GLOBALMV)
@@ -1091,8 +1071,7 @@ impl TileDecoder<'_, '_> {
             self.segment_id = 0;
             return Ok(());
         }
-        let bw4 = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size];
-        let bh4 = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size];
+        let [bw4, bh4] = self.block_size4();
         if !pre_skip && self.skip {
             self.above_seg_pred_ctx[self.mi_col..self.mi_col + bw4].fill(0);
             self.left_seg_pred_ctx[self.mi_row..self.mi_row + bh4].fill(0);
@@ -1154,8 +1133,7 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.21
     fn get_segment_id(&self) -> u8 {
-        let bw4 = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size];
-        let bh4 = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size];
+        let [bw4, bh4] = self.block_size4();
         let x_mis = (self.frame.mi_cols - self.mi_col).min(bw4);
         let y_mis = (self.frame.mi_rows - self.mi_row).min(bh4);
         let mut seg = 7u8;
@@ -1168,34 +1146,36 @@ impl TileDecoder<'_, '_> {
         seg
     }
 
+    fn read_uv_mode(&mut self) -> Result<(), Error> {
+        if !self.has_chroma {
+            return Ok(());
+        }
+        let [bw, bh] = self.block_size4().map(|size4| size4 * 4);
+        let cfl_allowed = (self.lossless
+            && self.get_plane_residual_size(self.mi_size, 1) == BLOCK_4X4)
+            || (!self.lossless && bw.max(bh) <= 32);
+        let y_idx = usize::from(self.y_mode);
+        let cdf: &mut [u16] = if cfl_allowed {
+            &mut self.cdfs.uv_mode_cfl_allowed[y_idx]
+        } else {
+            &mut self.cdfs.uv_mode_cfl_not_allowed[y_idx]
+        };
+        self.uv_mode = self.dec.read_symbol(cdf)? as u8;
+        if self.uv_mode == UV_CFL_PRED {
+            self.read_cfl_alphas()?;
+        }
+        self.intra_angle_info_uv()
+    }
+
     /// 5.11.22
     fn intra_block_mode_info(&mut self) -> Result<(), Error> {
         self.ref_frame = [INTRA_FRAME, NONE];
         let ctx = tables_defs::SIZE_GROUP[self.mi_size];
         self.y_mode = self.dec.read_symbol(&mut self.cdfs.y_mode[ctx])? as u8;
         self.intra_angle_info_y()?;
-        if self.has_chroma {
-            let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
-            let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
-            let cfl_allowed = (self.lossless
-                && self.get_plane_residual_size(self.mi_size, 1) == BLOCK_4X4)
-                || (!self.lossless && bw.max(bh) <= 32);
-            let y_idx = usize::from(self.y_mode);
-            let cdf: &mut [u16] = if cfl_allowed {
-                &mut self.cdfs.uv_mode_cfl_allowed[y_idx]
-            } else {
-                &mut self.cdfs.uv_mode_cfl_not_allowed[y_idx]
-            };
-            self.uv_mode = self.dec.read_symbol(cdf)? as u8;
-            if self.uv_mode == UV_CFL_PRED {
-                self.read_cfl_alphas()?;
-            }
-            self.intra_angle_info_uv()?;
-        }
-        self.palette_size_y = 0;
-        self.palette_size_uv = 0;
-        let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
-        let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
+        self.read_uv_mode()?;
+        self.palette_size = [0; 2];
+        let [bw, bh] = self.block_size4().map(|size4| size4 * 4);
         if self.mi_size >= BLOCK_8X8
             && bw <= 64
             && bh <= 64
@@ -1208,8 +1188,7 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.23
     fn inter_block_mode_info(&mut self) -> Result<(), Error> {
-        self.palette_size_y = 0;
-        self.palette_size_uv = 0;
+        self.palette_size = [0; 2];
         self.read_ref_frames()?;
         let is_compound = self.ref_frame[1] > INTRA_FRAME;
         self.mv_stack = find_mv_stack(&self.block_ctx(), is_compound);
@@ -1364,8 +1343,7 @@ impl TileDecoder<'_, '_> {
             self.ref_frame = [LAST_FRAME as i8, NONE];
             return Ok(());
         }
-        let bw4 = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size];
-        let bh4 = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size];
+        let [bw4, bh4] = self.block_size4();
         let comp_mode = if self.header.reference_select && bw4.min(bh4) >= 2 {
             let ctx = self.comp_mode_ctx();
             self.dec.read_symbol(&mut self.cdfs.comp_mode[ctx])?
@@ -1693,7 +1671,11 @@ impl TileDecoder<'_, '_> {
         if self.header.force_integer_mv
             || self.warp_samples.num_samples == 0
             || !self.header.allow_warped_motion
-            || self.is_scaled(self.ref_frame[0] as usize)
+            || is_scaled(
+                self.header,
+                self.refs,
+                self.header.ref_frame_idx[self.ref_frame[0] as usize - LAST_FRAME] as usize,
+            )
         {
             let use_obmc = self
                 .dec
@@ -1706,17 +1688,6 @@ impl TileDecoder<'_, '_> {
                     .read_symbol(&mut self.cdfs.motion_mode[self.mi_size])? as u8;
         }
         Ok(())
-    }
-
-    fn is_scaled(&self, ref_frame: usize) -> bool {
-        let ref_idx = self.header.ref_frame_idx[ref_frame - LAST_FRAME];
-        let slot = &self.refs.slots[ref_idx as usize];
-        let fw = self.header.frame_width;
-        let fh = self.header.frame_height;
-        let x_scale = ((slot.frame.upscaled_width << REF_SCALE_SHIFT) + fw / 2) / fw;
-        let y_scale = ((slot.frame.frame_height << REF_SCALE_SHIFT) + fh / 2) / fh;
-        let no_scale = 1 << REF_SCALE_SHIFT;
-        x_scale != no_scale || y_scale != no_scale
     }
 
     /// 5.11.28
@@ -2162,8 +2133,7 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.16
     fn read_block_tx_size(&mut self) -> Result<(), Error> {
-        let bw4 = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size];
-        let bh4 = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size];
+        let [bw4, bh4] = self.block_size4();
         if self.header.tx_mode == TX_MODE_SELECT
             && self.mi_size > BLOCK_4X4
             && self.is_inter
@@ -2210,8 +2180,7 @@ impl TileDecoder<'_, '_> {
         } else {
             let above = self.get_above_tx_width(row, col) < tables_defs::TX_WIDTH[tx_sz];
             let left = self.get_left_tx_height(row, col) < tables_defs::TX_HEIGHT[tx_sz];
-            let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
-            let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
+            let [bw, bh] = self.block_size4().map(|size4| size4 * 4);
             let size = 64.min(bw.max(bh));
             let max_tx = find_tx_size(size, size);
             let sqr_up = tables_defs::TX_SIZE_SQR_UP[tx_sz];
@@ -2279,11 +2248,10 @@ impl TileDecoder<'_, '_> {
     /// 5.11.24
     fn filter_intra_mode_info(&mut self) -> Result<(), Error> {
         self.use_filter_intra = false;
-        let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
-        let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
+        let [bw, bh] = self.block_size4().map(|size4| size4 * 4);
         if self.sequence.enable_filter_intra
             && self.y_mode == DC_PRED
-            && self.palette_size_y == 0
+            && self.palette_size[0] == 0
             && bw.max(bh) <= 32
         {
             self.use_filter_intra = self
@@ -2442,8 +2410,7 @@ impl TileDecoder<'_, '_> {
 
     /// 5.11.34
     fn residual(&mut self) -> Result<(), Error> {
-        let bw = tables_defs::NUM_4X4_BLOCKS_WIDE[self.mi_size] * 4;
-        let bh = tables_defs::NUM_4X4_BLOCKS_HIGH[self.mi_size] * 4;
+        let [bw, bh] = self.block_size4().map(|size4| size4 * 4);
         let width_chunks = 1.max(bw >> 6);
         let height_chunks = 1.max(bh >> 6);
         let mi_size_chunk = if width_chunks > 1 || height_chunks > 1 {
@@ -2585,25 +2552,16 @@ impl TileDecoder<'_, '_> {
         let step_x = tables_defs::TX_WIDTH[tx_sz] >> MI_SIZE_LOG2;
         let step_y = tables_defs::TX_HEIGHT[tx_sz] >> MI_SIZE_LOG2;
         let stride = self.frame.plane_stride[plane];
-        if (plane == 0 && self.palette_size_y > 0) || (plane > 0 && self.palette_size_uv > 0) {
-            let palette = match plane {
-                0 => &self.palette_colors_y,
-                1 => &self.palette_colors_u,
-                _ => &self.palette_colors_v,
-            };
-            let map = if plane == 0 {
-                &self.color_map_y
-            } else {
-                &self.color_map_uv
-            };
+        let group = plane.min(1);
+        if self.palette_size[group] > 0 {
             predict_palette(
                 &mut self.frame.curr_frame[plane],
                 stride,
                 (start_x, start_y),
                 (x, y),
                 tx_sz,
-                palette,
-                map,
+                &self.palette_colors[plane],
+                &self.color_map[group],
             );
             return;
         }
@@ -3331,111 +3289,83 @@ impl TileDecoder<'_, '_> {
                 .read_symbol(&mut self.cdfs.palette_y_mode[bsize_ctx][ctx])?
                 != 0
             {
-                self.palette_size_y = self
+                self.palette_size[0] = self
                     .dec
                     .read_symbol(&mut self.cdfs.palette_y_size[bsize_ctx])?
                     + 2;
-                self.read_palette_colors_y()?;
+                self.read_palette_colors(0)?;
             }
         }
         if self.has_chroma && self.uv_mode == DC_PRED {
-            let ctx = usize::from(self.palette_size_y > 0);
+            let ctx = usize::from(self.palette_size[0] > 0);
             if self.dec.read_symbol(&mut self.cdfs.palette_uv_mode[ctx])? != 0 {
-                self.palette_size_uv = self
+                self.palette_size[1] = self
                     .dec
                     .read_symbol(&mut self.cdfs.palette_uv_size[bsize_ctx])?
                     + 2;
-                self.read_palette_colors_uv()?;
+                self.read_palette_colors(1)?;
+                self.read_palette_colors_v()?;
             }
         }
         Ok(())
     }
 
-    fn read_palette_colors_y(&mut self) -> Result<(), Error> {
+    fn read_palette_colors(&mut self, plane: usize) -> Result<(), Error> {
         let bit_depth = self.sequence.bit_depth as u32;
         let max_sample = (1u32 << bit_depth) - 1;
-        let cache = self.get_palette_cache(0);
+        let least = u32::from(plane == 0);
+        let count = self.palette_size[plane];
         let mut idx = 0usize;
-        for &cached in &cache {
-            if idx >= self.palette_size_y {
+        for cached in self.get_palette_cache(plane) {
+            if idx >= count {
                 break;
             }
             if self.dec.read_literal(1)? != 0 {
-                self.palette_colors_y[idx] = cached;
+                self.palette_colors[plane][idx] = cached;
                 idx += 1;
             }
         }
-        if idx < self.palette_size_y {
-            self.palette_colors_y[idx] = self.dec.read_literal(bit_depth)? as u16;
+        if idx < count {
+            self.palette_colors[plane][idx] = self.dec.read_literal(bit_depth)? as u16;
             idx += 1;
         }
-        if idx < self.palette_size_y {
+        if idx < count {
             let mut palette_bits = (bit_depth - 3) + self.dec.read_literal(2)?;
-            while idx < self.palette_size_y {
-                let delta = self.dec.read_literal(palette_bits)? + 1;
-                let val = (u32::from(self.palette_colors_y[idx - 1]) + delta).min(max_sample);
-                self.palette_colors_y[idx] = val as u16;
-                let range = (1u32 << bit_depth) - val - 1;
-                palette_bits = palette_bits.min(ceil_log2(range));
+            while idx < count {
+                let delta = self.dec.read_literal(palette_bits)? + least;
+                let val = (u32::from(self.palette_colors[plane][idx - 1]) + delta).min(max_sample);
+                self.palette_colors[plane][idx] = val as u16;
+                palette_bits = palette_bits.min(ceil_log2(max_sample + 1 - val - least));
                 idx += 1;
             }
         }
-        self.palette_colors_y[..self.palette_size_y].sort_unstable();
+        self.palette_colors[plane][..count].sort_unstable();
         Ok(())
     }
 
-    fn read_palette_colors_uv(&mut self) -> Result<(), Error> {
+    fn read_palette_colors_v(&mut self) -> Result<(), Error> {
         let bit_depth = self.sequence.bit_depth as u32;
         let max_val = 1i32 << bit_depth;
-        let max_sample = (max_val - 1) as u32;
-        let cache = self.get_palette_cache(1);
-        let mut idx = 0usize;
-        for &cached in &cache {
-            if idx >= self.palette_size_uv {
-                break;
-            }
-            if self.dec.read_literal(1)? != 0 {
-                self.palette_colors_u[idx] = cached;
-                idx += 1;
-            }
-        }
-        if idx < self.palette_size_uv {
-            self.palette_colors_u[idx] = self.dec.read_literal(bit_depth)? as u16;
-            idx += 1;
-        }
-        if idx < self.palette_size_uv {
-            let mut palette_bits = (bit_depth - 3) + self.dec.read_literal(2)?;
-            while idx < self.palette_size_uv {
-                let delta = self.dec.read_literal(palette_bits)?;
-                let val = (u32::from(self.palette_colors_u[idx - 1]) + delta).min(max_sample);
-                self.palette_colors_u[idx] = val as u16;
-                let range = (1u32 << bit_depth) - val;
-                palette_bits = palette_bits.min(ceil_log2(range));
-                idx += 1;
-            }
-        }
-        self.palette_colors_u[..self.palette_size_uv].sort_unstable();
-
         if self.dec.read_literal(1)? != 0 {
             let palette_bits = (bit_depth - 4) + self.dec.read_literal(2)?;
-            self.palette_colors_v[0] = self.dec.read_literal(bit_depth)? as u16;
-            for i in 1..self.palette_size_uv {
+            self.palette_colors[2][0] = self.dec.read_literal(bit_depth)? as u16;
+            for i in 1..self.palette_size[1] {
                 let mut delta = self.dec.read_literal(palette_bits)? as i32;
                 if delta != 0 && self.dec.read_literal(1)? != 0 {
                     delta = -delta;
                 }
-                let mut val = i32::from(self.palette_colors_v[i - 1]) + delta;
+                let mut val = i32::from(self.palette_colors[2][i - 1]) + delta;
                 if val < 0 {
                     val += max_val;
                 }
                 if val >= max_val {
                     val -= max_val;
                 }
-                self.palette_colors_v[i] = val.clamp(0, max_val - 1) as u16;
+                self.palette_colors[2][i] = val.clamp(0, max_val - 1) as u16;
             }
         } else {
-            for i in 0..self.palette_size_uv {
-                self.palette_colors_v[i] = self.dec.read_literal(bit_depth)? as u16;
+            for i in 0..self.palette_size[1] {
+                self.palette_colors[2][i] = self.dec.read_literal(bit_depth)? as u16;
             }
         }
         Ok(())
@@ -3547,17 +3477,17 @@ impl TileDecoder<'_, '_> {
         let mut onscreen_h = block_h.min((self.frame.mi_rows - self.mi_row) * MI_SIZE);
         let mut onscreen_w = block_w.min((self.frame.mi_cols - self.mi_col) * MI_SIZE);
 
-        if self.palette_size_y > 0 {
+        if self.palette_size[0] > 0 {
             self.read_palette_map(
-                true,
-                self.palette_size_y,
+                0,
+                self.palette_size[0],
                 block_w,
                 block_h,
                 onscreen_w,
                 onscreen_h,
             )?;
         }
-        if self.palette_size_uv > 0 {
+        if self.palette_size[1] > 0 {
             let sub_x = usize::from(self.sequence.subsampling_x);
             let sub_y = usize::from(self.sequence.subsampling_y);
             block_h >>= sub_y;
@@ -3573,8 +3503,8 @@ impl TileDecoder<'_, '_> {
                 onscreen_h += 2;
             }
             self.read_palette_map(
-                false,
-                self.palette_size_uv,
+                1,
+                self.palette_size[1],
                 block_w,
                 block_h,
                 onscreen_w,
@@ -3586,7 +3516,7 @@ impl TileDecoder<'_, '_> {
 
     fn read_palette_map(
         &mut self,
-        is_y: bool,
+        plane: usize,
         n: usize,
         block_w: usize,
         block_h: usize,
@@ -3594,36 +3524,19 @@ impl TileDecoder<'_, '_> {
         onscreen_h: usize,
     ) -> Result<(), Error> {
         let first = self.dec.read_ns(n as u32)? as u8;
-        if is_y {
-            self.color_map_y[0][0] = first;
-        } else {
-            self.color_map_uv[0][0] = first;
-        }
+        self.color_map[plane][0][0] = first;
         for i in 1..(onscreen_h + onscreen_w - 1) {
             let j_hi = i.min(onscreen_w - 1);
             let j_lo = (i + 1).saturating_sub(onscreen_h);
             for j in (j_lo..=j_hi).rev() {
-                let map = if is_y {
-                    &self.color_map_y
-                } else {
-                    &self.color_map_uv
-                };
-                let (hash, order) = get_palette_color_context(map, i - j, j, n);
+                let (hash, order) = get_palette_color_context(&self.color_map[plane], i - j, j, n);
                 let ctx = tables_defs::PALETTE_COLOR_CONTEXT[hash] as usize;
-                let idx = self.read_palette_color_idx(is_y, n, ctx)?;
+                let idx = self.read_palette_color_idx(plane, n, ctx)?;
                 let color = order[idx];
-                if is_y {
-                    self.color_map_y[i - j][j] = color;
-                } else {
-                    self.color_map_uv[i - j][j] = color;
-                }
+                self.color_map[plane][i - j][j] = color;
             }
         }
-        let map = if is_y {
-            &mut self.color_map_y
-        } else {
-            &mut self.color_map_uv
-        };
+        let map = &mut self.color_map[plane];
         for row in map.iter_mut().take(onscreen_h) {
             let edge = row[onscreen_w - 1];
             row[onscreen_w..block_w].fill(edge);
@@ -3635,22 +3548,27 @@ impl TileDecoder<'_, '_> {
         Ok(())
     }
 
-    fn read_palette_color_idx(&mut self, is_y: bool, n: usize, ctx: usize) -> Result<usize, Error> {
-        let cdf: &mut [u16] = match (is_y, n) {
-            (true, 2) => &mut self.cdfs.palette_size_2_y_color[ctx],
-            (true, 3) => &mut self.cdfs.palette_size_3_y_color[ctx],
-            (true, 4) => &mut self.cdfs.palette_size_4_y_color[ctx],
-            (true, 5) => &mut self.cdfs.palette_size_5_y_color[ctx],
-            (true, 6) => &mut self.cdfs.palette_size_6_y_color[ctx],
-            (true, 7) => &mut self.cdfs.palette_size_7_y_color[ctx],
-            (true, _) => &mut self.cdfs.palette_size_8_y_color[ctx],
-            (false, 2) => &mut self.cdfs.palette_size_2_uv_color[ctx],
-            (false, 3) => &mut self.cdfs.palette_size_3_uv_color[ctx],
-            (false, 4) => &mut self.cdfs.palette_size_4_uv_color[ctx],
-            (false, 5) => &mut self.cdfs.palette_size_5_uv_color[ctx],
-            (false, 6) => &mut self.cdfs.palette_size_6_uv_color[ctx],
-            (false, 7) => &mut self.cdfs.palette_size_7_uv_color[ctx],
-            (false, _) => &mut self.cdfs.palette_size_8_uv_color[ctx],
+    fn read_palette_color_idx(
+        &mut self,
+        plane: usize,
+        n: usize,
+        ctx: usize,
+    ) -> Result<usize, Error> {
+        let cdf: &mut [u16] = match (plane, n) {
+            (0, 2) => &mut self.cdfs.palette_size_2_y_color[ctx],
+            (0, 3) => &mut self.cdfs.palette_size_3_y_color[ctx],
+            (0, 4) => &mut self.cdfs.palette_size_4_y_color[ctx],
+            (0, 5) => &mut self.cdfs.palette_size_5_y_color[ctx],
+            (0, 6) => &mut self.cdfs.palette_size_6_y_color[ctx],
+            (0, 7) => &mut self.cdfs.palette_size_7_y_color[ctx],
+            (0, _) => &mut self.cdfs.palette_size_8_y_color[ctx],
+            (_, 2) => &mut self.cdfs.palette_size_2_uv_color[ctx],
+            (_, 3) => &mut self.cdfs.palette_size_3_uv_color[ctx],
+            (_, 4) => &mut self.cdfs.palette_size_4_uv_color[ctx],
+            (_, 5) => &mut self.cdfs.palette_size_5_uv_color[ctx],
+            (_, 6) => &mut self.cdfs.palette_size_6_uv_color[ctx],
+            (_, 7) => &mut self.cdfs.palette_size_7_uv_color[ctx],
+            (_, _) => &mut self.cdfs.palette_size_8_uv_color[ctx],
         };
         self.dec.read_symbol(cdf)
     }
@@ -3703,7 +3621,7 @@ impl TileDecoder<'_, '_> {
             let unit_size = self.header.loop_restoration_size[plane] as usize;
             let unit_rows = count_units_in_frame(
                 unit_size,
-                round2_usize(self.header.frame_height as usize, sub_y),
+                round2(self.header.frame_height as usize, sub_y as u32),
             );
             let unit_cols = self.frame.lr_cols[plane];
             let unit_row_start = (r * (MI_SIZE >> sub_y)).div_ceil(unit_size);
@@ -3931,24 +3849,6 @@ fn get_palette_color_context(
         hash += score * mult;
     }
     (hash, order)
-}
-
-/// 5.11.57 (`count_units_in_frame`)
-fn count_units_in_frame(unit_size: usize, frame_size: usize) -> usize {
-    ((frame_size + (unit_size >> 1)) / unit_size).max(1)
-}
-
-fn round2_usize(x: usize, n: usize) -> usize {
-    if n == 0 { x } else { (x + (1 << (n - 1))) >> n }
-}
-
-/// 4.7 (`CeilLog2`)
-fn ceil_log2(x: u32) -> u32 {
-    if x < 2 {
-        0
-    } else {
-        32 - (x - 1).leading_zeros()
-    }
 }
 
 /// 5.11.58 (`decode_signed_subexp_with_ref_bool`)

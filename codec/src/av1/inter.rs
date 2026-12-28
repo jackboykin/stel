@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::super::Error;
 use super::frame::ReferenceStore;
-use super::intra::{clip1, round2};
+use super::math::{clip1, round2, round2_signed};
 use super::motion::{INTRA_FRAME, WarpSamples};
 use super::syntax_defs::{CodedFrameHeader, SequenceHeader, TRANSLATION};
 use super::tables_defs;
@@ -112,24 +112,6 @@ struct ShearParams {
     beta: i32,
     gamma: i32,
     delta: i32,
-}
-
-fn round2_signed_i64(x: i64, n: u32) -> i64 {
-    if n == 0 {
-        x
-    } else if x >= 0 {
-        (x + (1i64 << (n - 1))) >> n
-    } else {
-        -((-x + (1i64 << (n - 1))) >> n)
-    }
-}
-
-fn round2_i32_any(x: i32, n: u32) -> i32 {
-    if n == 0 {
-        x
-    } else {
-        (x + (1i32 << (n - 1))) >> n
-    }
 }
 
 /// 7.11.3.2
@@ -400,7 +382,7 @@ fn predict_single_ref(
         0
     } else if block.motion_mode == LOCALWARP && pred_state.local_valid {
         1
-    } else if global_gm_valid && !is_scaled_slot(header, refs, ref_idx as usize) && global_valid {
+    } else if global_gm_valid && !is_scaled(header, refs, ref_idx as usize) && global_valid {
         2
     } else {
         0
@@ -479,7 +461,7 @@ fn predict_single_ref(
     }
 }
 
-fn is_scaled_slot(header: &CodedFrameHeader, refs: &ReferenceStore, ref_idx: usize) -> bool {
+pub(super) fn is_scaled(header: &CodedFrameHeader, refs: &ReferenceStore, ref_idx: usize) -> bool {
     let slot = &refs.slots[ref_idx];
     let fw = header.frame_width;
     let fh = header.frame_height;
@@ -520,10 +502,10 @@ fn motion_vector_scaling(
         i64::from(orig_y) * i64::from(y_scale) - (i64::from(half_sample) << REF_SCALE_SHIFT);
     let off = 1i32 << (SCALE_SUBPEL_BITS - SUBPEL_BITS - 1);
     let shift = REF_SCALE_SHIFT + SUBPEL_BITS - SCALE_SUBPEL_BITS;
-    let start_x = round2_signed_i64(base_x, shift) as i32 + off;
-    let start_y = round2_signed_i64(base_y, shift) as i32 + off;
-    let step_x = round2_signed_i64(i64::from(x_scale), REF_SCALE_SHIFT - SCALE_SUBPEL_BITS) as i32;
-    let step_y = round2_signed_i64(i64::from(y_scale), REF_SCALE_SHIFT - SCALE_SUBPEL_BITS) as i32;
+    let start_x = round2_signed(base_x, shift) as i32 + off;
+    let start_y = round2_signed(base_y, shift) as i32 + off;
+    let step_x = round2_signed(i64::from(x_scale), REF_SCALE_SHIFT - SCALE_SUBPEL_BITS) as i32;
+    let step_y = round2_signed(i64::from(y_scale), REF_SCALE_SHIFT - SCALE_SUBPEL_BITS) as i32;
     Ok(ScalingResult {
         start_x,
         start_y,
@@ -707,21 +689,21 @@ fn setup_shear(warp_params: &[i32; 6]) -> ShearParams {
     let beta0 = warp_params[3].clamp(-32768, 32767);
     let (div_shift, div_factor) = resolve_divisor(i64::from(warp_params[2]));
     let v = i64::from(warp_params[4]) << WARPEDMODEL_PREC_BITS;
-    let gamma0 = round2_signed_i64(v * div_factor, div_shift).clamp(-32768, 32767) as i32;
+    let gamma0 = round2_signed(v * div_factor, div_shift).clamp(-32768, 32767) as i32;
     let w = i64::from(warp_params[3]) * i64::from(warp_params[4]);
     let delta0 = (i64::from(warp_params[5])
-        - round2_signed_i64(w * div_factor, div_shift)
+        - round2_signed(w * div_factor, div_shift)
         - (1i64 << WARPEDMODEL_PREC_BITS))
         .clamp(-32768, 32767) as i32;
 
-    let alpha = (round2_signed_i64(i64::from(alpha0), WARP_PARAM_REDUCE_BITS)
-        << WARP_PARAM_REDUCE_BITS) as i32;
-    let beta = (round2_signed_i64(i64::from(beta0), WARP_PARAM_REDUCE_BITS)
-        << WARP_PARAM_REDUCE_BITS) as i32;
-    let gamma = (round2_signed_i64(i64::from(gamma0), WARP_PARAM_REDUCE_BITS)
-        << WARP_PARAM_REDUCE_BITS) as i32;
-    let delta = (round2_signed_i64(i64::from(delta0), WARP_PARAM_REDUCE_BITS)
-        << WARP_PARAM_REDUCE_BITS) as i32;
+    let alpha =
+        (round2_signed(i64::from(alpha0), WARP_PARAM_REDUCE_BITS) << WARP_PARAM_REDUCE_BITS) as i32;
+    let beta =
+        (round2_signed(i64::from(beta0), WARP_PARAM_REDUCE_BITS) << WARP_PARAM_REDUCE_BITS) as i32;
+    let gamma =
+        (round2_signed(i64::from(gamma0), WARP_PARAM_REDUCE_BITS) << WARP_PARAM_REDUCE_BITS) as i32;
+    let delta =
+        (round2_signed(i64::from(delta0), WARP_PARAM_REDUCE_BITS) << WARP_PARAM_REDUCE_BITS) as i32;
 
     let limit = 1 << WARPEDMODEL_PREC_BITS;
     let valid =
@@ -798,10 +780,9 @@ fn warp_estimation(block: &InterBlockParams<'_>) -> (bool, [i32; 6]) {
     let non_diag_lo = -WARPEDMODEL_NONDIAGAFFINE_CLAMP + 1;
     let non_diag_hi = WARPEDMODEL_NONDIAGAFFINE_CLAMP - 1;
     let diag_base = 1i64 << WARPEDMODEL_PREC_BITS;
-    let nondiag = |v: i64| round2_signed_i64(v * div_factor, shift).clamp(non_diag_lo, non_diag_hi);
+    let nondiag = |v: i64| round2_signed(v * div_factor, shift).clamp(non_diag_lo, non_diag_hi);
     let diag = |v: i64| {
-        round2_signed_i64(v * div_factor, shift)
-            .clamp(diag_base + non_diag_lo, diag_base + non_diag_hi)
+        round2_signed(v * div_factor, shift).clamp(diag_base + non_diag_lo, diag_base + non_diag_hi)
     };
 
     let p2 = diag(a[1][1] * bx[0] - a[0][1] * bx[1]);
@@ -1058,7 +1039,7 @@ fn difference_weight_mask(
     for i in 0..h {
         let row = i * w;
         for j in 0..w {
-            let diff = round2_i32_any((preds[0][row + j] - preds[1][row + j]).abs(), shift);
+            let diff = round2((preds[0][row + j] - preds[1][row + j]).abs(), shift);
             let m = (38 + diff / 16).clamp(0, 64) as u8;
             pred_state.mask[row + j] = if mask_type != 0 { 64 - m } else { m };
         }
@@ -1139,10 +1120,7 @@ fn mask_blend(
                 )
             };
             if block.interintra {
-                let pred0 = i32::from(clip1(
-                    round2_i32_any(preds[0][p_row + x], post_round),
-                    bit_depth,
-                ));
+                let pred0 = i32::from(clip1(round2(preds[0][p_row + x], post_round), bit_depth));
                 let pred1 = i32::from(dst[dst_row + x]);
                 dst[dst_row + x] = round2(m * pred1 + (64 - m) * pred0, 6) as u16;
             } else {

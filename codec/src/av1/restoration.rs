@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::Error;
-use super::intra::clip1;
+use super::math::{clip1, round2};
 use super::syntax_defs::{
     CodedFrameHeader, RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER, SUPERRES_NUM, SequenceHeader,
 };
@@ -31,20 +31,8 @@ pub(super) struct FrameBuf {
     pub(super) strides: [usize; 3],
 }
 
-fn round2_i64(x: i64, n: u32) -> i64 {
-    if n == 0 {
-        x
-    } else {
-        (x + (1i64 << (n - 1))) >> n
-    }
-}
-
-fn round2_usize(x: usize, n: usize) -> usize {
-    if n == 0 { x } else { (x + (1 << (n - 1))) >> n }
-}
-
 /// 5.11.57 (`count_units_in_frame`)
-fn count_units_in_frame(unit_size: usize, frame_size: usize) -> usize {
+pub(super) fn count_units_in_frame(unit_size: usize, frame_size: usize) -> usize {
     ((frame_size + (unit_size >> 1)) / unit_size).max(1)
 }
 
@@ -66,9 +54,9 @@ pub(super) fn upscale(
     for plane in 0..num_planes {
         let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
         let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
-        let down_w = round2_usize(header.frame_width as usize, sub_x) as i64;
-        let up_w = round2_usize(header.upscaled_width as usize, sub_x) as i64;
-        let plane_h = round2_usize(header.frame_height as usize, sub_y);
+        let down_w = round2(header.frame_width as usize, sub_x as u32) as i64;
+        let up_w = round2(header.upscaled_width as usize, sub_x as u32) as i64;
+        let plane_h = round2(header.frame_height as usize, sub_y as u32);
         if up_w <= down_w {
             return Err(Error::Invalid("7.16: upscaledPlaneW <= downscaledPlaneW"));
         }
@@ -124,7 +112,7 @@ fn upscale_plane(
                 let sample_x = (src_x_px + k as isize - SUPERRES_FILTER_OFFSET).clamp(0, max_x);
                 sum += i32::from(src[src_row + sample_x as usize]) * tap;
             }
-            dst[dst_row + x] = clip1(round2_i64(i64::from(sum), FILTER_BITS) as i32, bit_depth);
+            dst[dst_row + x] = clip1(round2(i64::from(sum), FILTER_BITS) as i32, bit_depth);
         }
     }
 }
@@ -204,8 +192,8 @@ fn restore_plane(
 ) {
     let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
     let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
-    let plane_w = round2_usize(header.upscaled_width as usize, sub_x);
-    let plane_h = round2_usize(header.frame_height as usize, sub_y);
+    let plane_w = round2(header.upscaled_width as usize, sub_x as u32);
+    let plane_h = round2(header.frame_height as usize, sub_y as u32);
     let unit_size = header.loop_restoration_size[plane] as usize;
     let unit_rows = count_units_in_frame(unit_size, plane_h);
     let unit_cols = count_units_in_frame(unit_size, plane_w);
@@ -298,7 +286,7 @@ fn self_guided_filter(
             let mut v = w1 * u;
             v += w0 * if r0 != 0 { flt0[flt_row + j] } else { u };
             v += w2 * if r1 != 0 { flt1[flt_row + j] } else { u };
-            let s = round2_i64(v, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS) as i32;
+            let s = round2(v, SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS) as i32;
             dst[row + j] = clip1(s, ctx.bit_depth);
         }
     }
@@ -333,10 +321,10 @@ fn box_filter(
         for aj in 0..aw {
             let j = aj as isize - 1;
             let (sum_sq, sum) = box_sum(ctx, x as isize + j, y as isize + i, r);
-            let a = round2_i64(sum_sq, 2 * bd_shift);
-            let d = round2_i64(sum, bd_shift);
+            let a = round2(sum_sq, 2 * bd_shift);
+            let d = round2(sum, bd_shift);
             let p = (a * n - d * d).max(0);
-            let z = round2_i64(p * s, SGRPROJ_MTABLE_BITS);
+            let z = round2(p * s, SGRPROJ_MTABLE_BITS);
             let a2 = if z >= 255 {
                 256
             } else if z == 0 {
@@ -346,7 +334,7 @@ fn box_filter(
             };
             let b2 = ((1i64 << SGRPROJ_SGR_BITS) - a2) * sum * one_over_n;
             a_buf[ai * aw + aj] = a2;
-            b_buf[ai * aw + aj] = round2_i64(b2, SGRPROJ_RECIP_BITS);
+            b_buf[ai * aw + aj] = round2(b2, SGRPROJ_RECIP_BITS);
         }
     }
 
@@ -358,7 +346,7 @@ fn box_filter(
         for j in 0..w {
             let (a, b) = box_blend(&a_buf, &b_buf, aw, (i, j), pass);
             let v = a * i64::from(ctx.cdef[cdef_row + j]) + b;
-            out[i * w + j] = round2_i64(v, rshift);
+            out[i * w + j] = round2(v, rshift);
         }
     }
     out
@@ -437,7 +425,7 @@ fn wiener_filter(
             for (t, &tap) in hfilter.iter().enumerate() {
                 s += tap * ctx.source_sample(sx + t as isize, sy);
             }
-            let v = round2_i64(i64::from(s), inter_round0) as i32;
+            let v = round2(i64::from(s), inter_round0) as i32;
             intermediate[row + c] = v.clamp(-offset, limit - offset);
         }
     }
@@ -450,7 +438,7 @@ fn wiener_filter(
             for (t, &tap) in vfilter.iter().enumerate() {
                 s += tap * intermediate[(r + t) * w + c];
             }
-            let v = round2_i64(i64::from(s), inter_round1) as i32;
+            let v = round2(i64::from(s), inter_round1) as i32;
             dst[dst_row + c] = clip1(v, ctx.bit_depth);
         }
     }

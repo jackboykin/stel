@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::Plane;
-use super::intra::{clip1, round2};
+use super::math::{clip1, round2};
 use super::syntax_defs::{FilmGrainParams, MC_IDENTITY, SequenceHeader};
 use super::tables_defs;
 
@@ -25,14 +25,6 @@ pub fn grain_tables(color: &SequenceHeader, params: &FilmGrainParams) -> GrainTa
 const fn grain_range(bit_depth: i32) -> (i32, i32) {
     let center = 128i32 << (bit_depth - 8);
     (-center, (256i32 << (bit_depth - 8)) - 1 - center)
-}
-
-fn round2_any(x: i32, n: u32) -> i32 {
-    if n == 0 {
-        x
-    } else {
-        (x + (1i32 << (n - 1))) >> n
-    }
 }
 
 /// 7.18.3.2
@@ -58,244 +50,148 @@ pub(super) fn apply_film_grain(
     add_noise(sequence, params, &tables, range, planes);
 }
 
+struct PlaneGrain<'a> {
+    seed: u16,
+    active: bool,
+    points: (&'a [i32], &'a [i32]),
+    from_luma: bool,
+    coeffs_plus_128: &'a [i32],
+    mult: i32,
+    luma_mult: i32,
+    offset: i32,
+}
+
+impl PlaneGrain<'_> {
+    fn merged(&self, avg_luma: i32, orig: i32, bit_depth: i32) -> i32 {
+        if self.from_luma {
+            return avg_luma;
+        }
+        let combined = avg_luma * (self.luma_mult - 128) + orig * (self.mult - 128);
+        let v = (combined >> 6) + ((self.offset - 256) << (bit_depth - 8));
+        clip1(v, bit_depth).into()
+    }
+}
+
+impl FilmGrainParams {
+    fn planes(&self) -> [PlaneGrain<'_>; 3] {
+        let seed = self.grain_seed as u16;
+        let from_luma = self.chroma_scaling_from_luma;
+        let y = self.num_y_points as usize;
+        let cb = self.num_cb_points as usize;
+        let cr = self.num_cr_points as usize;
+        let luma = (&self.point_y_value[..y], &self.point_y_scaling[..y]);
+        [
+            PlaneGrain {
+                seed,
+                active: y > 0,
+                points: luma,
+                from_luma,
+                coeffs_plus_128: &self.ar_coeffs_y_plus_128,
+                mult: 0,
+                luma_mult: 0,
+                offset: 0,
+            },
+            PlaneGrain {
+                seed: seed ^ 0xb524,
+                active: cb > 0 || from_luma,
+                points: if from_luma {
+                    luma
+                } else {
+                    (&self.point_cb_value[..cb], &self.point_cb_scaling[..cb])
+                },
+                from_luma,
+                coeffs_plus_128: &self.ar_coeffs_cb_plus_128,
+                mult: self.cb_mult,
+                luma_mult: self.cb_luma_mult,
+                offset: self.cb_offset,
+            },
+            PlaneGrain {
+                seed: seed ^ 0x49d8,
+                active: cr > 0 || from_luma,
+                points: if from_luma {
+                    luma
+                } else {
+                    (&self.point_cr_value[..cr], &self.point_cr_scaling[..cr])
+                },
+                from_luma,
+                coeffs_plus_128: &self.ar_coeffs_cr_plus_128,
+                mult: self.cr_mult,
+                luma_mult: self.cr_luma_mult,
+                offset: self.cr_offset,
+            },
+        ]
+    }
+}
+
 /// 7.18.3.3
 fn generate_grain(
     color: &SequenceHeader,
     params: &FilmGrainParams,
     (grain_min, grain_max): (i32, i32),
 ) -> [GrainGrid; 3] {
-    let bit_depth = color.bit_depth;
-    let scale_shift = (12 - bit_depth + params.grain_scale_shift) as u32;
+    let scale_shift = (12 - color.bit_depth + params.grain_scale_shift) as u32;
     let ar_shift = (params.ar_coeff_shift_minus_6 + 6) as u32;
-    let lag = params.ar_coeff_lag as isize;
-    let has_y = params.num_y_points > 0;
-
-    let mut luma = [[0i32; 82]; 73];
-    let mut reg = params.grain_seed as u16;
-    for row in &mut luma {
-        for cell in row.iter_mut() {
-            let g = if has_y {
-                i32::from(tables_defs::GAUSSIAN_SEQUENCE[get_random_number(&mut reg, 11)])
-            } else {
-                0
-            };
-            *cell = round2_any(g, scale_shift);
+    let lag = params.ar_coeff_lag as usize;
+    let mut grids = [[[0i32; 82]; 73]; 3];
+    let planes = params.planes();
+    for plane in (0..color.num_planes as usize).filter(|&plane| planes[plane].active) {
+        let of = &planes[plane];
+        let sub_x = usize::from(plane > 0 && color.subsampling_x);
+        let sub_y = usize::from(plane > 0 && color.subsampling_y);
+        let (w, h) = ([82, 44][sub_x], [73, 38][sub_y]);
+        let mut reg = of.seed;
+        for cell in grids[plane][..h].iter_mut().flat_map(|row| &mut row[..w]) {
+            let g = tables_defs::GAUSSIAN_SEQUENCE[get_random_number(&mut reg, 11)];
+            *cell = round2(g.into(), scale_shift);
         }
-    }
-    if has_y {
-        for y in 3..73 {
-            for x in 3..79 {
-                let s = ar_filter_luma(&luma, &params.ar_coeffs_y_plus_128, x, y, lag);
-                luma[y][x] = (luma[y][x] + round2(s, ar_shift)).clamp(grain_min, grain_max);
-            }
-        }
-    }
-
-    let mut cb = [[0i32; 82]; 73];
-    let mut cr = [[0i32; 82]; 73];
-    if color.mono_chrome {
-        return [luma, cb, cr];
-    }
-
-    let sub_x = usize::from(color.subsampling_x);
-    let sub_y = usize::from(color.subsampling_y);
-    let chroma_w = if sub_x != 0 { 44 } else { 82 };
-    let chroma_h = if sub_y != 0 { 38 } else { 73 };
-    let has_cb = params.num_cb_points > 0 || params.chroma_scaling_from_luma;
-    let has_cr = params.num_cr_points > 0 || params.chroma_scaling_from_luma;
-
-    fill_chroma_noise(
-        &mut cb,
-        (chroma_w, chroma_h),
-        params.grain_seed as u16 ^ 0xb524,
-        has_cb,
-        scale_shift,
-    );
-    fill_chroma_noise(
-        &mut cr,
-        (chroma_w, chroma_h),
-        params.grain_seed as u16 ^ 0x49d8,
-        has_cr,
-        scale_shift,
-    );
-
-    if has_cb || has_cr {
-        let planes = GrainPlaneMask {
-            y: has_y,
-            cb: has_cb,
-            cr: has_cr,
-        };
-        for y in 3..chroma_h {
-            for x in 3..(chroma_w - 3) {
-                let (s0, s1) = ar_filter_chroma(
-                    GrainGrids {
-                        luma: &luma,
-                        cb: &cb,
-                        cr: &cr,
-                    },
-                    params,
-                    (x, y),
-                    (sub_x, sub_y),
-                    planes,
-                );
-                if has_cb {
-                    cb[y][x] = (cb[y][x] + round2(s0, ar_shift)).clamp(grain_min, grain_max);
+        let (before, at_luma) = of.coeffs_plus_128.split_at(2 * lag * (lag + 1));
+        for y in 3..h {
+            for x in 3..w - 3 {
+                let mut s = 0;
+                for (row, coeffs) in before.chunks(2 * lag + 1).enumerate() {
+                    let cells = &grids[plane][y - lag + row][x - lag..];
+                    let products = cells.iter().zip(coeffs).map(|(cell, c)| cell * (c - 128));
+                    s += products.sum::<i32>();
                 }
-                if has_cr {
-                    cr[y][x] = (cr[y][x] + round2(s1, ar_shift)).clamp(grain_min, grain_max);
+                if plane > 0 && planes[0].active {
+                    let avg = luma_grain_avg(&grids[0], (x, y), (sub_x, sub_y));
+                    s += avg * (at_luma[0] - 128);
                 }
+                let cell = &mut grids[plane][y][x];
+                *cell = (*cell + round2(s, ar_shift)).clamp(grain_min, grain_max);
             }
         }
     }
-
-    [luma, cb, cr]
+    grids
 }
 
-fn fill_chroma_noise(
-    buf: &mut [[i32; 82]; 73],
-    (w, h): (usize, usize),
-    mut reg: u16,
-    active: bool,
-    scale_shift: u32,
-) {
-    for row in buf.iter_mut().take(h) {
-        for cell in row.iter_mut().take(w) {
-            let g = if active {
-                i32::from(tables_defs::GAUSSIAN_SEQUENCE[get_random_number(&mut reg, 11)])
-            } else {
-                0
-            };
-            *cell = round2_any(g, scale_shift);
-        }
-    }
-}
-
-fn ar_filter_luma(luma: &[[i32; 82]; 73], coeffs: &[i32], x: usize, y: usize, lag: isize) -> i32 {
-    let mut s = 0i32;
-    let mut pos = 0usize;
-    for dr in -lag..=0 {
-        let ny = (y as isize + dr) as usize;
-        for dc in -lag..=lag {
-            if dr == 0 && dc == 0 {
-                return s;
-            }
-            let nx = (x as isize + dc) as usize;
-            s += luma[ny][nx] * (coeffs[pos] - 128);
-            pos += 1;
-        }
-    }
-    s
-}
-
-struct GrainGrids<'a> {
-    luma: &'a GrainGrid,
-    cb: &'a GrainGrid,
-    cr: &'a GrainGrid,
-}
-
-#[derive(Clone, Copy)]
-struct GrainPlaneMask {
-    y: bool,
-    cb: bool,
-    cr: bool,
-}
-
-fn ar_filter_chroma(
-    grids: GrainGrids<'_>,
-    params: &FilmGrainParams,
-    (x, y): (usize, usize),
-    (sub_x, sub_y): (usize, usize),
-    planes: GrainPlaneMask,
-) -> (i32, i32) {
-    let lag = params.ar_coeff_lag as isize;
-    let coeff = |has: bool, coeffs: &[i32], idx: usize| {
-        if has { coeffs[idx] - 128 } else { 0 }
-    };
-    let mut s0 = 0i32;
-    let mut s1 = 0i32;
-    let mut pos = 0usize;
-    for dr in -lag..=0 {
-        let ny = (y as isize + dr) as usize;
-        for dc in -lag..=lag {
-            if dr == 0 && dc == 0 {
-                if planes.y {
-                    let avg = luma_grain_avg(grids.luma, x, y, sub_x, sub_y);
-                    s0 += avg * coeff(planes.cb, &params.ar_coeffs_cb_plus_128, pos);
-                    s1 += avg * coeff(planes.cr, &params.ar_coeffs_cr_plus_128, pos);
-                }
-                return (s0, s1);
-            }
-            let nx = (x as isize + dc) as usize;
-            s0 += grids.cb[ny][nx] * coeff(planes.cb, &params.ar_coeffs_cb_plus_128, pos);
-            s1 += grids.cr[ny][nx] * coeff(planes.cr, &params.ar_coeffs_cr_plus_128, pos);
-            pos += 1;
-        }
-    }
-    (s0, s1)
-}
-
-fn luma_grain_avg(luma: &[[i32; 82]; 73], x: usize, y: usize, sub_x: usize, sub_y: usize) -> i32 {
+fn luma_grain_avg(luma: &GrainGrid, (x, y): (usize, usize), (sub_x, sub_y): (usize, usize)) -> i32 {
     let luma_x = ((x - 3) << sub_x) + 3;
     let luma_y = ((y - 3) << sub_y) + 3;
-    let mut sum = 0i32;
-    for i in 0..=sub_y {
-        for j in 0..=sub_x {
-            sum += luma[luma_y + i][luma_x + j];
-        }
-    }
-    round2_any(sum, (sub_x + sub_y) as u32)
-}
-
-impl FilmGrainParams {
-    fn points_y(&self) -> (&[i32], &[i32]) {
-        let n = self.num_y_points as usize;
-        (&self.point_y_value[..n], &self.point_y_scaling[..n])
-    }
-
-    fn points_cb(&self) -> (&[i32], &[i32]) {
-        let n = self.num_cb_points as usize;
-        (&self.point_cb_value[..n], &self.point_cb_scaling[..n])
-    }
-
-    fn points_cr(&self) -> (&[i32], &[i32]) {
-        let n = self.num_cr_points as usize;
-        (&self.point_cr_value[..n], &self.point_cr_scaling[..n])
-    }
+    let rows = &luma[luma_y..=luma_y + sub_y];
+    let sum = rows.iter().flat_map(|row| &row[luma_x..=luma_x + sub_x]);
+    round2(sum.sum(), (sub_x + sub_y) as u32)
 }
 
 /// 7.18.3.4
 fn scaling_lookup(color: &SequenceHeader, params: &FilmGrainParams) -> [[i32; 256]; 3] {
-    let num_planes = if color.mono_chrome { 1 } else { 3 };
     let mut luts = [[0i32; 256]; 3];
-    for (plane, lut) in luts.iter_mut().enumerate().take(num_planes) {
-        let (xs, ys): (&[i32], &[i32]) = if plane == 0 || params.chroma_scaling_from_luma {
-            params.points_y()
-        } else if plane == 1 {
-            params.points_cb()
-        } else {
-            params.points_cr()
-        };
+    let planes = luts.iter_mut().zip(params.planes());
+    for (lut, plane) in planes.take(color.num_planes as usize) {
+        let (xs, ys) = plane.points;
         if xs.is_empty() {
             continue;
         }
-        let first_x = xs[0] as usize;
-        let first_y = ys[0];
-        lut[..first_x].fill(first_y);
-        for i in 0..(xs.len() - 1) {
-            let x0 = xs[i] as usize;
-            let x1 = xs[i + 1] as usize;
-            let y0 = ys[i];
-            let y1 = ys[i + 1];
-            let dx = (x1 - x0) as i32;
-            let dy = y1 - y0;
-            let delta = dy * ((65536 + (dx >> 1)) / dx);
-            for x in 0..(x1 - x0) {
-                lut[x0 + x] = y0 + ((x as i32 * delta + 32768) >> 16);
+        lut[..xs[0] as usize].fill(ys[0]);
+        for (x, y) in xs.windows(2).zip(ys.windows(2)) {
+            let dx = x[1] - x[0];
+            let delta = (y[1] - y[0]) * ((65536 + (dx >> 1)) / dx);
+            for step in 0..dx {
+                lut[(x[0] + step) as usize] = y[0] + ((step * delta + 32768) >> 16);
             }
         }
-        let last_x = xs[xs.len() - 1] as usize;
-        let last_y = ys[ys.len() - 1];
-        lut[last_x..].fill(last_y);
+        let last = xs.len() - 1;
+        lut[xs[last] as usize..].fill(ys[last]);
     }
     luts
 }
@@ -321,28 +217,6 @@ struct StripeRowBlend {
     overlap: bool,
 }
 
-#[derive(Clone, Copy)]
-struct ClipBounds {
-    min: i32,
-    max_luma: i32,
-    max_chroma: i32,
-}
-
-#[derive(Clone, Copy)]
-struct GrainChromaScaling {
-    mult: i32,
-    luma_mult: i32,
-    offset: i32,
-}
-
-#[derive(Clone, Copy)]
-struct ChromaBlendConfig {
-    bit_depth: i32,
-    scaling_shift: u32,
-    min_val: i32,
-    max_chroma: i32,
-}
-
 /// 7.18.3.5
 fn add_noise(
     sequence: &SequenceHeader,
@@ -363,14 +237,7 @@ fn add_noise(
         sub_y,
     };
     let noise_image = build_noise_image(params, &tables.grain, bounds, (w, h), shape);
-    blend_noise(
-        sequence,
-        params,
-        &tables.scaling,
-        &noise_image,
-        (w, h),
-        planes,
-    );
+    blend_noise(sequence, params, &tables.scaling, &noise_image, w, planes);
 }
 
 fn build_noise_image(
@@ -545,133 +412,45 @@ fn blend_noise(
     params: &FilmGrainParams,
     luts: &[[i32; 256]; 3],
     noise_image: &[Vec<i32>; 3],
-    (w, h): (usize, usize),
+    w: usize,
     planes: &mut [Plane],
 ) {
     let bit_depth = sequence.bit_depth;
     let bd_shift = (bit_depth - 8) as u32;
-    let clip = if params.clip_to_restricted_range {
-        let max_luma = 235i32 << bd_shift;
-        let max_chroma = if sequence.matrix_coefficients == MC_IDENTITY {
-            max_luma
-        } else {
-            240i32 << bd_shift
-        };
-        ClipBounds {
-            min: 16i32 << bd_shift,
-            max_luma,
-            max_chroma,
-        }
-    } else {
-        let max_v = (256i32 << bd_shift) - 1;
-        ClipBounds {
-            min: 0,
-            max_luma: max_v,
-            max_chroma: max_v,
-        }
-    };
     let scaling_shift = (params.grain_scaling_minus_8 + 8) as u32;
-    let chroma_cfg = ChromaBlendConfig {
-        bit_depth,
-        scaling_shift,
-        min_val: clip.min,
-        max_chroma: clip.max_chroma,
-    };
-
-    if !sequence.mono_chrome {
+    // Chroma is scaled by luma before its noise, so luma goes last.
+    for (plane, of) in params.planes().iter().enumerate().rev() {
+        if plane >= planes.len() || !of.active {
+            continue;
+        }
+        let (min, max) = if !params.clip_to_restricted_range {
+            (0, (256i32 << bd_shift) - 1)
+        } else if plane == 0 || sequence.matrix_coefficients == MC_IDENTITY {
+            (16i32 << bd_shift, 235i32 << bd_shift)
+        } else {
+            (16i32 << bd_shift, 240i32 << bd_shift)
+        };
+        let (before, target) = planes.split_at_mut(plane);
         let sub_x = usize::from(sequence.subsampling_x);
         let sub_y = usize::from(sequence.subsampling_y);
-        let cw = (w + sub_x) >> sub_x;
-        let ch = (h + sub_y) >> sub_y;
-        let has_cb = params.num_cb_points > 0 || params.chroma_scaling_from_luma;
-        let has_cr = params.num_cr_points > 0 || params.chroma_scaling_from_luma;
-        let (y_slice, uv_slice) = planes.split_at_mut(1);
-        let y_samples = &y_slice[0].samples;
-        let (u_slice, v_slice) = uv_slice.split_at_mut(1);
-        let u_samples = &mut u_slice[0].samples;
-        let v_samples = &mut v_slice[0].samples;
-
-        for y in 0..ch {
-            let luma_y = y << sub_y;
-            let row = y * cw;
-            for x in 0..cw {
-                let luma_x = x << sub_x;
-                let avg_luma = if sub_x != 0 {
-                    let next_x = (luma_x + 1).min(w - 1);
-                    round2(
-                        i32::from(y_samples[luma_y * w + luma_x])
-                            + i32::from(y_samples[luma_y * w + next_x]),
-                        1,
-                    )
-                } else {
-                    i32::from(y_samples[luma_y * w + luma_x])
-                };
-                if has_cb {
-                    u_samples[row + x] = blend_chroma_sample(
-                        i32::from(u_samples[row + x]),
-                        avg_luma,
-                        noise_image[1][row + x],
-                        &luts[1],
-                        params.chroma_scaling_from_luma,
-                        GrainChromaScaling {
-                            mult: params.cb_mult,
-                            luma_mult: params.cb_luma_mult,
-                            offset: params.cb_offset,
-                        },
-                        chroma_cfg,
-                    );
-                }
-                if has_cr {
-                    v_samples[row + x] = blend_chroma_sample(
-                        i32::from(v_samples[row + x]),
-                        avg_luma,
-                        noise_image[2][row + x],
-                        &luts[2],
-                        params.chroma_scaling_from_luma,
-                        GrainChromaScaling {
-                            mult: params.cr_mult,
-                            luma_mult: params.cr_luma_mult,
-                            offset: params.cr_offset,
-                        },
-                        chroma_cfg,
-                    );
-                }
+        let width = target[0].width;
+        let rows = target[0].samples.chunks_mut(width);
+        for (y, (row, noise)) in rows.zip(noise_image[plane].chunks(width)).enumerate() {
+            for (x, (sample, noise)) in row.iter_mut().zip(noise).enumerate() {
+                let orig = i32::from(*sample);
+                let merged = before.first().map_or(orig, |luma| {
+                    let luma = &luma.samples[(y << sub_y) * w..][..w];
+                    let luma_x = x << sub_x;
+                    let next_x = (luma_x + sub_x).min(w - 1);
+                    let avg_luma = round2(i32::from(luma[luma_x]) + i32::from(luma[next_x]), 1);
+                    of.merged(avg_luma, orig, bit_depth)
+                });
+                let scale = scale_lut(&luts[plane], merged, bit_depth);
+                let noise = round2(scale * noise, scaling_shift);
+                *sample = (orig + noise).clamp(min, max) as u16;
             }
         }
     }
-
-    if params.num_y_points > 0 {
-        let y_samples = &mut planes[0].samples;
-        for (i, sample) in y_samples.iter_mut().enumerate() {
-            let orig = i32::from(*sample);
-            let scale = scale_lut(&luts[0], orig, bit_depth);
-            let noise = round2(scale * noise_image[0][i], scaling_shift);
-            *sample = (orig + noise).clamp(clip.min, clip.max_luma) as u16;
-        }
-    }
-}
-
-fn blend_chroma_sample(
-    orig: i32,
-    avg_luma: i32,
-    noise_val: i32,
-    lut: &[i32; 256],
-    from_luma: bool,
-    scale: GrainChromaScaling,
-    cfg: ChromaBlendConfig,
-) -> u16 {
-    let merged = if from_luma {
-        avg_luma
-    } else {
-        let combined = avg_luma * (scale.luma_mult - 128) + orig * (scale.mult - 128);
-        let v = (combined >> 6) + ((scale.offset - 256) << (cfg.bit_depth - 8));
-        i32::from(clip1(v, cfg.bit_depth))
-    };
-    let noise = round2(
-        scale_lut(lut, merged, cfg.bit_depth) * noise_val,
-        cfg.scaling_shift,
-    );
-    (orig + noise).clamp(cfg.min_val, cfg.max_chroma) as u16
 }
 
 fn scale_lut(lut: &[i32; 256], index: i32, bit_depth: i32) -> i32 {

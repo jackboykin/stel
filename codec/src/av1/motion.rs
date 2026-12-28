@@ -5,6 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::frame::ReferenceStore;
+use super::math::round2_signed;
 use super::syntax_defs::{
     CodedFrameHeader, INTRA_ONLY_FRAME, KEY_FRAME, SequenceHeader, TRANSLATION,
 };
@@ -39,14 +40,6 @@ const NEAR_NEWMV: u8 = 22;
 const NEW_NEARMV: u8 = 23;
 const GLOBAL_GLOBALMV: u8 = 24;
 const NEW_NEWMV: u8 = 25;
-
-fn round2_signed_i64(x: i64, n: u32) -> i64 {
-    if x >= 0 {
-        (x + (1i64 << (n - 1))) >> n
-    } else {
-        -((-x + (1i64 << (n - 1))) >> n)
-    }
-}
 
 /// 7.19: extracts odd-position motion field vectors at 8x8 granularity.
 pub(super) fn motion_field_mv_storage(
@@ -202,7 +195,7 @@ fn get_mv_projection(mv: [i16; 2], numerator: i32, denominator: i32) -> [i16; 2]
     let mult = i64::from(tables_defs::DIV_MULT[clipped_den]);
     let mut proj = [0i16; 2];
     for i in 0..2 {
-        let scaled = round2_signed_i64(i64::from(mv[i]) * clipped_num * mult, 14);
+        let scaled = round2_signed(i64::from(mv[i]) * clipped_num * mult, 14);
         proj[i] = scaled.clamp(-(1 << 14) + 1, (1 << 14) - 1) as i16;
     }
     proj
@@ -439,13 +432,13 @@ impl MvStackBuilder<'_> {
                 + i64::from(params[1]);
             if self.ctx.header.allow_high_precision_mv {
                 [
-                    round2_signed_i64(yc, (WARPEDMODEL_PREC_BITS - 3) as u32) as i32,
-                    round2_signed_i64(xc, (WARPEDMODEL_PREC_BITS - 3) as u32) as i32,
+                    round2_signed(yc, (WARPEDMODEL_PREC_BITS - 3) as u32) as i32,
+                    round2_signed(xc, (WARPEDMODEL_PREC_BITS - 3) as u32) as i32,
                 ]
             } else {
                 [
-                    round2_signed_i64(yc, (WARPEDMODEL_PREC_BITS - 2) as u32) as i32 * 2,
-                    round2_signed_i64(xc, (WARPEDMODEL_PREC_BITS - 2) as u32) as i32 * 2,
+                    round2_signed(yc, (WARPEDMODEL_PREC_BITS - 2) as u32) as i32 * 2,
+                    round2_signed(xc, (WARPEDMODEL_PREC_BITS - 2) as u32) as i32 * 2,
                 ]
             }
         };

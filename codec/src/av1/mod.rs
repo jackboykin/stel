@@ -12,6 +12,7 @@ mod inter;
 mod intra;
 mod judge;
 mod loop_filter;
+mod math;
 mod metadata;
 mod motion;
 mod obu;
