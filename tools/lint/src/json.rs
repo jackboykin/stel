@@ -20,25 +20,17 @@ impl Value {
     }
 
     pub(crate) fn str(&self) -> Option<&str> {
-        match self {
-            Value::String(s) => Some(s),
-            Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::Array(_)
-            | Value::Object(_) => None,
-        }
+        let Value::String(s) = self else {
+            return None;
+        };
+        Some(s)
     }
 
     pub(crate) fn number(&self) -> Option<u64> {
-        match self {
-            Value::Number(n) => Some(*n),
-            Value::Null
-            | Value::Bool(_)
-            | Value::String(_)
-            | Value::Array(_)
-            | Value::Object(_) => None,
-        }
+        let Value::Number(n) = self else {
+            return None;
+        };
+        Some(*n)
     }
 }
 
