@@ -15,6 +15,9 @@
 //!                        surfaces flipped on it, each flip's event in the blank that
 //!                        takes it and each frame's sums its surface's; then each
 //!                        painting held for the seconds, for a person to see
+//!   `stel-drm formats` - one picture shown from every format the pipe scans, its
+//!                        frames summing to one thing and no frame of two pictures,
+//!                        what ten bits hold past eight dithered, and white white
 //!   `stel-drm cursor`  - a cursor put on the lit pipe through atomic commits, each
 //!                        frame from the blank its commit's event tells of summing
 //!                        to where the cursor is, and to nothing drawn off the mode
@@ -46,6 +49,7 @@ use stel_core::iface::{
 };
 use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
 use stel_core::pm4::{DmaCopy, MAX_IBS, Pm4Builder, QueueKind};
+use stel_core::props::{FORMATS, Pixels};
 use stel_core::wire::{
     ALLOC_FLAGS, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit,
     SyncFile, Wait, WireIb,
@@ -1593,6 +1597,7 @@ fn stage_decode(paths: &[String]) -> Result<(), String> {
 /// Flips, half to each of two painted surfaces.
 const FLIPS: usize = 120;
 const XR24: u32 = u32::from_le_bytes(*b"XR24");
+const XR30: u32 = u32::from_le_bytes(*b"XR30");
 /// Eight bars across, as a test card has them, each `0x00rrggbb`.
 const GREY: u32 = 0x0080_8080;
 const BARS: [u32; 8] = [
@@ -2073,6 +2078,127 @@ fn sums_from_anywhere(lit: &Lit, node: &Path, m: &DrmModeInfo, shown: Sum) -> Re
     println!(
         "flip: sums watched from {watched} places in a frame, the first told of each a whole frame's"
     );
+    Ok(())
+}
+
+struct Painted {
+    fd: i32,
+    fb: u32,
+    mem: Memory,
+}
+
+impl Painted {
+    fn of(
+        card: &mut DrmCard,
+        code: u32,
+        [width, height]: [u32; 2],
+        rgb: impl Fn(u32, u32) -> [u32; 3],
+    ) -> Result<Self, String> {
+        let pixels = Pixels::of(code).ok_or("a format no pipe scans")?;
+        let pitch = (width * 4).next_multiple_of(256);
+        let bytes = u64::from(pitch) * u64::from(height);
+        let mem = card
+            .alloc(bytes, Blocks::Adjacent, MemType::Nc)
+            .map_err(|e| format!("alloc: {e}"))?;
+        let bits = if pixels.deep { 10 } else { 8 };
+        for y in 0..height {
+            for x in 0..width {
+                let mut colors = rgb(x, y).map(|color| color >> (10 - bits));
+                if !pixels.red_low {
+                    colors.reverse();
+                }
+                let [low, middle, high] = colors;
+                let rest = (x ^ y) << (3 * bits);
+                let px = low | middle << bits | high << (2 * bits) | rest;
+                let at = y as usize * pitch as usize + x as usize * 4;
+                // SAFETY: the surface spans `pitch * height` bytes.
+                unsafe { mem.cpu.add(at).cast::<u32>().write_volatile(px) };
+            }
+        }
+        let fd = card.raw_fd();
+        let fb = add_fb(fd, &mem, [width, height], pitch, code)?;
+        Ok(Self { fd, fb, mem })
+    }
+
+    fn free(self, card: &mut DrmCard) -> Result<(), String> {
+        let mut fb = self.fb;
+        // SAFETY: `fb` matches `DRM_IOCTL_MODE_RMFB`.
+        unsafe { ioctl_retry(self.fd, DRM_IOCTL_MODE_RMFB, &mut fb) }
+            .map_err(|e| format!("rmfb: {e}"))?;
+        card.free(self.mem).map_err(|e| format!("free: {e}"))
+    }
+}
+
+fn stage_formats() -> Result<(), String> {
+    let (node, mut card) = primary_node()?;
+    let fd = card.raw_fd();
+    let pipe = lit_pipe(&mut card)?;
+    let was = pipe.mode;
+    let lit = Lit::of(fd, pipe.crtc, &was.mode);
+    let size = [was.mode.hdisplay, was.mode.vdisplay].map(u32::from);
+    // A page flip may not change the format.
+    let set = |fb| -> Result<(), String> {
+        let mut connectors = [pipe.connector];
+        let mut set = DrmModeCrtc {
+            set_connectors_ptr: connectors.as_mut_ptr() as u64,
+            count_connectors: 1,
+            fb_id: fb,
+            ..was
+        };
+        // SAFETY: `set` matches `DRM_IOCTL_MODE_SETCRTC`, and its connector
+        // list holds the one it counts.
+        unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_SETCRTC, &mut set) }
+            .map_err(|e| format!("setcrtc to fb {fb}: {e}"))
+    };
+    let mut shown: Option<Painted> = None;
+    let mut show = |card: &mut DrmCard, code: u32, rgb: &dyn Fn(u32, u32) -> [u32; 3]| {
+        let name = code.to_le_bytes();
+        let name = name.escape_ascii();
+        let painted = Painted::of(card, code, size, rgb).map_err(|e| format!("{name}: {e}"))?;
+        // Watched from after the painting, which outlasts what drm keeps.
+        let mut sums = Sums::watch(&node)?;
+        lit.blank(3)?;
+        let was = sums.told()?.last().ok_or("no frame summed")?.1;
+        set(painted.fb)?;
+        if let Some(before) = shown.replace(painted) {
+            before.free(card)?;
+        }
+        lit.blank(4)?;
+        let told = sums.told()?;
+        let turned = told.iter().position(|&(_, sum)| sum != was);
+        let sums: Vec<Sum> = (told.iter().skip(turned.unwrap_or(0)))
+            .map(|&(_, sum)| sum)
+            .collect();
+        println!("formats: {name}, after frames of {was:x?}, sums to {sums:x?}");
+        check(sums.len() >= 2, "no two frames of a surface summed")?;
+        Ok::<_, String>(sums)
+    };
+    let steady = |sums: Vec<Sum>| {
+        let one = sums.iter().all(|&sum| sum == sums[0]);
+        check(one, "a frame of neither surface").map(|()| sums[0])
+    };
+
+    let ramp = |x: u32, y: u32| [x & 0xff, y & 0xff, (x + y) >> 2 & 0xff].map(|color| color << 2);
+    let white = |_, _| [0x3ff; 3];
+    let start = steady(show(&mut card, XR24, &ramp)?)?;
+    for (code, _) in FORMATS {
+        let same = steady(show(&mut card, code, &ramp)?)?;
+        check(same == start, "one picture summed to two things")?;
+    }
+    let past = show(&mut card, XR30, &|x, y| ramp(x, y).map(|color| color | 3))?;
+    check(
+        !past.contains(&start),
+        "what ten bits hold past eight was dropped",
+    )?;
+    let eight = steady(show(&mut card, XR24, &white)?)?;
+    let ten = steady(show(&mut card, XR30, &white)?)?;
+    check(eight == ten, "white dithered past white")?;
+
+    set(was.fb_id)?;
+    if let Some(painted) = shown {
+        painted.free(&mut card)?;
+    }
+    println!("formats: ALL CHECKS PASSED");
     Ok(())
 }
 
@@ -2629,6 +2755,10 @@ fn main() -> ExitCode {
             let _still = Still::hold();
             stage_flip(Duration::from_secs(seconds))
         }
+        Some("formats") => {
+            let _still = Still::hold();
+            stage_formats()
+        }
         Some("cursor") => {
             let _still = Still::hold();
             stage_cursor()
@@ -2656,7 +2786,7 @@ fn main() -> ExitCode {
         Some("ledger") => stage_ledger(),
         _ => {
             eprintln!(
-                "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|cursor|dpms [cycles]|\
+                "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|formats|cursor|dpms [cycles]|\
                  video|decode stream...|pass|compute|ledger>"
             );
             return ExitCode::FAILURE;
