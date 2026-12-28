@@ -34,16 +34,20 @@
 //!                        (`stel_codec_card`)
 //!   `stel-drm ledger`  - hardware waits, lock contention and events
 
+use std::ffi::c_void;
 use std::io::Read;
 use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
+use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::ptr::{null_mut, read_volatile, write_volatile};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
+use stel_core::error::Error;
 use stel_core::iface::{
     Blocks, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue,
 };
@@ -72,8 +76,22 @@ use stel_drm::uapi::{
 };
 use stel_drm::{DrmCard, Version, find_stel_node, probe_version};
 
-fn check(cond: bool, msg: &str) -> Result<(), String> {
-    if cond { Ok(()) } else { Err(msg.to_string()) }
+struct Fail(String);
+
+impl<E: std::fmt::Display> From<E> for Fail {
+    #[track_caller]
+    fn from(why: E) -> Self {
+        Self(format!("{why} (line {})", Location::caller().line()))
+    }
+}
+
+macro_rules! check {
+    ($cond:expr, $($why:tt)+) => {
+        let holds: bool = $cond;
+        if !holds {
+            return Err(format!($($why)+).into());
+        }
+    };
 }
 
 fn write_dwords(dst: *mut u8, offset: usize, dwords: &[u32]) {
@@ -92,20 +110,48 @@ fn read_dwords(src: *const u8, offset: usize, count: usize) -> Vec<u32> {
     out
 }
 
+fn place(card: &mut DrmCard, mem: &Memory, words: &[u32]) -> Result<IndirectBuffer, String> {
+    write_dwords(mem.cpu, 0, words);
+    card.flush_hdp().map_err(|e| e.to_string())?;
+    Ok(IndirectBuffer {
+        va: mem.va,
+        dwords: words.len() as u32,
+    })
+}
+
+fn record(
+    card: &mut DrmCard,
+    mem: &Memory,
+    build: impl FnOnce(&mut Pm4Builder) -> Result<(), Error>,
+) -> Result<IndirectBuffer, String> {
+    let mut words = [0u32; 128];
+    let mut p = Pm4Builder::new(&mut words);
+    build(&mut p).map_err(|e| e.to_string())?;
+    place(card, mem, p.dwords())
+}
+
+fn done(card: &DrmCard, q: &Queue, seq: u64) -> Result<(), String> {
+    match card.wait_ioctl(q, seq, 2_000_000_000) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "submission {seq} never finished (interrupt missing?)"
+        )),
+        Err(e) => Err(format!("waiting for submission {seq}: {e}")),
+    }
+}
+
+fn run(card: &mut DrmCard, q: &Queue, ibs: &[IndirectBuffer]) -> Result<u64, String> {
+    let seq = card.submit(q, ibs).map_err(|e| e.to_string())?;
+    done(card, q, seq).map(|()| seq)
+}
+
 const GATE_WORD: usize = 4096;
 
 fn submit_gated(card: &mut DrmCard, q: &Queue, gate: &Memory) -> Result<u64, String> {
     write_dwords(gate.cpu, GATE_WORD, &[0]);
-    let mut buf = [0u32; 16];
-    let mut b = Pm4Builder::new(&mut buf);
-    b.wait_mem_geq(gate.va + GATE_WORD as u64, 1, !0)
-        .map_err(|e| format!("gate ib: {e}"))?;
-    write_dwords(gate.cpu, 0, b.dwords());
-    card.flush_hdp().map_err(|e| format!("gate flush: {e}"))?;
-    let ib = IndirectBuffer {
-        va: gate.va,
-        dwords: b.dwords().len() as u32,
-    };
+    let ib = record(card, gate, |p| {
+        p.wait_mem_geq(gate.va + GATE_WORD as u64, 1, !0)
+    })?;
     card.submit(q, &[ib])
         .map_err(|e| format!("gated submit: {e}"))
 }
@@ -154,11 +200,24 @@ fn file_settle(fd: &OwnedFd, limit: Duration) -> Result<(i32, Duration), String>
 
 fn settles(fd: &OwnedFd, want: i32, limit: Duration, what: &str) -> Result<Duration, String> {
     let (st, dt) = file_settle(fd, limit)?;
-    check(
+    check!(
         st == want,
-        &format!("{what}: sync file state {st} after {dt:?}, want {want}"),
-    )?;
+        "{what}: sync file state {st} after {dt:?}, want {want}"
+    );
     Ok(dt)
+}
+
+fn waiter(card: &DrmCard, q: &Queue, value: u64) -> JoinHandle<(Result<(), i32>, Duration)> {
+    let (fd, id) = (card.raw_fd(), q.id);
+    let t0 = Instant::now();
+    thread::spawn(move || {
+        let mut w = Wait::zeroed();
+        w.id = id;
+        w.value = value;
+        w.timeout_ns = 10_000_000_000;
+        let r = ioctl_call(fd, &mut w);
+        (r, t0.elapsed())
+    })
 }
 
 /// A new open once the card is back from a mode1 reset, which takes seconds.
@@ -173,12 +232,15 @@ fn recovered(node: &Path) -> Result<DrmCard, String> {
     Err("card did not recover after mode1 reset within 10s".into())
 }
 
-fn stage_open() -> Result<(), String> {
-    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
+fn stel_node() -> Result<PathBuf, &'static str> {
+    find_stel_node().ok_or("no stel drm node under /dev/dri")
+}
+
+fn stage_open() -> Result<(), Fail> {
+    let node = stel_node()?;
     println!("open: found stel at {}", node.display());
-    let mut card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
-    let Version { name, major, minor } =
-        probe_version(card.raw_fd()).map_err(|e| format!("ver: {e}"))?;
+    let mut card = DrmCard::open_path(&node)?;
+    let Version { name, major, minor } = probe_version(card.raw_fd())?;
     println!("open: driver={name} abi={major}.{minor}");
 
     let p = *card.props();
@@ -203,87 +265,70 @@ fn stage_open() -> Result<(), String> {
             c.max_mhz,
         );
     }
-    check(
+    check!(
         !p.connectors.as_slice().is_empty(),
-        "no connector read from the vbios",
-    )?;
-    check(p.vendor_id == 0x1002, "vendor_id != 0x1002")?;
-    check(p.device_id == 0x7550, "device_id != 0x7550")?;
-    check(p.gc.num_cu_total > 0, "num_cu_total == 0")?;
+        "no connector read from the vbios"
+    );
+    check!(p.vendor_id == 0x1002, "vendor_id != 0x1002");
+    check!(p.device_id == 0x7550, "device_id != 0x7550");
+    check!(p.gc.num_cu_total > 0, "num_cu_total == 0");
 
     let free0 = card.free_vram();
-    check(free0 > 1024 * 1024 * 1024, "free_vram suspiciously low")?;
+    check!(free0 > 1024 * 1024 * 1024, "free_vram suspiciously low");
 
-    let mem1 = card
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc1: {e}"))?;
-    check(mem1.bytes == BLOCK_SIZE, "alloc1 size")?;
+    let mem1 = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    check!(mem1.bytes == BLOCK_SIZE, "alloc1 size");
     let free1 = card.free_vram();
-    check(
+    check!(
         free1 == free0 - BLOCK_SIZE,
-        "free_vram did not drop by 1 block",
-    )?;
+        "free_vram did not drop by 1 block"
+    );
     for off in (0..BLOCK_SIZE as usize).step_by(4096) {
         let w = read_dwords(mem1.cpu, off, 4);
-        check(w == [0, 0, 0, 0], "fresh block not zeroed")?;
+        check!(w == [0, 0, 0, 0], "fresh block not zeroed");
     }
     write_dwords(mem1.cpu, 0, &[0x5a5a_5a5a; 16]);
     write_dwords(mem1.cpu, BLOCK_SIZE as usize - 64, &[0xa5a5_a5a5; 16]);
-    card.free(mem1).map_err(|e| format!("free1: {e}"))?;
-    check(
+    card.free(mem1)?;
+    check!(
         card.free_vram() == free0,
-        "free_vram not restored after free1",
-    )?;
+        "free_vram not restored after free1"
+    );
 
-    let mem2 = card
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc2: {e}"))?;
+    let mem2 = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
     let head = read_dwords(mem2.cpu, 0, 16);
     let tail = read_dwords(mem2.cpu, BLOCK_SIZE as usize - 64, 16);
-    check(
+    check!(
         head.iter().all(|&w| w == 0),
-        "reallocated block head not zeroed",
-    )?;
-    check(
+        "reallocated block head not zeroed"
+    );
+    check!(
         tail.iter().all(|&w| w == 0),
-        "reallocated block tail not zeroed",
-    )?;
-    card.free(mem2).map_err(|e| format!("free2: {e}"))?;
+        "reallocated block tail not zeroed"
+    );
+    card.free(mem2)?;
     println!(
         "open: alloc/zero/free ok (free_vram={} MiB)",
         free0 / (1024 * 1024)
     );
 
-    let contig = card
-        .alloc(2 * BLOCK_SIZE, Blocks::Adjacent, MemType::Nc)
-        .map_err(|e| format!("alloc contig: {e}"))?;
-    check(contig.bytes == 2 * BLOCK_SIZE, "contig bytes")?;
-    card.free(contig).map_err(|e| format!("free contig: {e}"))?;
+    let contig = card.alloc(2 * BLOCK_SIZE, Blocks::Adjacent, MemType::Nc)?;
+    check!(contig.bytes == 2 * BLOCK_SIZE, "contig bytes");
+    card.free(contig)?;
 
-    let q = card
-        .create_queue(Engine::Graphics)
-        .map_err(|e| format!("create_queue: {e}"))?;
-    check(q.completed() == 0, "fresh queue completed != 0")?;
-    card.flush_hdp().map_err(|e| format!("flush_hdp: {e}"))?;
+    let q = card.create_queue(Engine::Graphics)?;
+    check!(q.completed() == 0, "fresh queue completed != 0");
+    card.flush_hdp()?;
 
     let t0 = Instant::now();
-    let seq1 = card
-        .submit(&q, &[])
-        .map_err(|e| format!("empty submit: {e}"))?;
-    // An empty submission takes one preamble unit and one fence unit.
-    check(seq1 == 2, "first seq != 2")?;
-    let reached = card
-        .wait_ioctl(&q, seq1, 2_000_000_000)
-        .map_err(|e| format!("wait_ioctl 1: {e}"))?;
+    let seq1 = run(&mut card, &q, &[])?;
     let dt1 = t0.elapsed();
-    check(reached, "empty submit timed out (interrupt missing?)")?;
-    check(q.completed() >= seq1, "fence mmap did not advance")?;
-    println!("open: empty submit+wait_ioctl seq={seq1} ok in {:?}", dt1);
+    // An empty submission takes one preamble unit and one fence unit.
+    check!(seq1 == 2, "first seq != 2");
+    check!(q.completed() >= seq1, "fence mmap did not advance");
+    println!("open: empty submit+wait_ioctl seq={seq1} ok in {dt1:?}");
 
-    let buf = card
-        .alloc(2 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc 2blk: {e}"))?;
-    let ib_off = 0usize;
+    let buf = card.alloc(2 * BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
     // straddles the 2 MiB block seam!
     let dst_off = BLOCK_SIZE as usize - 16;
     let magic = [
@@ -294,212 +339,112 @@ fn stage_open() -> Result<(), String> {
         0x1122_3344,
         0x5566_7788,
     ];
-    let mut pm4_buf = [0u32; 64];
-    let mut b = Pm4Builder::new(&mut pm4_buf);
-    b.write_data(buf.va + dst_off as u64, &magic, true)
-        .map_err(|e| format!("write_data build: {e}"))?;
-    let ib_dwords = b.dwords();
-    write_dwords(buf.cpu, ib_off, ib_dwords);
-    card.flush_hdp().map_err(|e| format!("flush_hdp ib: {e}"))?;
-
+    let ib = record(&mut card, &buf, |p| {
+        p.write_data(buf.va + dst_off as u64, &magic, true)
+    })?;
     let t0 = Instant::now();
-    let seq2 = card
-        .submit(
-            &q,
-            &[IndirectBuffer {
-                va: buf.va + ib_off as u64,
-                dwords: ib_dwords.len() as u32,
-            }],
-        )
-        .map_err(|e| format!("submit write_data: {e}"))?;
-    let reached = card
-        .wait_ioctl(&q, seq2, 2_000_000_000)
-        .map_err(|e| format!("wait_ioctl 2: {e}"))?;
+    run(&mut card, &q, &[ib])?;
     let dt2 = t0.elapsed();
-    check(reached, "WRITE_DATA submit timed out")?;
     let got = read_dwords(buf.cpu, dst_off, magic.len());
-    check(
+    check!(
         got == magic,
-        &format!("WRITE_DATA mismatch: got {got:#x?} want {magic:#x?}"),
-    )?;
-    println!("open: PM4 WRITE_DATA across 2 MiB seam landed in {:?}", dt2);
+        "WRITE_DATA mismatch: got {got:#x?} want {magic:#x?}"
+    );
+    println!("open: PM4 WRITE_DATA across 2 MiB seam landed in {dt2:?}");
 
-    let fill_off = BLOCK_SIZE as usize - 4096;
+    let fill = buf.va + BLOCK_SIZE - 4096;
     let copy_off = BLOCK_SIZE as usize + 4096;
-    let mut pm4_buf = [0u32; 64];
-    let mut b = Pm4Builder::new(&mut pm4_buf);
-    b.dma_data(buf.va + fill_off as u64, 0x3344_5566, 8192, true, true)
-        .map_err(|e| format!("dma fill: {e}"))?;
-    b.dma_data(
-        buf.va + copy_off as u64,
-        buf.va + fill_off as u64,
-        8192,
-        false,
-        true,
-    )
-    .map_err(|e| format!("dma copy: {e}"))?;
-    let ib_dwords = b.dwords();
-    write_dwords(buf.cpu, ib_off, ib_dwords);
-    card.flush_hdp()
-        .map_err(|e| format!("flush_hdp dma: {e}"))?;
-
-    let seq3 = card
-        .submit(
-            &q,
-            &[IndirectBuffer {
-                va: buf.va + ib_off as u64,
-                dwords: ib_dwords.len() as u32,
-            }],
-        )
-        .map_err(|e| format!("submit dma: {e}"))?;
-    check(
-        card.wait_ioctl(&q, seq3, 2_000_000_000)
-            .map_err(|e| format!("wait_ioctl 3: {e}"))?,
-        "DMA_DATA timed out",
-    )?;
-    let copied_head = read_dwords(buf.cpu, copy_off, 4);
-    let copied_tail = read_dwords(buf.cpu, copy_off + 8192 - 16, 4);
-    check(copied_head == [0x3344_5566; 4], "DMA copy head mismatch")?;
-    check(copied_tail == [0x3344_5566; 4], "DMA copy tail mismatch")?;
+    let ib = record(&mut card, &buf, |p| {
+        p.dma_data(fill, 0x3344_5566, 8192, true, true)?;
+        p.dma_data(buf.va + copy_off as u64, fill, 8192, false, true)
+    })?;
+    let seq3 = run(&mut card, &q, &[ib])?;
+    for at in [copy_off, copy_off + 8192 - 16] {
+        check!(
+            read_dwords(buf.cpu, at, 4) == [0x3344_5566; 4],
+            "DMA copy mismatch at {at:#x}"
+        );
+    }
     println!("open: CP DMA fill+copy across 2 MiB seam ok");
 
-    let cq = card
-        .create_queue(Engine::Compute)
-        .map_err(|e| format!("create_queue compute: {e}"))?;
-    check(cq.completed() == 0, "fresh compute queue completed != 0")?;
-    let cseq = card
-        .submit(&cq, &[])
-        .map_err(|e| format!("compute empty submit: {e}"))?;
-    check(
-        card.wait_ioctl(&cq, cseq, 2_000_000_000)
-            .map_err(|e| format!("compute wait_ioctl: {e}"))?,
-        "compute empty submit timed out (MEC interrupt missing?)",
-    )?;
-    card.destroy_queue(cq)
-        .map_err(|e| format!("destroy compute queue: {e}"))?;
+    let cq = card.create_queue(Engine::Compute)?;
+    check!(cq.completed() == 0, "fresh compute queue completed != 0");
+    run(&mut card, &cq, &[])?;
+    card.destroy_queue(cq)?;
     println!("open: compute queue empty submit+wait_ioctl ok");
 
     let t0 = Instant::now();
     let mut last_seq = seq3;
     for _ in 0..1400 {
-        last_seq = card
-            .submit(&q, &[])
-            .map_err(|e| format!("burst submit: {e}"))?;
+        last_seq = card.submit(&q, &[])?;
     }
-    check(
-        card.wait_ioctl(&q, last_seq, 5_000_000_000)
-            .map_err(|e| format!("burst wait: {e}"))?,
-        "burst wait timed out",
-    )?;
+    check!(
+        card.wait_ioctl(&q, last_seq, 5_000_000_000)?,
+        "burst wait timed out"
+    );
     println!(
         "open: 1400-submit ring wraparound (seq={last_seq}) ok in {:?}",
         t0.elapsed()
     );
 
-    let mut card_b = DrmCard::open_path(&node).map_err(|e| format!("open B: {e}"))?;
-    let shared_a = card
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc shared: {e}"))?;
+    let mut card_b = DrmCard::open_path(&node)?;
+    let shared_a = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
     write_dwords(shared_a.cpu, 0, &[0x1111_2222, 0x3333_4444]);
-    let dmabuf_fd = card.share(&shared_a).map_err(|e| format!("share: {e}"))?;
-    let shared_b = card_b
-        .accept(dmabuf_fd)
-        .map_err(|e| format!("accept: {e}"))?;
+    let dmabuf_fd = card.share(&shared_a)?;
+    let shared_b = card_b.accept(dmabuf_fd)?;
 
     let seen_b = read_dwords(shared_b.cpu, 0, 2);
-    check(
+    check!(
         seen_b == [0x1111_2222, 0x3333_4444],
-        "B did not see A's CPU write",
-    )?;
+        "B did not see A's CPU write"
+    );
 
-    let qb = card_b
-        .create_queue(Engine::Graphics)
-        .map_err(|e| format!("create_queue B: {e}"))?;
-    let ib_b = card_b
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc ib_b: {e}"))?;
-    let mut pm4_buf = [0u32; 32];
-    let mut b = Pm4Builder::new(&mut pm4_buf);
-    b.write_data(shared_b.va + 64, &[0xfeed_face, 0xbaad_f00d], true)
-        .map_err(|e| format!("write_data B: {e}"))?;
-    write_dwords(ib_b.cpu, 0, b.dwords());
-    card_b.flush_hdp().map_err(|e| format!("flush B: {e}"))?;
-    let seq_b = card_b
-        .submit(
-            &qb,
-            &[IndirectBuffer {
-                va: ib_b.va,
-                dwords: b.dwords().len() as u32,
-            }],
-        )
-        .map_err(|e| format!("submit B: {e}"))?;
-    check(
-        card_b
-            .wait_ioctl(&qb, seq_b, 2_000_000_000)
-            .map_err(|e| format!("wait B: {e}"))?,
-        "B submit timed out",
-    )?;
+    let qb = card_b.create_queue(Engine::Graphics)?;
+    let ib_b = card_b.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    let ib = record(&mut card_b, &ib_b, |p| {
+        p.write_data(shared_b.va + 64, &[0xfeed_face, 0xbaad_f00d], true)
+    })?;
+    run(&mut card_b, &qb, &[ib])?;
     let seen_a = read_dwords(shared_a.cpu, 64, 2);
-    check(
+    check!(
         seen_a == [0xfeed_face, 0xbaad_f00d],
-        "A did not see B's GPU write",
-    )?;
+        "A did not see B's GPU write"
+    );
 
     // A accepting its own share gets the handle it holds, so freeing that
     // must leave the handle to the first, which then frees cleanly.
-    let own_fd = card
-        .share(&shared_a)
-        .map_err(|e| format!("share own: {e}"))?;
-    let own = card
-        .accept(own_fd)
-        .map_err(|e| format!("accept own: {e}"))?;
-    check(
+    let own_fd = card.share(&shared_a)?;
+    let own = card.accept(own_fd)?;
+    check!(
         own.handle == shared_a.handle,
-        "own share came back as another handle",
-    )?;
-    card.free(own).map_err(|e| format!("free own: {e}"))?;
+        "own share came back as another handle"
+    );
+    card.free(own)?;
 
-    let again = card
-        .share(&shared_a)
-        .map_err(|e| format!("share again: {e}"))?;
+    let again = card.share(&shared_a)?;
     let was = shared_b.va;
-    card_b
-        .free(shared_b)
-        .map_err(|e| format!("close shared_b: {e}"))?;
+    card_b.free(shared_b)?;
     // Takes the address, had the map been given up.
-    let between = card_b
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc between: {e}"))?;
-    let shared_b = card_b
-        .accept(again)
-        .map_err(|e| format!("accept again: {e}"))?;
-    check(
+    let between = card_b.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    let shared_b = card_b.accept(again)?;
+    check!(
         shared_b.va == was,
-        "a buffer closed and accepted again moved",
-    )?;
+        "a buffer closed and accepted again moved"
+    );
 
-    card.free(shared_a)
-        .map_err(|e| format!("free shared_a: {e}"))?;
+    card.free(shared_a)?;
     let still_b = read_dwords(shared_b.cpu, 64, 2);
-    check(
+    check!(
         still_b == [0xfeed_face, 0xbaad_f00d],
-        "B lost data after A freed handle",
-    )?;
-    card_b
-        .destroy_queue(qb)
-        .map_err(|e| format!("destroy qb: {e}"))?;
-    card_b.free(ib_b).map_err(|e| format!("free ib_b: {e}"))?;
-    card_b
-        .free(shared_b)
-        .map_err(|e| format!("free shared_b: {e}"))?;
-    let after = card_b
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc after: {e}"))?;
-    check(after.va == was, "a buffer that is gone kept its place")?;
+        "B lost data after A freed handle"
+    );
+    card_b.destroy_queue(qb)?;
+    card_b.free(ib_b)?;
+    card_b.free(shared_b)?;
+    let after = card_b.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    check!(after.va == was, "a buffer that is gone kept its place");
     for mem in [between, after] {
-        card_b
-            .free(mem)
-            .map_err(|e| format!("free beside shared_b: {e}"))?;
+        card_b.free(mem)?;
     }
     drop(card_b);
     println!("open: two opens + PRIME share/accept + cross-open GPU write ok");
@@ -510,36 +455,33 @@ fn stage_open() -> Result<(), String> {
     // 8. A sync file for a submission the gpu holds stays pending until the
     // cpu lets it go, then signals clean from the interrupt; one for a
     // number already reached is signalled when made.
-    let gate = card
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
-        .map_err(|e| format!("alloc gate: {e}"))?;
+    let gate = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
     let reached = q.completed();
-    check(reached > 0, "nothing reached before the gated submit")?;
+    check!(reached > 0, "nothing reached before the gated submit");
     let held = submit_gated(&mut card, &q, &gate)?;
     let done = sync_file(&mut card, &q, reached)?;
-    check(
+    check!(
         file_status(&done)? == 1,
-        "sync file for a reached number not signalled",
-    )?;
+        "sync file for a reached number not signalled"
+    );
     let f = sync_file(&mut card, &q, held)?;
-    check(file_status(&f)? == 0, "held sync file not pending")?;
+    check!(file_status(&f)? == 0, "held sync file not pending");
     thread::sleep(Duration::from_millis(200));
-    check(
+    check!(
         file_status(&f)? == 0,
-        "held sync file signalled before its gate opened",
-    )?;
+        "held sync file signalled before its gate opened"
+    );
     open_gate(&mut card, &gate)?;
     let dt = settles(&f, 1, Duration::from_secs(2), "released")?;
     println!("open: held sync file pending, then signalled {dt:?} after its gate opened");
-    card.free(gate).map_err(|e| format!("free gate: {e}"))?;
+    card.free(gate)?;
 
-    card.destroy_queue(q)
-        .map_err(|e| format!("destroy q: {e}"))?;
-    card.free(buf).map_err(|e| format!("free buf: {e}"))?;
-    check(
+    card.destroy_queue(q)?;
+    card.free(buf)?;
+    check!(
         card.free_vram() == free0,
-        "vram leaked at end of open stage",
-    )?;
+        "vram leaked at end of open stage"
+    );
     println!("open: ALL CHECKS PASSED");
     Ok(())
 }
@@ -575,9 +517,25 @@ fn expect_info_err(
     expect_err(ioctl_info_query(fd, &mut r), want, label, &r)
 }
 
-fn stage_hostile() -> Result<(), String> {
-    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
-    let mut card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
+fn maps(fd: RawFd, bytes: u64, prot: i32, offset: u64) -> Option<*mut c_void> {
+    // SAFETY: a new view of whatever the file gives, where the kernel likes.
+    let p = unsafe {
+        mmap(
+            null_mut(),
+            bytes as usize,
+            prot,
+            MAP_SHARED,
+            fd,
+            offset as i64,
+        )
+    };
+    (p != MAP_FAILED).then_some(p)
+}
+
+fn stage_hostile() -> Result<(), Fail> {
+    const RW: i32 = PROT_READ | PROT_WRITE;
+    let node = stel_node()?;
+    let mut card = DrmCard::open_path(&node)?;
     let fd = card.raw_fd();
 
     // 1. Unfilled padding / output fields MUST be rejected with EINVAL on every ioctl.
@@ -643,99 +601,41 @@ fn stage_hostile() -> Result<(), String> {
 
     {
         let mut qc = QueueCreate::zeroed();
-        ioctl_call(fd, &mut qc).map_err(|e| format!("qcreate raw: {e}"))?;
-        let off = qc.fence_offset as i64;
-
-        // SAFETY: `fd` is open and `off` is the fence page offset; expected to fail.
-        let p = unsafe {
-            mmap(
-                null_mut(),
-                PAGE_SIZE as usize,
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED,
-                fd,
-                off,
-            )
-        };
-        check(
-            p == MAP_FAILED,
-            "writable mmap of fence page unexpectedly succeeded",
-        )?;
-
-        // SAFETY: `fd` is open and `off` is the fence page offset; expected to fail.
-        let p = unsafe {
-            mmap(
-                null_mut(),
-                2 * PAGE_SIZE as usize,
-                PROT_READ,
-                MAP_SHARED,
-                fd,
-                off,
-            )
-        };
-        check(
-            p == MAP_FAILED,
-            "2-page mmap of fence page unexpectedly succeeded",
-        )?;
-
+        ioctl_call(fd, &mut qc)?;
+        let off = qc.fence_offset;
+        check!(
+            maps(fd, PAGE_SIZE, RW, off).is_none(),
+            "writable mmap of fence page unexpectedly succeeded"
+        );
+        check!(
+            maps(fd, 2 * PAGE_SIZE, PROT_READ, off).is_none(),
+            "2-page mmap of fence page unexpectedly succeeded"
+        );
         // RO mmap succeeds, mprotect RW MUST fail (VM_MAYWRITE cleared).
-        // SAFETY: `fd` is open and `off` is the valid fence page offset.
-        let p = unsafe {
-            mmap(
-                null_mut(),
-                PAGE_SIZE as usize,
-                PROT_READ,
-                MAP_SHARED,
-                fd,
-                off,
-            )
-        };
-        check(p != MAP_FAILED, "RO mmap of fence page failed")?;
-        // SAFETY: `p` is the live one-page mapping from `mmap` above.
-        let mp = unsafe { mprotect(p, PAGE_SIZE as usize, PROT_READ | PROT_WRITE) };
-        check(mp != 0, "mprotect RW on fence page unexpectedly succeeded")?;
-        // SAFETY: `p` is the live one-page mapping from `mmap` above and is not used after.
+        let p = maps(fd, PAGE_SIZE, PROT_READ, off).ok_or("RO mmap of fence page failed")?;
+        // SAFETY: `p` is the live one-page mapping made above.
+        let mp = unsafe { mprotect(p, PAGE_SIZE as usize, RW) };
+        check!(mp != 0, "mprotect RW on fence page unexpectedly succeeded");
+        // SAFETY: as above, and not used after.
         unsafe { munmap(p, PAGE_SIZE as usize) };
 
         let mut qd = QueueDestroy::zeroed();
         qd.id = qc.id;
-        ioctl_call(fd, &mut qd).map_err(|e| format!("qdestroy 1: {e}"))?;
+        ioctl_call(fd, &mut qd)?;
         expect_ioctl_err::<QueueDestroy>(fd, EINVAL, "double qdestroy", |r| r.id = qc.id)?;
 
-        // SAFETY: `fd` is open and `off` is the revoked fence offset; expected to fail.
-        let p = unsafe {
-            mmap(
-                null_mut(),
-                PAGE_SIZE as usize,
-                PROT_READ,
-                MAP_SHARED,
-                fd,
-                off,
-            )
-        };
-        check(
-            p == MAP_FAILED,
-            "mmap of revoked fence page unexpectedly succeeded",
-        )?;
+        check!(
+            maps(fd, PAGE_SIZE, PROT_READ, off).is_none(),
+            "mmap of revoked fence page unexpectedly succeeded"
+        );
 
         let mut al = Alloc::zeroed();
         al.bytes = BLOCK_SIZE;
-        ioctl_call(fd, &mut al).map_err(|e| format!("alloc raw: {e}"))?;
-        // SAFETY: `fd` is open and `al.out.map_offset` is a live BO offset; expected to fail.
-        let p = unsafe {
-            mmap(
-                null_mut(),
-                PAGE_SIZE as usize,
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED,
-                fd,
-                al.out.map_offset as i64,
-            )
-        };
-        check(
-            p == MAP_FAILED,
-            "partial-size mmap of BO unexpectedly succeeded",
-        )?;
+        ioctl_call(fd, &mut al)?;
+        check!(
+            maps(fd, PAGE_SIZE, RW, al.out.map_offset).is_none(),
+            "partial-size mmap of BO unexpectedly succeeded"
+        );
 
         let mem = stel_core::iface::Memory {
             va: al.out.va,
@@ -744,61 +644,34 @@ fn stage_hostile() -> Result<(), String> {
             handle: al.out.handle as u64,
             kind: stel_core::iface::MemoryKind::Vram,
         };
-        let dmabuf_fd = card
-            .share(&mem)
-            .map_err(|e| format!("share for mmap check: {e}"))?;
-        // SAFETY: `dmabuf_fd` is an open exported dma-buf fd; expected to fail.
-        let p = unsafe {
-            mmap(
-                null_mut(),
-                BLOCK_SIZE as usize,
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED,
-                dmabuf_fd as i32,
-                0,
-            )
-        };
-        check(
-            p == MAP_FAILED,
-            "mmap on exported dma-buf fd unexpectedly succeeded",
-        )?;
+        let dmabuf_fd = card.share(&mem)?;
+        check!(
+            maps(dmabuf_fd as i32, BLOCK_SIZE, RW, 0).is_none(),
+            "mmap on exported dma-buf fd unexpectedly succeeded"
+        );
         // SAFETY: `dmabuf_fd` is owned here and not used after.
         unsafe { close(dmabuf_fd as i32) };
         let mut gc = DrmGemClose {
             handle: al.out.handle,
             pad: 0,
         };
-        ioctl_call(fd, &mut gc).map_err(|e| format!("gem close: {e}"))?;
+        ioctl_call(fd, &mut gc)?;
     }
     println!("hostile: mmap hardening (fence RO/mprotect/revoke, BO size, dma-buf) ok");
 
     {
         let mut qs = Vec::new();
         for i in 0..MAX_QUEUES {
-            qs.push(
-                card.create_queue(Engine::Graphics)
-                    .map_err(|e| format!("q {i}: {e}"))?,
-            );
+            let q = card.create_queue(Engine::Graphics);
+            qs.push(q.map_err(|e| format!("queue {i}: {e}"))?);
         }
         expect_ioctl_err::<QueueCreate>(fd, EBUSY, "9th queue", |_| {})?;
         for q in qs {
-            card.destroy_queue(q)
-                .map_err(|e| format!("destroy q: {e}"))?;
+            card.destroy_queue(q)?;
         }
-        let q = card
-            .create_queue(Engine::Graphics)
-            .map_err(|e| format!("recreate q: {e}"))?;
-        let seq = card.submit(&q, &[]).map_err(|e| format!("resubmit: {e}"))?;
-        check(
-            card.wait_ioctl(&q, seq, 2_000_000_000)
-                .map_err(|e| format!("rewait: {e}"))?,
-            "rewait",
-        )?;
-        check(
-            card.wait_ioctl(&q, seq, 0)
-                .map_err(|e| format!("wait0 hit: {e}"))?,
-            "wait0 hit",
-        )?;
+        let q = card.create_queue(Engine::Graphics)?;
+        let seq = run(&mut card, &q, &[])?;
+        check!(card.wait_ioctl(&q, seq, 0)?, "wait0 hit");
         // A number not yet submitted is refused, as for a sync file: no
         // submission would ever reach it.
         for ahead in [seq + 1, u64::MAX] {
@@ -807,13 +680,8 @@ fn stage_hostile() -> Result<(), String> {
                 w.value = ahead;
             })?;
         }
-        check(
-            card.wait_ioctl(&q, seq, u64::MAX)
-                .map_err(|e| format!("waitMAX hit: {e}"))?,
-            "waitMAX hit",
-        )?;
-        card.destroy_queue(q)
-            .map_err(|e| format!("destroy q2: {e}"))?;
+        check!(card.wait_ioctl(&q, seq, u64::MAX)?, "waitMAX hit");
+        card.destroy_queue(q)?;
     }
     println!("hostile: queue slot limit/reuse, wait edges and unsubmitted waits refused ok");
 
@@ -824,10 +692,8 @@ fn stage_hostile() -> Result<(), String> {
     {
         expect_ioctl_err::<SyncFile>(fd, EINVAL, "sync file fd", |r| r.fd = 1)?;
         expect_ioctl_err::<SyncFile>(fd, EINVAL, "sync file bogus id", |r| r.id = 99)?;
-        let q = card
-            .create_queue(Engine::Graphics)
-            .map_err(|e| format!("q for sync: {e}"))?;
-        let seq = card.submit(&q, &[]).map_err(|e| format!("sync sub: {e}"))?;
+        let q = card.create_queue(Engine::Graphics)?;
+        let seq = card.submit(&q, &[])?;
         for ahead in [seq + 1, u64::MAX] {
             expect_ioctl_err::<SyncFile>(
                 fd,
@@ -839,8 +705,7 @@ fn stage_hostile() -> Result<(), String> {
                 },
             )?;
         }
-        card.destroy_queue(q)
-            .map_err(|e| format!("destroy sync q: {e}"))?;
+        card.destroy_queue(q)?;
     }
     println!("hostile: sync files refuse unsubmitted numbers, bogus queues and filled outputs");
 
@@ -848,22 +713,7 @@ fn stage_hostile() -> Result<(), String> {
     println!("hostile: objects an open closed cannot crowd it out of its space");
 
     for i in 0..100 {
-        let mut c = DrmCard::open_path(&node).map_err(|e| format!("churn open {i}: {e}"))?;
-        let _m = c
-            .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-            .map_err(|e| format!("churn alloc {i}: {e}"))?;
-        let q = c
-            .create_queue(Engine::Graphics)
-            .map_err(|e| format!("churn q {i}: {e}"))?;
-        let s = c
-            .submit(&q, &[])
-            .map_err(|e| format!("churn sub {i}: {e}"))?;
-        check(
-            c.wait(&q, s, 2_000_000_000)
-                .map_err(|e| format!("churn wait {i}: {e}"))?,
-            "churn wait",
-        )?;
-        // Deliberately drop without calling free/destroy_queue to test stel_release + postclose cleanup!
+        churn(&node).map_err(|Fail(e)| format!("cycle {i}: {e}"))?;
     }
     println!("hostile: 100 open/submit/implicit-close cycles ok");
 
@@ -873,26 +723,22 @@ fn stage_hostile() -> Result<(), String> {
     // remove a queue held in a wait: that fails, and the card resets, so
     // the error is EIO, or ECANCELED once mes can. Last, as it resets.
     {
-        let mut c = DrmCard::open_path(&node).map_err(|e| format!("open C: {e}"))?;
-        let gate = c
-            .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
-            .map_err(|e| format!("alloc gate C: {e}"))?;
-        let q = c
-            .create_queue(Engine::Graphics)
-            .map_err(|e| format!("q C: {e}"))?;
+        let mut c = DrmCard::open_path(&node)?;
+        let gate = c.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
+        let q = c.create_queue(Engine::Graphics)?;
         let held = submit_gated(&mut c, &q, &gate)?;
         let g = sync_file(&mut c, &q, held)?;
-        check(file_status(&g)? == 0, "held sync file not pending")?;
+        check!(file_status(&g)? == 0, "held sync file not pending");
         // The view alone goes, so closing the file ends the queue first and
         // the block, still mapped for the gpu, after it.
         // SAFETY: `gate.cpu` is the live `gate.bytes` mapping and is not touched after.
         unsafe { munmap(gate.cpu.cast(), gate.bytes as usize) };
         drop(c);
         let (st, dc) = file_settle(&g, Duration::from_secs(1))?;
-        check(
+        check!(
             st == -ECANCELED || st == -EIO,
-            &format!("open closed: sync file state {st} after {dc:?}"),
-        )?;
+            "open closed: sync file state {st} after {dc:?}"
+        );
         println!("hostile: held sync file ended {st} in {dc:?} as its open closed");
         recovered(&node)?;
     }
@@ -901,64 +747,51 @@ fn stage_hostile() -> Result<(), String> {
     Ok(())
 }
 
-fn stage_unplug(pci: &str) -> Result<(), String> {
-    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
-    let mut card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
-    let bo = card
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc: {e}"))?;
-    let q = card
-        .create_queue(Engine::Graphics)
-        .map_err(|e| format!("q: {e}"))?;
-    let seq = card.submit(&q, &[]).map_err(|e| format!("sub: {e}"))?;
-    check(
-        card.wait_ioctl(&q, seq, 2_000_000_000)
-            .map_err(|e| format!("w1: {e}"))?,
-        "w1",
-    )?;
+fn churn(node: &Path) -> Result<(), Fail> {
+    let mut c = DrmCard::open_path(node)?;
+    c.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    let q = c.create_queue(Engine::Graphics)?;
+    let s = c.submit(&q, &[])?;
+    check!(c.wait(&q, s, 2_000_000_000)?, "churn wait");
+    // Left for the closing open to clean up.
+    Ok(())
+}
 
-    let gate = card
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
-        .map_err(|e| format!("alloc gate: {e}"))?;
+fn stage_unplug(pci: &str) -> Result<(), Fail> {
+    let node = stel_node()?;
+    let mut card = DrmCard::open_path(&node)?;
+    let bo = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    let q = card.create_queue(Engine::Graphics)?;
+    run(&mut card, &q, &[])?;
+
+    let gate = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
     let held = submit_gated(&mut card, &q, &gate)?;
     let f = sync_file(&mut card, &q, held)?;
-    check(file_status(&f)? == 0, "held sync file not pending")?;
+    check!(file_status(&f)? == 0, "held sync file not pending");
 
     let fd = card.raw_fd();
-    let qid = q.id;
-    let t0 = Instant::now();
-    let waiter = thread::spawn(move || {
-        let mut w = Wait::zeroed();
-        w.id = qid;
-        w.value = held;
-        w.timeout_ns = 10_000_000_000;
-        let r = ioctl_call(fd, &mut w);
-        (r, t0.elapsed())
-    });
+    let waiter = waiter(&card, &q, held);
 
     thread::sleep(Duration::from_millis(100));
     let unbind_path = Path::new("/sys/bus/pci/drivers/stel/unbind");
-    std::fs::write(unbind_path, pci).map_err(|e| format!("unbind {pci}: {e}"))?;
+    std::fs::write(unbind_path, pci)?;
 
     let (res, dt) = waiter.join().map_err(|_| "waiter panicked")?;
     println!("unplug: waiter returned {res:?} in {dt:?}");
-    check(
+    check!(
         res == Err(ENODEV),
-        &format!("unplug waiter got {res:?}, want Err(ENODEV={ENODEV})"),
-    )?;
-    check(
+        "unplug waiter got {res:?}, want Err(ENODEV={ENODEV})"
+    );
+    check!(
         dt < Duration::from_secs(2),
-        &format!("unplug waiter took too long: {dt:?}"),
-    )?;
+        "unplug waiter took too long: {dt:?}"
+    );
     let df = settles(&f, -ENODEV, Duration::from_secs(2), "unplugged")?;
     println!("unplug: held sync file ended ENODEV in {df:?}");
 
     let mut f = FlushHdp::zeroed();
     let r = ioctl_call(fd, &mut f);
-    check(
-        r == Err(ENODEV),
-        &format!("post-unplug ioctl got {r:?}, want ENODEV"),
-    )?;
+    check!(r == Err(ENODEV), "post-unplug ioctl got {r:?}, want ENODEV");
 
     println!(
         "unplug: freeing after the unplug returned ({:?}, {:?}, {:?})",
@@ -969,103 +802,72 @@ fn stage_unplug(pci: &str) -> Result<(), String> {
     drop(card);
 
     let bind_path = Path::new("/sys/bus/pci/drivers/stel/bind");
-    std::fs::write(bind_path, pci).map_err(|e| format!("rebind {pci}: {e}"))?;
-    let mut card2 = DrmCard::open().map_err(|e| format!("reopen after rebind: {e}"))?;
-    let q2 = card2
-        .create_queue(Engine::Graphics)
-        .map_err(|e| format!("rebind q: {e}"))?;
-    let s2 = card2
-        .submit(&q2, &[])
-        .map_err(|e| format!("rebind sub: {e}"))?;
-    check(
-        card2
-            .wait_ioctl(&q2, s2, 2_000_000_000)
-            .map_err(|e| format!("rebind wait: {e}"))?,
-        "rebind wait",
-    )?;
-    card2
-        .destroy_queue(q2)
-        .map_err(|e| format!("rebind dq: {e}"))?;
+    std::fs::write(bind_path, pci)?;
+    let mut card2 = DrmCard::open()?;
+    let q2 = card2.create_queue(Engine::Graphics)?;
+    run(&mut card2, &q2, &[])?;
+    card2.destroy_queue(q2)?;
     println!("unplug: ALL CHECKS PASSED (unbind woke waiter in {dt:?}, rebind works)");
     Ok(())
 }
 
-fn stage_fault() -> Result<(), String> {
-    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
-    let mut a = DrmCard::open_path(&node).map_err(|e| format!("open A: {e}"))?;
-    let mut b = DrmCard::open_path(&node).map_err(|e| format!("open B: {e}"))?;
-    let bo_a = a
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc A: {e}"))?;
+fn stage_fault() -> Result<(), Fail> {
+    let node = stel_node()?;
+    let mut a = DrmCard::open_path(&node)?;
+    let mut b = DrmCard::open_path(&node)?;
+    let bo_a = a.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
     write_dwords(bo_a.cpu, 0, &[0x1234_5678]);
     // Create B's queue first so it claims slot 0, which post-recovery open C
     // reuses below.
-    let qb = b
-        .create_queue(Engine::Graphics)
-        .map_err(|e| format!("qB: {e}"))?;
-    let qa = a
-        .create_queue(Engine::Graphics)
-        .map_err(|e| format!("qA: {e}"))?;
+    let qb = b.create_queue(Engine::Graphics)?;
+    let qa = a.create_queue(Engine::Graphics)?;
 
-    let sb0 = b
-        .submit(&qb, &[])
-        .map_err(|e| format!("B pre-fault sub: {e}"))?;
-    check(
-        b.wait_ioctl(&qb, sb0, 2_000_000_000)
-            .map_err(|e| format!("B pre-fault wait: {e}"))?,
-        "B pre-fault",
-    )?;
+    run(&mut b, &qb, &[])?;
     println!("fault: B baseline ok");
 
     // Submit an IB at unmapped VA 0x7000_0000 on A, held behind a gate so
     // sync files for it and for B's own held work are pending before it
     // faults: the fault must end both with EIO.
-    let gate_a = a
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
-        .map_err(|e| format!("alloc gate A: {e}"))?;
-    let gate_b = b
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
-        .map_err(|e| format!("alloc gate B: {e}"))?;
+    let gate_a = a.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
+    let gate_b = b.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
     submit_gated(&mut a, &qa, &gate_a)?;
-    let sa = a
-        .submit(
-            &qa,
-            &[IndirectBuffer {
-                va: 0x7000_0000,
-                dwords: 4,
-            }],
-        )
-        .map_err(|e| format!("A fault submit: {e}"))?;
+    let sa = a.submit(
+        &qa,
+        &[IndirectBuffer {
+            va: 0x7000_0000,
+            dwords: 4,
+        }],
+    )?;
     let held_b = submit_gated(&mut b, &qb, &gate_b)?;
     let fa = sync_file(&mut a, &qa, sa)?;
     let fb = sync_file(&mut b, &qb, held_b)?;
-    check(
+    check!(
         file_status(&fa)? == 0 && file_status(&fb)? == 0,
-        "held sync files not pending before the fault",
-    )?;
+        "held sync files not pending before the fault"
+    );
     let t0 = Instant::now();
     open_gate(&mut a, &gate_a)?;
     let ra = a.wait_ioctl(&qa, sa, 5_000_000_000);
     let dt_a = t0.elapsed();
     println!("fault: A wait returned {ra:?} in {dt_a:?}");
-    check(
+    check!(
         matches!(ra, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
-        &format!("A wait did not fail with Lost: {ra:?}"),
-    )?;
-    check(
+        "A wait did not fail with Lost: {ra:?}"
+    );
+    check!(
         dt_a < Duration::from_secs(1),
-        &format!("A wait did not wake immediately on VM fault IRQ: {dt_a:?}"),
-    )?;
+        "A wait did not wake immediately on VM fault IRQ: {dt_a:?}"
+    );
     let da = settles(&fa, -EIO, Duration::from_secs(1), "faulting submission")?;
     let db = settles(&fb, -EIO, Duration::from_secs(1), "other open's held work")?;
     println!("fault: sync files ended EIO, A's in {da:?}, B's in {db:?}");
 
     let sb1 = b.submit(&qb, &[]);
     println!("fault: B post-fault submit returned {sb1:?}");
-    check(
+    check!(
         matches!(sb1, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
-        &format!("B post-fault submit did not fail with Lost: {sb1:?}"),
-    )?;
+        "B post-fault submit did not fail with Lost: {sb1:?}"
+    );
 
     println!(
         "fault: freeing A after the fault returned ({:?}, {:?}, {:?})",
@@ -1077,40 +879,18 @@ fn stage_fault() -> Result<(), String> {
     println!("fault: pre-reset open A closed cleanly; holding B across recovery");
 
     let mut c = recovered(&node)?;
-    let bo_c = c
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("C alloc: {e}"))?;
-    check(
+    let bo_c = c.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    check!(
         read_dwords(bo_c.cpu, 0, 4) == [0; 4],
-        "post-reset block not zeroed",
-    )?;
-    let qc = c
-        .create_queue(Engine::Graphics)
-        .map_err(|e| format!("C q: {e}"))?;
+        "post-reset block not zeroed"
+    );
+    let qc = c.create_queue(Engine::Graphics)?;
     let magic = [0xdead_beef, 0xcafe_babe, 0xfeed_face, 0x1337_c0de];
-    let mut pm4_buf = [0u32; 32];
-    let mut pb = Pm4Builder::new(&mut pm4_buf);
-    pb.write_data(bo_c.va + 256, &magic, true)
-        .map_err(|e| format!("C write_data: {e}"))?;
-    write_dwords(bo_c.cpu, 0, pb.dwords());
-    c.flush_hdp().map_err(|e| format!("C flush: {e}"))?;
+    let ib = record(&mut c, &bo_c, |p| p.write_data(bo_c.va + 256, &magic, true))?;
     let t1 = Instant::now();
-    let sc = c
-        .submit(
-            &qc,
-            &[IndirectBuffer {
-                va: bo_c.va,
-                dwords: pb.dwords().len() as u32,
-            }],
-        )
-        .map_err(|e| format!("C submit: {e}"))?;
-    check(
-        c.wait_ioctl(&qc, sc, 2_000_000_000)
-            .map_err(|e| format!("C wait: {e}"))?,
-        "C wait timed out",
-    )?;
+    run(&mut c, &qc, &[ib])?;
     let got = read_dwords(bo_c.cpu, 256, magic.len());
-    check(got == magic, &format!("C readback mismatch: {got:#x?}"))?;
+    check!(got == magic, "C readback mismatch: {got:#x?}");
     println!(
         "fault: post-recovery open C PM4 WRITE_DATA landed in {:?}",
         t1.elapsed()
@@ -1119,15 +899,15 @@ fn stage_fault() -> Result<(), String> {
     // Even after recovery and slot reuse by C, pre-reset open B must still
     // be refused on submit and HDP flush.
     let sb2 = b.submit(&qb, &[]);
-    check(
+    check!(
         matches!(sb2, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
-        &format!("B post-recovery submit did not fail with Lost: {sb2:?}"),
-    )?;
+        "B post-recovery submit did not fail with Lost: {sb2:?}"
+    );
     let fb2 = b.flush_hdp();
-    check(
+    check!(
         matches!(fb2, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
-        &format!("B post-recovery flush_hdp did not fail with Lost: {fb2:?}"),
-    )?;
+        "B post-recovery flush_hdp did not fail with Lost: {fb2:?}"
+    );
     println!(
         "fault: pre-reset open B still refused after recovery (submit={sb2:?}, flush={fb2:?}); freeing ({:?}, {:?})",
         b.free(gate_b),
@@ -1135,9 +915,8 @@ fn stage_fault() -> Result<(), String> {
     );
     drop(b);
 
-    c.destroy_queue(qc)
-        .map_err(|e| format!("C destroy q: {e}"))?;
-    c.free(bo_c).map_err(|e| format!("C free: {e}"))?;
+    c.destroy_queue(qc)?;
+    c.free(bo_c)?;
     drop(c);
 
     // Straight after bring-up, run a fresh Vulkan cooperative-matrix int8 pass
@@ -1161,15 +940,11 @@ fn stage_fault() -> Result<(), String> {
 /// submissions, each opened after 1.5 s, keep a queue busy for 3 s. Work
 /// held in a wait no one opens is, two to three seconds on: its waiter and
 /// its sync file end with an error, and the card comes back from a reset.
-fn stage_hang() -> Result<(), String> {
-    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
-    let mut a = DrmCard::open_path(&node).map_err(|e| format!("open A: {e}"))?;
-    let gate = a
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)
-        .map_err(|e| format!("alloc gate: {e}"))?;
-    let q = a
-        .create_queue(Engine::Graphics)
-        .map_err(|e| format!("q: {e}"))?;
+fn stage_hang() -> Result<(), Fail> {
+    let node = stel_node()?;
+    let mut a = DrmCard::open_path(&node)?;
+    let gate = a.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
+    let q = a.create_queue(Engine::Graphics)?;
 
     let t0 = Instant::now();
     let mut last = 0;
@@ -1177,199 +952,137 @@ fn stage_hang() -> Result<(), String> {
         last = submit_gated(&mut a, &q, &gate)?;
         thread::sleep(Duration::from_millis(1500));
         open_gate(&mut a, &gate)?;
-        check(
-            a.wait_ioctl(&q, last, 2_000_000_000)
-                .map_err(|e| format!("slow work wait: {e}"))?,
-            "slow work did not finish once its gate opened",
-        )?;
+        done(&a, &q, last)?;
     }
     println!("hang: work that moved for {:?} stood", t0.elapsed());
 
     let held = submit_gated(&mut a, &q, &gate)?;
-    check(held > last, "held work numbered after the slow work")?;
+    check!(held > last, "held work numbered after the slow work");
     let f = sync_file(&mut a, &q, held)?;
-    let (fd, qid) = (a.raw_fd(), q.id);
-    let t1 = Instant::now();
-    let waiter = thread::spawn(move || {
-        let mut w = Wait::zeroed();
-        w.id = qid;
-        w.value = held;
-        w.timeout_ns = 10_000_000_000;
-        let r = ioctl_call(fd, &mut w);
-        (r, t1.elapsed())
-    });
+    let waiter = waiter(&a, &q, held);
     let (st, dt) = file_settle(&f, Duration::from_secs(5))?;
     let (res, dw) = waiter.join().map_err(|_| "waiter panicked")?;
     println!("hang: held work's sync file ended {st} in {dt:?}, its waiter {res:?} in {dw:?}");
-    check(
-        st == -EIO,
-        &format!("held work's sync file ended {st}, want EIO"),
-    )?;
-    check(
-        res == Err(EIO),
-        &format!("held work's waiter got {res:?}, want EIO"),
-    )?;
-    check(
+    check!(st == -EIO, "held work's sync file ended {st}, want EIO");
+    check!(res == Err(EIO), "held work's waiter got {res:?}, want EIO");
+    check!(
         dt >= Duration::from_secs(2) && dt < Duration::from_millis(3500),
-        &format!("held work judged hung after {dt:?}, want 2 to 3.5 s"),
-    )?;
+        "held work judged hung after {dt:?}, want 2 to 3.5 s"
+    );
     drop(a);
 
     let mut c = recovered(&node)?;
-    let qc = c
-        .create_queue(Engine::Graphics)
-        .map_err(|e| format!("C q: {e}"))?;
-    let sc = c.submit(&qc, &[]).map_err(|e| format!("C submit: {e}"))?;
-    check(
-        c.wait_ioctl(&qc, sc, 2_000_000_000)
-            .map_err(|e| format!("C wait: {e}"))?,
-        "C wait timed out",
-    )?;
-    c.destroy_queue(qc)
-        .map_err(|e| format!("C destroy q: {e}"))?;
+    let qc = c.create_queue(Engine::Graphics)?;
+    run(&mut c, &qc, &[])?;
+    c.destroy_queue(qc)?;
     println!("hang: RECOVERED FROM A HUNG QUEUE");
     Ok(())
 }
 
-fn stage_video() -> Result<(), String> {
-    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
-    let mut a = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
+fn stage_video() -> Result<(), Fail> {
+    let node = stel_node()?;
+    let mut a = DrmCard::open_path(&node)?;
     let free0 = a.free_vram();
-    let qa = a
-        .create_queue(Engine::Video)
-        .map_err(|e| format!("video queue: {e}"))?;
+    let qa = a.create_queue(Engine::Video)?;
 
     let t0 = Instant::now();
     for _ in 0..2000 {
-        let seq = a.submit(&qa, &[]).map_err(|e| format!("submit: {e}"))?;
-        check(
-            a.wait_ioctl(&qa, seq, 1_000_000_000)
-                .map_err(|e| format!("wait: {e}"))?,
-            &format!("video job {seq} never finished"),
-        )?;
+        run(&mut a, &qa, &[])?;
     }
     println!("video: 2000 jobs, each waited for, in {:?}", t0.elapsed());
 
-    let mut b = DrmCard::open_path(&node).map_err(|e| format!("open b: {e}"))?;
-    let qb = b
-        .create_queue(Engine::Video)
-        .map_err(|e| format!("video queue b: {e}"))?;
+    let mut b = DrmCard::open_path(&node)?;
+    let qb = b.create_queue(Engine::Video)?;
     let t1 = Instant::now();
     let (mut sa, mut sb) = (0, 0);
     for _ in 0..1000 {
-        sa = a.submit(&qa, &[]).map_err(|e| format!("submit a: {e}"))?;
-        sb = b.submit(&qb, &[]).map_err(|e| format!("submit b: {e}"))?;
+        sa = a.submit(&qa, &[])?;
+        sb = b.submit(&qb, &[])?;
     }
-    let waited = a
-        .wait_ioctl(&qa, sa, 2_000_000_000)
-        .map_err(|e| format!("wait a: {e}"))?
-        && b.wait_ioctl(&qb, sb, 2_000_000_000)
-            .map_err(|e| format!("wait b: {e}"))?;
-    check(waited, "back to back jobs never finished")?;
-    check(
+    let waited = a.wait_ioctl(&qa, sa, 2_000_000_000)? && b.wait_ioctl(&qb, sb, 2_000_000_000)?;
+    check!(waited, "back to back jobs never finished");
+    check!(
         (qa.completed(), qb.completed()) == (sa, sb),
-        "a fence word past its last job",
-    )?;
+        "a fence word past its last job"
+    );
     println!(
         "video: 1000 jobs from each of two opens, back to back, in {:?}",
         t1.elapsed()
     );
 
     let reached = sync_file(&mut a, &qa, sa)?;
-    check(
+    check!(
         file_status(&reached)? == 1,
-        "a sync file for a video point reached is not signalled",
-    )?;
+        "a sync file for a video point reached is not signalled"
+    );
     let mut last = sa;
     for _ in 0..50 {
-        last = a.submit(&qa, &[]).map_err(|e| format!("submit: {e}"))?;
+        last = a.submit(&qa, &[])?;
     }
     let f = sync_file(&mut a, &qa, last)?;
     let pending = file_status(&f)?;
     let dt = settles(&f, 1, Duration::from_secs(2), "video point")?;
-    check(
+    check!(
         a.sync_file(&qa, last + 1).is_err() && a.wait_ioctl(&qa, last + 1, 0).is_err(),
-        "a video number not yet submitted is waited for",
-    )?;
+        "a video number not yet submitted is waited for"
+    );
     println!("video: a sync file 50 jobs ahead, made {pending}, signalled in {dt:?}");
 
     for _ in 0..2 {
-        sb = b.submit(&qb, &[]).map_err(|e| format!("submit b: {e}"))?;
+        sb = b.submit(&qb, &[])?;
     }
     for _ in 0..2 {
-        last = a.submit(&qa, &[]).map_err(|e| format!("submit a: {e}"))?;
+        last = a.submit(&qa, &[])?;
     }
     let f = sync_file(&mut a, &qa, last)?;
-    a.destroy_queue(qa).map_err(|e| format!("destroy a: {e}"))?;
+    a.destroy_queue(qa)?;
     let (st, _) = file_settle(&f, Duration::from_secs(2))?;
-    check(
+    check!(
         st == 1 || st == -ECANCELED,
-        &format!("a point of a queue ended with jobs waiting ended {st}"),
-    )?;
-    check(
-        b.wait_ioctl(&qb, sb, 1_000_000_000)
-            .map_err(|e| format!("wait b: {e}"))?,
-        "the other open's jobs stopped with the queue",
-    )?;
+        "a point of a queue ended with jobs waiting ended {st}"
+    );
+    done(&b, &qb, sb)?;
     println!("video: a queue ended with jobs waiting, its last point {st}; the other's ran on");
 
-    let exe = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
-    let mut spin = Command::new(exe)
-        .arg("video-spin")
-        .spawn()
-        .map_err(|e| format!("spawn: {e}"))?;
+    let exe = std::env::current_exe()?;
+    let mut spin = Command::new(exe).arg("video-spin").spawn()?;
     thread::sleep(Duration::from_millis(500));
-    spin.kill().map_err(|e| format!("kill: {e}"))?;
-    let status = spin.wait().map_err(|e| format!("reap: {e}"))?;
+    spin.kill()?;
+    let status = spin.wait()?;
     for _ in 0..100 {
-        sb = b.submit(&qb, &[]).map_err(|e| format!("submit b: {e}"))?;
+        sb = b.submit(&qb, &[])?;
     }
-    check(
-        b.wait_ioctl(&qb, sb, 1_000_000_000)
-            .map_err(|e| format!("wait b: {e}"))?,
-        "jobs after a process killed with jobs on the ring never finished",
-    )?;
-    let mut c = DrmCard::open_path(&node).map_err(|e| format!("open c: {e}"))?;
-    let qc = c
-        .create_queue(Engine::Video)
-        .map_err(|e| format!("video queue c: {e}"))?;
-    let sc = c.submit(&qc, &[]).map_err(|e| format!("submit c: {e}"))?;
-    check(
-        c.wait_ioctl(&qc, sc, 1_000_000_000)
-            .map_err(|e| format!("wait c: {e}"))?,
-        "a new open's job after the kill never finished",
-    )?;
+    done(&b, &qb, sb)?;
+    let mut c = DrmCard::open_path(&node)?;
+    let qc = c.create_queue(Engine::Video)?;
+    run(&mut c, &qc, &[])?;
     println!("video: a process killed ({status}) with jobs on the ring; the next open's ran");
     video_writes_own(&node)?;
 
     video_fresh_opens(&node)?;
 
-    c.destroy_queue(qc).map_err(|e| format!("destroy c: {e}"))?;
-    b.destroy_queue(qb).map_err(|e| format!("destroy b: {e}"))?;
+    c.destroy_queue(qc)?;
+    b.destroy_queue(qb)?;
     // The video block keeps a block of its own until it has stood idle
     // and is powered down.
     let idle = Instant::now();
     while a.free_vram() != free0 && idle.elapsed() < Duration::from_secs(3) {
         thread::sleep(Duration::from_millis(100));
     }
-    check(a.free_vram() == free0, "vram leaked by video queues")?;
+    check!(a.free_vram() == free0, "vram leaked by video queues");
     drop(a);
     drop(b);
     drop(c);
 
     let mut beside = Writer::open(&node)?;
-    let mut d = DrmCard::open_path(&node).map_err(|e| format!("open d: {e}"))?;
-    let qd = d
-        .create_queue(Engine::Video)
-        .map_err(|e| format!("video queue d: {e}"))?;
+    let mut d = DrmCard::open_path(&node)?;
+    let qd = d.create_queue(Engine::Video)?;
     let unmapped = IndirectBuffer {
         va: 1 << 40,
         dwords: 64,
     };
     let t2 = Instant::now();
-    let sd = d
-        .submit(&qd, &[unmapped])
-        .map_err(|e| format!("submit d: {e}"))?;
+    let sd = d.submit(&qd, &[unmapped])?;
     let va = beside.buf.va;
     let behind = beside.queue(0, va, 0x5eed)?;
     let ended = d.wait_ioctl(&qd, sd, 5_000_000_000);
@@ -1377,44 +1090,37 @@ fn stage_video() -> Result<(), String> {
         "video: a job reading memory never mapped: {ended:?} after {:?}",
         t2.elapsed()
     );
-    check(ended.is_err(), "a hung job's wait did not end in an error")?;
-    check(
+    check!(ended.is_err(), "a hung job's wait did not end in an error");
+    check!(
         d.submit(&qd, &[]).is_err(),
-        "a queue the block hung on took another job",
-    )?;
+        "a queue the block hung on took another job"
+    );
     beside.wait(behind)?;
-    check(
+    check!(
         read_dwords(beside.buf.cpu, 0, 1) == [0x5eed],
-        "the job behind a hung one wrote nothing",
-    )?;
+        "the job behind a hung one wrote nothing"
+    );
     println!(
         "video: the job behind it ran {:?} after the hang began",
         t2.elapsed()
     );
     let again = beside.queue(1, va, 0xfeed)?;
     beside.wait(again)?;
-    check(
+    check!(
         read_dwords(beside.buf.cpu, 0, 1) == [0xfeed],
-        "a job after a hang wrote nothing",
-    )?;
+        "a job after a hang wrote nothing"
+    );
     drop(d);
     beside.close()?;
     let idle = Instant::now();
-    let mut e = DrmCard::open_path(&node).map_err(|e| format!("open e: {e}"))?;
+    let mut e = DrmCard::open_path(&node)?;
     while e.free_vram() != free0 && idle.elapsed() < Duration::from_secs(3) {
         thread::sleep(Duration::from_millis(100));
     }
-    check(e.free_vram() == free0, "vram leaked by a hung video queue")?;
-    let qe = e
-        .create_queue(Engine::Video)
-        .map_err(|e| format!("video queue e: {e}"))?;
-    let se = e.submit(&qe, &[]).map_err(|e| format!("submit e: {e}"))?;
-    check(
-        e.wait_ioctl(&qe, se, 1_000_000_000)
-            .map_err(|e| format!("wait e: {e}"))?,
-        "the next open's job never finished",
-    )?;
-    e.destroy_queue(qe).map_err(|e| format!("destroy e: {e}"))?;
+    check!(e.free_vram() == free0, "vram leaked by a hung video queue");
+    let qe = e.create_queue(Engine::Video)?;
+    run(&mut e, &qe, &[])?;
+    e.destroy_queue(qe)?;
     println!("video: ALL CHECKS PASSED");
     Ok(())
 }
@@ -1427,17 +1133,11 @@ struct Writer {
 }
 
 impl Writer {
-    fn open(node: &Path) -> Result<Self, String> {
-        let mut card = DrmCard::open_path(node).map_err(|e| format!("open: {e}"))?;
-        let buf = card
-            .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-            .map_err(|e| format!("buf: {e}"))?;
-        let ib = card
-            .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-            .map_err(|e| format!("ib: {e}"))?;
-        let queue = card
-            .create_queue(Engine::Video)
-            .map_err(|e| format!("queue: {e}"))?;
+    fn open(node: &Path) -> Result<Self, Fail> {
+        let mut card = DrmCard::open_path(node)?;
+        let buf = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+        let ib = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+        let queue = card.create_queue(Engine::Video)?;
         Ok(Self {
             card,
             queue,
@@ -1446,7 +1146,7 @@ impl Writer {
         })
     }
 
-    fn queue(&mut self, slot: usize, va: u64, value: u32) -> Result<u64, String> {
+    fn queue(&mut self, slot: usize, va: u64, value: u32) -> Result<u64, Fail> {
         let words = stel_core::vcn::messages::write_memory(va, value);
         let at = slot * 64;
         write_dwords(self.ib.cpu, at, &words);
@@ -1454,35 +1154,29 @@ impl Writer {
             va: self.ib.va + at as u64,
             dwords: words.len() as u32,
         };
-        self.card
-            .submit(&self.queue, &[ib])
-            .map_err(|e| format!("submit: {e}"))
+        Ok(self.card.submit(&self.queue, &[ib])?)
     }
 
-    fn close(mut self) -> Result<(), String> {
-        self.card.free(self.buf).map_err(|e| format!("free: {e}"))?;
-        self.card.free(self.ib).map_err(|e| format!("free: {e}"))?;
-        self.card
-            .destroy_queue(self.queue)
-            .map_err(|e| format!("destroy: {e}"))
+    fn close(mut self) -> Result<(), Fail> {
+        self.card.free(self.buf)?;
+        self.card.free(self.ib)?;
+        Ok(self.card.destroy_queue(self.queue)?)
     }
 
-    fn wait(&mut self, seq: u64) -> Result<(), String> {
-        let done = self
-            .card
-            .wait_ioctl(&self.queue, seq, 2_000_000_000)
-            .map_err(|e| format!("wait: {e}"))?;
-        check(done, "write job never finished")
+    fn wait(&mut self, seq: u64) -> Result<(), Fail> {
+        let done = self.card.wait_ioctl(&self.queue, seq, 2_000_000_000)?;
+        check!(done, "write job never finished");
+        Ok(())
     }
 }
 
-fn video_writes_own(node: &Path) -> Result<(), String> {
+fn video_writes_own(node: &Path) -> Result<(), Fail> {
     const JOBS: usize = 600;
     let mut opens = [Writer::open(node)?, Writer::open(node)?];
-    check(
+    check!(
         opens[0].buf.va == opens[1].buf.va && opens[0].ib.va == opens[1].ib.va,
         "two fresh opens laid out apart",
-    )?;
+    );
     let turn = |n: usize| usize::from(n.is_multiple_of(3));
     let mut last = [0; 2];
     for n in 0..JOBS {
@@ -1496,33 +1190,27 @@ fn video_writes_own(node: &Path) -> Result<(), String> {
         let words = read_dwords(w.buf.cpu, 0, JOBS);
         for (n, &got) in words.iter().enumerate() {
             let want = if turn(n) == t { n as u32 + 1 } else { 0 };
-            check(
+            check!(
                 got == want,
-                &format!("open {t}'s word {n} is {got:#x}, want {want:#x}"),
-            )?;
+                "open {t}'s word {n} is {got:#x}, want {want:#x}"
+            );
         }
     }
     let w = &mut opens[0];
     let va = w.buf.va;
-    let held = w
-        .card
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc: {e}"))?;
+    let held = w.card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
     let gone = std::mem::replace(&mut w.buf, held);
-    w.card.free(gone).map_err(|e| format!("free: {e}"))?;
-    let refill = w
-        .card
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc: {e}"))?;
-    check(refill.va == va, "a freed address not mapped again")?;
+    w.card.free(gone)?;
+    let refill = w.card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    check!(refill.va == va, "a freed address not mapped again");
     let seq = w.queue(0, va, 0x5eed)?;
     w.wait(seq)?;
     let landed = read_dwords(refill.cpu, 0, 1)[0];
-    w.card.free(refill).map_err(|e| format!("free: {e}"))?;
-    check(
+    w.card.free(refill)?;
+    check!(
         landed == 0x5eed,
         "a job wrote through a freed buffer's translation",
-    )?;
+    );
     for w in opens {
         w.close()?;
     }
@@ -1532,66 +1220,60 @@ fn video_writes_own(node: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn video_fresh_opens(node: &Path) -> Result<(), String> {
+fn video_fresh_opens(node: &Path) -> Result<(), Fail> {
     const OPENS: u32 = 400;
-    let mut other = DrmCard::open_path(node).map_err(|e| format!("open: {e}"))?;
+    let mut other = DrmCard::open_path(node)?;
     let mut kept = Vec::new();
     let mut layout = None;
     for n in 1..=OPENS {
         let mut w = Writer::open(node)?;
         let cur = (w.buf.va, w.ib.va);
         if let Some(first) = layout {
-            check(
+            check!(
                 cur == first,
-                &format!("fresh open {n} laid out at {cur:x?}, want {first:x?}"),
-            )?;
+                "fresh open {n} laid out at {cur:x?}, want {first:x?}"
+            );
         } else {
             layout = Some(cur);
         }
         let seq = w.queue(0, w.buf.va, n)?;
-        w.wait(seq).map_err(|e| format!("fresh open {n}: {e}"))?;
+        w.wait(seq)
+            .map_err(|Fail(e)| format!("fresh open {n}: {e}"))?;
         let landed = read_dwords(w.buf.cpu, 0, 1)[0];
-        check(
-            landed == n,
-            &format!("fresh open {n}'s word is {landed:#x}"),
-        )?;
+        check!(landed == n, "fresh open {n}'s word is {landed:#x}");
         w.close()?;
         let free_before = other.free_vram();
-        let block = other
-            .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-            .map_err(|e| format!("alloc: {e}"))?;
-        check(
+        let block = other.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+        check!(
             other.free_vram() < free_before,
-            &format!("kept block {n} did not consume vram"),
-        )?;
+            "kept block {n} did not consume vram"
+        );
         kept.push(block);
     }
     for block in kept {
-        other.free(block).map_err(|e| format!("free: {e}"))?;
+        other.free(block)?;
     }
     println!("video: {OPENS} fresh opens, each on other memory than the last, wrote their own");
     Ok(())
 }
 
-fn stage_video_spin() -> Result<(), String> {
-    let mut card = DrmCard::open().map_err(|e| format!("open: {e}"))?;
-    let q = card
-        .create_queue(Engine::Video)
-        .map_err(|e| format!("video queue: {e}"))?;
+fn stage_video_spin() -> Result<(), Fail> {
+    let mut card = DrmCard::open()?;
+    let q = card.create_queue(Engine::Video)?;
     loop {
-        card.submit(&q, &[]).map_err(|e| format!("submit: {e}"))?;
+        card.submit(&q, &[])?;
     }
 }
 
-fn stage_decode(paths: &[String]) -> Result<(), String> {
-    let mut card = DrmCard::open().map_err(|e| format!("open: {e}"))?;
+fn stage_decode(paths: &[String]) -> Result<(), Fail> {
+    let mut card = DrmCard::open()?;
     let streams = paths.iter().map(|path| {
         let path = Path::new(path);
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
         (name.into_owned(), bytes)
     });
-    stel_codec_card::streams(&mut card, streams)
+    Ok(stel_codec_card::streams(&mut card, streams)?)
 }
 
 /// Flips, half to each of two painted surfaces.
@@ -1649,7 +1331,7 @@ impl Lit {
         }
     }
 
-    fn event(&self, kind: u32, user_data: u64) -> Result<CrtcEvent, String> {
+    fn event(&self, kind: u32, user_data: u64) -> Result<CrtcEvent, Fail> {
         let mut pfd = PollFd {
             fd: self.fd,
             events: POLLIN,
@@ -1657,7 +1339,7 @@ impl Lit {
         };
         // SAFETY: one valid pollfd.
         if unsafe { poll(&mut pfd, 1, 500) } != 1 {
-            return Err(format!("no event {kind} for {user_data} in 500 ms"));
+            return Err(format!("no event {kind} for {user_data} in 500 ms").into());
         }
         let mut ev = [0u8; DRM_EVENT_VBLANK_BYTES];
         // SAFETY: `ev` is writable for its length.
@@ -1686,12 +1368,13 @@ impl Lit {
             return Err(format!(
                 "wanted event {kind} for {user_data}: read {got} bytes, event {} for {}",
                 event.kind, event.user_data
-            ));
+            )
+            .into());
         }
         Ok(event)
     }
 
-    fn flip(&self, fb: u32, n: u64) -> Result<CrtcEvent, String> {
+    fn flip(&self, fb: u32, n: u64) -> Result<CrtcEvent, Fail> {
         let mut req = DrmModeCrtcPageFlip {
             crtc_id: self.crtc,
             fb_id: fb,
@@ -1699,38 +1382,48 @@ impl Lit {
             user_data: n,
             ..Default::default()
         };
-        ioctl_call_retry(self.fd, &mut req).map_err(|e| format!("flip {n} to fb {fb}: {e}"))?;
+        ioctl_call_retry(self.fd, &mut req)?;
         self.event(DRM_EVENT_FLIP_COMPLETE, n)
     }
 
-    fn blank(&self, after: u64) -> Result<CrtcEvent, String> {
+    fn blank(&self, after: u64) -> Result<CrtcEvent, Fail> {
         let mut req = DrmCrtcQueueSequence {
             crtc_id: self.crtc,
             flags: DRM_CRTC_SEQUENCE_RELATIVE,
             sequence: after,
             user_data: after,
         };
-        ioctl_call_retry(self.fd, &mut req).map_err(|e| format!("queue sequence: {e}"))?;
+        ioctl_call_retry(self.fd, &mut req)?;
         self.event(DRM_EVENT_CRTC_SEQUENCE, after)
     }
 
-    fn last_blank(&self) -> Result<(u64, i64), String> {
+    fn last_blank(&self) -> Result<(u64, i64), Fail> {
         let mut req = DrmCrtcGetSequence {
             crtc_id: self.crtc,
             ..Default::default()
         };
-        ioctl_call_retry(self.fd, &mut req).map_err(|e| format!("get sequence: {e}"))?;
+        ioctl_call_retry(self.fd, &mut req)?;
         Ok((req.sequence, req.sequence_ns))
     }
 
-    fn apart(&self, what: &str, a: (u64, i64), b: (u64, i64), within: f64) -> Result<f64, String> {
+    fn before_blank(&self, end: i64, lines: f64, spare: f64) -> i64 {
+        let before = (lines * self.line_ns) as i64;
+        let frames = ((now_ns() - end + before) as f64 / self.frame_ns).ceil() + spare;
+        let at = end + (frames * self.frame_ns) as i64 - before;
+        while now_ns() < at {
+            std::hint::spin_loop();
+        }
+        at
+    }
+
+    fn apart(&self, what: &str, a: (u64, i64), b: (u64, i64), within: f64) -> Result<f64, Fail> {
         let frames = b.0.wrapping_sub(a.0);
         let off = ((b.1 - a.1) as f64 - frames as f64 * self.frame_ns).abs();
         if frames == 0 || frames > 8 || off > within {
             return Err(format!(
                 "{what}: blank {} at {} ns, then blank {} at {} ns, {off:.0} ns from {frames} frames on",
                 a.0, a.1, b.0, b.1
-            ));
+            ).into());
         }
         Ok(off)
     }
@@ -1773,7 +1466,7 @@ impl Drop for Still {
 }
 
 impl Sums {
-    fn watch(node: &Path) -> Result<Self, String> {
+    fn watch(node: &Path) -> Result<Self, Fail> {
         // drm's debugfs names a device's directory by its minor.
         let minor = node
             .file_name()
@@ -1781,32 +1474,28 @@ impl Sums {
             .and_then(|n| n.strip_prefix("card"))
             .ok_or("a node not named card")?;
         let dir = format!("/sys/kernel/debug/dri/{minor}/crtc-0/crc");
-        std::fs::write(format!("{dir}/control"), "auto").map_err(|e| format!("{dir}: {e}"))?;
+        std::fs::write(format!("{dir}/control"), "auto")?;
         let data = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(O_NONBLOCK)
-            .open(format!("{dir}/data"))
-            .map_err(|e| format!("{dir}/data: {e}"))?;
+            .open(format!("{dir}/data"))?;
         Ok(Self { data, last: None })
     }
 
-    fn still(&mut self, lit: &Lit) -> Result<Sum, String> {
+    fn still(&mut self, lit: &Lit) -> Result<Sum, Fail> {
         for _ in 0..10 {
             lit.blank(3)?;
             let told = self.told()?;
             if let Some(&(_, sum)) = told.last() {
                 let one = told.iter().all(|&(_, s)| s == sum);
-                check(
-                    one,
-                    &format!("a still pipe summed to more than one thing: {told:x?}"),
-                )?;
+                check!(one, "a still pipe summed to more than one thing: {told:x?}");
                 return Ok(sum);
             }
         }
         Err("no frame summed in thirty blanks".into())
     }
 
-    fn told(&mut self) -> Result<Vec<(u32, Sum)>, String> {
+    fn told(&mut self) -> Result<Vec<(u32, Sum)>, Fail> {
         let mut frames = Vec::new();
         loop {
             // A line is a frame: four words in hex, the blank's count first.
@@ -1814,7 +1503,7 @@ impl Sums {
             let read = match self.data.read(&mut line) {
                 Ok(read) => read,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(frames),
-                Err(e) => return Err(format!("crc: {e}")),
+                Err(e) => return Err(format!("crc: {e}").into()),
             };
             let text = String::from_utf8_lossy(&line[..read]);
             let words: Vec<u32> = text
@@ -1822,13 +1511,12 @@ impl Sums {
                 .filter_map(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok())
                 .collect();
             let [blank, red, green, blue] = words[..] else {
-                return Err(format!("crc: a line not of four words: {text:?}"));
+                return Err(format!("crc: a line not of four words: {text:?}").into());
             };
             if self.last.is_some_and(|last| blank != last.wrapping_add(1)) {
-                return Err(format!(
-                    "crc: blank {blank} told of after blank {:?}",
-                    self.last
-                ));
+                return Err(
+                    format!("crc: blank {blank} told of after blank {:?}", self.last).into(),
+                );
             }
             self.last = Some(blank);
             frames.push((blank, [red, green, blue]));
@@ -1836,16 +1524,16 @@ impl Sums {
     }
 }
 
-fn stage_flip(hold: Duration) -> Result<(), String> {
+fn stage_flip(hold: Duration) -> Result<(), Fail> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
     let LitPipe { crtc, mode: c, .. } = lit_pipe(&mut card)?;
-    check(c.fb_id != 0, &format!("crtc {crtc} shows no framebuffer"))?;
+    check!(c.fb_id != 0, "crtc {crtc} shows no framebuffer");
     let mut f = DrmModeFbCmd {
         fb_id: c.fb_id,
         ..Default::default()
     };
-    ioctl_call_retry(fd, &mut f).map_err(|e| format!("getfb: {e}"))?;
+    ioctl_call_retry(fd, &mut f)?;
     let m = c.mode;
     let mut lit = Lit::of(fd, crtc, &m);
     println!(
@@ -1861,18 +1549,17 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
     blanks_in_turn(&mut lit)?;
     blanks_from_anywhere(&lit, &m)?;
 
-    let mut surfaces = Vec::new();
-    for turn in [false, true] {
-        let bytes = u64::from(f.pitch) * u64::from(f.height);
-        let mem = card
-            .alloc(bytes, Blocks::Adjacent, MemType::Nc)
-            .map_err(|e| format!("alloc: {e}"))?;
-        paint(mem.cpu, &f, turn);
-        surfaces.push((add_fb(fd, &mem, [f.width, f.height], f.pitch, XR24)?, mem));
-    }
-    let fbs = [surfaces[0].0, surfaces[1].0];
+    let mut paint = |turn: bool| {
+        Painted::new(&mut card, XR24, [f.width, f.height], f.pitch, |x, y| {
+            let bar = (x * 8 / f.width) as usize;
+            let bar = BARS[if turn { 7 - bar } else { bar }];
+            if x == 0 || y == 0 { BARS[0] } else { bar }
+        })
+    };
+    let surfaces = [paint(false)?, paint(true)?];
+    let fbs = surfaces.each_ref().map(|s| s.fb);
 
-    let (first, painted) = flips_summed(&lit, &node, &f, fbs, surfaces[0].1.cpu)?;
+    let (first, painted) = flips_summed(&lit, &node, &f, fbs, surfaces[0].mem.cpu)?;
     sums_from_anywhere(&lit, &node, &m, painted)?;
     flips_in_turn(&lit, fbs)?;
     if !hold.is_zero() {
@@ -1886,44 +1573,40 @@ fn stage_flip(hold: Duration) -> Result<(), String> {
         }
     }
     lit.flip(c.fb_id, 0)?;
-    for (fb, mem) in surfaces {
-        let mut rm = fb;
-        // SAFETY: `rm` matches `DRM_IOCTL_MODE_RMFB`.
-        unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_RMFB, &mut rm) }
-            .map_err(|e| format!("rmfb: {e}"))?;
-        card.free(mem).map_err(|e| format!("free: {e}"))?;
+    for surface in surfaces {
+        surface.free(&mut card)?;
     }
     let mut sums = Sums::watch(&node)?;
     lit.blank(3)?;
     let shown = sums.told()?;
-    check(
+    check!(
         !shown.is_empty() && shown.iter().all(|&(_, sum)| sum == first),
-        &format!("with both removed the frames sum to {shown:x?}, the first's to {first:x?}"),
-    )?;
+        "with both removed the frames sum to {shown:x?}, the first's to {first:x?}"
+    );
     println!("flip: ALL CHECKS PASSED");
     Ok(())
 }
 
-fn blanks_in_turn(lit: &mut Lit) -> Result<(), String> {
+fn blanks_in_turn(lit: &mut Lit) -> Result<(), Fail> {
     let mut blanks = vec![lit.blank(1)?];
     for _ in 0..60 {
         let next = lit.blank(1)?;
         let last = &blanks[blanks.len() - 1];
-        check(
+        check!(
             next.blank == last.blank + 1,
-            &format!("blank {} waited for after blank {}", next.blank, last.blank),
-        )?;
+            "blank {} waited for after blank {}",
+            next.blank,
+            last.blank
+        );
         blanks.push(next);
     }
     let measured = (blanks[60].ns - blanks[0].ns) as f64 / 60.0;
     let ppm = (measured / lit.frame_ns - 1.0) * 1e6;
-    check(
+    check!(
         ppm.abs() < CLOCKS_PPM,
-        &format!(
-            "a frame of {:.0} ns took {measured:.0} ns, {ppm:.0} parts in a million off",
-            lit.frame_ns
-        ),
-    )?;
+        "a frame of {:.0} ns took {measured:.0} ns, {ppm:.0} parts in a million off",
+        lit.frame_ns
+    );
     (lit.frame_ns, lit.line_ns) = (measured, lit.line_ns * measured / lit.frame_ns);
     let mut worst = 0f64;
     for pair in blanks.windows(2) {
@@ -1936,7 +1619,7 @@ fn blanks_in_turn(lit: &mut Lit) -> Result<(), String> {
     Ok(())
 }
 
-fn blanks_from_anywhere(lit: &Lit, m: &DrmModeInfo) -> Result<(), String> {
+fn blanks_from_anywhere(lit: &Lit, m: &DrmModeInfo) -> Result<(), Fail> {
     let blank_lines = f64::from(m.vtotal - m.vdisplay);
     let porch_lines = f64::from(m.vsync_start - m.vdisplay);
     let around =
@@ -1947,12 +1630,7 @@ fn blanks_from_anywhere(lit: &Lit, m: &DrmModeInfo) -> Result<(), String> {
     let mut porch = 0;
     let mut asked = 0;
     for lines in around.chain(along) {
-        let before = (lines * lit.line_ns) as i64;
-        let frames = ((now_ns() - last.1 + before) as f64 / lit.frame_ns).ceil() + 1.0;
-        let at = last.1 + (frames * lit.frame_ns) as i64 - before;
-        while now_ns() < at {
-            std::hint::spin_loop();
-        }
+        let at = lit.before_blank(last.1, lines, 1.0);
         let next = lit.last_blank()?;
         worst = worst.max(lit.apart("blanks from anywhere", last, next, ASKED_TO_NS)?);
         // Asked in the porch if the blank it then tells of had yet to end
@@ -1962,7 +1640,7 @@ fn blanks_from_anywhere(lit: &Lit, m: &DrmModeInfo) -> Result<(), String> {
         asked += 1;
         last = next;
     }
-    check(porch > 0, "no blank was asked for from a front porch")?;
+    check!(porch > 0, "no blank was asked for from a front porch");
     println!(
         "flip: {asked} blanks from anywhere in a frame, {porch} from the front porch, each whole frames after the last to {worst:.0} ns"
     );
@@ -1975,11 +1653,11 @@ fn flips_summed(
     f: &DrmModeFbCmd,
     fbs: [u32; 2],
     first: *mut u8,
-) -> Result<(Sum, Sum), String> {
+) -> Result<(Sum, Sum), Fail> {
     let mut sums = Sums::watch(node)?;
     let start = sums.still(lit)?;
 
-    let mut show = |fb: u32, was: Sum| -> Result<Sum, String> {
+    let mut show = |fb: u32, was: Sum| -> Result<Sum, Fail> {
         let flipped = lit.flip(fb, 0)?;
         taken(lit, &mut sums, flipped.blank, was)
     };
@@ -1995,7 +1673,7 @@ fn flips_summed(
         let turned = show(fbs[0], painted[1])?;
         let back = show(fbs[1], turned)?;
         *pixel ^= 0x00ff_ffff;
-        check(back == painted[1], "a surface summed to two things")?;
+        check!(back == painted[1], "a surface summed to two things");
         all.push(turned);
     }
     println!(
@@ -2006,10 +1684,10 @@ fn flips_summed(
         &all[3..]
     );
     for (i, sum) in all.iter().enumerate() {
-        check(
+        check!(
             !all[..i].contains(sum),
-            "two different pictures sum to one thing",
-        )?;
+            "two different pictures sum to one thing"
+        );
     }
 
     let mut flips = Vec::new();
@@ -2017,13 +1695,12 @@ fn flips_summed(
     for i in 1..=16u64 {
         let which = (i % 2) as usize;
         let flipped = lit.flip(fbs[which], i)?;
-        check(
+        check!(
             flipped.blank == last.blank + 1,
-            &format!(
-                "flip {i} taken in blank {}, the last in blank {}",
-                flipped.blank, last.blank
-            ),
-        )?;
+            "flip {i} taken in blank {}, the last in blank {}",
+            flipped.blank,
+            last.blank
+        );
         flips.push((flipped.blank, which));
         last = flipped;
     }
@@ -2033,18 +1710,16 @@ fn flips_summed(
         let frame = told
             .iter()
             .find(|&&(told, _)| u64::from(told) == (blank + 1) & 0xffff_ffff);
-        check(
+        check!(
             frame.is_some_and(|&(_, sum)| sum == painted[which]),
-            &format!(
-                "a flip to surface {which} taken in blank {blank}, and the frame after sums to {frame:x?} of {told:x?}"
-            ),
-        )?;
+            "a flip to surface {which} taken in blank {blank}, and the frame after sums to {frame:x?} of {told:x?}"
+        );
     }
     println!("flip: 16 flips in turn, each frame summing to its surface's");
     Ok((start, painted[0]))
 }
 
-fn taken(lit: &Lit, sums: &mut Sums, blank: u64, was: Sum) -> Result<Sum, String> {
+fn taken(lit: &Lit, sums: &mut Sums, blank: u64, was: Sum) -> Result<Sum, Fail> {
     lit.blank(3)?;
     let told = sums.told()?;
     let after = (told.iter())
@@ -2053,36 +1728,29 @@ fn taken(lit: &Lit, sums: &mut Sums, blank: u64, was: Sum) -> Result<Sum, String
             "a change taken in blank {blank}, and the frames summed are {told:x?}"
         ))?;
     let now = told[after].1;
-    check(
+    check!(
         told[..after].iter().all(|&(_, sum)| sum == was)
             && told[after..].iter().all(|&(_, sum)| sum == now),
-        &format!("a change taken in blank {blank} over {was:x?}, and the frames sum to {told:x?}"),
-    )?;
+        "a change taken in blank {blank} over {was:x?}, and the frames sum to {told:x?}"
+    );
     Ok(now)
 }
 
-fn sums_from_anywhere(lit: &Lit, node: &Path, m: &DrmModeInfo, shown: Sum) -> Result<(), String> {
+fn sums_from_anywhere(lit: &Lit, node: &Path, m: &DrmModeInfo, shown: Sum) -> Result<(), Fail> {
     let blank_lines = f64::from(m.vtotal - m.vdisplay);
     let within = (0..16).map(|i| blank_lines * f64::from(i) / 16.0);
     let along = (0..32).map(|i| f64::from(m.vtotal) * f64::from(i) / 32.0);
     let mut watched = 0;
     for lines in within.chain(along) {
         let (_, end) = lit.last_blank()?;
-        let before = (lines * lit.line_ns) as i64;
-        let frames = ((now_ns() - end + before) as f64 / lit.frame_ns).ceil();
-        let at = end + (frames * lit.frame_ns) as i64 - before;
-        while now_ns() < at {
-            std::hint::spin_loop();
-        }
+        lit.before_blank(end, lines, 0.0);
         let mut sums = Sums::watch(node)?;
         lit.blank(3)?;
         let told = sums.told()?;
-        check(
+        check!(
             !told.is_empty() && told.iter().all(|&(_, sum)| sum == shown),
-            &format!(
-                "sums watched from {lines:.1} lines before a blank's end: {told:x?}, and the surface's are {shown:x?}"
-            ),
-        )?;
+            "sums watched from {lines:.1} lines before a blank's end: {told:x?}, and the surface's are {shown:x?}"
+        );
         watched += 1;
     }
     println!(
@@ -2098,48 +1766,76 @@ struct Painted {
 }
 
 impl Painted {
-    fn of(
+    fn new(
         card: &mut DrmCard,
         code: u32,
         [width, height]: [u32; 2],
-        rgb: impl Fn(u32, u32) -> [u32; 3],
-    ) -> Result<Self, String> {
-        let pixels = Pixels::of(code).ok_or("a format no pipe scans")?;
-        let pitch = (width * 4).next_multiple_of(256);
+        pitch: u32,
+        pixel: impl Fn(u32, u32) -> u32,
+    ) -> Result<Self, Fail> {
         let bytes = u64::from(pitch) * u64::from(height);
-        let mem = card
-            .alloc(bytes, Blocks::Adjacent, MemType::Nc)
-            .map_err(|e| format!("alloc: {e}"))?;
-        let bits = if pixels.deep { 10 } else { 8 };
+        let mem = card.alloc(bytes, Blocks::Adjacent, MemType::Nc)?;
         for y in 0..height {
             for x in 0..width {
-                let mut colors = rgb(x, y).map(|color| color >> (10 - bits));
-                if !pixels.red_low {
-                    colors.reverse();
-                }
-                let [low, middle, high] = colors;
-                let rest = (x ^ y) << (3 * bits);
-                let px = low | middle << bits | high << (2 * bits) | rest;
                 let at = y as usize * pitch as usize + x as usize * 4;
                 // SAFETY: the surface spans `pitch * height` bytes.
-                unsafe { mem.cpu.add(at).cast::<u32>().write_volatile(px) };
+                unsafe { mem.cpu.add(at).cast::<u32>().write_volatile(pixel(x, y)) };
             }
         }
+        let mut add = DrmModeFbCmd2 {
+            width,
+            height,
+            pixel_format: code,
+            flags: DRM_MODE_FB_MODIFIERS,
+            handles: [u32::try_from(mem.handle)?, 0, 0, 0],
+            pitches: [pitch, 0, 0, 0],
+            ..Default::default()
+        };
         let fd = card.raw_fd();
-        let fb = add_fb(fd, &mem, [width, height], pitch, code)?;
-        Ok(Self { fd, fb, mem })
+        call(fd, &mut add)?;
+        Ok(Self {
+            fd,
+            fb: add.fb_id,
+            mem,
+        })
     }
 
-    fn free(self, card: &mut DrmCard) -> Result<(), String> {
-        let mut fb = self.fb;
+    fn of(
+        card: &mut DrmCard,
+        code: u32,
+        size: [u32; 2],
+        rgb: impl Fn(u32, u32) -> [u32; 3],
+    ) -> Result<Self, Fail> {
+        let pixels = Pixels::of(code).ok_or("a format no pipe scans")?;
+        let bits = if pixels.deep { 10 } else { 8 };
+        Self::new(card, code, size, pitch_of(size[0]), |x, y| {
+            let mut colors = rgb(x, y).map(|color| color >> (10 - bits));
+            if !pixels.red_low {
+                colors.reverse();
+            }
+            let [low, middle, high] = colors;
+            let rest = (x ^ y) << (3 * bits);
+            low | middle << bits | high << (2 * bits) | rest
+        })
+    }
+
+    fn free(mut self, card: &mut DrmCard) -> Result<(), Fail> {
         // SAFETY: `fb` matches `DRM_IOCTL_MODE_RMFB`.
-        unsafe { ioctl_retry(self.fd, DRM_IOCTL_MODE_RMFB, &mut fb) }
-            .map_err(|e| format!("rmfb: {e}"))?;
-        card.free(self.mem).map_err(|e| format!("free: {e}"))
+        unsafe { ioctl_retry(self.fd, DRM_IOCTL_MODE_RMFB, &mut self.fb) }?;
+        Ok(card.free(self.mem)?)
     }
 }
 
-fn stage_formats() -> Result<(), String> {
+fn pitch_of(width: u32) -> u32 {
+    (width * 4).next_multiple_of(256)
+}
+
+fn call<T: Ioctl>(fd: RawFd, arg: &mut T) -> Result<(), String> {
+    let name = std::any::type_name::<T>();
+    ioctl_call_retry(fd, arg).map_err(|e| format!("{name}: errno {e}"))
+}
+
+fn stage_formats() -> Result<(), Fail> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
     let pipe = lit_pipe(&mut card)?;
@@ -2147,24 +1843,15 @@ fn stage_formats() -> Result<(), String> {
     let lit = Lit::of(fd, pipe.crtc, &was.mode);
     let size = [was.mode.hdisplay, was.mode.vdisplay].map(u32::from);
     // A page flip may not change the format.
-    let set = |fb| -> Result<(), String> {
-        let mut connectors = [pipe.connector];
-        let mut set = DrmModeCrtc {
-            set_connectors_ptr: connectors.as_mut_ptr() as u64,
-            count_connectors: 1,
-            fb_id: fb,
-            ..was
-        };
-        // SAFETY: `set` matches `DRM_IOCTL_MODE_SETCRTC`, and its connector
-        // list holds the one it counts.
-        unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_SETCRTC, &mut set) }
-            .map_err(|e| format!("setcrtc to fb {fb}: {e}"))
-    };
+    let set = |fb_id| set_crtc(fd, pipe.connector, DrmModeCrtc { fb_id, ..was });
     let mut shown: Option<Painted> = None;
-    let mut show = |card: &mut DrmCard, code: u32, rgb: &dyn Fn(u32, u32) -> [u32; 3]| {
+    let mut show = |card: &mut DrmCard,
+                    code: u32,
+                    rgb: &dyn Fn(u32, u32) -> [u32; 3]|
+     -> Result<Vec<Sum>, Fail> {
         let name = code.to_le_bytes();
         let name = name.escape_ascii();
-        let painted = Painted::of(card, code, size, rgb).map_err(|e| format!("{name}: {e}"))?;
+        let painted = Painted::of(card, code, size, rgb)?;
         // Watched from after the painting, which outlasts what drm keeps.
         let mut sums = Sums::watch(&node)?;
         let was = sums.still(&lit)?;
@@ -2179,12 +1866,13 @@ fn stage_formats() -> Result<(), String> {
             .map(|&(_, sum)| sum)
             .collect();
         println!("formats: {name}, after frames of {was:x?}, sums to {sums:x?}");
-        check(sums.len() >= 2, "no two frames of a surface summed")?;
-        Ok::<_, String>(sums)
+        check!(sums.len() >= 2, "no two frames of a surface summed");
+        Ok(sums)
     };
-    let steady = |sums: Vec<Sum>| {
+    let steady = |sums: Vec<Sum>| -> Result<Sum, Fail> {
         let one = sums.iter().all(|&sum| sum == sums[0]);
-        check(one, "a frame of neither surface").map(|()| sums[0])
+        check!(one, "a frame of neither surface");
+        Ok(sums[0])
     };
 
     let ramp = |x: u32, y: u32| [x & 0xff, y & 0xff, (x + y) >> 2 & 0xff].map(|color| color << 2);
@@ -2192,16 +1880,16 @@ fn stage_formats() -> Result<(), String> {
     let start = steady(show(&mut card, XR24, &ramp)?)?;
     for (code, _) in FORMATS {
         let same = steady(show(&mut card, code, &ramp)?)?;
-        check(same == start, "one picture summed to two things")?;
+        check!(same == start, "one picture summed to two things");
     }
     let past = show(&mut card, XR30, &|x, y| ramp(x, y).map(|color| color | 3))?;
-    check(
+    check!(
         !past.contains(&start),
-        "what ten bits hold past eight was dropped",
-    )?;
+        "what ten bits hold past eight was dropped"
+    );
     let eight = steady(show(&mut card, XR24, &white)?)?;
     let ten = steady(show(&mut card, XR30, &white)?)?;
-    check(eight == ten, "white dithered past white")?;
+    check!(eight == ten, "white dithered past white");
 
     set(was.fb_id)?;
     if let Some(painted) = shown {
@@ -2211,18 +1899,17 @@ fn stage_formats() -> Result<(), String> {
     Ok(())
 }
 
-fn flips_in_turn(lit: &Lit, fbs: [u32; 2]) -> Result<(), String> {
+fn flips_in_turn(lit: &Lit, fbs: [u32; 2]) -> Result<(), Fail> {
     let mut last = lit.flip(fbs[0], 0)?;
     let mut worst = 0f64;
     for i in 1..=FLIPS as u64 {
         let next = lit.flip(fbs[(i % 2) as usize], i)?;
-        check(
+        check!(
             next.blank == last.blank + 1,
-            &format!(
-                "flip {i} taken in blank {}, the last in blank {}",
-                next.blank, last.blank
-            ),
-        )?;
+            "flip {i} taken in blank {}, the last in blank {}",
+            next.blank,
+            last.blank
+        );
         let off = lit.apart(
             "flips in turn",
             (last.blank, last.ns),
@@ -2255,12 +1942,11 @@ fn primary_node() -> Result<(PathBuf, DrmCard), String> {
         .ok_or_else(|| "no stel primary node".into())
 }
 
-fn first_pipe(fd: i32) -> Result<(u32, u32), String> {
+fn first_pipe(fd: i32) -> Result<(u32, u32), Fail> {
     let mut res = DrmModeCardRes::default();
     // SAFETY: `res` matches `DRM_IOCTL_MODE_GETRESOURCES`; with no arrays it
     // only counts.
-    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut res) }
-        .map_err(|e| format!("getresources: {e}"))?;
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut res) }?;
     if res.count_crtcs == 0 || res.count_connectors == 0 {
         return Err("no crtc or no connector".into());
     }
@@ -2274,8 +1960,7 @@ fn first_pipe(fd: i32) -> Result<(u32, u32), String> {
         ..Default::default()
     };
     // SAFETY: `ids` matches the ioctl, and the arrays hold the counts it names.
-    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut ids) }
-        .map_err(|e| format!("getresources: {e}"))?;
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut ids) }?;
     Ok((crtcs[0], connectors[0]))
 }
 
@@ -2288,18 +1973,17 @@ struct LitPipe {
     mode: DrmModeCrtc,
 }
 
-fn lit_pipe(card: &mut DrmCard) -> Result<LitPipe, String> {
+fn lit_pipe(card: &mut DrmCard) -> Result<LitPipe, Fail> {
     let fd = card.raw_fd();
     let (crtc, connector) = first_pipe(fd)?;
-    let get = |fd| {
+    let get = |fd| -> Result<DrmModeCrtc, Fail> {
         let mut c = DrmModeCrtc {
             crtc_id: crtc,
             ..Default::default()
         };
         // SAFETY: `c` matches `DRM_IOCTL_MODE_GETCRTC`.
-        unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCRTC, &mut c) }
-            .map_err(|e| format!("getcrtc: {e}"))?;
-        Ok::<_, String>(c)
+        unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCRTC, &mut c) }?;
+        Ok(c)
     };
     let c = get(fd)?;
     if c.mode_valid != 0 {
@@ -2310,41 +1994,18 @@ fn lit_pipe(card: &mut DrmCard) -> Result<LitPipe, String> {
         });
     }
     let mode = preferred_mode(fd, connector)?;
-    let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
-    let pitch = (width * 4).next_multiple_of(256);
-    let mem = card
-        .alloc(
-            u64::from(pitch) * u64::from(height),
-            Blocks::Adjacent,
-            MemType::Nc,
-        )
-        .map_err(|e| format!("alloc: {e}"))?;
-    for row in 0..height as usize {
-        for x in 0..width as usize {
-            let at = row * pitch as usize + x * 4;
-            // SAFETY: the surface spans `pitch * height` bytes.
-            unsafe { mem.cpu.add(at).cast::<u32>().write_volatile(GREY) };
-        }
-    }
-    let mut connectors = [connector];
-    let mut set = DrmModeCrtc {
-        set_connectors_ptr: connectors.as_mut_ptr() as u64,
-        count_connectors: 1,
+    let size = [mode.hdisplay, mode.vdisplay].map(u32::from);
+    let grey = Painted::new(card, XR24, size, pitch_of(size[0]), |_, _| GREY)?;
+    let show = DrmModeCrtc {
         crtc_id: crtc,
-        fb_id: add_fb(fd, &mem, [width, height], pitch, XR24)?,
+        fb_id: grey.fb,
         mode_valid: 1,
         mode,
         ..Default::default()
     };
-    // SAFETY: `set` matches `DRM_IOCTL_MODE_SETCRTC`, and its connector list
-    // holds the one it counts.
-    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_SETCRTC, &mut set) }
-        .map_err(|e| format!("setcrtc {}x{height}: {e}", mode.hdisplay))?;
+    set_crtc(fd, connector, show)?;
     let c = get(fd)?;
-    check(
-        c.mode_valid != 0,
-        &format!("crtc {crtc} shows nothing once lit"),
-    )?;
+    check!(c.mode_valid != 0, "crtc {crtc} shows nothing once lit");
     Ok(LitPipe {
         crtc,
         connector,
@@ -2352,20 +2013,26 @@ fn lit_pipe(card: &mut DrmCard) -> Result<LitPipe, String> {
     })
 }
 
+fn set_crtc(fd: RawFd, connector: u32, mut set: DrmModeCrtc) -> Result<(), String> {
+    let mut connectors = [connector];
+    set.set_connectors_ptr = connectors.as_mut_ptr() as u64;
+    set.count_connectors = 1;
+    // SAFETY: `set` matches `DRM_IOCTL_MODE_SETCRTC`, and its connector list
+    // holds the one it counts.
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_SETCRTC, &mut set) }
+        .map_err(|e| format!("setcrtc to fb {}: errno {e}", set.fb_id))
+}
+
 /// The mode `connector`'s monitor prefers, the first it lists.
-fn preferred_mode(fd: i32, connector: u32) -> Result<DrmModeInfo, String> {
+fn preferred_mode(fd: i32, connector: u32) -> Result<DrmModeInfo, Fail> {
     let mut count = DrmModeGetConnector {
         connector_id: connector,
         ..Default::default()
     };
     // SAFETY: `count` matches the ioctl; with no arrays it probes and counts.
-    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut count) }
-        .map_err(|e| format!("getconnector: {e}"))?;
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut count) }?;
     let mut modes = vec![DrmModeInfo::default(); count.count_modes as usize];
-    check(
-        !modes.is_empty(),
-        &format!("connector {connector} lists no mode"),
-    )?;
+    check!(!modes.is_empty(), "connector {connector} lists no mode");
     let mut get = DrmModeGetConnector {
         connector_id: connector,
         modes_ptr: modes.as_mut_ptr() as u64,
@@ -2373,41 +2040,15 @@ fn preferred_mode(fd: i32, connector: u32) -> Result<DrmModeInfo, String> {
         ..Default::default()
     };
     // SAFETY: `get` matches the ioctl, and `modes` holds the count it names.
-    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut get) }
-        .map_err(|e| format!("getconnector: {e}"))?;
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut get) }?;
     modes.truncate(get.count_modes.min(count.count_modes) as usize);
     (modes.iter().find(|m| m.kind & DRM_MODE_TYPE_PREFERRED != 0))
         .or(modes.first())
         .copied()
-        .ok_or_else(|| format!("connector {connector} lists no mode"))
+        .ok_or_else(|| format!("connector {connector} lists no mode").into())
 }
 
-fn add_fb(
-    fd: i32,
-    mem: &Memory,
-    [width, height]: [u32; 2],
-    pitch: u32,
-    format: u32,
-) -> Result<u32, String> {
-    let mut add = DrmModeFbCmd2 {
-        width,
-        height,
-        pixel_format: format,
-        flags: DRM_MODE_FB_MODIFIERS,
-        handles: [
-            u32::try_from(mem.handle).map_err(|_| "a gem handle past 32 bits")?,
-            0,
-            0,
-            0,
-        ],
-        pitches: [pitch, 0, 0, 0],
-        ..Default::default()
-    };
-    ioctl_call_retry(fd, &mut add).map_err(|e| format!("addfb2: {e}"))?;
-    Ok(add.fb_id)
-}
-
-fn property(fd: i32, obj: u32, obj_type: u32, name: &str) -> Result<(u32, u64), String> {
+fn property(fd: i32, obj: u32, obj_type: u32, name: &str) -> Result<(u32, u64), Fail> {
     let mut ids = [0u32; 64];
     let mut values = [0u64; 64];
     let mut req = DrmModeObjGetProperties {
@@ -2418,31 +2059,29 @@ fn property(fd: i32, obj: u32, obj_type: u32, name: &str) -> Result<(u32, u64), 
         obj_type,
     };
     // SAFETY: `req` matches the ioctl, and both arrays hold the count it names.
-    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &mut req) }
-        .map_err(|e| format!("object {obj} properties: {e}"))?;
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &mut req) }?;
     let count = (req.count_props as usize).min(ids.len());
     for (&id, &value) in ids[..count].iter().zip(&values) {
         let mut p = DrmModeGetProperty {
             prop_id: id,
             ..Default::default()
         };
-        ioctl_call_retry(fd, &mut p).map_err(|e| format!("property {id}: {e}"))?;
+        ioctl_call_retry(fd, &mut p)?;
         if p.name.split(|&b| b == 0).next() == Some(name.as_bytes()) {
             return Ok((id, value));
         }
     }
-    Err(format!("object {obj} has no property {name}"))
+    Err(format!("object {obj} has no property {name}").into())
 }
 
-fn cursor_plane(fd: i32) -> Result<u32, String> {
+fn cursor_plane(fd: i32) -> Result<u32, Fail> {
     let mut planes = [0u32; 16];
     let mut res = DrmModeGetPlaneRes {
         plane_id_ptr: planes.as_mut_ptr() as u64,
         count_planes: planes.len() as u32,
     };
     // SAFETY: `res` matches the ioctl, and the array holds the count it names.
-    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &mut res) }
-        .map_err(|e| format!("getplaneresources: {e}"))?;
+    unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &mut res) }?;
     let count = (res.count_planes as usize).min(planes.len());
     for &plane in &planes[..count] {
         let (_, kind) = property(fd, plane, DRM_MODE_OBJECT_PLANE, "type")?;
@@ -2450,7 +2089,7 @@ fn cursor_plane(fd: i32) -> Result<u32, String> {
             return Ok(plane);
         }
     }
-    Err(format!("no cursor plane among {:?}", &planes[..count]))
+    Err(format!("no cursor plane among {:?}", &planes[..count]).into())
 }
 
 const AR24: u32 = u32::from_le_bytes(*b"AR24");
@@ -2459,7 +2098,7 @@ const CURSOR_PROPS: [&str; 10] = [
     "FB_ID", "CRTC_ID", "CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H", "SRC_X", "SRC_Y", "SRC_W", "SRC_H",
 ];
 
-fn stage_cursor() -> Result<(), String> {
+fn stage_cursor() -> Result<(), Fail> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
     let LitPipe { crtc, mode: c, .. } = lit_pipe(&mut card)?;
@@ -2469,7 +2108,7 @@ fn stage_cursor() -> Result<(), String> {
         capability: DRM_CLIENT_CAP_ATOMIC,
         value: 1,
     };
-    ioctl_call_retry(fd, &mut cap).map_err(|e| format!("atomic: {e}"))?;
+    ioctl_call_retry(fd, &mut cap)?;
     let plane = cursor_plane(fd)?;
     let mut props = [0u32; CURSOR_PROPS.len()];
     for (id, name) in props.iter_mut().zip(CURSOR_PROPS) {
@@ -2480,31 +2119,20 @@ fn stage_cursor() -> Result<(), String> {
         node.display()
     );
 
-    let mut cursors = Vec::new();
-    for opaque in [true, false] {
-        let bytes = u64::from(CURSOR * CURSOR * 4);
-        let mem = card
-            .alloc(bytes, Blocks::Adjacent, MemType::Nc)
-            .map_err(|e| format!("alloc: {e}"))?;
-        for y in 0..CURSOR {
-            for x in 0..CURSOR {
-                let px = if opaque {
-                    0xff00_0000 | x << 18 | y << 10
-                } else {
-                    0
-                };
-                // SAFETY: the cursor spans `CURSOR * CURSOR` pixels.
-                unsafe {
-                    mem.cpu
-                        .cast::<u32>()
-                        .add((y * CURSOR + x) as usize)
-                        .write_volatile(px)
-                };
-            }
-        }
-        cursors.push((add_fb(fd, &mem, [CURSOR; 2], CURSOR * 4, AR24)?, mem));
-    }
-    let (opaque, clear) = (cursors[0].0, cursors[1].0);
+    let mut cursor = |opaque: bool| {
+        Painted::new(
+            &mut card,
+            AR24,
+            [CURSOR; 2],
+            CURSOR * 4,
+            |x, y| match opaque {
+                true => 0xff00_0000 | x << 18 | y << 10,
+                false => 0,
+            },
+        )
+    };
+    let cursors = [cursor(true)?, cursor(false)?];
+    let [opaque, clear] = cursors.each_ref().map(|c| c.fb);
 
     let commit = |values: [u64; CURSOR_PROPS.len()], user_data: u64| {
         let (objs, counts) = ([plane], [props.len() as u32]);
@@ -2540,7 +2168,7 @@ fn stage_cursor() -> Result<(), String> {
     let mut sums = Sums::watch(&node)?;
     let bare = sums.still(&lit)?;
     let mut n = 0;
-    let mut put = |values, was: Sum| -> Result<Sum, String> {
+    let mut put = |values, was: Sum| -> Result<Sum, Fail> {
         n += 1;
         commit(values, n).map_err(|e| format!("cursor commit {n}: {e}"))?;
         let done = lit.event(DRM_EVENT_FLIP_COMPLETE, n)?;
@@ -2548,36 +2176,33 @@ fn stage_cursor() -> Result<(), String> {
     };
 
     let shown = put(at(opaque, 100, 100), bare)?;
-    check(shown != bare, "a cursor drawn changed no frame")?;
-    check(
+    check!(shown != bare, "a cursor drawn changed no frame");
+    check!(
         put([0; CURSOR_PROPS.len()], shown)? == bare,
-        "a cursor removed stayed",
-    )?;
-    check(
+        "a cursor removed stayed"
+    );
+    check!(
         put(at(opaque, 100, 100), bare)? == shown,
-        "one cursor in one place summed to two things",
-    )?;
+        "one cursor in one place summed to two things"
+    );
     let mut all = vec![bare, shown];
     let mut was = shown;
     for (x, y) in [(w / 2, h / 2), (0, 0), (-20, -20), (w - 10, h - 10)] {
         was = put(at(opaque, x, y), was)?;
-        check(
+        check!(
             !all.contains(&was),
-            &format!("a cursor at {x}, {y} sums as one elsewhere"),
-        )?;
+            "a cursor at {x}, {y} sums as one elsewhere"
+        );
         all.push(was);
     }
     for (x, y) in [(-64, 0), (0, -64), (w, 0), (0, h)] {
         was = put(at(opaque, x, y), was)?;
-        check(
-            was == bare,
-            &format!("a cursor at {x}, {y}, off the mode, was drawn"),
-        )?;
+        check!(was == bare, "a cursor at {x}, {y}, off the mode, was drawn");
     }
-    check(
+    check!(
         put(at(clear, 100, 100), was)? == bare,
-        "a clear cursor changed the frame",
-    )?;
+        "a clear cursor changed the frame"
+    );
     put([0; CURSOR_PROPS.len()], bare)?;
     println!(
         "cursor: frames sum to {bare:x?} bare, and with the cursor in six places to {:x?}, each from the blank its commit's event tells of",
@@ -2586,19 +2211,15 @@ fn stage_cursor() -> Result<(), String> {
 
     let mut wide = at(opaque, 0, 0);
     wide[4] = side / 2;
-    check(commit(wide, 0) == Err(EINVAL), "a cursor scaled was taken")?;
-    for (fb, mem) in cursors {
-        let mut rm = fb;
-        // SAFETY: `rm` matches `DRM_IOCTL_MODE_RMFB`.
-        unsafe { ioctl_retry(fd, DRM_IOCTL_MODE_RMFB, &mut rm) }
-            .map_err(|e| format!("rmfb: {e}"))?;
-        card.free(mem).map_err(|e| format!("free: {e}"))?;
+    check!(commit(wide, 0) == Err(EINVAL), "a cursor scaled was taken");
+    for cursor in cursors {
+        cursor.free(&mut card)?;
     }
     println!("cursor: ALL CHECKS PASSED");
     Ok(())
 }
 
-fn stage_dpms(cycles: u32) -> Result<(), String> {
+fn stage_dpms(cycles: u32) -> Result<(), Fail> {
     let (node, mut card) = primary_node()?;
     let fd = card.raw_fd();
     let LitPipe {
@@ -2627,45 +2248,30 @@ fn stage_dpms(cycles: u32) -> Result<(), String> {
         let slept = Instant::now();
         set(DRM_MODE_DPMS_OFF)?;
         let off = slept.elapsed();
-        check(
+        check!(
             lit.blank(1).is_err(),
-            "a blank was told of with the monitor asleep",
-        )?;
+            "a blank was told of with the monitor asleep"
+        );
         thread::sleep(Duration::from_secs(2));
         let woke = Instant::now();
         set(DRM_MODE_DPMS_ON)?;
         let on = woke.elapsed();
         blanks_in_turn(&mut lit)?;
         let after = shown(&lit)?;
-        check(
+        check!(
             after == before,
-            &format!("woken, frames sum to {after:x?}, and before sleeping to {before:x?}"),
-        )?;
+            "woken, frames sum to {after:x?}, and before sleeping to {before:x?}"
+        );
         println!("dpms: cycle {cycle}: asleep in {off:?}, awake in {on:?}, frames as before");
     }
     println!("dpms: ALL CHECKS PASSED");
     Ok(())
 }
 
-/// Eight bars across, the other way round on `turn`, and the top row and
-/// the left column white so the edges show.
-fn paint(cpu: *mut u8, f: &DrmModeFbCmd, turn: bool) {
-    for y in 0..f.height {
-        for x in 0..f.width {
-            let bar = (x * 8 / f.width) as usize;
-            let bar = BARS[if turn { 7 - bar } else { bar }];
-            let px = if x == 0 || y == 0 { BARS[0] } else { bar };
-            let at = (y as usize) * (f.pitch as usize) + (x as usize) * 4;
-            // SAFETY: the surface spans `pitch * height` bytes.
-            unsafe { cpu.add(at).cast::<u32>().write_volatile(px) };
-        }
-    }
-}
-
-fn stage_ledger() -> Result<(), String> {
-    let node = find_stel_node().ok_or("no stel drm node under /dev/dri")?;
-    let card = DrmCard::open_path(&node).map_err(|e| format!("open: {e}"))?;
-    let ledger = ioctl_ledger(card.raw_fd()).map_err(|e| format!("ledger: errno {e}"))?;
+fn stage_ledger() -> Result<(), Fail> {
+    let node = stel_node()?;
+    let card = DrmCard::open_path(&node)?;
+    let ledger = ioctl_ledger(card.raw_fd())?;
     print!("{ledger}");
     Ok(())
 }
@@ -2679,36 +2285,34 @@ fn faults() -> Result<u64, String> {
         .ok_or_else(|| "no fault count in /proc/self/stat".into())
 }
 
-fn touch_by_the_block(card: &mut DrmCard) -> Result<(), String> {
+fn touch_by_the_block(card: &mut DrmCard) -> Result<(), Fail> {
     const BLOCKS: usize = 4;
     let page = PAGE_SIZE as usize;
     let block = BLOCK_SIZE as usize;
-    let mem = card
-        .alloc(BLOCKS as u64 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc to touch: {e}"))?;
+    let mem = card.alloc(BLOCKS as u64 * BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
     let before = faults()?;
     for at in (0..BLOCKS * block).step_by(page) {
         write_dwords(mem.cpu, at, &[at as u32]);
     }
     let took = faults()? - before;
-    check(
+    check!(
         // Reading the count faults a little too.
         took < BLOCKS as u64 + 32,
-        &format!("touching {BLOCKS} blocks took {took} faults"),
-    )?;
+        "touching {BLOCKS} blocks took {took} faults"
+    );
     // SAFETY: one page of the view, not touched again.
     let holed = unsafe { munmap(mem.cpu.add(block + page).cast(), page) };
-    check(holed == 0, "a page would not unmap")?;
+    check!(holed == 0, "a page would not unmap");
     let hole = block + page;
     let mut pages = (0..BLOCKS * block).step_by(page).filter(|&at| at != hole);
-    check(
+    check!(
         pages.all(|at| read_dwords(mem.cpu, at, 1) == [at as u32]),
         "a page beside the hole read back wrong",
-    )?;
-    card.free(mem).map_err(|e| format!("free touched: {e}"))
+    );
+    Ok(card.free(mem)?)
 }
 
-fn crowd_out(node: &Path) -> Result<(), String> {
+fn crowd_out(node: &Path) -> Result<(), Fail> {
     // Three times this is more than one open's space can hold.
     const EACH: usize = 6000;
     let open = || DrmCard::open_path(node).map_err(|e| format!("open: {e}"));
@@ -2730,10 +2334,8 @@ fn crowd_out(node: &Path) -> Result<(), String> {
                 .map_err(|e| format!("close {i} of client {c}: {e}"))?;
         }
     }
-    let own = victim
-        .alloc(4 * BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("alloc in a crowded space: {e}"))?;
-    victim.free(own).map_err(|e| format!("free own: {e}"))
+    let own = victim.alloc(4 * BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    Ok(victim.free(own)?)
 }
 
 fn main() -> ExitCode {
@@ -2791,91 +2393,59 @@ fn main() -> ExitCode {
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
+        Err(Fail(e)) => {
             eprintln!("FAIL: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn stage_compute() -> Result<(), String> {
-    let mut card = DrmCard::open().map_err(|e| format!("open: {e}"))?;
-    let q = card
-        .create_queue(Engine::Compute)
-        .map_err(|e| format!("create compute queue: {e}"))?;
-    check(q.completed() == 0, "fresh compute queue completed != 0")?;
+fn stage_compute() -> Result<(), Fail> {
+    let mut card = DrmCard::open()?;
+    let q = card.create_queue(Engine::Compute)?;
+    check!(q.completed() == 0, "fresh compute queue completed != 0");
 
     let t0 = Instant::now();
-    let seq1 = card
-        .submit(&q, &[])
-        .map_err(|e| format!("compute empty submit: {e}"))?;
-    check(
-        card.wait_ioctl(&q, seq1, 2_000_000_000)
-            .map_err(|e| format!("compute wait_ioctl 1: {e}"))?,
-        "compute empty submit timed out",
-    )?;
+    let seq1 = run(&mut card, &q, &[])?;
     println!(
         "compute: empty submit+wait_ioctl seq={seq1} ok in {:?}",
         t0.elapsed()
     );
 
-    let buf = card
-        .alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)
-        .map_err(|e| format!("compute alloc: {e}"))?;
-    let src_off = 0x1000usize;
-    let dst_off = 0x2000usize;
-    let ts_off = 0x3000usize;
+    let buf = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    let (dst_off, ts_off) = (0x2000, 0x3000);
+    let src = buf.va + 0x1000;
     let magic = [0x1357_2468, 0x9bdf_0246, 0xface_b00c, 0xc0de_1234];
-    let mut pm4_buf = [0u32; 128];
-    let mut b = Pm4Builder::new(&mut pm4_buf);
-    b.write_data(buf.va + src_off as u64, &magic, true)
-        .map_err(|e| format!("compute write_data: {e}"))?;
-    b.mec_barrier(Pm4Builder::LANE_CACHES)
-        .map_err(|e| format!("compute mec_barrier 1: {e}"))?;
-    b.cp_dma_for(
-        QueueKind::Compute,
-        [DmaCopy {
-            dst: buf.va + dst_off as u64,
-            src: buf.va + src_off as u64,
-            bytes: (magic.len() * 4) as u32,
-            fill: false,
-        }],
-    )
-    .map_err(|e| format!("compute cp_dma: {e}"))?;
-    b.mec_barrier(Pm4Builder::EVERY_CACHE)
-        .map_err(|e| format!("compute mec_barrier 2: {e}"))?;
-    b.write_timestamp(buf.va + ts_off as u64)
-        .map_err(|e| format!("compute write_timestamp: {e}"))?;
-    write_dwords(buf.cpu, 0, b.dwords());
-    card.flush_hdp()
-        .map_err(|e| format!("compute flush_hdp: {e}"))?;
-
-    let seq2 = card
-        .submit(
-            &q,
-            &[IndirectBuffer {
-                va: buf.va,
-                dwords: b.dwords().len() as u32,
-            }],
-        )
-        .map_err(|e| format!("compute ib submit: {e}"))?;
+    let copy = DmaCopy {
+        dst: buf.va + dst_off as u64,
+        src,
+        bytes: (magic.len() * 4) as u32,
+        fill: false,
+    };
+    let ib = record(&mut card, &buf, |p| {
+        p.write_data(src, &magic, true)?;
+        p.mec_barrier(Pm4Builder::LANE_CACHES)?;
+        p.cp_dma_for(QueueKind::Compute, [copy])?;
+        p.mec_barrier(Pm4Builder::EVERY_CACHE)?;
+        p.write_timestamp(buf.va + ts_off as u64)
+    })?;
+    let seq2 = card.submit(&q, &[ib])?;
     let sf = sync_file(&mut card, &q, seq2)?;
     settles(&sf, 1, Duration::from_secs(2), "compute ib sync file")?;
     let got = read_dwords(buf.cpu, dst_off, magic.len());
-    check(
+    check!(
         got == magic,
-        &format!("compute DMA mismatch: got {got:#x?} want {magic:#x?}"),
-    )?;
+        "compute DMA mismatch: got {got:#x?} want {magic:#x?}"
+    );
     let ts = read_dwords(buf.cpu, ts_off, 2);
-    check(
+    check!(
         (u64::from(ts[0]) | (u64::from(ts[1]) << 32)) > 0,
-        "compute timestamp was zero",
-    )?;
+        "compute timestamp was zero"
+    );
     println!("compute: WRITE_DATA + MEC barrier + CP_DMA + timestamp + sync_file ok");
 
-    card.free(buf).map_err(|e| format!("compute free: {e}"))?;
-    card.destroy_queue(q)
-        .map_err(|e| format!("compute destroy_queue: {e}"))?;
+    card.free(buf)?;
+    card.destroy_queue(q)?;
     drop(card);
 
     let dt = pass::run(
@@ -2896,64 +2466,20 @@ fn stage_compute() -> Result<(), String> {
 /// run through `stel-vk` in-process, checking every output sum against its
 /// exact integer reference.
 mod pass {
-    use core::ffi::{CStr, c_char, c_void};
+    use core::ffi::{c_char, c_void};
     use core::ptr::{null, null_mut};
     use std::time::{Duration, Instant};
 
-    use stel_vk_defs::{
-        PFN_vkAllocateCommandBuffers, PFN_vkAllocateDescriptorSets, PFN_vkAllocateMemory,
-        PFN_vkBeginCommandBuffer, PFN_vkBindBufferMemory, PFN_vkCmdBindDescriptorSets,
-        PFN_vkCmdBindPipeline, PFN_vkCmdDispatch, PFN_vkCmdPushConstants, PFN_vkCreateBuffer,
-        PFN_vkCreateCommandPool, PFN_vkCreateComputePipelines, PFN_vkCreateDescriptorPool,
-        PFN_vkCreateDescriptorSetLayout, PFN_vkCreateDevice, PFN_vkCreateFence,
-        PFN_vkCreateInstance, PFN_vkCreatePipelineLayout, PFN_vkCreateShaderModule,
-        PFN_vkDestroyBuffer, PFN_vkDestroyCommandPool, PFN_vkDestroyDescriptorPool,
-        PFN_vkDestroyDescriptorSetLayout, PFN_vkDestroyDevice, PFN_vkDestroyFence,
-        PFN_vkDestroyInstance, PFN_vkDestroyPipeline, PFN_vkDestroyPipelineLayout,
-        PFN_vkDestroyShaderModule, PFN_vkEndCommandBuffer, PFN_vkEnumeratePhysicalDevices,
-        PFN_vkFreeCommandBuffers, PFN_vkFreeMemory, PFN_vkGetBufferMemoryRequirements,
-        PFN_vkGetDeviceQueue, PFN_vkGetPhysicalDeviceMemoryProperties,
-        PFN_vkGetPhysicalDeviceQueueFamilyProperties, PFN_vkMapMemory, PFN_vkQueueSubmit,
-        PFN_vkUpdateDescriptorSets, PFN_vkWaitForFences, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-        VK_PIPELINE_BIND_POINT_COMPUTE, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT,
-        VK_SHADER_STAGE_COMPUTE_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-        VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-        VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, VK_SUCCESS, VK_WHOLE_SIZE, VkApplicationInfo,
-        VkBuffer, VkBufferCreateInfo, VkCommandBuffer, VkCommandBufferAllocateInfo,
-        VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo,
-        VkComputePipelineCreateInfo, VkDescriptorBufferInfo, VkDescriptorPool,
-        VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSet,
-        VkDescriptorSetAllocateInfo, VkDescriptorSetLayout, VkDescriptorSetLayoutBinding,
-        VkDescriptorSetLayoutCreateInfo, VkDevice, VkDeviceCreateInfo, VkDeviceMemory,
-        VkDeviceQueueCreateInfo, VkFence, VkFenceCreateInfo, VkInstance, VkInstanceCreateInfo,
-        VkMemoryAllocateInfo, VkMemoryRequirements, VkPhysicalDevice,
-        VkPhysicalDeviceMemoryProperties, VkPipeline, VkPipelineLayout, VkPipelineLayoutCreateInfo,
-        VkPipelineShaderStageCreateInfo, VkPushConstantRange, VkQueue, VkQueueFamilyProperties,
-        VkResult, VkShaderModule, VkShaderModuleCreateInfo, VkSubmitInfo, VkWriteDescriptorSet,
-        zeroed,
-    };
+    use stel_vk_defs::{self as vk, headed, zeroed};
 
-    use super::Engine;
+    use super::{Engine, Fail};
 
     const PASS_SPV: &[u8] = include_bytes!("../shaders/pass.spv");
     const API_1_3: u32 = (1 << 22) | (3 << 12);
     const WAIT_NS: u64 = 10_000_000_000;
 
     unsafe extern "system" {
-        fn vk_icdGetInstanceProcAddr(inst: VkInstance, name: *const c_char) -> *const c_void;
+        fn vk_icdGetInstanceProcAddr(inst: vk::VkInstance, name: *const c_char) -> *const c_void;
     }
 
     #[derive(Clone, Copy)]
@@ -2961,12 +2487,6 @@ mod pass {
         pub(super) m: u32,
         pub(super) k: u32,
         pub(super) n: u32,
-    }
-
-    struct OpenDev {
-        queue: VkQueue,
-        family: u32,
-        mem_type: u32,
     }
 
     struct Wrong {
@@ -2977,7 +2497,7 @@ mod pass {
     }
 
     struct Buf {
-        buf: VkBuffer,
+        buf: vk::VkBuffer,
         map: *mut u8,
     }
 
@@ -3005,6 +2525,7 @@ mod pass {
         b_k(kk) + b_col(col)
     }
 
+    #[derive(Default)]
     struct Sums {
         k: i32,
         a_k: i32,
@@ -3014,22 +2535,15 @@ mod pass {
 
     impl Sums {
         fn new(k: u32) -> Self {
-            let mut sa = 0i32;
-            let mut sb = 0i32;
-            let mut dot = 0i32;
+            let mut sums = Self::default();
             for kk in 0..k {
-                let a = i32::from(a_k(kk));
-                let b = i32::from(b_k(kk));
-                sa += a;
-                sb += b;
-                dot += a * b;
+                let (a, b) = (i32::from(a_k(kk)), i32::from(b_k(kk)));
+                sums.k += 1;
+                sums.a_k += a;
+                sums.b_k += b;
+                sums.dot += a * b;
             }
-            Self {
-                k: k as i32,
-                a_k: sa,
-                b_k: sb,
-                dot,
-            }
+            sums
         }
 
         fn at(&self, row: u32, col: u32) -> i32 {
@@ -3039,215 +2553,138 @@ mod pass {
         }
     }
 
-    fn ok(what: &str, r: VkResult) -> Result<(), String> {
-        if r == VK_SUCCESS {
-            Ok(())
-        } else {
-            Err(format!("{what}: VkResult {r}"))
-        }
+    fn ok(r: vk::VkResult) -> Result<(), String> {
+        (r == vk::VK_SUCCESS)
+            .then_some(())
+            .ok_or_else(|| format!("VkResult {r}"))
     }
 
-    /// Load a Vulkan entry point from `stel-vk`'s ICD entry.
-    ///
-    /// # Safety
-    /// `F` must be the exact `PFN_vk*` function-pointer type for `name`.
-    unsafe fn load<F: Copy>(inst: VkInstance, name: &CStr) -> Result<F, String> {
-        // SAFETY: `vk_icdGetInstanceProcAddr` accepts null (global commands) or a live `inst`.
-        let found = unsafe { vk_icdGetInstanceProcAddr(inst, name.as_ptr()) };
-        if found.is_null() {
-            return Err(format!("missing Vulkan symbol {}", name.to_string_lossy()));
-        }
-        assert_eq!(size_of::<F>(), size_of::<*const c_void>());
-        // SAFETY: `F` is a function pointer matching `found`, by caller contract.
-        Ok(unsafe { (&raw const found).cast::<F>().read() })
-    }
+    macro_rules! commands {
+        ($all:ident { $($name:ident: $ty:ident,)+ }) => {
+            struct $all {
+                $($name: vk::$ty,)+
+            }
 
-    macro_rules! sym {
-        ($inst:expr, $ty:ty, $name:literal) => {
-            // SAFETY: `$ty` matches `$name`'s Vulkan PFN signature.
-            unsafe { load::<$ty>($inst, $name)? }
+            impl $all {
+                fn load(inst: vk::VkInstance) -> Result<Self, String> {
+                    Ok(Self {
+                        $($name: {
+                            let name = concat!(stringify!($ty), "\0");
+                            let name = &name["PFN_".len()..];
+                            let at = name.as_ptr().cast();
+                            // SAFETY: `name` ends in a nul, and `inst` is null or live.
+                            let found = unsafe { vk_icdGetInstanceProcAddr(inst, at) };
+                            if found.is_null() {
+                                return Err(format!("no {name}"));
+                            }
+                            // SAFETY: `$ty` is the type of the command it is named for.
+                            unsafe { (&raw const found).cast::<vk::$ty>().read() }
+                        },)+
+                    })
+                }
+            }
         };
     }
 
+    commands!(Start {
+        create_instance: PFN_vkCreateInstance,
+    });
+
+    commands!(Commands {
+        physical_devices: PFN_vkEnumeratePhysicalDevices,
+        queue_families: PFN_vkGetPhysicalDeviceQueueFamilyProperties,
+        memory_types: PFN_vkGetPhysicalDeviceMemoryProperties,
+        create_device: PFN_vkCreateDevice,
+        device_queue: PFN_vkGetDeviceQueue,
+        create_buffer: PFN_vkCreateBuffer,
+        buffer_needs: PFN_vkGetBufferMemoryRequirements,
+        allocate_memory: PFN_vkAllocateMemory,
+        bind_buffer: PFN_vkBindBufferMemory,
+        map_memory: PFN_vkMapMemory,
+        create_shader: PFN_vkCreateShaderModule,
+        create_set_layout: PFN_vkCreateDescriptorSetLayout,
+        create_layout: PFN_vkCreatePipelineLayout,
+        create_pipelines: PFN_vkCreateComputePipelines,
+        create_set_pool: PFN_vkCreateDescriptorPool,
+        allocate_sets: PFN_vkAllocateDescriptorSets,
+        update_sets: PFN_vkUpdateDescriptorSets,
+        create_pool: PFN_vkCreateCommandPool,
+        allocate_buffers: PFN_vkAllocateCommandBuffers,
+        begin: PFN_vkBeginCommandBuffer,
+        bind_pipeline: PFN_vkCmdBindPipeline,
+        bind_sets: PFN_vkCmdBindDescriptorSets,
+        push: PFN_vkCmdPushConstants,
+        dispatch: PFN_vkCmdDispatch,
+        end: PFN_vkEndCommandBuffer,
+        create_fence: PFN_vkCreateFence,
+        submit: PFN_vkQueueSubmit,
+        wait: PFN_vkWaitForFences,
+        destroy_fence: PFN_vkDestroyFence,
+        destroy_pool: PFN_vkDestroyCommandPool,
+        destroy_set_pool: PFN_vkDestroyDescriptorPool,
+        destroy_pipeline: PFN_vkDestroyPipeline,
+        destroy_layout: PFN_vkDestroyPipelineLayout,
+        destroy_set_layout: PFN_vkDestroyDescriptorSetLayout,
+        destroy_shader: PFN_vkDestroyShaderModule,
+        destroy_buffer: PFN_vkDestroyBuffer,
+        free_memory: PFN_vkFreeMemory,
+        destroy_device: PFN_vkDestroyDevice,
+        destroy_instance: PFN_vkDestroyInstance,
+    });
+
     struct Pass {
-        inst: VkInstance,
-        dev: VkDevice,
-        bufs: Vec<(VkBuffer, VkDeviceMemory)>,
-        shader: VkShaderModule,
-        dsl: VkDescriptorSetLayout,
-        pl: VkPipelineLayout,
-        pipe: VkPipeline,
-        dpool: VkDescriptorPool,
-        cpool: VkCommandPool,
-        cb: VkCommandBuffer,
-        fence: VkFence,
-    }
-
-    impl Pass {
-        fn new(inst: VkInstance) -> Self {
-            Self {
-                inst,
-                dev: null_mut(),
-                bufs: Vec::new(),
-                shader: 0,
-                dsl: 0,
-                pl: 0,
-                pipe: 0,
-                dpool: 0,
-                cpool: 0,
-                cb: null_mut(),
-                fence: 0,
-            }
-        }
-
-        fn alloc_buf(&mut self, mem_type: u32, size: u64) -> Result<Buf, String> {
-            let create_buf = sym!(self.inst, PFN_vkCreateBuffer, c"vkCreateBuffer");
-            let get_reqs = sym!(
-                self.inst,
-                PFN_vkGetBufferMemoryRequirements,
-                c"vkGetBufferMemoryRequirements"
-            );
-            let alloc_mem = sym!(self.inst, PFN_vkAllocateMemory, c"vkAllocateMemory");
-            let bind_buf = sym!(self.inst, PFN_vkBindBufferMemory, c"vkBindBufferMemory");
-            let map_mem = sym!(self.inst, PFN_vkMapMemory, c"vkMapMemory");
-
-            let mut bci: VkBufferCreateInfo = zeroed();
-            bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-            bci.size = size;
-            bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-            bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            let mut buf: VkBuffer = 0;
-            // SAFETY: valid device and create info.
-            ok("vkCreateBuffer", unsafe {
-                create_buf(self.dev, &bci, null(), &mut buf)
-            })?;
-            self.bufs.push((buf, 0));
-
-            let mut req: VkMemoryRequirements = zeroed();
-            // SAFETY: valid device and live buffer.
-            unsafe { get_reqs(self.dev, buf, &mut req) };
-            let mut mai: VkMemoryAllocateInfo = zeroed();
-            mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-            mai.allocationSize = req.size;
-            mai.memoryTypeIndex = mem_type;
-            let mut mem: VkDeviceMemory = 0;
-            // SAFETY: valid device and allocate info.
-            ok("vkAllocateMemory", unsafe {
-                alloc_mem(self.dev, &mai, null(), &mut mem)
-            })?;
-            if let Some(slot) = self.bufs.last_mut() {
-                slot.1 = mem;
-            }
-            // SAFETY: valid buffer and memory.
-            ok("vkBindBufferMemory", unsafe {
-                bind_buf(self.dev, buf, mem, 0)
-            })?;
-            let mut map: *mut c_void = null_mut();
-            // SAFETY: valid host-visible memory.
-            ok("vkMapMemory", unsafe {
-                map_mem(self.dev, mem, 0, VK_WHOLE_SIZE, 0, &mut map)
-            })?;
-            Ok(Buf {
-                buf,
-                map: map.cast(),
-            })
-        }
+        vk: Commands,
+        inst: vk::VkInstance,
+        dev: vk::VkDevice,
+        queue: vk::VkQueue,
+        family: u32,
+        mem_type: u32,
+        bufs: Vec<(vk::VkBuffer, vk::VkDeviceMemory)>,
+        shader: vk::VkShaderModule,
+        dsl: vk::VkDescriptorSetLayout,
+        pl: vk::VkPipelineLayout,
+        pipe: vk::VkPipeline,
+        dpool: vk::VkDescriptorPool,
+        cpool: vk::VkCommandPool,
+        fence: vk::VkFence,
     }
 
     impl Drop for Pass {
         fn drop(&mut self) {
-            if !self.dev.is_null() {
-                let (inst, dev) = (self.inst, self.dev);
-                macro_rules! drop_handle {
-                    ($h:expr, $ty:ty, $name:literal) => {
-                        if $h != 0
-                            && let Ok(f) = load::<$ty>(inst, $name)
-                        {
-                            f(dev, $h, null());
-                        }
-                    };
+            let (vk, dev) = (&self.vk, self.dev);
+            // SAFETY: nothing the pass made is in use or used again, and
+            // destroying null does nothing.
+            unsafe {
+                if !dev.is_null() {
+                    (vk.destroy_fence)(dev, self.fence, null());
+                    (vk.destroy_pool)(dev, self.cpool, null());
+                    (vk.destroy_set_pool)(dev, self.dpool, null());
+                    (vk.destroy_pipeline)(dev, self.pipe, null());
+                    (vk.destroy_layout)(dev, self.pl, null());
+                    (vk.destroy_set_layout)(dev, self.dsl, null());
+                    (vk.destroy_shader)(dev, self.shader, null());
+                    for &(buf, mem) in &self.bufs {
+                        (vk.destroy_buffer)(dev, buf, null());
+                        (vk.free_memory)(dev, mem, null());
+                    }
+                    (vk.destroy_device)(dev, null());
                 }
-                // SAFETY: tear down every handle in reverse dependency order.
-                unsafe {
-                    drop_handle!(self.fence, PFN_vkDestroyFence, c"vkDestroyFence");
-                    if !self.cb.is_null()
-                        && let Ok(f) =
-                            load::<PFN_vkFreeCommandBuffers>(inst, c"vkFreeCommandBuffers")
-                    {
-                        f(dev, self.cpool, 1, &self.cb);
-                    }
-                    drop_handle!(
-                        self.cpool,
-                        PFN_vkDestroyCommandPool,
-                        c"vkDestroyCommandPool"
-                    );
-                    drop_handle!(
-                        self.dpool,
-                        PFN_vkDestroyDescriptorPool,
-                        c"vkDestroyDescriptorPool"
-                    );
-                    drop_handle!(self.pipe, PFN_vkDestroyPipeline, c"vkDestroyPipeline");
-                    drop_handle!(
-                        self.pl,
-                        PFN_vkDestroyPipelineLayout,
-                        c"vkDestroyPipelineLayout"
-                    );
-                    drop_handle!(
-                        self.dsl,
-                        PFN_vkDestroyDescriptorSetLayout,
-                        c"vkDestroyDescriptorSetLayout"
-                    );
-                    drop_handle!(
-                        self.shader,
-                        PFN_vkDestroyShaderModule,
-                        c"vkDestroyShaderModule"
-                    );
-                    for &(buf, mem) in self.bufs.iter().rev() {
-                        drop_handle!(buf, PFN_vkDestroyBuffer, c"vkDestroyBuffer");
-                        drop_handle!(mem, PFN_vkFreeMemory, c"vkFreeMemory");
-                    }
-                    if let Ok(f) = load::<PFN_vkDestroyDevice>(inst, c"vkDestroyDevice") {
-                        f(dev, null());
-                    }
-                }
-            }
-            if !self.inst.is_null() {
-                // SAFETY: `inst` is live and its device was destroyed above.
-                unsafe {
-                    if let Ok(f) = load::<PFN_vkDestroyInstance>(self.inst, c"vkDestroyInstance") {
-                        f(self.inst, null());
-                    }
-                }
+                (vk.destroy_instance)(self.inst, null());
             }
         }
     }
 
-    pub(super) fn run(shape: Shape, engine: Engine) -> Result<Duration, String> {
+    pub(super) fn run(shape: Shape, engine: Engine) -> Result<Duration, Fail> {
         let Shape { m, k, n } = shape;
-        if m == 0 || k == 0 || n == 0 || (m | k | n) & 15 != 0 {
-            return Err(format!(
-                "pass dimensions ({m}, {k}, {n}) must be multiples of 16"
-            ));
-        }
+        check!(
+            m != 0 && k != 0 && n != 0 && (m | k | n) & 15 == 0,
+            "pass dimensions ({m}, {k}, {n}) must be multiples of 16"
+        );
 
-        let create_instance = sym!(null_mut(), PFN_vkCreateInstance, c"vkCreateInstance");
-        let mut app: VkApplicationInfo = zeroed();
-        app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        app.apiVersion = API_1_3;
-        let mut ici: VkInstanceCreateInfo = zeroed();
-        ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-        ici.pApplicationInfo = &app;
-        let mut inst: VkInstance = null_mut();
-        // SAFETY: valid create info and output slot.
-        ok("vkCreateInstance", unsafe {
-            create_instance(&ici, null(), &mut inst)
-        })?;
-        let mut pass = Pass::new(inst);
-
-        let opened = open_device(&mut pass, engine)?;
-        let w = pass.alloc_buf(opened.mem_type, u64::from(m) * u64::from(k))?;
-        let x = pass.alloc_buf(opened.mem_type, u64::from(k) * u64::from(n))?;
-        let y = pass.alloc_buf(opened.mem_type, u64::from(m) * u64::from(n) * 4)?;
+        let mut pass = Pass::open(engine)?;
+        let w = pass.buffer(u64::from(m) * u64::from(k))?;
+        let x = pass.buffer(u64::from(k) * u64::from(n))?;
+        let y = pass.buffer(u64::from(m) * u64::from(n) * 4)?;
 
         fill_i8(&w, m, k, entry_w);
         fill_i8(&x, k, n, entry_x);
@@ -3256,8 +2693,8 @@ mod pass {
             unsafe { y.map.cast::<i32>().add(idx).write_volatile(-1) };
         }
 
-        let set = build_pipeline_and_set(&mut pass, [w.buf, x.buf, y.buf])?;
-        let dt = dispatch_and_wait(&mut pass, &opened, set, shape)?;
+        let set = pass.pipeline_and_set([w.buf, x.buf, y.buf])?;
+        let dt = pass.dispatch_and_wait(set, shape)?;
         check_output(&y, shape)?;
         Ok(dt)
     }
@@ -3272,312 +2709,250 @@ mod pass {
         }
     }
 
-    fn open_device(pass: &mut Pass, engine: Engine) -> Result<OpenDev, String> {
-        let inst = pass.inst;
-        let enum_phys = sym!(
-            inst,
-            PFN_vkEnumeratePhysicalDevices,
-            c"vkEnumeratePhysicalDevices"
-        );
-        let get_qprops = sym!(
-            inst,
-            PFN_vkGetPhysicalDeviceQueueFamilyProperties,
-            c"vkGetPhysicalDeviceQueueFamilyProperties"
-        );
-        let get_mprops = sym!(
-            inst,
-            PFN_vkGetPhysicalDeviceMemoryProperties,
-            c"vkGetPhysicalDeviceMemoryProperties"
-        );
-        let create_device = sym!(inst, PFN_vkCreateDevice, c"vkCreateDevice");
-        let get_queue = sym!(inst, PFN_vkGetDeviceQueue, c"vkGetDeviceQueue");
+    impl Pass {
+        fn open(engine: Engine) -> Result<Self, Fail> {
+            let mut app: vk::VkApplicationInfo = headed();
+            app.apiVersion = API_1_3;
+            let mut ici: vk::VkInstanceCreateInfo = headed();
+            ici.pApplicationInfo = &app;
+            let mut inst = null_mut();
+            let start = Start::load(null_mut())?;
+            // SAFETY: valid create info and output slot.
+            ok(unsafe { (start.create_instance)(&ici, null(), &mut inst) })?;
+            let mut pass = Self {
+                vk: Commands::load(inst)?,
+                inst,
+                dev: null_mut(),
+                queue: null_mut(),
+                family: 0,
+                mem_type: 0,
+                bufs: Vec::new(),
+                shader: 0,
+                dsl: 0,
+                pl: 0,
+                pipe: 0,
+                dpool: 0,
+                cpool: 0,
+                fence: 0,
+            };
 
-        let mut phys_count = 1u32;
-        let mut phys: VkPhysicalDevice = null_mut();
-        // SAFETY: valid instance and 1-element output buffer.
-        let r = unsafe { enum_phys(inst, &mut phys_count, &mut phys) };
-        if (r != VK_SUCCESS && r != 1) || phys_count == 0 {
-            return Err(format!(
+            let mut phys_count = 1u32;
+            let mut phys = null_mut();
+            // SAFETY: valid instance and 1-element output buffer.
+            let r = unsafe { (pass.vk.physical_devices)(inst, &mut phys_count, &mut phys) };
+            check!(
+                (r == vk::VK_SUCCESS || r == vk::VK_INCOMPLETE) && phys_count != 0,
                 "vkEnumeratePhysicalDevices: r={r} count={phys_count}"
-            ));
+            );
+
+            let mut qcount = 8u32;
+            let mut qprops: [vk::VkQueueFamilyProperties; 8] = [zeroed(); 8];
+            // SAFETY: valid physical device and array of length `qcount`.
+            unsafe { (pass.vk.queue_families)(phys, &mut qcount, qprops.as_mut_ptr()) };
+            let kinds = vk::VK_QUEUE_COMPUTE_BIT | vk::VK_QUEUE_GRAPHICS_BIT;
+            let want = match engine {
+                Engine::Graphics => kinds,
+                _ => vk::VK_QUEUE_COMPUTE_BIT,
+            };
+            pass.family = (0..qcount)
+                .find(|&i| qprops[i as usize].queueFlags & kinds == want)
+                .ok_or("no compute queue family of that kind")?;
+
+            let mut mprops: vk::VkPhysicalDeviceMemoryProperties = zeroed();
+            // SAFETY: valid physical device and output struct.
+            unsafe { (pass.vk.memory_types)(phys, &mut mprops) };
+            let want =
+                vk::VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | vk::VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+            pass.mem_type = (0..mprops.memoryTypeCount)
+                .find(|&i| mprops.memoryTypes[i as usize].propertyFlags & want == want)
+                .ok_or("no host-visible VRAM memory type")?;
+
+            let prio = 1.0f32;
+            let mut qci: vk::VkDeviceQueueCreateInfo = headed();
+            qci.queueFamilyIndex = pass.family;
+            qci.queueCount = 1;
+            qci.pQueuePriorities = &prio;
+            let ext = vk::VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME.as_ptr();
+            let mut dci: vk::VkDeviceCreateInfo = headed();
+            dci.queueCreateInfoCount = 1;
+            dci.pQueueCreateInfos = &qci;
+            dci.enabledExtensionCount = 1;
+            dci.ppEnabledExtensionNames = &ext;
+            // SAFETY: valid create info and output slot.
+            ok(unsafe { (pass.vk.create_device)(phys, &dci, null(), &mut pass.dev) })?;
+            // SAFETY: valid device and family index.
+            unsafe { (pass.vk.device_queue)(pass.dev, pass.family, 0, &mut pass.queue) };
+            Ok(pass)
         }
 
-        let mut qcount = 8u32;
-        let mut qprops: [VkQueueFamilyProperties; 8] = [zeroed(); 8];
-        // SAFETY: valid physical device and array of length `qcount`.
-        unsafe { get_qprops(phys, &mut qcount, qprops.as_mut_ptr()) };
-        let graphics = engine == Engine::Graphics;
-        let family = (0..qcount)
-            .find(|&i| {
-                let flags = qprops[i as usize].queueFlags;
-                flags & VK_QUEUE_COMPUTE_BIT != 0
-                    && (flags & VK_QUEUE_GRAPHICS_BIT != 0) == graphics
+        fn buffer(&mut self, size: u64) -> Result<Buf, Fail> {
+            let (vk, dev) = (&self.vk, self.dev);
+            let mut bci: vk::VkBufferCreateInfo = headed();
+            bci.size = size;
+            bci.usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            bci.sharingMode = vk::VK_SHARING_MODE_EXCLUSIVE;
+            let (buf, mem) = self.bufs.push_mut((0, 0));
+            // SAFETY: valid device and create info.
+            ok(unsafe { (vk.create_buffer)(dev, &bci, null(), buf) })?;
+
+            let mut req: vk::VkMemoryRequirements = zeroed();
+            // SAFETY: valid device and live buffer.
+            unsafe { (vk.buffer_needs)(dev, *buf, &mut req) };
+            let mut mai: vk::VkMemoryAllocateInfo = headed();
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = self.mem_type;
+            let mut map = null_mut();
+            // SAFETY: valid allocate info, then the memory it made, which the
+            // host can see, bound to the buffer it was sized for.
+            unsafe {
+                ok((vk.allocate_memory)(dev, &mai, null(), mem))?;
+                ok((vk.bind_buffer)(dev, *buf, *mem, 0))?;
+                ok((vk.map_memory)(
+                    dev,
+                    *mem,
+                    0,
+                    vk::VK_WHOLE_SIZE,
+                    0,
+                    &mut map,
+                ))?;
+            }
+            Ok(Buf {
+                buf: *buf,
+                map: map.cast(),
             })
-            .ok_or("no compute queue family of that kind")?;
-
-        let mut mprops: VkPhysicalDeviceMemoryProperties = zeroed();
-        // SAFETY: valid physical device and output struct.
-        unsafe { get_mprops(phys, &mut mprops) };
-        let want_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-        let mem_type = (0..mprops.memoryTypeCount)
-            .find(|&i| mprops.memoryTypes[i as usize].propertyFlags & want_flags == want_flags)
-            .ok_or("no host-visible VRAM memory type")?;
-
-        let prio = 1.0f32;
-        let mut qci: VkDeviceQueueCreateInfo = zeroed();
-        qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-        qci.queueFamilyIndex = family;
-        qci.queueCount = 1;
-        qci.pQueuePriorities = &prio;
-        let ext = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME.as_ptr();
-        let mut dci: VkDeviceCreateInfo = zeroed();
-        dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-        dci.queueCreateInfoCount = 1;
-        dci.pQueueCreateInfos = &qci;
-        dci.enabledExtensionCount = 1;
-        dci.ppEnabledExtensionNames = &ext;
-        // SAFETY: valid create info and output slot.
-        ok("vkCreateDevice", unsafe {
-            create_device(phys, &dci, null(), &mut pass.dev)
-        })?;
-
-        let mut queue: VkQueue = null_mut();
-        // SAFETY: valid device and family index.
-        unsafe { get_queue(pass.dev, family, 0, &mut queue) };
-        Ok(OpenDev {
-            queue,
-            family,
-            mem_type,
-        })
-    }
-
-    fn build_pipeline_and_set(
-        pass: &mut Pass,
-        bufs: [VkBuffer; 3],
-    ) -> Result<VkDescriptorSet, String> {
-        let (inst, dev) = (pass.inst, pass.dev);
-        let create_shader = sym!(inst, PFN_vkCreateShaderModule, c"vkCreateShaderModule");
-        let create_dsl = sym!(
-            inst,
-            PFN_vkCreateDescriptorSetLayout,
-            c"vkCreateDescriptorSetLayout"
-        );
-        let create_pl = sym!(inst, PFN_vkCreatePipelineLayout, c"vkCreatePipelineLayout");
-        let create_pipe = sym!(
-            inst,
-            PFN_vkCreateComputePipelines,
-            c"vkCreateComputePipelines"
-        );
-        let create_dpool = sym!(inst, PFN_vkCreateDescriptorPool, c"vkCreateDescriptorPool");
-        let alloc_sets = sym!(
-            inst,
-            PFN_vkAllocateDescriptorSets,
-            c"vkAllocateDescriptorSets"
-        );
-        let update_sets = sym!(inst, PFN_vkUpdateDescriptorSets, c"vkUpdateDescriptorSets");
-
-        let mut smi: VkShaderModuleCreateInfo = zeroed();
-        smi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        let code: Vec<u32> = (PASS_SPV.as_chunks().0.iter())
-            .map(|&word| u32::from_le_bytes(word))
-            .collect();
-        smi.codeSize = PASS_SPV.len();
-        smi.pCode = code.as_ptr();
-        // SAFETY: valid create info, over code that outlives the call.
-        ok("vkCreateShaderModule", unsafe {
-            create_shader(dev, &smi, null(), &mut pass.shader)
-        })?;
-
-        let mut bindings: [VkDescriptorSetLayoutBinding; 3] = [zeroed(); 3];
-        for (i, b) in bindings.iter_mut().enumerate() {
-            b.binding = i as u32;
-            b.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            b.descriptorCount = 1;
-            b.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-        }
-        let mut dsli: VkDescriptorSetLayoutCreateInfo = zeroed();
-        dsli.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        dsli.bindingCount = bindings.len() as u32;
-        dsli.pBindings = bindings.as_ptr();
-        // SAFETY: valid layout create info.
-        ok("vkCreateDescriptorSetLayout", unsafe {
-            create_dsl(dev, &dsli, null(), &mut pass.dsl)
-        })?;
-
-        let push_range = VkPushConstantRange {
-            stageFlags: VK_SHADER_STAGE_COMPUTE_BIT,
-            offset: 0,
-            size: 8,
-        };
-        let mut pli: VkPipelineLayoutCreateInfo = zeroed();
-        pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        pli.setLayoutCount = 1;
-        pli.pSetLayouts = &pass.dsl;
-        pli.pushConstantRangeCount = 1;
-        pli.pPushConstantRanges = &push_range;
-        // SAFETY: valid pipeline layout create info.
-        ok("vkCreatePipelineLayout", unsafe {
-            create_pl(dev, &pli, null(), &mut pass.pl)
-        })?;
-
-        let mut stage: VkPipelineShaderStageCreateInfo = zeroed();
-        stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        stage.module = pass.shader;
-        stage.pName = c"main".as_ptr();
-        let mut cpi: VkComputePipelineCreateInfo = zeroed();
-        cpi.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-        cpi.stage = stage;
-        cpi.layout = pass.pl;
-        // SAFETY: valid compute pipeline create info.
-        ok("vkCreateComputePipelines", unsafe {
-            create_pipe(dev, 0, 1, &cpi, null(), &mut pass.pipe)
-        })?;
-
-        let psize = VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            descriptorCount: 3,
-        };
-        let mut dpi: VkDescriptorPoolCreateInfo = zeroed();
-        dpi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dpi.maxSets = 1;
-        dpi.poolSizeCount = 1;
-        dpi.pPoolSizes = &psize;
-        // SAFETY: valid descriptor pool create info.
-        ok("vkCreateDescriptorPool", unsafe {
-            create_dpool(dev, &dpi, null(), &mut pass.dpool)
-        })?;
-
-        let mut dai: VkDescriptorSetAllocateInfo = zeroed();
-        dai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        dai.descriptorPool = pass.dpool;
-        dai.descriptorSetCount = 1;
-        dai.pSetLayouts = &pass.dsl;
-        let mut set: VkDescriptorSet = 0;
-        // SAFETY: valid allocate info.
-        ok("vkAllocateDescriptorSets", unsafe {
-            alloc_sets(dev, &dai, &mut set)
-        })?;
-
-        let infos = bufs.map(|buffer| VkDescriptorBufferInfo {
-            buffer,
-            offset: 0,
-            range: VK_WHOLE_SIZE,
-        });
-        let mut writes: [VkWriteDescriptorSet; 3] = [zeroed(); 3];
-        for (i, wr) in writes.iter_mut().enumerate() {
-            wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            wr.dstSet = set;
-            wr.dstBinding = i as u32;
-            wr.descriptorCount = 1;
-            wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            wr.pBufferInfo = &infos[i];
-        }
-        // SAFETY: valid descriptor writes.
-        unsafe { update_sets(dev, writes.len() as u32, writes.as_ptr(), 0, null()) };
-        Ok(set)
-    }
-
-    fn dispatch_and_wait(
-        pass: &mut Pass,
-        opened: &OpenDev,
-        set: VkDescriptorSet,
-        shape: Shape,
-    ) -> Result<Duration, String> {
-        let (inst, dev) = (pass.inst, pass.dev);
-        let create_cpool = sym!(inst, PFN_vkCreateCommandPool, c"vkCreateCommandPool");
-        let alloc_cbs = sym!(
-            inst,
-            PFN_vkAllocateCommandBuffers,
-            c"vkAllocateCommandBuffers"
-        );
-        let begin_cb = sym!(inst, PFN_vkBeginCommandBuffer, c"vkBeginCommandBuffer");
-        let end_cb = sym!(inst, PFN_vkEndCommandBuffer, c"vkEndCommandBuffer");
-        let cmd_bind_pipe = sym!(inst, PFN_vkCmdBindPipeline, c"vkCmdBindPipeline");
-        let cmd_bind_sets = sym!(
-            inst,
-            PFN_vkCmdBindDescriptorSets,
-            c"vkCmdBindDescriptorSets"
-        );
-        let cmd_push = sym!(inst, PFN_vkCmdPushConstants, c"vkCmdPushConstants");
-        let cmd_dispatch = sym!(inst, PFN_vkCmdDispatch, c"vkCmdDispatch");
-        let create_fence = sym!(inst, PFN_vkCreateFence, c"vkCreateFence");
-        let submit = sym!(inst, PFN_vkQueueSubmit, c"vkQueueSubmit");
-        let wait_fences = sym!(inst, PFN_vkWaitForFences, c"vkWaitForFences");
-
-        let mut cpool_i: VkCommandPoolCreateInfo = zeroed();
-        cpool_i.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-        cpool_i.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        cpool_i.queueFamilyIndex = opened.family;
-        // SAFETY: valid command pool create info.
-        ok("vkCreateCommandPool", unsafe {
-            create_cpool(dev, &cpool_i, null(), &mut pass.cpool)
-        })?;
-
-        let mut cai: VkCommandBufferAllocateInfo = zeroed();
-        cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        cai.commandPool = pass.cpool;
-        cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        cai.commandBufferCount = 1;
-        // SAFETY: valid command buffer allocate info.
-        ok("vkAllocateCommandBuffers", unsafe {
-            alloc_cbs(dev, &cai, &mut pass.cb)
-        })?;
-
-        let mut bi: VkCommandBufferBeginInfo = zeroed();
-        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        let push = [shape.k / 16, shape.n / 16];
-        let cb = pass.cb;
-        // SAFETY: valid command buffer recording sequence.
-        unsafe {
-            ok("vkBeginCommandBuffer", begin_cb(cb, &bi))?;
-            cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pass.pipe);
-            cmd_bind_sets(
-                cb,
-                VK_PIPELINE_BIND_POINT_COMPUTE,
-                pass.pl,
-                0,
-                1,
-                &set,
-                0,
-                null(),
-            );
-            cmd_push(
-                cb,
-                pass.pl,
-                VK_SHADER_STAGE_COMPUTE_BIT,
-                0,
-                8,
-                push.as_ptr().cast(),
-            );
-            cmd_dispatch(cb, shape.m / 16, shape.n / 16, 1);
-            ok("vkEndCommandBuffer", end_cb(cb))?;
         }
 
-        let mut fci: VkFenceCreateInfo = zeroed();
-        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        // SAFETY: valid fence create info.
-        ok("vkCreateFence", unsafe {
-            create_fence(dev, &fci, null(), &mut pass.fence)
-        })?;
+        fn pipeline_and_set(
+            &mut self,
+            bufs: [vk::VkBuffer; 3],
+        ) -> Result<vk::VkDescriptorSet, Fail> {
+            let (vk, dev) = (&self.vk, self.dev);
+            let mut smi: vk::VkShaderModuleCreateInfo = headed();
+            let code: Vec<u32> = (PASS_SPV.as_chunks().0.iter())
+                .map(|&word| u32::from_le_bytes(word))
+                .collect();
+            smi.codeSize = PASS_SPV.len();
+            smi.pCode = code.as_ptr();
+            // SAFETY: valid create info, over code that outlives the call.
+            ok(unsafe { (vk.create_shader)(dev, &smi, null(), &mut self.shader) })?;
 
-        let mut si: VkSubmitInfo = zeroed();
-        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &pass.cb;
-        let t0 = Instant::now();
-        // SAFETY: valid queue, submit info, and unsignalled fence.
-        ok("vkQueueSubmit", unsafe {
-            submit(opened.queue, 1, &si, pass.fence)
-        })?;
-        // SAFETY: valid device and live fence.
-        ok("vkWaitForFences", unsafe {
-            wait_fences(dev, 1, &pass.fence, 1, WAIT_NS)
-        })?;
-        Ok(t0.elapsed())
+            let bindings = [0, 1, 2].map(|binding| vk::VkDescriptorSetLayoutBinding {
+                binding,
+                descriptorType: vk::VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                descriptorCount: 1,
+                stageFlags: vk::VK_SHADER_STAGE_COMPUTE_BIT,
+                pImmutableSamplers: null(),
+            });
+            let mut dsli: vk::VkDescriptorSetLayoutCreateInfo = headed();
+            dsli.bindingCount = bindings.len() as u32;
+            dsli.pBindings = bindings.as_ptr();
+            // SAFETY: valid layout create info.
+            ok(unsafe { (vk.create_set_layout)(dev, &dsli, null(), &mut self.dsl) })?;
+
+            let push_range = vk::VkPushConstantRange {
+                stageFlags: vk::VK_SHADER_STAGE_COMPUTE_BIT,
+                offset: 0,
+                size: 8,
+            };
+            let mut pli: vk::VkPipelineLayoutCreateInfo = headed();
+            pli.setLayoutCount = 1;
+            pli.pSetLayouts = &self.dsl;
+            pli.pushConstantRangeCount = 1;
+            pli.pPushConstantRanges = &push_range;
+            // SAFETY: valid pipeline layout create info.
+            ok(unsafe { (vk.create_layout)(dev, &pli, null(), &mut self.pl) })?;
+
+            let mut cpi: vk::VkComputePipelineCreateInfo = headed();
+            cpi.stage = headed();
+            cpi.stage.stage = vk::VK_SHADER_STAGE_COMPUTE_BIT;
+            cpi.stage.module = self.shader;
+            cpi.stage.pName = c"main".as_ptr();
+            cpi.layout = self.pl;
+            // SAFETY: valid compute pipeline create info.
+            ok(unsafe { (vk.create_pipelines)(dev, 0, 1, &cpi, null(), &mut self.pipe) })?;
+
+            let psize = vk::VkDescriptorPoolSize {
+                type_: vk::VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                descriptorCount: 3,
+            };
+            let mut dpi: vk::VkDescriptorPoolCreateInfo = headed();
+            dpi.maxSets = 1;
+            dpi.poolSizeCount = 1;
+            dpi.pPoolSizes = &psize;
+            // SAFETY: valid descriptor pool create info.
+            ok(unsafe { (vk.create_set_pool)(dev, &dpi, null(), &mut self.dpool) })?;
+
+            let mut dai: vk::VkDescriptorSetAllocateInfo = headed();
+            dai.descriptorPool = self.dpool;
+            dai.descriptorSetCount = 1;
+            dai.pSetLayouts = &self.dsl;
+            let mut set = 0;
+            // SAFETY: valid allocate info.
+            ok(unsafe { (vk.allocate_sets)(dev, &dai, &mut set) })?;
+
+            let infos = bufs.map(|buffer| vk::VkDescriptorBufferInfo {
+                buffer,
+                offset: 0,
+                range: vk::VK_WHOLE_SIZE,
+            });
+            let mut write: vk::VkWriteDescriptorSet = headed();
+            write.dstSet = set;
+            write.descriptorCount = infos.len() as u32;
+            write.descriptorType = vk::VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            write.pBufferInfo = infos.as_ptr();
+            // SAFETY: one write, which runs on over the bindings after its
+            // first, all alike.
+            unsafe { (vk.update_sets)(dev, 1, &write, 0, null()) };
+            Ok(set)
+        }
+
+        fn dispatch_and_wait(
+            &mut self,
+            set: vk::VkDescriptorSet,
+            shape: Shape,
+        ) -> Result<Duration, Fail> {
+            const COMPUTE: vk::VkPipelineBindPoint = vk::VK_PIPELINE_BIND_POINT_COMPUTE;
+            let (vk, dev) = (&self.vk, self.dev);
+            let mut cpool_i: vk::VkCommandPoolCreateInfo = headed();
+            cpool_i.queueFamilyIndex = self.family;
+            // SAFETY: valid command pool create info.
+            ok(unsafe { (vk.create_pool)(dev, &cpool_i, null(), &mut self.cpool) })?;
+
+            let mut cai: vk::VkCommandBufferAllocateInfo = headed();
+            cai.commandPool = self.cpool;
+            cai.level = vk::VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            cai.commandBufferCount = 1;
+            let mut cb = null_mut();
+            // SAFETY: valid command buffer allocate info.
+            ok(unsafe { (vk.allocate_buffers)(dev, &cai, &mut cb) })?;
+
+            let push = [shape.k / 16, shape.n / 16];
+            let push = push.as_ptr().cast();
+            // SAFETY: valid command buffer recording sequence.
+            unsafe {
+                ok((vk.begin)(cb, &headed()))?;
+                (vk.bind_pipeline)(cb, COMPUTE, self.pipe);
+                (vk.bind_sets)(cb, COMPUTE, self.pl, 0, 1, &set, 0, null());
+                (vk.push)(cb, self.pl, vk::VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, push);
+                (vk.dispatch)(cb, shape.m / 16, shape.n / 16, 1);
+                ok((vk.end)(cb))?;
+            }
+
+            // SAFETY: valid fence create info.
+            ok(unsafe { (vk.create_fence)(dev, &headed(), null(), &mut self.fence) })?;
+            let mut si: vk::VkSubmitInfo = headed();
+            si.commandBufferCount = 1;
+            si.pCommandBuffers = &cb;
+            let t0 = Instant::now();
+            // SAFETY: valid queue, submit info, and unsignalled fence.
+            ok(unsafe { (vk.submit)(self.queue, 1, &si, self.fence) })?;
+            // SAFETY: valid device and live fence.
+            ok(unsafe { (vk.wait)(dev, 1, &self.fence, 1, WAIT_NS) })?;
+            Ok(t0.elapsed())
+        }
     }
 
-    fn check_output(y: &Buf, shape: Shape) -> Result<(), String> {
+    fn check_output(y: &Buf, shape: Shape) -> Result<(), Fail> {
         let sums = Sums::new(shape.k);
         let mut bad = 0u64;
         let mut first: Option<Wrong> = None;
@@ -3606,7 +2981,8 @@ mod pass {
                 w.col,
                 w.got,
                 w.want,
-            ));
+            )
+            .into());
         }
         Ok(())
     }
