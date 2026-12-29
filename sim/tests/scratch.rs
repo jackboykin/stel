@@ -1,4 +1,5 @@
 use stel_compiler::BindingKind::SingleSlot;
+use stel_compiler::WaveSize;
 
 use crate::{Shader, dispatch, words};
 
@@ -194,4 +195,12 @@ fn vgpr_spilling_survives_a_rotation_inside_a_nested_divergent_loop() {
         });
         assert_eq!(g, acc, "lane {i}");
     }
+}
+
+#[test]
+fn few_registers_send_a_shader_to_scratch() {
+    let sh = Shader::new("flow/wide", 2, 8);
+    let held = [0, 2].map(|budget| sh.compiled(WaveSize::W32, budget).scratch_bytes_per_wave);
+    assert_eq!(held[0], 0);
+    assert_ne!(held[1], 0);
 }

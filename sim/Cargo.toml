@@ -9,6 +9,9 @@ autotests = false
 stel-compiler = { path = "../compiler" }
 stel-core = { path = "../core" }
 
+[dev-dependencies]
+stel-interp = { path = "../interp" }
+
 # One program, so the shaders it builds are built once.
 [[test]]
 name = "shaders"

@@ -79,6 +79,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "stel-interp"
+version = "0.1.0"
+
+[[package]]
 name = "stel-lint"
 version = "0.1.0"
 
@@ -97,6 +101,7 @@ version = "0.1.0"
 dependencies = [
  "stel-compiler",
  "stel-core",
+ "stel-interp",
 ]
 
 [[package]]
