@@ -23,11 +23,11 @@
 //! - `WMMAHazard`: a `v_wmma` reading as a matrix a VGPR the `v_wmma`
 //!   before it wrote requires a VALU instruction between the two.
 
-use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::decode::{self, Dst, EXEC_HI, EXEC_LO, Inst, M0, NULL, Op, Src, Unit, VCC_HI, VCC_LO};
+use super::decode::{self, Dst, Inst, NULL, Op, Src, Unit, VCC_HI, VCC_LO};
+use super::effects::{VGPR_BASE, collect_reads_writes};
+use super::waitcheck::{Counter, counts_on, reg_name, waits};
 use crate::WaveSize;
 use crate::record::CompileError;
 
@@ -146,18 +146,8 @@ impl VgprSet {
         self.0[usize::from(r >> 6)] |= 1u64 << (r & 63);
     }
 
-    fn set_range(&mut self, start: u8, count: u8) {
-        for k in 0..count {
-            self.set(start.saturating_add(k));
-        }
-    }
-
     fn contains(&self, r: u8) -> bool {
         (self.0[usize::from(r >> 6)] >> (r & 63)) & 1 != 0
-    }
-
-    fn clear(&mut self) {
-        self.0 = [0; 4];
     }
 
     fn join(&mut self, other: &Self) -> bool {
@@ -181,12 +171,7 @@ struct HazardState {
     /// SGPRs (`reg < NULL`) read by VALU and then written by SALU: number of
     /// non-SOPP SALU instructions elapsed since the write (`0..11`, `11` = expired).
     valu_then_salu: [u8; NUM_SGPRS],
-    /// VGPRs used (read or written) by pending VMEM load / sample / store / DS
-    /// for `LdsDirectVMEMHazard`.
-    vgpr_vmem_load: VgprSet,
-    vgpr_vmem_sample: VgprSet,
-    vgpr_vmem_store: VgprSet,
-    vgpr_ds: VgprSet,
+    vgpr_vmem: [(Counter, VgprSet); 4],
     /// Minimum non-transcendental VALU instructions since the last VALU read or
     /// write of each VGPR (`0..16`, `16` = safe) for `LdsDirectVALUHazard`.
     valu_age: [u8; NUM_VGPRS],
@@ -201,10 +186,8 @@ impl Default for HazardState {
             sgpr_read_by_valu: 0,
             valu_then_valu: 0,
             valu_then_salu: [SALU_EXPIRY_VALU; NUM_SGPRS],
-            vgpr_vmem_load: VgprSet::EMPTY,
-            vgpr_vmem_sample: VgprSet::EMPTY,
-            vgpr_vmem_store: VgprSet::EMPTY,
-            vgpr_ds: VgprSet::EMPTY,
+            vgpr_vmem: [Counter::Load, Counter::Sample, Counter::Store, Counter::Ds]
+                .map(|counter| (counter, VgprSet::EMPTY)),
             valu_age: [VALU_AGE_SAFE; NUM_VGPRS],
             vgpr_wmma: VgprSet::EMPTY,
             prev_is_snop: false,
@@ -214,30 +197,17 @@ impl Default for HazardState {
 
 impl HazardState {
     fn join(&mut self, other: &Self) -> bool {
-        let mut changed = false;
-        if (self.sgpr_read_by_valu | other.sgpr_read_by_valu) != self.sgpr_read_by_valu {
-            self.sgpr_read_by_valu |= other.sgpr_read_by_valu;
-            changed = true;
+        let (read, wrote) = (self.sgpr_read_by_valu, self.valu_then_valu);
+        self.sgpr_read_by_valu |= other.sgpr_read_by_valu;
+        self.valu_then_valu |= other.valu_then_valu;
+        let mut changed = (read, wrote) != (self.sgpr_read_by_valu, self.valu_then_valu);
+        let ages = self.valu_then_salu.iter_mut().zip(&other.valu_then_salu);
+        for (a, &b) in ages.chain(self.valu_age.iter_mut().zip(&other.valu_age)) {
+            changed |= b < *a;
+            *a = b.min(*a);
         }
-        if (self.valu_then_valu | other.valu_then_valu) != self.valu_then_valu {
-            self.valu_then_valu |= other.valu_then_valu;
-            changed = true;
-        }
-        for (a, &b) in self.valu_then_salu.iter_mut().zip(&other.valu_then_salu) {
-            if b < *a {
-                *a = b;
-                changed = true;
-            }
-        }
-        changed |= self.vgpr_vmem_load.join(&other.vgpr_vmem_load);
-        changed |= self.vgpr_vmem_sample.join(&other.vgpr_vmem_sample);
-        changed |= self.vgpr_vmem_store.join(&other.vgpr_vmem_store);
-        changed |= self.vgpr_ds.join(&other.vgpr_ds);
-        for (a, &b) in self.valu_age.iter_mut().zip(&other.valu_age) {
-            if b < *a {
-                *a = b;
-                changed = true;
-            }
+        for ((_, a), (_, b)) in self.vgpr_vmem.iter_mut().zip(&other.vgpr_vmem) {
+            changed |= a.join(b);
         }
         changed |= self.vgpr_wmma.join(&other.vgpr_wmma);
         if self.prev_is_snop && !other.prev_is_snop {
@@ -246,88 +216,50 @@ impl HazardState {
         }
         changed
     }
-
-    fn clear_vmem_ds_vgprs(&mut self) {
-        self.vgpr_vmem_load.clear();
-        self.vgpr_vmem_sample.clear();
-        self.vgpr_vmem_store.clear();
-        self.vgpr_ds.clear();
-    }
 }
 
-fn sgpr_name(r: u8) -> String {
-    match r {
-        VCC_LO => "vcc_lo".into(),
-        VCC_HI => "vcc_hi".into(),
-        NULL => "null".into(),
-        M0 => "m0".into(),
-        EXEC_LO => "exec_lo".into(),
-        EXEC_HI => "exec_hi".into(),
-        0..=105 => format!("s{r}"),
-        108..=123 => format!("ttmp{}", r - 108),
-        _ => format!("s{r}"),
-    }
+fn sgprs(regs: &[u16]) -> impl Iterator<Item = u8> + '_ {
+    let below = regs.iter().filter(|&&r| r < u16::from(NULL));
+    below.map(|&r| r as u8)
 }
 
-fn collect_sgpr_reads(inst: &Inst, wave: WaveSize, out: &mut Vec<u8>) {
-    out.clear();
-    let mut push = |r: u8| {
-        if r < NULL {
-            out.push(r);
-        }
-    };
-    match inst.unit {
-        Unit::Valu => {
-            for (&s, dwords) in inst.src.iter().zip(inst.op.dwords_in(wave).1) {
-                if let Src::Sgpr(r) = s {
-                    (0..dwords).for_each(|k| push(r.saturating_add(k)));
-                }
-            }
-            if let Some(y) = inst.dual {
-                for &s in &y.src {
-                    if let Src::Sgpr(r) = s {
-                        push(r);
-                    }
-                }
-            }
-        }
-        Unit::Salu => {
-            if matches!(inst.op, Op::SAddkCoI32 | Op::SMulkI32)
-                && let Dst::Sgpr(r) = inst.dst
-            {
-                push(r);
-            }
-            for (&s, dwords) in inst.src.iter().zip(inst.op.dwords().1) {
-                if let Src::Sgpr(r) = s {
-                    (0..dwords).for_each(|k| push(r.saturating_add(k)));
-                }
-            }
-        }
-        Unit::Sopp if matches!(inst.op, Op::SCbranchVccz | Op::SCbranchVccnz) => {
-            (0..wave.mask_dwords()).for_each(|k| push(VCC_LO + k));
-        }
-        _ => {}
+fn vgprs(regs: &[u16]) -> impl Iterator<Item = u8> + '_ {
+    let above = regs.iter().filter(|&&r| r >= VGPR_BASE);
+    above.map(|&r| (r - VGPR_BASE) as u8)
+}
+
+struct At<'a> {
+    pc: usize,
+    inst: &'a Inst,
+    reads: &'a [u16],
+    writes: &'a [u16],
+    wait: DepctrWait,
+}
+
+impl At<'_> {
+    fn refuse(&self, what: core::fmt::Arguments<'_>) -> Result<(), CompileError> {
+        Err(super::refused("hazardcheck", self.pc, self.inst.op, what))
+    }
+
+    fn vgprs(&self) -> impl Iterator<Item = u8> + '_ {
+        vgprs(self.reads).chain(vgprs(self.writes))
     }
 }
 
 fn check_and_step_valu_read_sgpr(
-    pc: usize,
-    inst: &Inst,
-    wait: DepctrWait,
+    at: &At<'_>,
     state: &mut HazardState,
     verify: bool,
-    wave: WaveSize,
 ) -> Result<(), CompileError> {
+    let &At { inst, wait, .. } = at;
     let is_valu = inst.unit == Unit::Valu;
     let is_salu_read =
         inst.unit == Unit::Salu || matches!(inst.op, Op::SCbranchVccz | Op::SCbranchVccnz);
 
     if is_valu || is_salu_read {
-        let mut reads = Vec::new();
-        collect_sgpr_reads(inst, wave, &mut reads);
-        for r in reads {
+        for r in sgprs(at.reads) {
             if verify {
-                check_sgpr_read(pc, inst, wait, state, r)?;
+                check_sgpr_read(at, state, r)?;
             }
             if is_valu {
                 state.sgpr_read_by_valu |= 1u64 << (r / 2);
@@ -353,23 +285,12 @@ fn check_and_step_valu_read_sgpr(
         state.valu_then_valu &= !vcc;
     }
 
-    if is_valu {
-        for (dst, dwords) in [(inst.dst, 1), (inst.sdst, wave.mask_dwords())] {
-            let Dst::Sgpr(r) = dst else { continue };
-            for reg in (r..NULL).take(usize::from(dwords)) {
-                if (state.sgpr_read_by_valu >> (reg / 2)) & 1 != 0 {
-                    state.valu_then_valu |= 1u128 << reg;
-                }
-            }
-        }
-    } else if inst.unit == Unit::Salu
-        && let Dst::Sgpr(r) = inst.dst
-    {
-        for k in 0..inst.op.dwords().0 {
-            let reg = r.saturating_add(k);
-            if reg < NULL && (state.sgpr_read_by_valu >> (reg / 2)) & 1 != 0 {
-                state.valu_then_salu[usize::from(reg)] = 0;
-            }
+    for reg in sgprs(at.writes) {
+        let read = (state.sgpr_read_by_valu >> (reg / 2)) & 1 != 0;
+        if read && is_valu {
+            state.valu_then_valu |= 1u128 << reg;
+        } else if read && inst.unit == Unit::Salu {
+            state.valu_then_salu[usize::from(reg)] = 0;
         }
     }
 
@@ -377,14 +298,9 @@ fn check_and_step_valu_read_sgpr(
 }
 
 /// Refuses a read of `r` that a `VALUReadSGPRHazard` still covers.
-fn check_sgpr_read(
-    pc: usize,
-    inst: &Inst,
-    wait: DepctrWait,
-    state: &HazardState,
-    r: u8,
-) -> Result<(), CompileError> {
-    let is_valu = inst.unit == Unit::Valu;
+fn check_sgpr_read(at: &At<'_>, state: &HazardState, r: u8) -> Result<(), CompileError> {
+    let is_valu = at.inst.unit == Unit::Valu;
+    let name = reg_name(r.into());
     let expiry = if is_valu {
         SALU_EXPIRY_VALU
     } else {
@@ -392,191 +308,60 @@ fn check_sgpr_read(
     };
     let age = state.valu_then_salu[usize::from(r)];
     if age < expiry {
-        return Err(CompileError::new(format!(
-            "hazardcheck: word {pc} (byte {:#x}) {} reads {} written by SALU {age} SALUs ago after VALU read (VALUReadSGPRHazard, need s_wait_alu depctr_sa_sdst(0))",
-            pc * 4,
-            inst.op.name(),
-            sgpr_name(r),
-        )));
+        return at.refuse(format_args!(
+            "reads {name} written by SALU {age} SALUs ago after VALU read (VALUReadSGPRHazard, need s_wait_alu depctr_sa_sdst(0))"
+        ));
     }
     if !is_valu || (state.valu_then_valu >> r) & 1 == 0 {
         return Ok(());
     }
     let (dep, waited) = if r == VCC_LO || r == VCC_HI {
-        ("depctr_va_vcc(0)", wait.va_vcc == 0)
+        ("depctr_va_vcc(0)", at.wait.va_vcc == 0)
     } else {
-        ("depctr_va_sdst(0)", wait.va_sdst == 0)
+        ("depctr_va_sdst(0)", at.wait.va_sdst == 0)
     };
     if waited {
         return Ok(());
     }
-    Err(CompileError::new(format!(
-        "hazardcheck: word {pc} (byte {:#x}) {} reads {} written by VALU after VALU read (VALUReadSGPRHazard, need s_wait_alu {dep})",
-        pc * 4,
-        inst.op.name(),
-        sgpr_name(r)
-    )))
-}
-
-fn record_vmem_ds_vgprs(inst: &Inst, state: &mut HazardState) {
-    match inst.unit {
-        Unit::Buffer => {
-            let is_store =
-                inst.op.is(decode::STORE) || (inst.op.is(decode::ATOMIC) && inst.dst == Dst::None);
-            let target = if is_store {
-                &mut state.vgpr_vmem_store
-            } else {
-                &mut state.vgpr_vmem_load
-            };
-            let addr_n = u8::from(inst.mem.idxen) + u8::from(inst.mem.offen);
-            target.set_range(inst.mem.vaddr, addr_n);
-            let data_n = inst.op.shape().data + u8::from(!is_store && inst.mem.tfe);
-            target.set_range(inst.mem.data, data_n);
-        }
-        Unit::Global => {
-            let target = if inst.dst == Dst::None {
-                &mut state.vgpr_vmem_store
-            } else {
-                &mut state.vgpr_vmem_load
-            };
-            let n = inst.op.shape().data;
-            let addr_n = if inst.mem.base == NULL { 2 } else { 1 };
-            target.set_range(inst.mem.vaddr, addr_n);
-            if !inst.op.is(decode::LOAD) {
-                target.set_range(inst.mem.data, n);
-            }
-            if let Dst::Vgpr(d) = inst.dst {
-                target.set_range(d, inst.op.shape().out);
-            }
-        }
-        Unit::Scratch => {
-            let target = if inst.dst == Dst::None {
-                &mut state.vgpr_vmem_store
-            } else {
-                &mut state.vgpr_vmem_load
-            };
-            let n = inst.op.shape().data;
-            if inst.mem.offen {
-                target.set_range(inst.mem.vaddr, 1);
-            }
-            if inst.op.is(decode::STORE) {
-                target.set_range(inst.mem.data, n);
-            }
-            if let Dst::Vgpr(d) = inst.dst {
-                target.set_range(d, n);
-            }
-        }
-        Unit::Image => {
-            let g = inst.img;
-            let is_store = decode::image_returns_nothing(inst);
-            let target = if is_store {
-                &mut state.vgpr_vmem_store
-            } else if decode::is_image_sample(inst.op) {
-                &mut state.vgpr_vmem_sample
-            } else {
-                &mut state.vgpr_vmem_load
-            };
-            let raw = decode::image_coord_count(inst.op, g.dim);
-            let n_coords = if g.a16 { raw.div_ceil(2) } else { raw };
-            let slots = if decode::is_image_sample(inst.op) {
-                4
-            } else {
-                5
-            };
-            for &v in &g.addr[..n_coords.min(slots)] {
-                target.set(v);
-            }
-            if n_coords > slots {
-                target.set_range(g.addr[slots - 1], (n_coords - slots + 1) as u8);
-            }
-            let reads_data = decode::image_reads_data(inst.op);
-            target.set_range(g.data, decode::image_data_dwords(inst.op, g, reads_data));
-        }
-        Unit::Lds => {
-            state.vgpr_ds.set(inst.mem.base);
-            let n = inst.op.shape().data;
-            if decode::ds_reads_data(inst.op) {
-                state.vgpr_ds.set_range(inst.mem.data, n);
-            }
-            if inst.op == Op::DsCmpstoreRtnB32 {
-                state.vgpr_ds.set(inst.mem.data1);
-            }
-            if let (false, Dst::Vgpr(d)) = (inst.op.is(decode::STORE), inst.dst) {
-                state.vgpr_ds.set_range(d, n);
-            }
-        }
-        _ => {}
-    }
+    at.refuse(format_args!(
+        "reads {name} written by VALU after VALU read (VALUReadSGPRHazard, need s_wait_alu {dep})"
+    ))
 }
 
 fn check_and_step_ldsdir_hazards(
-    pc: usize,
-    inst: &Inst,
-    wait: DepctrWait,
+    at: &At<'_>,
     state: &mut HazardState,
     verify: bool,
-    wave: WaveSize,
 ) -> Result<(), CompileError> {
-    // LdsDirectVALUHazard: check before applying ldsdir's own wait_va_vdst.
+    let &At { inst, wait, .. } = at;
     if inst.unit == Unit::LdsDir
         && let Dst::Vgpr(d) = inst.dst
+        && verify
     {
-        let age = state.valu_age[usize::from(d)];
-        if verify && age < VALU_AGE_SAFE && inst.ldsdir.wait_vdst > age {
-            return Err(CompileError::new(format!(
-                "hazardcheck: word {pc} (byte {:#x}) {} writes v{d} with wait_va_vdst:{}, but VALU used v{d} {age} VALUs ago (LdsDirectVALUHazard)",
-                pc * 4,
-                inst.op.name(),
-                inst.ldsdir.wait_vdst
-            )));
+        let (age, vdst) = (state.valu_age[usize::from(d)], inst.ldsdir.wait_vdst);
+        if age < VALU_AGE_SAFE && vdst > age {
+            return at.refuse(format_args!(
+                "writes v{d} with wait_va_vdst:{vdst}, but VALU used v{d} {age} VALUs ago (LdsDirectVALUHazard)"
+            ));
+        }
+        if wait.vm_vsrc > 0 && state.vgpr_vmem.iter().any(|(_, used)| used.contains(d)) {
+            return at.refuse(format_args!(
+                "writes v{d} with wait_vm_vsrc:1 while VMEM/DS uses v{d} (LdsDirectVMEMHazard)"
+            ));
         }
     }
 
-    // LdsDirectVMEMHazard: check if ldsdir skips waiting on vm_vsrc.
-    if inst.unit == Unit::LdsDir
-        && let Dst::Vgpr(d) = inst.dst
-        && wait.vm_vsrc > 0
-        && verify
-        && (state.vgpr_vmem_load.contains(d)
-            || state.vgpr_vmem_sample.contains(d)
-            || state.vgpr_vmem_store.contains(d)
-            || state.vgpr_ds.contains(d))
-    {
-        return Err(CompileError::new(format!(
-            "hazardcheck: word {pc} (byte {:#x}) {} writes v{d} with wait_vm_vsrc:1 while VMEM/DS uses v{d} (LdsDirectVMEMHazard)",
-            pc * 4,
-            inst.op.name()
-        )));
-    }
-
     // Update LdsDirectVMEMHazard tracking (`aco_insert_NOPs.cpp:1687-1732`).
-    record_vmem_ds_vgprs(inst, state);
-    if matches!(inst.unit, Unit::Valu | Unit::Export) || wait.vm_vsrc == 0 {
-        state.clear_vmem_ds_vgprs();
-    } else {
-        match inst.op {
-            Op::SWaitIdle => state.clear_vmem_ds_vgprs(),
-            Op::SWaitLoadcnt if (inst.imm & 0x3f) == 0 => state.vgpr_vmem_load.clear(),
-            Op::SWaitSamplecnt if (inst.imm & 0x3f) == 0 => state.vgpr_vmem_sample.clear(),
-            Op::SWaitStorecnt if (inst.imm & 0x3f) == 0 => state.vgpr_vmem_store.clear(),
-            Op::SWaitDscnt if (inst.imm & 0x3f) == 0 => state.vgpr_ds.clear(),
-            Op::SWaitLoadcntDscnt => {
-                if ((inst.imm >> 8) & 0x3f) == 0 {
-                    state.vgpr_vmem_load.clear();
-                }
-                if (inst.imm & 0x3f) == 0 {
-                    state.vgpr_ds.clear();
-                }
-            }
-            Op::SWaitStorecntDscnt => {
-                if ((inst.imm >> 8) & 0x3f) == 0 {
-                    state.vgpr_vmem_store.clear();
-                }
-                if (inst.imm & 0x3f) == 0 {
-                    state.vgpr_ds.clear();
-                }
-            }
-            _ => {}
+    let counter = counts_on(inst).map(|(counter, _)| counter);
+    let zero = waits(inst).into_iter().filter(|&(_, n)| n == 0);
+    let zero: Vec<Counter> = zero.map(|(counter, _)| counter).collect();
+    let all = matches!(inst.unit, Unit::Valu | Unit::Export) || wait.vm_vsrc == 0;
+    for (of, used) in &mut state.vgpr_vmem {
+        if counter == Some(*of) {
+            at.vgprs().for_each(|r| used.set(r));
+        }
+        if all || zero.contains(of) {
+            *used = VgprSet::EMPTY;
         }
     }
 
@@ -590,39 +375,19 @@ fn check_and_step_ldsdir_hazards(
                 *age = if trans { 0 } else { *age + 1 };
             }
         }
-        let (result, source) = inst.op.dwords_in(wave);
-        let mut touch = |r: u8, dwords: u8| {
-            let ages = state.valu_age.iter_mut().skip(usize::from(r));
-            ages.take(usize::from(dwords)).for_each(|age| *age = 0);
-        };
-        for (&s, &dwords) in inst.src.iter().zip(&source) {
-            if let Src::Vgpr(r) = s {
-                touch(r, dwords);
-            }
-        }
-        if let Dst::Vgpr(r) = inst.dst {
-            touch(r, result);
-        }
-        if let Some(y) = inst.dual {
-            for &s in &y.src {
-                if let Src::Vgpr(r) = s {
-                    touch(r, 1);
-                }
-            }
-            touch(y.dst, 1);
-        }
+        at.vgprs().for_each(|r| state.valu_age[usize::from(r)] = 0);
     }
 
     Ok(())
 }
 
 fn check_and_step_wmma(
-    pc: usize,
-    inst: &Inst,
+    at: &At<'_>,
     state: &mut HazardState,
     verify: bool,
     wave: WaveSize,
 ) -> Result<(), CompileError> {
+    let inst = at.inst;
     if inst.unit != Unit::Valu {
         return Ok(());
     }
@@ -630,23 +395,19 @@ fn check_and_step_wmma(
     if !inst.op.is(super::isa_defs::MATRIX) {
         return Ok(());
     }
-    let (result, source) = inst.op.dwords_in(wave);
+    let (_, source) = inst.op.dwords_in(wave);
     for (&s, &dwords) in inst.src.iter().zip(&source).take(2) {
         if let Src::Vgpr(r) = s
             && let Some(k) = (0..dwords).find(|&k| wrote.contains(r.saturating_add(k)))
             && verify
         {
-            return Err(CompileError::new(format!(
-                "hazardcheck: word {pc} (byte {:#x}) {} reads v{} written by the v_wmma before it (WMMAHazard, need a VALU instruction between)",
-                pc * 4,
-                inst.op.name(),
-                r.saturating_add(k),
-            )));
+            let r = r.saturating_add(k);
+            return at.refuse(format_args!(
+                "reads v{r} written by the v_wmma before it (WMMAHazard, need a VALU instruction between)"
+            ));
         }
     }
-    if let Dst::Vgpr(d) = inst.dst {
-        state.vgpr_wmma.set_range(d, result);
-    }
+    vgprs(at.writes).for_each(|r| state.vgpr_wmma.set(r));
     Ok(())
 }
 
@@ -658,23 +419,29 @@ fn step_block(
     wave: WaveSize,
 ) -> Result<(), CompileError> {
     let blk = &cfg.blocks[blk_idx];
+    let (mut reads, mut writes) = (Vec::new(), Vec::new());
     for di in &cfg.insts[blk.start..blk.end] {
         let inst = &di.inst;
+        collect_reads_writes(inst, wave, &mut reads, &mut writes);
+        let at = At {
+            pc: di.pc,
+            inst,
+            reads: &reads,
+            writes: &writes,
+            wait: parse_depctr_wait(inst),
+        };
         if verify
             && inst.op == Op::SSendmsg
             && inst.imm == SENDMSG_DEALLOC_VGPRS
             && !state.prev_is_snop
         {
-            return Err(CompileError::new(format!(
-                "hazardcheck: word {} (byte {:#x}) s_sendmsg(MSG_DEALLOC_VGPRS) requires an immediately preceding s_nop",
-                di.pc,
-                di.pc * 4
-            )));
+            return at.refuse(format_args!(
+                "(MSG_DEALLOC_VGPRS) requires an immediately preceding s_nop"
+            ));
         }
-        let wait = parse_depctr_wait(inst);
-        check_and_step_valu_read_sgpr(di.pc, inst, wait, state, verify, wave)?;
-        check_and_step_ldsdir_hazards(di.pc, inst, wait, state, verify, wave)?;
-        check_and_step_wmma(di.pc, inst, state, verify, wave)?;
+        check_and_step_valu_read_sgpr(&at, state, verify)?;
+        check_and_step_ldsdir_hazards(&at, state, verify)?;
+        check_and_step_wmma(&at, state, verify, wave)?;
         state.prev_is_snop = inst.op == Op::SNop;
     }
     Ok(())
@@ -692,6 +459,8 @@ pub fn check(code: &[u32], wave: WaveSize) -> Result<(), CompileError> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::format;
+
     use super::*;
     use crate::compile_compute;
     use crate::tests::{assemble, assemble_at, replace_first_op, ssbo_layout, words};

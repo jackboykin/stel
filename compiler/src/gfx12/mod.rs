@@ -65,6 +65,16 @@ fn flow<S: Clone + Default, E>(
     Ok(())
 }
 
+fn refused(
+    checker: &str,
+    pc: usize,
+    op: isa_defs::Op,
+    what: core::fmt::Arguments<'_>,
+) -> CompileError {
+    let (at, op) = (pc * 4, op.name());
+    CompileError::new(format!("{checker}: word {pc} (byte {at:#x}) {op} {what}"))
+}
+
 fn check_cfg<S: Clone + Default>(
     pass: &str,
     code: &[u32],

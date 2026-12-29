@@ -21,7 +21,7 @@ use crate::record::CompileError;
 
 /// Hardware wait counters on GFX12 (`aco_ir.cpp:wait_imm::max(GFX12)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Counter {
+pub(super) enum Counter {
     Load,
     Store,
     Sample,
@@ -30,6 +30,16 @@ enum Counter {
     Ds,
     Km,
 }
+
+const COUNTERS: [Counter; 7] = [
+    Counter::Load,
+    Counter::Store,
+    Counter::Sample,
+    Counter::Bvh,
+    Counter::Exp,
+    Counter::Ds,
+    Counter::Km,
+];
 
 impl Counter {
     fn name(self) -> &'static str {
@@ -111,19 +121,13 @@ impl WaitState {
                 }
             }
         }
-        if let Some(o) = other.lds_store {
-            let next = Some(self.lds_store.map_or(o, |cur| cur.min(o)));
-            if next != self.lds_store {
-                self.lds_store = next;
-                changed = true;
-            }
-        }
-        if let Some(o) = other.vmem_store {
-            let next = Some(self.vmem_store.map_or(o, |cur| cur.min(o)));
-            if next != self.vmem_store {
-                self.vmem_store = next;
-                changed = true;
-            }
+        for (mine, theirs) in [
+            (&mut self.lds_store, other.lds_store),
+            (&mut self.vmem_store, other.vmem_store),
+        ] {
+            let least = mine.iter().copied().chain(theirs).min();
+            changed |= least != *mine;
+            *mine = least;
         }
         changed
     }
@@ -131,24 +135,11 @@ impl WaitState {
     fn apply_wait(&mut self, counter: Counter, count: u8) {
         self.regs
             .retain(|&(_, c), p| c != counter || count > p.threshold);
-        if counter == Counter::Ds
-            && let Some(t) = self.lds_store
-            && count <= t
-        {
-            self.lds_store = None;
+        match counter {
+            Counter::Ds => self.lds_store = self.lds_store.filter(|&t| count > t),
+            Counter::Store => self.vmem_store = self.vmem_store.filter(|&t| count > t),
+            _ => {}
         }
-        if counter == Counter::Store
-            && let Some(t) = self.vmem_store
-            && count <= t
-        {
-            self.vmem_store = None;
-        }
-    }
-
-    fn apply_wait_idle(&mut self) {
-        self.regs.clear();
-        self.lds_store = None;
-        self.vmem_store = None;
     }
 
     fn advance_counter(&mut self, counter: Counter, event: u32) {
@@ -162,18 +153,12 @@ impl WaitState {
                 p.threshold = p.threshold.saturating_add(1).min(cap);
             }
         }
-        if counter == Counter::Ds
-            && event == EVENT_LDS
-            && let Some(t) = &mut self.lds_store
-        {
-            *t = t.saturating_add(1).min(cap);
-        }
-        if counter == Counter::Store
-            && event == EVENT_VMEM_STORE
-            && let Some(t) = &mut self.vmem_store
-        {
-            *t = t.saturating_add(1).min(cap);
-        }
+        let store = match (counter, event) {
+            (Counter::Ds, EVENT_LDS) => &mut self.lds_store,
+            (Counter::Store, EVENT_VMEM_STORE) => &mut self.vmem_store,
+            _ => return,
+        };
+        *store = store.map(|t| t.saturating_add(1).min(cap));
     }
 
     fn record_reg(&mut self, reg: u16, counter: Counter, event: u32, wait_on_read: bool) {
@@ -185,18 +170,16 @@ impl WaitState {
             events: event,
             wait_on_read,
         };
-        match self.regs.get_mut(&(reg, counter)) {
-            Some(cur) => {
+        self.regs
+            .entry((reg, counter))
+            .and_modify(|cur| {
                 cur.join(p);
-            }
-            None => {
-                self.regs.insert((reg, counter), p);
-            }
-        }
+            })
+            .or_insert(p);
     }
 }
 
-fn reg_name(reg: u16) -> String {
+pub(super) fn reg_name(reg: u16) -> String {
     if reg >= VGPR_BASE {
         return format!("v{}", reg - VGPR_BASE);
     }
@@ -222,40 +205,28 @@ fn exp_event(target: u8) -> u32 {
     }
 }
 
-fn apply_inst_waits(inst: &Inst, state: &mut WaitState) {
+pub(super) fn waits(inst: &Inst) -> Vec<(Counter, u8)> {
+    let two = |of| {
+        let both = [(of, inst.imm >> 8 & 0x3f), (Counter::Ds, inst.imm & 0x3f)];
+        let named = both.into_iter().filter(|&(_, n)| n != 0x3f);
+        named.map(|(c, n)| (c, n as u8)).collect()
+    };
+    let one = |c, mask| Vec::from([(c, (inst.imm & mask) as u8)]);
     match inst.op {
-        Op::SWaitLoadcnt => state.apply_wait(Counter::Load, (inst.imm & 0x3f) as u8),
-        Op::SWaitStorecnt => state.apply_wait(Counter::Store, (inst.imm & 0x3f) as u8),
-        Op::SWaitSamplecnt => state.apply_wait(Counter::Sample, (inst.imm & 0x3f) as u8),
-        Op::SWaitBvhcnt => state.apply_wait(Counter::Bvh, (inst.imm & 0x7) as u8),
-        Op::SWaitExpcnt => state.apply_wait(Counter::Exp, (inst.imm & 0x7) as u8),
-        Op::SWaitDscnt => state.apply_wait(Counter::Ds, (inst.imm & 0x3f) as u8),
-        Op::SWaitKmcnt => state.apply_wait(Counter::Km, (inst.imm & 0x1f) as u8),
-        Op::SWaitLoadcntDscnt => {
-            let load = ((inst.imm >> 8) & 0x3f) as u8;
-            let ds = (inst.imm & 0x3f) as u8;
-            if load != 0x3f {
-                state.apply_wait(Counter::Load, load);
-            }
-            if ds != 0x3f {
-                state.apply_wait(Counter::Ds, ds);
-            }
-        }
-        Op::SWaitStorecntDscnt => {
-            let store = ((inst.imm >> 8) & 0x3f) as u8;
-            let ds = (inst.imm & 0x3f) as u8;
-            if store != 0x3f {
-                state.apply_wait(Counter::Store, store);
-            }
-            if ds != 0x3f {
-                state.apply_wait(Counter::Ds, ds);
-            }
-        }
-        Op::SWaitIdle => state.apply_wait_idle(),
+        Op::SWaitLoadcnt => one(Counter::Load, 0x3f),
+        Op::SWaitStorecnt => one(Counter::Store, 0x3f),
+        Op::SWaitSamplecnt => one(Counter::Sample, 0x3f),
+        Op::SWaitBvhcnt => one(Counter::Bvh, 0x7),
+        Op::SWaitExpcnt => one(Counter::Exp, 0x7),
+        Op::SWaitDscnt => one(Counter::Ds, 0x3f),
+        Op::SWaitKmcnt => one(Counter::Km, 0x1f),
+        Op::SWaitLoadcntDscnt => two(Counter::Load),
+        Op::SWaitStorecntDscnt => two(Counter::Store),
+        Op::SWaitIdle => COUNTERS.map(|c| (c, 0)).into(),
         Op::VInterpP10F32 | Op::VInterpP2F32 if inst.wait_exp < 7 => {
-            state.apply_wait(Counter::Exp, inst.wait_exp);
+            [(Counter::Exp, inst.wait_exp)].into()
         }
-        _ => {}
+        _ => Vec::new(),
     }
 }
 
@@ -266,150 +237,95 @@ fn check_inst_operands(
     reads: &[u16],
     writes: &[u16],
 ) -> Result<(), CompileError> {
+    let refuse =
+        |what: core::fmt::Arguments<'_>| Err(super::refused("waitcheck", pc, inst.op, what));
     if inst.op == Op::SBarrierSignal {
-        if let Some(t) = state.lds_store {
-            return Err(CompileError::new(format!(
-                "waitcheck: word {pc} (byte {:#x}) {}: pending LDS store not drained by s_wait_dscnt (threshold {t})",
-                pc * 4,
-                inst.op.name()
-            )));
-        }
-        if let Some(t) = state.vmem_store {
-            return Err(CompileError::new(format!(
-                "waitcheck: word {pc} (byte {:#x}) {}: pending VMEM store not drained by s_wait_storecnt (threshold {t})",
-                pc * 4,
-                inst.op.name()
-            )));
+        for (store, what) in [
+            (state.lds_store, "LDS store not drained by s_wait_dscnt"),
+            (
+                state.vmem_store,
+                "VMEM store not drained by s_wait_storecnt",
+            ),
+        ] {
+            if let Some(t) = store {
+                return refuse(format_args!("has a pending {what} (threshold {t})"));
+            }
         }
     }
+    let pending = |doing: &str, reg: u16, counter: Counter, p: &Pending| {
+        let (reg, t) = (reg_name(reg), p.threshold);
+        let counter = counter.name();
+        refuse(format_args!(
+            "{doing} {reg} while pending on {counter} (threshold {t})"
+        ))
+    };
     if inst.op == Op::SSetpcB64
         && let Some((&(reg, counter), p)) = state.regs.iter().next()
     {
-        return Err(CompileError::new(format!(
-            "waitcheck: word {pc} (byte {:#x}) {} leaves {} pending on {} (threshold {})",
-            pc * 4,
-            inst.op.name(),
-            reg_name(reg),
-            counter.name(),
-            p.threshold
-        )));
+        return pending("leaves", reg, counter, p);
     }
+    let of = |r: u16| state.regs.iter().filter(move |((reg, _), _)| *reg == r);
     for &r in reads {
-        for (&(reg, counter), p) in &state.regs {
-            if reg == r && p.wait_on_read {
-                return Err(CompileError::new(format!(
-                    "waitcheck: word {pc} (byte {:#x}) {} reads {} while pending on {} (threshold {})",
-                    pc * 4,
-                    inst.op.name(),
-                    reg_name(r),
-                    counter.name(),
-                    p.threshold
-                )));
-            }
+        if let Some((&(_, counter), p)) = of(r).find(|(_, p)| p.wait_on_read) {
+            return pending("reads", r, counter, p);
         }
     }
     let is_ds_load = inst.unit == Unit::Lds && !inst.op.is(decode::STORE);
     for &w in writes {
-        for (&(reg, counter), p) in &state.regs {
-            if reg != w {
-                continue;
-            }
-            // LDS reads return in issue order (`aco_insert_waitcnt.cpp:445`).
-            if is_ds_load && counter == Counter::Ds && p.events == EVENT_LDS {
-                continue;
-            }
-            return Err(CompileError::new(format!(
-                "waitcheck: word {pc} (byte {:#x}) {} writes {} while pending on {} (threshold {})",
-                pc * 4,
-                inst.op.name(),
-                reg_name(w),
-                counter.name(),
-                p.threshold
-            )));
+        // LDS reads return in issue order (`aco_insert_waitcnt.cpp:445`).
+        let in_order =
+            |c: Counter, p: &Pending| is_ds_load && c == Counter::Ds && p.events == EVENT_LDS;
+        if let Some((&(_, counter), p)) = of(w).find(|((_, c), p)| !in_order(*c, p)) {
+            return pending("writes", w, counter, p);
         }
     }
     Ok(())
 }
 
-fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
-    match inst.unit {
-        Unit::Smem => {
-            state.advance_counter(Counter::Km, EVENT_SMEM);
-            for &w in writes {
-                state.record_reg(w, Counter::Km, EVENT_SMEM, true);
-            }
-        }
-        Unit::Buffer => {
-            let is_store =
-                inst.op.is(decode::STORE) || (inst.op.is(decode::ATOMIC) && inst.dst == Dst::None);
-            if is_store {
-                state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
-                state.vmem_store = Some(0);
-            } else {
-                state.advance_counter(Counter::Load, EVENT_VMEM);
-                for &w in writes {
-                    state.record_reg(w, Counter::Load, EVENT_VMEM, true);
-                }
-            }
-        }
+pub(super) fn counts_on(inst: &Inst) -> Option<(Counter, u32)> {
+    let store = match inst.unit {
         // An atomic that returns counts as a load, one that does not as a
         // store (`aco_insert_waitcnt.cpp`, `get_vmem_event`).
-        Unit::Global | Unit::Scratch => {
-            if inst.dst == Dst::None {
-                state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
-                state.vmem_store = Some(0);
-            } else {
-                state.advance_counter(Counter::Load, EVENT_VMEM);
-                for &w in writes {
-                    state.record_reg(w, Counter::Load, EVENT_VMEM, true);
-                }
+        Unit::Global | Unit::Scratch => inst.dst == Dst::None,
+        Unit::Buffer | Unit::Image => decode::image_returns_nothing(inst),
+        _ => false,
+    };
+    Some(match inst.unit {
+        Unit::Smem => (Counter::Km, EVENT_SMEM),
+        Unit::Lds => (Counter::Ds, EVENT_LDS),
+        Unit::LdsDir => (Counter::Exp, EVENT_LDSDIR),
+        Unit::Export => (Counter::Exp, exp_event(inst.exp.target)),
+        Unit::Sopp if inst.op == Op::SSendmsg => (Counter::Km, EVENT_SENDMSG),
+        Unit::Buffer | Unit::Global | Unit::Scratch | Unit::Image if store => {
+            (Counter::Store, EVENT_VMEM_STORE)
+        }
+        Unit::Image if decode::is_image_sample(inst.op) => (Counter::Sample, EVENT_VMEM_SAMPLE),
+        Unit::Buffer | Unit::Global | Unit::Scratch | Unit::Image => (Counter::Load, EVENT_VMEM),
+        Unit::Salu | Unit::Sopp | Unit::Valu => return None,
+    })
+}
+
+fn gen_inst_events(inst: &Inst, state: &mut WaitState, writes: &[u16]) {
+    let Some((counter, event)) = counts_on(inst) else {
+        return;
+    };
+    state.advance_counter(counter, event);
+    if event == EVENT_VMEM_STORE {
+        state.vmem_store = Some(0);
+    }
+    if inst.unit == Unit::Lds && (inst.op.is(decode::STORE) || inst.op.is(decode::ATOMIC)) {
+        state.lds_store = Some(0);
+    }
+    if inst.unit == Unit::Export {
+        for (k, &v) in inst.exp.vsrc.iter().enumerate() {
+            if inst.exp.en >> k & 1 != 0 {
+                state.record_reg(vgpr(v), counter, event, false);
             }
         }
-        Unit::Lds => {
-            state.advance_counter(Counter::Ds, EVENT_LDS);
-            if inst.op.is(decode::STORE) || inst.op.is(decode::ATOMIC) {
-                state.lds_store = Some(0);
-            }
-            for &w in writes {
-                state.record_reg(w, Counter::Ds, EVENT_LDS, true);
-            }
-        }
-        Unit::Image => {
-            if decode::image_returns_nothing(inst) {
-                state.advance_counter(Counter::Store, EVENT_VMEM_STORE);
-                state.vmem_store = Some(0);
-            } else if decode::is_image_sample(inst.op) {
-                state.advance_counter(Counter::Sample, EVENT_VMEM_SAMPLE);
-                for &w in writes {
-                    state.record_reg(w, Counter::Sample, EVENT_VMEM_SAMPLE, true);
-                }
-            } else {
-                state.advance_counter(Counter::Load, EVENT_VMEM);
-                for &w in writes {
-                    state.record_reg(w, Counter::Load, EVENT_VMEM, true);
-                }
-            }
-        }
-        Unit::LdsDir => {
-            state.advance_counter(Counter::Exp, EVENT_LDSDIR);
-            for &w in writes {
-                state.record_reg(w, Counter::Exp, EVENT_LDSDIR, true);
-            }
-        }
-        Unit::Export => {
-            let ev = exp_event(inst.exp.target);
-            state.advance_counter(Counter::Exp, ev);
-            for k in 0..4 {
-                if (inst.exp.en >> k) & 1 != 0 {
-                    state.record_reg(vgpr(inst.exp.vsrc[k]), Counter::Exp, ev, false);
-                }
-            }
-            state.record_reg(sgpr(EXEC_LO), Counter::Exp, ev, false);
-        }
-        Unit::Sopp if inst.op == Op::SSendmsg => {
-            state.advance_counter(Counter::Km, EVENT_SENDMSG);
-        }
-        Unit::Salu | Unit::Sopp | Unit::Valu => {}
+        state.record_reg(sgpr(EXEC_LO), counter, event, false);
+    }
+    for &w in writes {
+        state.record_reg(w, counter, event, true);
     }
 }
 
@@ -424,7 +340,9 @@ fn step_block(
     let mut reads = Vec::new();
     let mut writes = Vec::new();
     for di in &cfg.insts[blk.start..blk.end] {
-        apply_inst_waits(&di.inst, state);
+        for (counter, n) in waits(&di.inst) {
+            state.apply_wait(counter, n);
+        }
         collect_reads_writes(&di.inst, wave, &mut reads, &mut writes);
         if verify {
             check_inst_operands(di.pc, &di.inst, state, &reads, &writes)?;
