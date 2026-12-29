@@ -1,4 +1,6 @@
-use stel_compiler::{ComputeShader, MAX_COMPUTE_USER_SGPRS, PushLoc, WaveSize};
+use stel_compiler::{
+    ComputeShader, MAX_COMPUTE_USER_SGPRS, MAX_PUSH_CONSTANT_BYTES, PushLoc, WaveSize,
+};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_regs as gc;
 use stel_core::pm4::{Pm4Builder, QueueKind};
@@ -10,7 +12,6 @@ use stel_core::reg::Reg;
 
 use super::regs::Regs;
 use crate::cmd::State;
-use crate::physical::MAX_PUSH_CONSTANT_BYTES;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Grid {

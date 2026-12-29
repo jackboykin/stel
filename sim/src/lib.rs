@@ -22,7 +22,7 @@ pub use exec::{Code, Space};
 use exec::{Env, Flow, Memory, Program, Wave};
 pub use stel_compiler::WaveSize;
 use stel_compiler::gfx12::rsrc_defs as d;
-use stel_compiler::{ComputeShader, PushLoc};
+use stel_compiler::{ComputeShader, MAX_PUSH_CONSTANT_BYTES, PushLoc};
 use stel_core::gc::v12_0_rsrc::{self as rsrc, ImageView, Sampler, raw_buffer};
 
 #[derive(Clone, Debug)]
@@ -97,9 +97,6 @@ impl core::fmt::Display for SimError {
 impl core::error::Error for SimError {}
 
 const SLOT: usize = stel_compiler::DESCRIPTOR_SLOT_BYTES as usize;
-/// Push-constant bytes the driver uploads for an indirect push
-/// (`vk/src/physical.rs`: `MAX_PUSH_CONSTANT_BYTES`).
-const PUSH_BYTES: usize = 128;
 /// Each region starts on its own 64 KiB, so overrunning one faults rather
 /// than reading the next.
 const REGION_ALIGN: u64 = 1 << 16;
@@ -258,7 +255,7 @@ fn pushed(loc: PushLoc, push: &[u32], l: &mut Layout) -> Option<(u8, Vec<u32>)> 
         }
         PushLoc::Indirect { sgpr } => {
             let mut bytes: Vec<u8> = push.iter().flat_map(|w| w.to_le_bytes()).collect();
-            bytes.resize(bytes.len().max(PUSH_BYTES), 0);
+            bytes.resize(bytes.len().max(MAX_PUSH_CONSTANT_BYTES as usize), 0);
             let va = l.map(bytes);
             Some((sgpr, vec![va as u32, (va >> 32) as u32]))
         }

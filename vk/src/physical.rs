@@ -1,7 +1,10 @@
 use core::ffi::{c_char, c_void};
 use std::sync::Arc;
 
-use stel_compiler::{DESCRIPTOR_SLOT_BYTES, MAX_SET_BYTES, MAX_WORKGROUPS, WaveSize, XFB_BUFFERS};
+use stel_compiler::{
+    DESCRIPTOR_SLOT_BYTES, MAX_PUSH_CONSTANT_BYTES, MAX_SET_BYTES, MAX_WORKGROUPS, WaveSize,
+    XFB_BUFFERS,
+};
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_rsrc::SWIZZLE_1;
 use stel_core::gc::v12_0_surface::{MAX_SIDE, Tiling};
@@ -111,8 +114,6 @@ fn subgroup_sizes(widest: WaveSize) -> SubgroupSizes {
         per_workgroup: MAX_WORKGROUP_INVOCATIONS / min,
     }
 }
-/// Driver decision: push constants this driver passes in user data.
-pub(crate) const MAX_PUSH_CONSTANT_BYTES: u32 = 128;
 /// Descriptor sets bound at once, each one address: as many as the compiler
 /// gives a shader, which is also Vulkan's floor.
 pub(crate) const MAX_BOUND_SETS: u32 = stel_compiler::MAX_SETS as u32;

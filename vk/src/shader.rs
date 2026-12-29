@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use stel_compiler::gfx12::raw;
 use stel_compiler::{
-    CompileError, ComputeShader, PipelineLayoutDesc, PixelShader, Regs, Source, Spec, SpecEntry,
-    VertexShader, WaveSize, compile_compute, compile_geometry, compile_pixel, compile_vertex,
+    CompileError, ComputeShader, MAX_PUSH_CONSTANT_BYTES, PipelineLayoutDesc, PixelShader, Regs,
+    Source, Spec, SpecEntry, VertexShader, WaveSize, compile_compute, compile_geometry,
+    compile_pixel, compile_vertex,
 };
 use stel_core::error::{Error, ErrorKind};
 
@@ -18,7 +19,7 @@ use super::draw::{DrawState, Multisample, Raster};
 use super::handle::{Create, dispatchable, drop_handle, handle, new_handle, slice, slice_mut};
 use super::instance::chained;
 use super::memory::{Chunk, PAGE, write_words};
-use super::physical::{MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES};
+use super::physical::MAX_BOUND_SETS;
 use super::pipeline_cache::{Entries, PipelineCache, ShaderKey};
 use super::vertex::VertexInput;
 use super::vk_defs::{

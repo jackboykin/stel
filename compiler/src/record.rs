@@ -5,6 +5,8 @@ use crate::WaveSize;
 
 pub const MAX_SETS: usize = 4;
 
+pub const MAX_PUSH_CONSTANT_BYTES: u32 = 256;
+
 /// Hardware limit on `COMPUTE_USER_DATA_0..15` on GFX12.
 pub const MAX_COMPUTE_USER_SGPRS: u8 = 16;
 

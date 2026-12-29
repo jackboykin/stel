@@ -1,7 +1,7 @@
 use core::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
-use stel_compiler::PushLoc;
+use stel_compiler::{MAX_PUSH_CONSTANT_BYTES, PushLoc};
 use stel_core::iface::IndirectBuffer;
 use stel_core::pm4::{DmaCopy, FenceSignal, Pm4Builder, QueueKind, release_mem_fence64};
 
@@ -22,7 +22,7 @@ use super::instance::chained;
 use super::internal::{ClearSpec, clear_attachments};
 use super::memory::{Chunk, PAGE, write_words};
 use super::pass::InPass;
-use super::physical::{COMPUTE_FAMILY, MAX_BOUND_SETS, MAX_PUSH_CONSTANT_BYTES, VIDEO_FAMILY};
+use super::physical::{COMPUTE_FAMILY, MAX_BOUND_SETS, VIDEO_FAMILY};
 use super::query::{QueryTrack, QueryWrite, end_occlusion, write_timestamp};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image};
