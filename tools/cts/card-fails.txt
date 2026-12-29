@@ -122,9 +122,6 @@ dEQP-VK.image.extended_usage_bit_compatibility.image_format_properties2.r8g8b8a8
 dEQP-VK.image.extended_usage_bit_compatibility.image_format_properties2.r8g8b8a8_srgb_optimal_storage_bit
 dEQP-VK.image.image_size.1d_array.*
 dEQP-VK.image.texel_view_compatible.graphic.extended.*
-dEQP-VK.memory.pipeline_barrier.compute.host_write_transfer_src.1048576
-dEQP-VK.memory.pipeline_barrier.graphics.host_write_transfer_src.1048576
-dEQP-VK.memory.pipeline_barrier.graphics.transfer_src_transfer_dst.1048576
 dEQP-VK.multiview.readback_implicit_clear.no_queries.1_2_4_8
 dEQP-VK.multiview.readback_implicit_clear.no_queries.1_2_4_8_16_32
 dEQP-VK.multiview.readback_implicit_clear.no_queries.5_10_5_10
