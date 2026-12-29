@@ -113,25 +113,20 @@ fn arith<const N: usize>(fp: Fp, s: [u32; N], op: impl Fn([f32; N]) -> f32) -> u
     if is_nan(r) { DEFAULT_NAN } else { fp.output(r) }
 }
 
-/// V_MIN_NUM_F32 / V_MAX_NUM_F32 pseudocode; denormals flush before the
-/// comparison (§13.3).
+fn gives_first(a: f64, b: f64, max: bool) -> bool {
+    if a.is_nan() || b.is_nan() {
+        return b.is_nan();
+    }
+    let (a, b) = if max { (-a, -b) } else { (a, b) };
+    a < b || (a == b && a.is_sign_negative() && b.is_sign_positive())
+}
+
+/// Denormals flush before the comparison (§13.3).
 fn min_max(fp: Fp, a: u32, b: u32, max: bool) -> u32 {
     let (a, b) = (fp.input(a), fp.input(b));
-    let r = match (is_nan(a), is_nan(b)) {
-        (true, true) => a | QUIET,
-        (true, false) => b,
-        (false, true) => a,
-        (false, false) => {
-            let zeros = f(a) == 0.0 && f(b) == 0.0;
-            let first = if max {
-                f(a) > f(b) || (zeros && a & SIGN == 0 && b & SIGN != 0)
-            } else {
-                f(a) < f(b) || (zeros && a & SIGN != 0 && b & SIGN == 0)
-            };
-            if first { a } else { b }
-        }
-    };
-    fp.output(r)
+    let first = gives_first(f(a).into(), f(b).into(), max);
+    let r = if first { a } else { b };
+    if is_nan(r) { r | QUIET } else { fp.output(r) }
 }
 
 fn round(fp: Fp, a: u32, op: fn(f32) -> f32) -> u32 {
@@ -354,21 +349,12 @@ fn arith64<const N: usize>(fp: Fp, s: [u64; N], op: impl Fn([f64; N]) -> f64) ->
 
 fn min_max64(fp: Fp, a: u64, b: u64, max: bool) -> u64 {
     let (a, b) = (fp.input64(a), fp.input64(b));
-    let r = match (d(a).is_nan(), d(b).is_nan()) {
-        (true, true) => a | QUIET64,
-        (true, false) => b,
-        (false, true) => a,
-        (false, false) => {
-            let zeros = d(a) == 0.0 && d(b) == 0.0;
-            let first = if max {
-                d(a) > d(b) || (zeros && a & SIGN64 == 0 && b & SIGN64 != 0)
-            } else {
-                d(a) < d(b) || (zeros && a & SIGN64 != 0 && b & SIGN64 == 0)
-            };
-            if first { a } else { b }
-        }
-    };
-    fp.output64(r)
+    let r = if gives_first(d(a), d(b), max) { a } else { b };
+    if d(r).is_nan() {
+        r | QUIET64
+    } else {
+        fp.output64(r)
+    }
 }
 
 fn nan64_of(x: u32) -> u64 {
@@ -607,4 +593,24 @@ pub(crate) fn eval(
         }
     }
     Ok(w.bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_least_and_greatest_put_numbers_before_nans_and_signs_before_none() {
+        let [zero, minus_zero, nan] = [0, SIGN, DEFAULT_NAN];
+        let fp = Fp::from_float_mode(0xf0).unwrap();
+        for (a, b) in [(zero, minus_zero), (minus_zero, zero)] {
+            assert_eq!(min_max(fp, a, b, false), minus_zero);
+            assert_eq!(min_max(fp, a, b, true), zero);
+        }
+        for max in [false, true] {
+            assert_eq!(min_max(fp, nan, zero, max), zero);
+            assert_eq!(min_max(fp, zero, nan, max), zero);
+            assert_eq!(min_max(fp, nan & !QUIET | 1, nan, max), nan | 1);
+        }
+    }
 }

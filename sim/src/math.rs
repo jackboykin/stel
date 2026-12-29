@@ -5,8 +5,6 @@
 //! quarter-turn reduction). Every routine matches `std` over the simulator's
 //! inputs.
 
-const F32_SIGN: u32 = 0x8000_0000;
-const F32_QUIET: u32 = 0x0040_0000;
 const F64_SIGN: u64 = 0x8000_0000_0000_0000;
 const F64_QUIET: u64 = 0x0008_0000_0000_0000;
 
@@ -89,68 +87,20 @@ pub(crate) fn bf8_of_f32(x: f32) -> u8 {
     e5_of_f32(x, 2) as u8
 }
 
-pub(crate) fn trunc_f32(x: f32) -> f32 {
-    let bits = x.to_bits();
-    let exp = ((bits >> 23) & 0xff) as i32 - 127;
-    if exp >= 23 {
-        return if x.is_nan() {
-            f32::from_bits(bits | F32_QUIET)
-        } else {
-            x
-        };
-    }
-    if exp < 0 {
-        return f32::from_bits(bits & F32_SIGN);
-    }
-    let mask = (1u32 << (23 - exp)) - 1;
-    f32::from_bits(bits & !mask)
+macro_rules! rounded_in_f64 {
+    ($($single:ident: $double:ident,)*) => {
+        $(pub(crate) fn $single(x: f32) -> f32 {
+            $double(f64::from(x)) as f32
+        })*
+    };
 }
 
-pub(crate) fn floor_f32(x: f32) -> f32 {
-    let t = trunc_f32(x);
-    if x < t { t - 1.0 } else { t }
-}
-
-pub(crate) fn ceil_f32(x: f32) -> f32 {
-    let t = trunc_f32(x);
-    if x > t { t + 1.0 } else { t }
-}
-
-pub(crate) fn round_ties_even_f32(x: f32) -> f32 {
-    let bits = x.to_bits();
-    let exp = ((bits >> 23) & 0xff) as i32 - 127;
-    if exp >= 23 {
-        return if x.is_nan() {
-            f32::from_bits(bits | F32_QUIET)
-        } else {
-            x
-        };
-    }
-    if exp < -1 {
-        return f32::from_bits(bits & F32_SIGN);
-    }
-    if exp == -1 {
-        return if bits & 0x007f_ffff == 0 {
-            f32::from_bits(bits & F32_SIGN)
-        } else {
-            f32::from_bits((bits & F32_SIGN) | 0x3f80_0000)
-        };
-    }
-    let frac_bits = 23 - exp;
-    let half = 1u32 << (frac_bits - 1);
-    let mask = (1u32 << frac_bits) - 1;
-    let frac = bits & mask;
-    let lsb = (bits >> frac_bits) & 1;
-    let truncated = bits & !mask;
-    if frac > half || (frac == half && lsb != 0) {
-        f32::from_bits(truncated + (1u32 << frac_bits))
-    } else {
-        f32::from_bits(truncated)
-    }
-}
-
-pub(crate) fn fract_f32(x: f32) -> f32 {
-    x - trunc_f32(x)
+rounded_in_f64! {
+    trunc_f32: trunc_f64,
+    floor_f32: floor_f64,
+    ceil_f32: ceil_f64,
+    round_ties_even_f32: round_ties_even_f64,
+    fract_f32: fract_f64,
 }
 
 pub(crate) fn trunc_f64(x: f64) -> f64 {
@@ -194,30 +144,9 @@ pub(crate) fn fract_f64(x: f64) -> f64 {
 
 /// Round to nearest integer, ties away from zero (`f64::round`).
 pub(crate) fn round_f64(x: f64) -> f64 {
-    let bits = x.to_bits();
-    let exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
-    if exp >= 52 {
-        return if x.is_nan() {
-            f64::from_bits(bits | F64_QUIET)
-        } else {
-            x
-        };
-    }
-    if exp < -1 {
-        return f64::from_bits(bits & F64_SIGN);
-    }
-    if exp == -1 {
-        return f64::from_bits((bits & F64_SIGN) | 0x3ff0_0000_0000_0000);
-    }
-    let frac_bits = 52 - exp;
-    let half = 1u64 << (frac_bits - 1);
-    let mask = (1u64 << frac_bits) - 1;
-    let truncated = bits & !mask;
-    if bits & mask >= half {
-        f64::from_bits(truncated + (1u64 << frac_bits))
-    } else {
-        f64::from_bits(truncated)
-    }
+    let t = trunc_f64(x);
+    let out = (x - t).abs() >= 0.5;
+    if out { t + 1.0f64.copysign(x) } else { t }
 }
 
 /// Exact IEEE 754 single-precision fused multiply-add via round-to-odd in `f64`
