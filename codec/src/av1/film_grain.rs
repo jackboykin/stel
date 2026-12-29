@@ -2,7 +2,6 @@
 
 use alloc::sync::Arc;
 use alloc::vec;
-use alloc::vec::Vec;
 
 use super::super::Plane;
 use super::math::{clip1, round2};
@@ -197,28 +196,45 @@ fn scaling_lookup(color: &SequenceHeader, params: &FilmGrainParams) -> [[i32; 25
     luts
 }
 
-#[derive(Clone, Copy)]
-struct PlaneLayout {
-    num_planes: usize,
-    sub_x: usize,
-    sub_y: usize,
+fn overlapped(old: i32, new: i32, (sub, at): (usize, usize), (min, max): (i32, i32)) -> i32 {
+    let (of_old, of_new) = match (sub, at) {
+        (0, 0) => (27, 17),
+        (0, _) => (17, 27),
+        _ => (23, 22),
+    };
+    round2(old * of_old + new * of_new, 5).clamp(min, max)
 }
 
-#[derive(Clone, Copy)]
-struct NoiseBlockOffset {
-    x: usize,
-    off_x: usize,
-    off_y: usize,
+fn fill_noise_stripe(
+    stripe: &mut [i32],
+    width: usize,
+    grain: &GrainGrid,
+    params: &FilmGrainParams,
+    (sub_x, sub_y): (usize, usize),
+    luma_num: usize,
+    bounds: (i32, i32),
+) {
+    let mut reg = params.grain_seed as u16;
+    reg ^= (((luma_num * 37 + 178) & 255) as u16) << 8;
+    reg ^= ((luma_num * 173 + 105) & 255) as u16;
+    for x in (0..width - (2 >> sub_x)).step_by(32 >> sub_x) {
+        let rand = get_random_number(&mut reg, 8);
+        let offset = |of: usize, sub| if sub == 0 { 9 + of * 2 } else { 6 + of };
+        let (offset_x, offset_y) = (offset(rand >> 4, sub_x), offset(rand & 15, sub_y));
+        for (row, grain) in stripe.chunks_mut(width).zip(&grain[offset_y..]) {
+            let block = row[x..].iter_mut().zip(&grain[offset_x..][..34 >> sub_x]);
+            for (j, (noise, &g)) in block.enumerate() {
+                let over = params.overlap_flag && x > 0 && j < 2 >> sub_x;
+                *noise = if over {
+                    overlapped(*noise, g, (sub_x, j), bounds)
+                } else {
+                    g
+                };
+            }
+        }
+    }
 }
 
-#[derive(Clone, Copy)]
-struct StripeRowBlend {
-    row_in_stripe: usize,
-    sub_y: usize,
-    overlap: bool,
-}
-
-/// 7.18.3.5
 fn add_noise(
     sequence: &SequenceHeader,
     params: &FilmGrainParams,
@@ -226,231 +242,92 @@ fn add_noise(
     bounds: (i32, i32),
     planes: &mut [Arc<Plane>],
 ) {
-    let w = planes[0].width;
-    let h = planes[0].height;
-    let num_planes = sequence.num_planes as usize;
-    let sub_x = usize::from(sequence.subsampling_x);
-    let sub_y = usize::from(sequence.subsampling_y);
-
-    let shape = PlaneLayout {
-        num_planes,
-        sub_x,
-        sub_y,
-    };
-    let noise_image = build_noise_image(params, &tables.grain, bounds, (w, h), shape);
-    blend_noise(sequence, params, &tables.scaling, &noise_image, w, planes);
-}
-
-fn build_noise_image(
-    params: &FilmGrainParams,
-    grain: &[GrainGrid; 3],
-    bounds: (i32, i32),
-    (w, h): (usize, usize),
-    layout: PlaneLayout,
-) -> [Vec<i32>; 3] {
-    let half_w = w.div_ceil(2);
-    let half_h = h.div_ceil(2);
-    let num_stripes = half_h.div_ceil(16);
-
-    let mut stripes: [Vec<i32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    let mut stripe_w = [0usize; 3];
-    let mut stripe_h = [0usize; 3];
-    for plane in 0..layout.num_planes {
-        let p_sub_x = if plane > 0 { layout.sub_x } else { 0 };
-        let p_sub_y = if plane > 0 { layout.sub_y } else { 0 };
-        let sw = (half_w.next_multiple_of(16) << (1 - p_sub_x)) + (2 >> p_sub_x);
-        let sh = 34 >> p_sub_y;
-        stripe_w[plane] = sw;
-        stripe_h[plane] = sh;
-        stripes[plane] = vec![0i32; num_stripes * sh * sw];
-    }
-
-    for luma_num in 0..num_stripes {
-        let mut reg = params.grain_seed as u16;
-        reg ^= (((luma_num * 37 + 178) & 255) as u16) << 8;
-        reg ^= ((luma_num * 173 + 105) & 255) as u16;
-        let mut x = 0;
-        while x < half_w {
-            let rand = get_random_number(&mut reg, 8);
-            let off_x = rand >> 4;
-            let off_y = rand & 15;
-            for plane in 0..layout.num_planes {
-                let p_sub_x = if plane > 0 { layout.sub_x } else { 0 };
-                let p_sub_y = if plane > 0 { layout.sub_y } else { 0 };
-                let src = &grain[plane];
-                let base = luma_num * stripe_h[plane] * stripe_w[plane];
-                fill_noise_block(
-                    &mut stripes[plane][base..],
-                    stripe_w[plane],
-                    src,
-                    NoiseBlockOffset { x, off_x, off_y },
-                    (p_sub_x, p_sub_y),
-                    params.overlap_flag,
-                    bounds,
-                );
-            }
-            x += 16;
-        }
-    }
-
-    let mut image: [Vec<i32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    for plane in 0..layout.num_planes {
-        let p_sub_x = if plane > 0 { layout.sub_x } else { 0 };
-        let p_sub_y = if plane > 0 { layout.sub_y } else { 0 };
-        let pw = (w + p_sub_x) >> p_sub_x;
-        let ph = (h + p_sub_y) >> p_sub_y;
-        let sw = stripe_w[plane];
-        let sh = stripe_h[plane];
-        let mut out = vec![0i32; pw * ph];
-        for y in 0..ph {
-            let luma_num = y >> (5 - p_sub_y);
-            let i = y - (luma_num << (5 - p_sub_y));
-            let cur_row = (luma_num * sh + i) * sw;
-            let out_row = y * pw;
-            let prev_row = if luma_num > 0 {
-                Some(((luma_num - 1) * sh + i + (32 >> p_sub_y)) * sw)
-            } else {
-                None
-            };
-            blend_stripe_row(
-                &stripes[plane],
-                &mut out[out_row..out_row + pw],
-                cur_row,
-                prev_row,
-                StripeRowBlend {
-                    row_in_stripe: i,
-                    sub_y: p_sub_y,
-                    overlap: params.overlap_flag,
-                },
-                bounds,
-            );
-        }
-        image[plane] = out;
-    }
-    image
-}
-
-fn fill_noise_block(
-    stripe: &mut [i32],
-    sw: usize,
-    src: &[[i32; 82]; 73],
-    offset: NoiseBlockOffset,
-    (sub_x, sub_y): (usize, usize),
-    overlap: bool,
-    (grain_min, grain_max): (i32, i32),
-) {
-    let po_x = if sub_x != 0 {
-        6 + offset.off_x
-    } else {
-        9 + offset.off_x * 2
-    };
-    let po_y = if sub_y != 0 {
-        6 + offset.off_y
-    } else {
-        9 + offset.off_y * 2
-    };
-    let bh = 34 >> sub_y;
-    let bw = 34 >> sub_x;
-    let dst_x = if sub_x == 0 { offset.x * 2 } else { offset.x };
-
-    for i in 0..bh {
-        let row = i * sw + dst_x;
-        for j in 0..bw {
-            let mut g = src[po_y + i][po_x + j];
-            if overlap && offset.x > 0 && sub_x == 0 && j < 2 {
-                let old = stripe[row + j];
-                g = if j == 0 {
-                    old * 27 + g * 17
-                } else {
-                    old * 17 + g * 27
-                };
-                g = round2(g, 5).clamp(grain_min, grain_max);
-            } else if overlap && offset.x > 0 && sub_x != 0 && j == 0 {
-                let old = stripe[row];
-                g = round2(old * 23 + g * 22, 5).clamp(grain_min, grain_max);
-            }
-            stripe[row + j] = g;
-        }
-    }
-}
-
-fn blend_stripe_row(
-    stripes: &[i32],
-    dst: &mut [i32],
-    cur_row: usize,
-    prev_row: Option<usize>,
-    blend: StripeRowBlend,
-    (grain_min, grain_max): (i32, i32),
-) {
-    let v_blend = blend.overlap
-        && prev_row.is_some()
-        && ((blend.sub_y == 0 && blend.row_in_stripe < 2)
-            || (blend.sub_y != 0 && blend.row_in_stripe == 0));
-    let Some(prev) = prev_row else {
-        dst.copy_from_slice(&stripes[cur_row..cur_row + dst.len()]);
-        return;
-    };
-    if !v_blend {
-        dst.copy_from_slice(&stripes[cur_row..cur_row + dst.len()]);
-        return;
-    }
-    let (w_old, w_new) = if blend.sub_y != 0 {
-        (23, 22)
-    } else if blend.row_in_stripe == 0 {
-        (27, 17)
-    } else {
-        (17, 27)
-    };
-    for (x, slot) in dst.iter_mut().enumerate() {
-        let old = stripes[prev + x];
-        let g = stripes[cur_row + x];
-        *slot = round2(old * w_old + g * w_new, 5).clamp(grain_min, grain_max);
-    }
-}
-
-fn blend_noise(
-    sequence: &SequenceHeader,
-    params: &FilmGrainParams,
-    luts: &[[i32; 256]; 3],
-    noise_image: &[Vec<i32>; 3],
-    w: usize,
-    planes: &mut [Arc<Plane>],
-) {
     let bit_depth = sequence.bit_depth;
     let bd_shift = (bit_depth - 8) as u32;
-    let scaling_shift = (params.grain_scaling_minus_8 + 8) as u32;
     // Chroma is scaled by luma before its noise, so luma goes last.
     for (plane, of) in params.planes().iter().enumerate().rev() {
         if plane >= planes.len() || !of.active {
             continue;
         }
-        let (min, max) = if !params.clip_to_restricted_range {
+        let clip = if !params.clip_to_restricted_range {
             (0, (256i32 << bd_shift) - 1)
         } else if plane == 0 || sequence.matrix_coefficients == MC_IDENTITY {
             (16i32 << bd_shift, 235i32 << bd_shift)
         } else {
             (16i32 << bd_shift, 240i32 << bd_shift)
         };
+        let blend = Blend {
+            of,
+            lut: &tables.scaling[plane],
+            shift: (params.grain_scaling_minus_8 + 8) as u32,
+            sub_x: usize::from(sequence.subsampling_x),
+            bit_depth,
+            clip,
+        };
+        let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
+        let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
         let (before, target) = planes.split_at_mut(plane);
-        let sub_x = usize::from(sequence.subsampling_x);
-        let sub_y = usize::from(sequence.subsampling_y);
+        let luma = before.first();
         let target = Arc::make_mut(&mut target[0]);
         let width = target.width;
-        let rows = target.samples.chunks_mut(width);
-        for (y, (row, noise)) in rows.zip(noise_image[plane].chunks(width)).enumerate() {
-            for (x, (sample, noise)) in row.iter_mut().zip(noise).enumerate() {
-                let orig = i32::from(*sample);
-                let merged = before.first().map_or(orig, |luma| {
-                    let luma = &luma.samples[(y << sub_y) * w..][..w];
-                    let luma_x = x << sub_x;
-                    let next_x = (luma_x + sub_x).min(w - 1);
-                    let avg_luma = round2(i32::from(luma[luma_x]) + i32::from(luma[next_x]), 1);
-                    of.merged(avg_luma, orig, bit_depth)
-                });
-                let scale = scale_lut(&luts[plane], merged, bit_depth);
-                let noise = round2(scale * noise, scaling_shift);
-                *sample = (orig + noise).clamp(min, max) as u16;
+        let step = 32 >> sub_y;
+        let stripe_width = width.next_multiple_of(32 >> sub_x) + (2 >> sub_x);
+        let mut stripe = vec![0; stripe_width * (34 >> sub_y)];
+        let mut last = stripe.clone();
+        for (luma_num, rows) in target.samples.chunks_mut(width * step).enumerate() {
+            core::mem::swap(&mut stripe, &mut last);
+            let grain = &tables.grain[plane];
+            let subs = (sub_x, sub_y);
+            fill_noise_stripe(
+                &mut stripe,
+                stripe_width,
+                grain,
+                params,
+                subs,
+                luma_num,
+                bounds,
+            );
+            if params.overlap_flag && luma_num > 0 {
+                let ended = last[step * stripe_width..].iter();
+                for (at, (new, &old)) in stripe.iter_mut().zip(ended).enumerate() {
+                    *new = overlapped(old, *new, (sub_y, at / stripe_width), bounds);
+                }
             }
+            let noise = stripe.chunks(stripe_width);
+            for (i, (row, noise)) in rows.chunks_mut(width).zip(noise).enumerate() {
+                let y = (luma_num * step + i) << sub_y;
+                blend.row(
+                    row,
+                    noise,
+                    luma.map(|luma| &luma.samples[y * luma.width..][..luma.width]),
+                );
+            }
+        }
+    }
+}
+
+struct Blend<'a> {
+    of: &'a PlaneGrain<'a>,
+    lut: &'a [i32; 256],
+    shift: u32,
+    sub_x: usize,
+    bit_depth: i32,
+    clip: (i32, i32),
+}
+
+impl Blend<'_> {
+    fn row(&self, row: &mut [u16], noise: &[i32], luma: Option<&[u16]>) {
+        for (x, (sample, noise)) in row.iter_mut().zip(noise).enumerate() {
+            let orig = i32::from(*sample);
+            let merged = luma.map_or(orig, |luma| {
+                let luma_x = x << self.sub_x;
+                let next_x = (luma_x + self.sub_x).min(luma.len() - 1);
+                let avg_luma = round2(i32::from(luma[luma_x]) + i32::from(luma[next_x]), 1);
+                self.of.merged(avg_luma, orig, self.bit_depth)
+            });
+            let scale = scale_lut(self.lut, merged, self.bit_depth);
+            let (min, max) = self.clip;
+            *sample = (orig + round2(scale * noise, self.shift)).clamp(min, max) as u16;
         }
     }
 }
