@@ -121,7 +121,11 @@ fn the_video_block_ends_at_each_failure() {
                 // A hang is told, not waited for.
                 if !card.wait(&queue, job, 1_000_000)? {
                     card.watch_video(HANG_MS)?;
-                    return Err(ErrorKind::QueueTimeout.at("video job", job, queue.completed()));
+                    return Err(ErrorKind::QueueTimeout.at(
+                        "video job",
+                        job,
+                        queue.completed().unwrap_or(0),
+                    ));
                 }
                 let written = video_written(&mem);
                 if written != value {

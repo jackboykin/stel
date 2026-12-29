@@ -982,11 +982,16 @@ impl OracleState {
                     let only = self.read_u32_vram(slot_off + 4) & 1 != 0;
                     let db = self.read_u32_vram(slot_off + 16);
                     let qtype = self.read_u32_vram(slot_off + MES_RESET_QUEUE_TYPE as u64);
-                    let named = (self.user_queues.iter_mut())
-                        .find(|q| q.active && q.doorbell_dword == db && q.qtype == qtype)
+                    let named = (self.user_queues.iter())
+                        .position(|q| q.active && q.doorbell_dword == db && q.qtype == qtype)
                         .filter(|_| only);
                     match named {
-                        Some(q) => q.reset = true,
+                        Some(idx) => {
+                            if self.choices.choose(What::Killed, 2) == 1 {
+                                self.process_user_gfx_queue(idx);
+                            }
+                            self.user_queues[idx].reset = true;
+                        }
                         None => ok = false,
                     }
                 }

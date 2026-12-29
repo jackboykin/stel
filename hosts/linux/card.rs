@@ -350,6 +350,8 @@ pub(crate) fn from_errno(what: &'static str, ret: c_int) -> Error {
         ErrorKind::AddressSpaceFull
     } else if ret == EIO.to_errno() || ret == ENODEV.to_errno() {
         ErrorKind::Lost
+    } else if ret == ETIMEDOUT.to_errno() {
+        ErrorKind::QueueTimeout
     } else if ret == EINVAL.to_errno() {
         ErrorKind::InvalidArgument
     } else {

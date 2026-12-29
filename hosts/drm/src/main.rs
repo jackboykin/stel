@@ -69,10 +69,10 @@ use stel_drm::uapi::{
     DrmGemClose, DrmModeAtomic, DrmModeCardRes, DrmModeCrtc, DrmModeCrtcPageFlip, DrmModeFbCmd,
     DrmModeFbCmd2, DrmModeGetConnector, DrmModeGetPlaneRes, DrmModeGetProperty, DrmModeInfo,
     DrmModeObjGetProperties, DrmModeObjSetProperty, DrmSetClientCap, EBUSY, ECANCELED, EINVAL, EIO,
-    ENODEV, ENOMEM, Ioctl, MAP_FAILED, MAP_SHARED, O_NONBLOCK, POLLIN, PROT_READ, PROT_WRITE,
-    PollFd, SYNC_IOC_FILE_INFO, SyncFileInfo, Timespec, clock_gettime, close, ioctl_call,
-    ioctl_call_retry, ioctl_info_query, ioctl_ledger, ioctl_raw, ioctl_retry, mmap, mprotect,
-    munmap, poll, read, zeroed_info,
+    ENODEV, ENOMEM, ETIMEDOUT, Ioctl, MAP_FAILED, MAP_SHARED, O_NONBLOCK, POLLIN, PROT_READ,
+    PROT_WRITE, PollFd, SYNC_IOC_FILE_INFO, SyncFileInfo, Timespec, clock_gettime, close,
+    ioctl_call, ioctl_call_retry, ioctl_info_query, ioctl_ledger, ioctl_raw, ioctl_retry, mmap,
+    mprotect, munmap, poll, read, zeroed_info,
 };
 use stel_drm::{DrmCard, Version, find_stel_node, probe_version};
 
@@ -317,7 +317,7 @@ fn stage_open() -> Result<(), Fail> {
     card.free(contig)?;
 
     let q = card.create_queue(Engine::Graphics)?;
-    check!(q.completed() == 0, "fresh queue completed != 0");
+    check!(q.completed() == Some(0), "fresh queue completed != 0");
     card.flush_hdp()?;
 
     let t0 = Instant::now();
@@ -325,7 +325,7 @@ fn stage_open() -> Result<(), Fail> {
     let dt1 = t0.elapsed();
     // An empty submission takes one preamble unit and one fence unit.
     check!(seq1 == 2, "first seq != 2");
-    check!(q.completed() >= seq1, "fence mmap did not advance");
+    check!(q.completed() >= Some(seq1), "fence mmap did not advance");
     println!("open: empty submit+wait_ioctl seq={seq1} ok in {dt1:?}");
 
     let buf = card.alloc(2 * BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
@@ -368,7 +368,10 @@ fn stage_open() -> Result<(), Fail> {
     println!("open: CP DMA fill+copy across 2 MiB seam ok");
 
     let cq = card.create_queue(Engine::Compute)?;
-    check!(cq.completed() == 0, "fresh compute queue completed != 0");
+    check!(
+        cq.completed() == Some(0),
+        "fresh compute queue completed != 0"
+    );
     run(&mut card, &cq, &[])?;
     card.destroy_queue(cq)?;
     println!("open: compute queue empty submit+wait_ioctl ok");
@@ -456,7 +459,7 @@ fn stage_open() -> Result<(), Fail> {
     // cpu lets it go, then signals clean from the interrupt; one for a
     // number already reached is signalled when made.
     let gate = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
-    let reached = q.completed();
+    let reached = q.completed().ok_or("the queue hung")?;
     check!(reached > 0, "nothing reached before the gated submit");
     let held = submit_gated(&mut card, &q, &gate)?;
     let done = sync_file(&mut card, &q, reached)?;
@@ -938,8 +941,8 @@ fn stage_fault() -> Result<(), Fail> {
 
 /// Work that moves, however slowly, is never judged hung: two gated
 /// submissions, each opened after 1.5 s, keep a queue busy for 3 s. Work
-/// held in a wait no one opens is, two to three seconds on: its waiter and
-/// its sync file end with an error, and the card comes back from a reset.
+/// held in a wait no one opens is, two to three seconds on: its fence page,
+/// its waiter and its sync file all say so, and the card goes on.
 fn stage_hang() -> Result<(), Fail> {
     let node = stel_node()?;
     let mut a = DrmCard::open_path(&node)?;
@@ -963,8 +966,18 @@ fn stage_hang() -> Result<(), Fail> {
     let (st, dt) = file_settle(&f, Duration::from_secs(5))?;
     let (res, dw) = waiter.join().map_err(|_| "waiter panicked")?;
     println!("hang: held work's sync file ended {st} in {dt:?}, its waiter {res:?} in {dw:?}");
-    check!(st == -EIO, "held work's sync file ended {st}, want EIO");
-    check!(res == Err(EIO), "held work's waiter got {res:?}, want EIO");
+    check!(
+        st == -ETIMEDOUT,
+        "held work's sync file ended {st}, want ETIMEDOUT"
+    );
+    check!(
+        res == Err(ETIMEDOUT),
+        "held work's waiter got {res:?}, want ETIMEDOUT"
+    );
+    check!(
+        q.completed().is_none(),
+        "a hung queue's fence page is believed"
+    );
     check!(
         dt >= Duration::from_secs(2) && dt < Duration::from_millis(3500),
         "held work judged hung after {dt:?}, want 2 to 3.5 s"
@@ -1002,7 +1015,7 @@ fn stage_video() -> Result<(), Fail> {
     let waited = a.wait_ioctl(&qa, sa, 2_000_000_000)? && b.wait_ioctl(&qb, sb, 2_000_000_000)?;
     check!(waited, "back to back jobs never finished");
     check!(
-        (qa.completed(), qb.completed()) == (sa, sb),
+        (qa.completed(), qb.completed()) == (Some(sa), Some(sb)),
         "a fence word past its last job"
     );
     println!(
@@ -2403,7 +2416,10 @@ fn main() -> ExitCode {
 fn stage_compute() -> Result<(), Fail> {
     let mut card = DrmCard::open()?;
     let q = card.create_queue(Engine::Compute)?;
-    check!(q.completed() == 0, "fresh compute queue completed != 0");
+    check!(
+        q.completed() == Some(0),
+        "fresh compute queue completed != 0"
+    );
 
     let t0 = Instant::now();
     let seq1 = run(&mut card, &q, &[])?;

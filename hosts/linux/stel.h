@@ -253,13 +253,15 @@ void stel_glue_queue_get(struct stel_queue *q);
 void stel_glue_queue_put(struct stel_queue *q);
 /*
  * 1 if the queue's fence word reached value, 0 on timeout,
- * -ENODEV once unplugged, -EIO on fault/reset, -EINVAL if queue destroyed.
+ * -ENODEV once unplugged, -EIO on fault/reset, -ETIMEDOUT if the queue hung,
+ * -EINVAL if it was destroyed.
  */
 long stel_glue_wait(struct drm_device *dev, struct stel_queue *q, u64 value, u64 timeout_ns);
 /*
  * A new sync file fd whose fence signals once the fence word of its queue
- * reaches value, or with -ENODEV, -EIO or -ECANCELED as stel_glue_wait
- * would end; or a negative errno. The caller holds the queue for the call.
+ * reaches value, or with -ENODEV, -EIO, -ETIMEDOUT or -ECANCELED as
+ * stel_glue_wait would end; or a negative errno. The caller holds the
+ * queue for the call.
  */
 int stel_glue_sync_file(struct drm_device *dev, struct stel_queue *q, u64 value);
 

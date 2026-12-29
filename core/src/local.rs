@@ -330,7 +330,7 @@ impl<P: Host> Interface for Local<P> {
         loop {
             match self.try_submit(queue, ibs) {
                 Err(e) if e.kind == ErrorKind::QueueFull => {
-                    let next = queue.completed().saturating_add(1);
+                    let next = queue.completed().unwrap_or(0).saturating_add(1);
                     if !self.wait(queue, next, RING_FULL_WAIT_NS)? {
                         return Err(e);
                     }
@@ -359,7 +359,7 @@ impl<P: Host> Interface for Local<P> {
                 if at.video {
                     self.run(async |p, card, _, free| card.pump(p, free).await)?;
                 }
-                if queue.completed() >= value {
+                if queue.completed() >= Some(value) {
                     return Ok(true);
                 }
                 block(&self.p, step::pause_us(&self.p, 20));
@@ -370,7 +370,7 @@ impl<P: Host> Interface for Local<P> {
             self.watch(1)?;
             self.sound(queue.id)?;
         }
-        Ok(queue.completed() >= value)
+        Ok(queue.completed() >= Some(value))
     }
 
     fn flush_hdp(&mut self) -> Result<(), Error> {

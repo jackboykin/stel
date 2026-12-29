@@ -46,6 +46,7 @@ fn wire_err(what: &'static str, errno: i32, w: &WireError) -> Error {
         uapi::ENOMEM => ErrorKind::OutOfVram,
         uapi::EBUSY => ErrorKind::QueueFull,
         uapi::ENODEV => ErrorKind::Lost,
+        uapi::ETIMEDOUT => ErrorKind::QueueTimeout,
         _ => ErrorKind::PlatformIo,
     };
     kind.at(what, 0u8, errno as u32)
@@ -470,9 +471,9 @@ impl Interface for DrmCard {
         if slot < MAX_QUEUES {
             self.fence_maps[slot] = Some(ptr.cast());
         }
-        // SAFETY: `ptr` is a live, page-aligned, readable 4 KiB mapping holding the
-        // 64-bit fence word at offset 0 until `destroy_queue` or `Drop`.
-        Ok(unsafe { Queue::from_raw(req.id, ptr.cast::<u64>()) })
+        // SAFETY: `ptr` is a live, page-aligned, readable 4 KiB mapping of the
+        // queue's fence page until `destroy_queue` or `Drop`.
+        Ok(unsafe { Queue::from_raw(req.id, ptr.cast()) })
     }
 
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {

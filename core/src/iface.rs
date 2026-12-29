@@ -1,7 +1,5 @@
-use core::sync::atomic::{AtomicU64, Ordering};
-
 use super::error::{Error, ErrorKind};
-use super::platform::FenceWord;
+use super::platform::{FencePage, FenceWord};
 pub use super::pm4::IndirectBuffer;
 use super::props::DeviceProps;
 pub use super::vm::MemType;
@@ -55,30 +53,27 @@ impl Memory {
 
 /// A live queue handle above the interface.
 ///
-/// Carries only the queue's id and a read-only view of its fence word; no
+/// Carries only the queue's id and a read-only view of its fence page; no
 /// ring, write pointer, doorbell or hdp pointer crosses the interface.
 #[derive(Debug, Clone, Copy)]
 pub struct Queue {
     pub id: u32,
-    fence: *const AtomicU64,
+    fence: *const FencePage,
 }
 
-// SAFETY: `fence` is a word that is only read, live until `destroy_queue`.
+// SAFETY: `fence` is a page that is only read, live until `destroy_queue`.
 unsafe impl Send for Queue {}
 // SAFETY: as above, and it is atomic.
 unsafe impl Sync for Queue {}
 
 impl Queue {
-    /// Construct a queue handle from its id and a read-only view of its fence word.
+    /// Construct a queue handle from its id and a read-only view of its fence page.
     ///
     /// # Safety
-    /// `fence` must point to a live, 8-byte aligned, readable fence word until
+    /// `fence` must point to a live, 8-byte aligned, readable fence page until
     /// `destroy_queue` is called.
-    pub const unsafe fn from_raw(id: u32, fence: *const u64) -> Self {
-        Self {
-            id,
-            fence: fence.cast(),
-        }
+    pub const unsafe fn from_raw(id: u32, fence: *const FencePage) -> Self {
+        Self { id, fence }
     }
 
     pub const fn new(id: u32, fence: &FenceWord) -> Self {
@@ -86,13 +81,14 @@ impl Queue {
         unsafe { Self::from_raw(id, fence.page().cpu_ptr.cast()) }
     }
 
-    /// The highest sequence number written to this queue's fence word.
+    /// The highest sequence number written to this queue's fence word, or
+    /// none once the queue hung: its work was killed, whatever the word says.
     ///
     /// A process's own indirect buffers can write this word, so it speaks only
     /// for its own process's work.
-    pub fn completed(&self) -> u64 {
-        // SAFETY: `fence` is the queue's fence word, live until `destroy_queue`.
-        unsafe { &*self.fence }.load(Ordering::Acquire)
+    pub fn completed(&self) -> Option<u64> {
+        // SAFETY: `fence` is the queue's fence page, live until `destroy_queue`.
+        unsafe { &*self.fence }.completed()
     }
 }
 

@@ -825,6 +825,7 @@ impl Ring {
         let stood = self.still.watched(done, elapsed_ms);
         if stood >= HANG_MS {
             self.hung = true;
+            self.queue.fence.condemn();
             return Err(ErrorKind::QueueTimeout
                 .at("queue fence standing ms", done, stood)
                 .want(HANG_MS));

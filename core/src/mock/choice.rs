@@ -27,6 +27,10 @@ pub enum What {
     /// Whether the video block reads the work its ring was handed: it
     /// does, or it never does.
     Video,
+    /// Whether a queue's work reads as done once the scheduler has killed
+    /// it: it does not, or the cp runs on past the killed waves and writes
+    /// the fence.
+    Killed,
     /// How a mode1 reset goes: well; with the secure os still there; or
     /// with the card not come back.
     Reset,
@@ -104,6 +108,7 @@ impl Choices {
                 | What::Firmware(..)
                 | What::Reset
                 | What::Video
+                | What::Killed
                 | What::There(_)
                 | What::Write(..) => 0,
             },

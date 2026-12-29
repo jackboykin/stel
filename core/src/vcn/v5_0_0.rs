@@ -323,6 +323,7 @@ impl VideoRing {
         };
         if let Some((queue, _)) = vcn.tells {
             self.waiting.forget(queue);
+            queue.condemn();
             if !self.hung(queue)
                 && let Some(entry) = self.hung.iter_mut().find(|entry| entry.is_none())
             {

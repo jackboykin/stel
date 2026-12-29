@@ -183,11 +183,30 @@ impl DmaBuf {
     }
 }
 
+/// The head of a queue's fence page, which its process maps to read.
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct FencePage {
+    pub word: AtomicU64,
+    /// Not 0 once the queue is judged hung.
+    pub hung: AtomicU64,
+}
+
+impl FencePage {
+    /// How far the queue's work has come, or none of one that hung: the card
+    /// writes the word as it kills the work, too. The verdict is written
+    /// before the kill, so it is read after the word.
+    pub fn completed(&self) -> Option<u64> {
+        let done = self.word.load(Ordering::Acquire);
+        (self.hung.load(Ordering::Acquire) == 0).then_some(done)
+    }
+}
+
 /// How far the card has come with a queue's work. The cpu reads it from its
 /// cache; the card writes it, or for a video queue the ring's pump.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FenceWord {
-    at: ptr::NonNull<AtomicU64>,
+    at: ptr::NonNull<FencePage>,
     bus: u64,
 }
 
@@ -201,7 +220,7 @@ impl FenceWord {
         Ok(unsafe { Self::new(page) })
     }
 
-    /// The word at the head of `page`.
+    /// The word at the head of `page`, a `FencePage`.
     ///
     /// # Safety
     /// `page` is a zeroed page of its own, the same at both its addresses,
@@ -225,14 +244,22 @@ impl FenceWord {
         }
     }
 
-    pub fn read(&self) -> u64 {
+    fn head(&self) -> &FencePage {
         // SAFETY: the page is live while its queue is, by `new`.
-        unsafe { self.at.as_ref() }.load(Ordering::Acquire)
+        unsafe { self.at.as_ref() }
+    }
+
+    pub fn read(&self) -> u64 {
+        self.head().word.load(Ordering::Acquire)
+    }
+
+    /// Say that the queue hung, before anything is done to end its work.
+    pub(crate) fn condemn(&self) {
+        self.head().hung.store(1, Ordering::Release);
     }
 
     pub(crate) fn write(&self, seq: u64) {
-        // SAFETY: as in `read`.
-        unsafe { self.at.as_ref() }.store(seq, Ordering::Release);
+        self.head().word.store(seq, Ordering::Release);
     }
 }
 

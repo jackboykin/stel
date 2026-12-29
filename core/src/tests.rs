@@ -1013,7 +1013,7 @@ fn warm_bring_up_triggers_mode1_reset_and_proves_c81_cleared() {
     };
     let seq = card.submit(&queue, &[ib]).unwrap();
     assert!(card.wait(&queue, seq, 1_000_000).unwrap());
-    assert!(queue.completed() >= seq);
+    assert!(queue.completed() >= Some(seq));
     // SAFETY: `mem` is live and its cpu view spans its blocks.
     let word = unsafe { core::ptr::read_volatile(mem.cpu.cast::<u32>()) };
     assert_eq!(word, 0x4242_1337);
@@ -2035,7 +2035,7 @@ fn video_jobs_run_one_at_a_time_in_order() {
     }
     for queue in &queues {
         assert!(card.wait(queue, 20, 1_000_000_000).unwrap());
-        assert_eq!(queue.completed(), 20);
+        assert_eq!(queue.completed(), Some(20));
     }
     mock.assert_never_violated();
 
@@ -2107,7 +2107,7 @@ fn a_hung_video_job_ends_its_queue_and_no_other() {
     let behind = card.submit(&runs, &[video_write(&mem, 1)]).unwrap();
     let hung = card.wait(&hangs, stuck, 3_000_000_000);
     assert_eq!(hung.map_err(|e| e.kind), Err(ErrorKind::QueueTimeout));
-    assert_eq!(hangs.completed(), 0);
+    assert_eq!(hangs.completed(), None);
 
     assert!(card.wait(&runs, behind, 1_000_000_000).unwrap());
     assert_eq!(video_written(&mem), 1);
@@ -2501,16 +2501,21 @@ fn state_shows_vcn_only_while_powered() {
 /// hung with no fault ends the wait rather than holding it, and the queue
 /// is destroyed as any is.
 #[test]
-fn a_wait_on_a_hung_queue_ends_with_the_queue() {
-    let mut card = Local::open(MockPlatform::new(false, false)).unwrap();
-    card.platform().hold_queues();
-    let queue = card.create_queue(Engine::Graphics).unwrap();
-    let seq = card.submit(&queue, &[]).unwrap();
-    let waited = card.wait(&queue, seq, 3_000_000_000);
-    assert_eq!(waited.map_err(|e| e.kind), Err(ErrorKind::QueueTimeout));
-    let live = card.ask(Op::Show, async |_, whole, _, _, _| Ok(!whole.ended()));
-    assert_eq!(live, Ok(true));
-    card.close().unwrap();
+fn a_hung_queue_ends_its_wait_and_never_reads_as_done() {
+    for landed in 0..2 {
+        let mock = MockPlatform::new(false, false);
+        let mut card = Local::open(mock.clone()).unwrap();
+        mock.hold_queues();
+        let queue = card.create_queue(Engine::Graphics).unwrap();
+        let seq = card.submit(&queue, &[]).unwrap();
+        mock.otherwise(Which::Next(What::Killed), landed);
+        let waited = card.wait(&queue, seq, 3_000_000_000);
+        assert_eq!(waited.map_err(|e| e.kind), Err(ErrorKind::QueueTimeout));
+        assert_eq!(queue.completed(), None, "landed {landed}");
+        let live = card.ask(Op::Show, async |_, whole, _, _, _| Ok(!whole.ended()));
+        assert_eq!(live, Ok(true));
+        card.close().unwrap();
+    }
 }
 
 #[test]

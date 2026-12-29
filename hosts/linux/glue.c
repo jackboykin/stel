@@ -1041,8 +1041,15 @@ static void stel_video_work_fn(struct work_struct *work)
 	drm_dev_exit(idx);
 }
 
+/* The head of a queue's page: the core's FencePage. */
+struct stel_fence_page {
+	u64 word;
+	u64 hung;
+};
+
 struct stel_reading {
 	int lost;
+	bool hung;
 	bool dead;
 	u64 reached;
 };
@@ -1050,14 +1057,17 @@ struct stel_reading {
 static struct stel_reading stel_queue_read(struct stel_queue *q)
 {
 	struct stel_device *sd = to_sd(q->page.base.dev);
+	struct stel_fence_page *page = page_address(q->page.bus.pages[0]);
 	struct stel_reading at = {};
 
 	/*
 	 * In this order: a queue found dead has written its last word, and a
-	 * card found well after the word was read vouches for it.
+	 * queue not hung, on a card found well, after the word was read
+	 * vouches for it.
 	 */
 	at.dead = smp_load_acquire(&q->dead);
-	at.reached = smp_load_acquire((u64 *)page_address(q->page.bus.pages[0]));
+	at.reached = smp_load_acquire(&page->word);
+	at.hung = smp_load_acquire(&page->hung);
 	if (drm_dev_is_unplugged(&sd->drm))
 		at.lost = -ENODEV;
 	else if (stel_card_faulting(sd->card) || q->gen != stel_card_gen(sd->card))
@@ -1067,13 +1077,16 @@ static struct stel_reading stel_queue_read(struct stel_queue *q)
 
 /*
  * Where a queue's point stands: 1 once its fence word reaches value, 0
- * while it waits, or how it ends unreached. A fault outranks the word,
- * which nothing on a faulted card vouches for.
+ * while it waits, or how it ends unreached. A fault outranks the word, which
+ * nothing on a faulted card vouches for, and so does a hang: the card writes
+ * the word as it kills the work, too.
  */
 static int stel_point(struct stel_reading at, u64 value)
 {
 	if (at.lost)
 		return at.lost;
+	if (at.hung)
+		return -ETIMEDOUT;
 	if (at.reached >= value)
 		return 1;
 	return at.dead ? -ECANCELED : 0;

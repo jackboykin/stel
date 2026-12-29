@@ -364,9 +364,14 @@ impl Live<'_> {
 }
 
 impl Device {
+    /// A hung queue is found here too, so one who only polls hears of it.
     pub(crate) fn live(&self) -> Result<Live<'_>, VkResult> {
         if self.lost.load(Ordering::Acquire) || self.shared.is_lost() {
             return Err(VK_ERROR_DEVICE_LOST);
+        }
+        if let Some(q) = self.queues().find(|q| q.completed().is_none()) {
+            let e = ErrorKind::QueueTimeout.at("a queue that hung", 0u8, q.handle.id);
+            return Err(self.failed("looking at the queues", &e));
         }
         Ok(Live(self))
     }
@@ -523,12 +528,12 @@ impl Queue {
         unsafe { &*self.device }
     }
 
-    pub(crate) fn completed(&self) -> u64 {
+    pub(crate) fn completed(&self) -> Option<u64> {
         self.handle.completed()
     }
 
     pub(crate) fn done(&self) -> Point {
-        Point::new(self, self.completed())
+        Point::new(self, self.completed().unwrap_or(0))
     }
 
     pub(crate) fn held(&self) -> MutexGuard<'_, VecDeque<Batch>> {
@@ -597,7 +602,7 @@ impl Queue {
 
     pub(crate) fn wait(&self, seq: u64, timeout_ns: u64) -> Result<bool, VkResult> {
         let live = self.device().live()?;
-        if seq == 0 || self.completed() >= seq {
+        if seq == 0 || self.completed() >= Some(seq) {
             return Ok(true);
         }
         live.wait(&self.handle, seq, timeout_ns)
@@ -1082,13 +1087,14 @@ pub(crate) mod tests {
 
     use stel_core::iface::{Interface, Memory};
     use stel_core::mem::BLOCK_SIZE;
+    use stel_core::platform::FencePage;
     use stel_core::props::DeviceProps;
 
     use super::*;
     use crate::cmd;
     use crate::handle::create;
     use crate::vk_defs::{
-        VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_LEVEL_SECONDARY,
+        VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_LEVEL_SECONDARY, VK_NOT_READY,
         VkCommandBufferAllocateInfo, VkCommandBufferLevel, VkCommandPool, VkCommandPoolCreateInfo,
         VkDeviceQueueCreateInfo, zeroed,
     };
@@ -1107,11 +1113,12 @@ pub(crate) mod tests {
         pub submits: u64,
         pub waits: u64,
         pub created: Vec<Engine>,
+        pub fence: Arc<FencePage>,
     }
 
     struct FakeCard {
         props: DeviceProps,
-        fence: Box<AtomicU64>,
+        fence: Arc<FencePage>,
         blocks: Vec<Vec<u64>>,
         next_va: u64,
         probe: Arc<Mutex<Probe>>,
@@ -1120,7 +1127,7 @@ pub(crate) mod tests {
     pub(crate) fn shared(probe: &Arc<Mutex<Probe>>) -> Arc<Shared> {
         let card = FakeCard {
             props: DeviceProps::new(),
-            fence: Box::default(),
+            fence: Arc::clone(&probe.lock().unwrap().fence),
             blocks: Vec::new(),
             next_va: BLOCK_SIZE,
             probe: Arc::clone(probe),
@@ -1174,8 +1181,8 @@ pub(crate) mod tests {
         }
         fn create_queue(&mut self, engine: Engine) -> Result<CoreQueue, Error> {
             self.probe.lock().unwrap().created.push(engine);
-            // SAFETY: the word is boxed, and the card outlives its queues.
-            Ok(unsafe { CoreQueue::from_raw(0, self.fence.as_ptr()) })
+            // SAFETY: the page is shared, and the card outlives its queues.
+            Ok(unsafe { CoreQueue::from_raw(0, Arc::as_ptr(&self.fence)) })
         }
         fn destroy_queue(&mut self, _queue: CoreQueue) -> Result<(), Error> {
             Ok(())
@@ -1185,7 +1192,7 @@ pub(crate) mod tests {
         }
         fn wait(&mut self, _queue: &CoreQueue, value: u64, _ns: u64) -> Result<bool, Error> {
             self.call(Call::Wait)?;
-            self.fence.store(value, Ordering::Release);
+            self.fence.word.store(value, Ordering::Release);
             Ok(true)
         }
         fn flush_hdp(&mut self) -> Result<(), Error> {
@@ -1363,6 +1370,43 @@ pub(crate) mod tests {
             // SAFETY: the fake card keeps its memory as long as it lives.
             let words = self.cpu.map(|c| unsafe { c.read_volatile() });
             words == [[self.mark; 16]; 2]
+        }
+    }
+
+    #[test]
+    fn killed_work_is_a_lost_device_to_whoever_asks() {
+        for landed in [false, true] {
+            for waits in [false, true] {
+                let rig = Rig::new();
+                let b = rig.buffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+                rig.record(b, 1);
+                let mut fence = 0;
+                // SAFETY: a valid info and out pointer.
+                unsafe { sync::create_fence(rig.dev, &zeroed(), null(), &mut fence) };
+                let mut info: VkSubmitInfo = zeroed();
+                info.commandBufferCount = 1;
+                info.pCommandBuffers = &b;
+                // SAFETY: this rig's queue, buffer and fence.
+                let sent = unsafe { queue_submit(rig.queue, 1, &info, fence) };
+                assert_eq!(sent, VK_SUCCESS);
+                // SAFETY: this rig's device and fence.
+                let polled = || unsafe { sync::get_fence_status(rig.dev, fence) };
+                assert_eq!(polled(), VK_NOT_READY);
+
+                let page = Arc::clone(&rig.probe.lock().unwrap().fence);
+                page.hung.store(1, Ordering::Release);
+                if landed {
+                    page.word.store(u64::MAX, Ordering::Release);
+                }
+                let told = match waits {
+                    // SAFETY: as above.
+                    true => unsafe { sync::wait_for_fences(rig.dev, 1, &fence, 1, 0) },
+                    false => polled(),
+                };
+                assert_eq!(told, VK_ERROR_DEVICE_LOST, "landed {landed}, waits {waits}");
+                // SAFETY: this rig's fence, not used again.
+                unsafe { sync::destroy_fence(rig.dev, fence, null()) };
+            }
         }
     }
 

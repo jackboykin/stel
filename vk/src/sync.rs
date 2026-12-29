@@ -58,7 +58,7 @@ impl Point {
     }
 
     pub(crate) fn done(&self) -> bool {
-        self.queue().completed() >= self.seq
+        self.queue().completed() >= Some(self.seq)
     }
 
     pub(crate) fn wait(&self, timeout_ns: u64) -> Result<bool, VkResult> {
