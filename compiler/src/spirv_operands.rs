@@ -38,11 +38,19 @@ pub(crate) struct BitParam {
     pub is_id: bool,
 }
 
+static ROWS: [u16; OP_SHAPES[OP_SHAPES.len() - 1].0 as usize + 1] = {
+    let mut rows = [OP_SHAPES.len() as u16; OP_SHAPES[OP_SHAPES.len() - 1].0 as usize + 1];
+    let mut i = 0;
+    while i < OP_SHAPES.len() {
+        rows[OP_SHAPES[i].0 as usize] = i as u16;
+        i += 1;
+    }
+    rows
+};
+
 pub(crate) fn op_shape(opcode: u16) -> Option<OpShape> {
-    OP_SHAPES
-        .binary_search_by_key(&opcode, |&(op, _)| op)
-        .ok()
-        .map(|i| OP_SHAPES[i].1)
+    let row = *ROWS.get(usize::from(opcode))?;
+    OP_SHAPES.get(usize::from(row)).map(|&(_, shape)| shape)
 }
 
 pub(crate) fn glsl_std_450_operands(inst: u32) -> Option<u8> {
