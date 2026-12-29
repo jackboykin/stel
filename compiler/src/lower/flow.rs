@@ -354,6 +354,8 @@ impl LowerCtx<'_> {
                 self.link(cur, after);
             }
             End::Unreachable => {
+                let zero = self.emit_const_lanes(cur, 0);
+                self.func.emit_void(cur, Op::ExecSet(zero));
                 let after = self.after(flow);
                 self.link(cur, after);
             }
