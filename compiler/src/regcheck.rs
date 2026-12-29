@@ -398,8 +398,94 @@ fn overlaps_rows(func: &Function, ra: &RegAlloc, start: u8, width: u8) -> bool {
 
 #[derive(Clone, Copy)]
 struct At<'a> {
+    func: &'a Function,
     ra: &'a RegAlloc,
     cur: &'a BTreeMap<Val, PhysLoc>,
+    block: BlockId,
+    site: Site,
+}
+
+impl At<'_> {
+    fn need(self, ok: bool, msg: &'static str) -> Result<(), CheckError> {
+        let At { block, site, .. } = self;
+        let refused = CheckError::InvalidOperand { block, site, msg };
+        ok.then_some(()).ok_or(refused)
+    }
+
+    fn width(self, val: Val) -> u8 {
+        self.func.info(val).width
+    }
+
+    fn loc(self, val: Val) -> Result<PhysLoc, CheckError> {
+        let home = || self.ra.loc.get(val.0 as usize).copied().flatten();
+        let loc = self.cur.get(&val).copied().or_else(home);
+        let loc = loc.ok_or(CheckError::Unallocated { val })?;
+        check_loc_valid(self.func, self.ra, val, loc)
+    }
+
+    fn sgpr(self, val: Val, align: u8) -> Result<(), CheckError> {
+        let loc = self.loc(val)?;
+        let PhysLoc::Sgpr(r) = loc else {
+            return self.need(false, "expected sgpr operand");
+        };
+        if !r.is_multiple_of(align) {
+            return Err(CheckError::Misaligned {
+                block: self.block,
+                site: self.site,
+                val,
+                loc,
+                align,
+            });
+        }
+        Ok(())
+    }
+
+    fn sgprs(self, vals: &[Val]) -> Result<(), CheckError> {
+        vals.iter().try_for_each(|&v| self.sgpr(v, 1))
+    }
+
+    fn vgpr(self, val: Val) -> Result<u8, CheckError> {
+        let loc = self.loc(val)?;
+        let PhysLoc::Vgpr(r) = loc else {
+            self.need(false, "expected vgpr operand")?;
+            return Ok(0);
+        };
+        Ok(r)
+    }
+
+    fn vgprs(self, vals: &[Val]) -> Result<(), CheckError> {
+        vals.iter().try_for_each(|&v| self.vgpr(v).map(drop))
+    }
+
+    fn scc(self, val: Val) -> Result<(), CheckError> {
+        let loc = self.loc(val)?;
+        self.need(loc == PhysLoc::Scc, "expected scc operand")
+    }
+
+    fn address(self, at: Addr) -> Result<(), CheckError> {
+        match at {
+            Addr::Scalar { base, soffset } => {
+                self.sgpr(base, if self.width(base) == 4 { 4 } else { 2 })?;
+                self.sgprs(soffset.as_slice())
+            }
+            Addr::Buffer { rsrc, voff } => {
+                self.sgpr(rsrc, 4)?;
+                self.vgprs(voff.as_slice())
+            }
+            Addr::Global { base, addr } => {
+                if let Some(base) = base {
+                    self.sgpr(base, 2)?;
+                }
+                self.vgpr(addr)?;
+                self.need(
+                    self.width(addr) == if base.is_some() { 1 } else { 2 },
+                    "a global address is a dword under a base and two without",
+                )
+            }
+            Addr::Scratch { voff } => self.vgprs(voff.as_slice()),
+            Addr::Shared { addr } => self.vgprs(&[addr]),
+        }
+    }
 }
 
 fn check_loc_valid(
@@ -458,17 +544,6 @@ fn check_loc_valid(
         }
     }
     Ok(loc)
-}
-
-fn check_val_loc(func: &Function, at: At<'_>, val: Val) -> Result<PhysLoc, CheckError> {
-    let idx = val.0 as usize;
-    let loc = at
-        .cur
-        .get(&val)
-        .copied()
-        .or_else(|| at.ra.loc.get(idx).and_then(|&x| x))
-        .ok_or(CheckError::Unallocated { val })?;
-    check_loc_valid(func, at.ra, val, loc)
 }
 
 fn check_kept(func: &Function, ra: &RegAlloc) -> Result<(), CheckError> {
@@ -539,28 +614,16 @@ fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMa
                 msg: "inst_relocs names an instruction that does not exist",
             });
         }
-        for &copy in &reloc.copies {
-            let ok = copy.width >= 1
-                && match (copy.dst, copy.src) {
-                    (PhysLoc::Sgpr(d), PhysLoc::Sgpr(s)) => {
-                        u32::from(d) + u32::from(copy.width) <= ra.num_sgprs
-                            && u32::from(s) + u32::from(copy.width) <= ra.num_sgprs
-                    }
-                    (PhysLoc::Vgpr(d), PhysLoc::Vgpr(s)) => {
-                        u32::from(d) + u32::from(copy.width) <= ra.num_vgprs
-                            && u32::from(s) + u32::from(copy.width) <= ra.num_vgprs
-                            && !overlaps_rows(func, ra, d, copy.width)
-                            && !overlaps_rows(func, ra, s, copy.width)
-                    }
-                    _ => false,
-                };
-            if !ok {
-                return Err(CheckError::IllegalEdgeCopy {
-                    from: blk,
-                    to: blk,
-                    copy,
-                });
-            }
+        let stays = |c: &EdgeCopy| {
+            let one_file = matches!(c.dst, PhysLoc::Vgpr(_)) == matches!(c.src, PhysLoc::Vgpr(_));
+            one_file && copy_fits(func, ra, c, true)
+        };
+        if let Some(&copy) = reloc.copies.iter().find(|c| !stays(c)) {
+            return Err(CheckError::IllegalEdgeCopy {
+                from: blk,
+                to: blk,
+                copy,
+            });
         }
         for &(v, loc) in &reloc.moves {
             check_loc_valid(func, ra, v, loc)?;
@@ -570,7 +633,16 @@ fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMa
     let mut entry_v = RegMap::default();
     for (bi, blk) in func.blocks.iter().enumerate() {
         let block = BlockId(bi);
-        validate_phis_static(func, At { ra, cur: &empty }, block, &blk.phis)?;
+        let entry = At {
+            func,
+            ra,
+            cur: &empty,
+            block,
+            site: Site::Inst(0),
+        };
+        for phi in &blk.phis {
+            validate_phi(entry, phi)?;
+        }
         let mut cur = ra.block_entry(block);
         for (ii, inst) in blk.insts.iter().enumerate() {
             if let Some(reloc) = ra.inst_relocs.get(&(block, ii)) {
@@ -578,20 +650,22 @@ fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMa
                     cur.insert(v, l);
                 }
             }
-            validate_inst_static(
-                func,
-                At { ra, cur: &cur },
-                block,
-                ii,
-                inst,
-                &mut entry_s,
-                &mut entry_v,
-            )?;
+            let at = At {
+                cur: &cur,
+                site: Site::Inst(ii),
+                ..entry
+            };
+            validate_inst(at, ii, inst, &mut entry_s, &mut entry_v)?;
         }
-        validate_term_static(func, At { ra, cur: &cur }, block, &blk.term)?;
+        let at = At {
+            cur: &cur,
+            site: Site::Term,
+            ..entry
+        };
+        validate_term(at, &blk.term)?;
     }
     validate_ways(func)?;
-    validate_edge_copies_static(func, ra)?;
+    validate_edge_copies(func, ra)?;
     Ok((entry_s, entry_v))
 }
 
@@ -640,84 +714,48 @@ fn validate_ways(func: &Function) -> Result<(), CheckError> {
     Ok(())
 }
 
-fn validate_phis_static(
-    func: &Function,
-    ra: At<'_>,
-    block: BlockId,
-    phis: &[Phi],
-) -> Result<(), CheckError> {
-    for phi in phis {
-        let loc = check_val_loc(func, ra, phi.dst)?;
-        if loc == PhysLoc::Scc {
-            return Err(CheckError::InvalidOperand {
-                block,
-                site: Site::Inst(0),
-                msg: "scc cannot be a phi destination",
-            });
-        }
-        let w = func.info(phi.dst).width;
-        for &(_, iv) in &phi.incoming {
-            check_val_loc(func, ra, iv)?;
-            if func.info(iv).width != w {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site: Site::Inst(0),
-                    msg: "phi incoming width mismatch",
-                });
-            }
-        }
+fn validate_phi(at: At<'_>, phi: &Phi) -> Result<(), CheckError> {
+    let loc = at.loc(phi.dst)?;
+    at.need(loc != PhysLoc::Scc, "scc cannot be a phi destination")?;
+    for &(_, iv) in &phi.incoming {
+        at.loc(iv)?;
+        let same = at.width(iv) == at.width(phi.dst);
+        at.need(same, "phi incoming width mismatch")?;
     }
     Ok(())
 }
 
-fn validate_inst_static(
-    func: &Function,
-    ra: At<'_>,
-    block: BlockId,
+fn validate_inst(
+    at: At<'_>,
     ii: usize,
     inst: &Inst,
     entry_s: &mut ScalarKnown,
     entry_v: &mut RegMap,
 ) -> Result<(), CheckError> {
-    let mut first_err = None;
+    let mut used = Ok(());
     inst.op.visit_uses(|u| {
-        if first_err.is_none()
-            && let Err(e) = check_val_loc(func, ra, u)
-        {
-            first_err = Some(e);
+        if used.is_ok() {
+            used = at.loc(u).map(drop);
         }
     });
-    if let Some(e) = first_err {
-        return Err(e);
-    }
+    used?;
     if let Some(dst) = inst.dst {
-        let loc = ra
-            .ra
-            .loc
-            .get(dst.0 as usize)
-            .copied()
-            .flatten()
-            .ok_or(CheckError::Unallocated { val: dst })?;
-        check_loc_valid(func, ra.ra, dst, loc)?;
-        if let Some(expected) = func.fixed_loc(&inst.op) {
+        let home = at.ra.loc.get(dst.0 as usize).copied().flatten();
+        let loc = home.ok_or(CheckError::Unallocated { val: dst })?;
+        check_loc_valid(at.func, at.ra, dst, loc)?;
+        if let Some(expected) = at.func.fixed_loc(&inst.op) {
             if loc != expected {
                 return Err(CheckError::FixedLocMismatch {
-                    block,
+                    block: at.block,
                     inst: ii,
                     val: dst,
                     expected,
                     actual: loc,
                 });
             }
-            let w = func.info(dst).width;
-            if let Op::UserSgpr { width, .. } = inst.op
-                && w != width
-            {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site: Site::Inst(ii),
-                    msg: "UserSgpr width mismatch",
-                });
+            let w = at.width(dst);
+            if let Op::UserSgpr { width, .. } = inst.op {
+                at.need(w == width, "UserSgpr width mismatch")?;
             }
             for sub in 0..w {
                 let sv = SlotVal { val: dst, sub };
@@ -729,123 +767,7 @@ fn validate_inst_static(
             }
         }
     }
-    check_inst_constraints(func, ra, block, ii, inst)
-}
-
-fn address(
-    func: &Function,
-    ra: At<'_>,
-    block: BlockId,
-    site: Site,
-    at: Addr,
-) -> Result<(), CheckError> {
-    let word = |v: Option<Val>| match v {
-        Some(v) => require_vgpr(func, ra, block, site, v).map(drop),
-        None => Ok(()),
-    };
-    match at {
-        Addr::Scalar { base, soffset } => {
-            let align = if func.info(base).width == 4 { 4 } else { 2 };
-            require_sgpr(func, ra, block, site, base, align)?;
-            if let Some(s) = soffset {
-                require_sgpr(func, ra, block, site, s, 1)?;
-            }
-            Ok(())
-        }
-        Addr::Buffer { rsrc, voff } => {
-            require_sgpr(func, ra, block, site, rsrc, 4)?;
-            word(voff)
-        }
-        Addr::Global { base, addr } => global_address(func, ra, block, site, base, addr),
-        Addr::Scratch { voff } => word(voff),
-        Addr::Shared { addr } => word(Some(addr)),
-    }
-}
-
-fn global_address(
-    func: &Function,
-    ra: At<'_>,
-    block: BlockId,
-    site: Site,
-    base: Option<Val>,
-    addr: Val,
-) -> Result<(), CheckError> {
-    if let Some(base) = base {
-        require_sgpr(func, ra, block, site, base, 2)?;
-    }
-    require_vgpr(func, ra, block, site, addr)?;
-    if func.info(addr).width != if base.is_some() { 1 } else { 2 } {
-        return Err(CheckError::InvalidOperand {
-            block,
-            site,
-            msg: "a global address is a dword under a base and two without",
-        });
-    }
-    Ok(())
-}
-
-fn require_sgpr(
-    func: &Function,
-    ra: At<'_>,
-    block: BlockId,
-    site: Site,
-    val: Val,
-    align: u8,
-) -> Result<u8, CheckError> {
-    let loc = check_val_loc(func, ra, val)?;
-    match loc {
-        PhysLoc::Sgpr(r) => {
-            if align > 1 && r % align != 0 {
-                return Err(CheckError::Misaligned {
-                    block,
-                    site,
-                    val,
-                    loc,
-                    align,
-                });
-            }
-            Ok(r)
-        }
-        PhysLoc::Vgpr(_) | PhysLoc::Scc => Err(CheckError::InvalidOperand {
-            block,
-            site,
-            msg: "expected sgpr operand",
-        }),
-    }
-}
-
-fn require_vgpr(
-    func: &Function,
-    ra: At<'_>,
-    block: BlockId,
-    site: Site,
-    val: Val,
-) -> Result<u8, CheckError> {
-    match check_val_loc(func, ra, val)? {
-        PhysLoc::Vgpr(r) => Ok(r),
-        PhysLoc::Sgpr(_) | PhysLoc::Scc => Err(CheckError::InvalidOperand {
-            block,
-            site,
-            msg: "expected vgpr operand",
-        }),
-    }
-}
-
-fn require_scc(
-    func: &Function,
-    ra: At<'_>,
-    block: BlockId,
-    site: Site,
-    val: Val,
-) -> Result<(), CheckError> {
-    match check_val_loc(func, ra, val)? {
-        PhysLoc::Scc => Ok(()),
-        PhysLoc::Sgpr(_) | PhysLoc::Vgpr(_) => Err(CheckError::InvalidOperand {
-            block,
-            site,
-            msg: "expected scc operand",
-        }),
-    }
+    check_operands(at, inst)
 }
 
 fn widths_agree(func: &Function, inst: &Inst) -> bool {
@@ -884,122 +806,67 @@ fn widths_agree(func: &Function, inst: &Inst) -> bool {
     }
 }
 
-fn check_inst_constraints(
-    func: &Function,
-    ra: At<'_>,
-    block: BlockId,
-    ii: usize,
-    inst: &Inst,
-) -> Result<(), CheckError> {
-    let site = Site::Inst(ii);
-    let dst_bank = inst.dst.map(|d| func.info(d).bank);
-    let is_scalar_dst = matches!(dst_bank, Some(Bank::Sgpr | Bank::Vcc));
-    if !widths_agree(func, inst) {
-        return Err(CheckError::InvalidOperand {
-            block,
-            site,
-            msg: "an operand is not as wide as its operation reads it",
-        });
-    }
+fn check_operands(at: At<'_>, inst: &Inst) -> Result<(), CheckError> {
+    at.need(
+        widths_agree(at.func, inst),
+        "an operand is not as wide as its operation reads it",
+    )?;
+    let bank = inst.dst.map(|d| at.func.info(d).bank);
+    let scalar = matches!(bank, Some(Bank::Sgpr | Bank::Vcc));
+    let dst = inst.dst.as_slice();
+    let atomic = |data: Val, takes: u8, gives: u8| {
+        at.vgprs(&[data])?;
+        let gives = dst.iter().all(|&d| at.width(d) == gives);
+        at.need(
+            at.width(data) == takes && gives,
+            "an atomic's width differs from its operation's",
+        )
+    };
     match &inst.op {
-        Op::Copy(s) => {
-            if is_scalar_dst {
-                require_sgpr(func, ra, block, site, *s, 1)?;
-            }
+        Op::Copy(a) | Op::Un(_, a) | Op::BfeU32 { src: a, .. } | Op::BfeI32 { src: a, .. }
+            if scalar =>
+        {
+            at.sgpr(*a, 1)?;
+        }
+        Op::Bin(_, a, b) if scalar => at.sgprs(&[*a, *b])?,
+        Op::Cmp(_, a, b) if bank == Some(Bank::Scc) => at.sgprs(&[*a, *b])?,
+        Op::AddU64(a, b) if scalar => {
+            at.sgprs(a)?;
+            at.sgprs(b)?;
         }
         Op::ReadFirstLane(s) => {
-            require_vgpr(func, ra, block, site, *s)?;
-            if let Some(d) = inst.dst {
-                require_sgpr(func, ra, block, site, d, 1)?;
-            }
+            at.vgpr(*s)?;
+            at.sgprs(dst)?;
         }
         Op::ReadLane { src, lane } => {
-            require_vgpr(func, ra, block, site, *src)?;
-            require_sgpr(func, ra, block, site, *lane, 1)?;
-            if let Some(d) = inst.dst {
-                require_sgpr(func, ra, block, site, d, 1)?;
-            }
+            at.vgpr(*src)?;
+            at.sgpr(*lane, 1)?;
+            at.sgprs(dst)?;
         }
         Op::RowLoad { row, lane } | Op::RowStore { row, lane, .. } => {
-            if *row >= func.rows {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "a row the program does not hold",
-                });
-            }
+            at.need(*row < at.func.rows, "a row the program does not hold")?;
             match *lane {
                 Lane::Imm(l) => {
-                    if u32::from(l) >= func.wave.lanes() {
-                        return Err(CheckError::InvalidOperand {
-                            block,
-                            site,
-                            msg: "row lane out of wave",
-                        });
-                    }
+                    at.need(u32::from(l) < at.func.wave.lanes(), "row lane out of wave")?;
                 }
-                Lane::Val(v) => {
-                    require_sgpr(func, ra, block, site, v, 1)?;
-                }
+                Lane::Val(v) => at.sgpr(v, 1)?,
             }
-            let other = match inst.op {
-                Op::RowStore { data, .. } => Some(data),
-                _ => inst.dst,
-            };
-            if let Some(v) = other {
-                require_sgpr(func, ra, block, site, v, 1)?;
-            }
+            at.sgprs(match &inst.op {
+                Op::RowStore { data, .. } => core::slice::from_ref(data),
+                _ => dst,
+            })?;
         }
         Op::Combine(elems) => {
-            if let Some(d) = inst.dst
-                && usize::from(func.info(d).width) != elems.len()
-            {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "Combine width mismatch",
-                });
-            }
-            if is_scalar_dst {
-                for &e in elems {
-                    require_sgpr(func, ra, block, site, e, 1)?;
-                }
+            let whole = dst.iter().all(|&d| usize::from(at.width(d)) == elems.len());
+            at.need(whole, "Combine width mismatch")?;
+            if scalar {
+                at.sgprs(elems)?;
             }
         }
         Op::Extract(tup, idx) => {
-            if *idx >= func.info(*tup).width {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "Extract index out of bounds",
-                });
-            }
-            if is_scalar_dst {
-                require_sgpr(func, ra, block, site, *tup, 1)?;
-            }
-        }
-        Op::Un(_, a) | Op::BfeU32 { src: a, .. } | Op::BfeI32 { src: a, .. } => {
-            if is_scalar_dst {
-                require_sgpr(func, ra, block, site, *a, 1)?;
-            }
-        }
-        Op::Bin(_, a, b) => {
-            if is_scalar_dst {
-                require_sgpr(func, ra, block, site, *a, 1)?;
-                require_sgpr(func, ra, block, site, *b, 1)?;
-            }
-        }
-        Op::AddU64(a, b) => {
-            if is_scalar_dst {
-                for &v in a.iter().chain(b) {
-                    require_sgpr(func, ra, block, site, v, 1)?;
-                }
-            }
-        }
-        Op::Cmp(_, a, b) => {
-            if dst_bank == Some(Bank::Scc) {
-                require_sgpr(func, ra, block, site, *a, 1)?;
-                require_sgpr(func, ra, block, site, *b, 1)?;
+            at.need(*idx < at.width(*tup), "Extract index out of bounds")?;
+            if scalar {
+                at.sgpr(*tup, 1)?;
             }
         }
         Op::Select {
@@ -1007,28 +874,22 @@ fn check_inst_constraints(
             if_true,
             if_false,
         } => {
-            if is_scalar_dst {
-                require_scc(func, ra, block, site, *cond)?;
-                require_sgpr(func, ra, block, site, *if_true, 1)?;
-                require_sgpr(func, ra, block, site, *if_false, 1)?;
+            if scalar {
+                at.scc(*cond)?;
+                at.sgprs(&[*if_true, *if_false])?;
             } else {
-                require_sgpr(func, ra, block, site, *cond, 1)?;
+                at.sgpr(*cond, 1)?;
             }
         }
         Op::Load(from) => {
-            address(func, ra, block, site, from.at)?;
+            at.address(from.at)?;
             if let (Addr::Scalar { .. }, Some(d)) = (from.at, inst.dst) {
-                let dst_align = match from.width {
-                    0 | 1 => 1,
-                    2 => 2,
-                    _ => 4,
-                };
-                require_sgpr(func, ra, block, site, d, dst_align)?;
+                at.sgpr(d, from.width.clamp(1, 4).next_power_of_two())?;
             }
         }
         Op::Store(to, data) => {
-            address(func, ra, block, site, to.at)?;
-            require_vgpr(func, ra, block, site, *data)?;
+            at.address(to.at)?;
+            at.vgpr(*data)?;
         }
         Op::BufferAtomic {
             op,
@@ -1037,112 +898,16 @@ fn check_inst_constraints(
             data,
             ..
         } => {
-            require_sgpr(func, ra, block, site, *rsrc, 4)?;
-            if let Some(v) = voff {
-                require_vgpr(func, ra, block, site, *v)?;
-            }
-            require_vgpr(func, ra, block, site, *data)?;
-            let w = op.dwords();
-            let ret = inst.dst.is_none_or(|d| func.info(d).width == w);
-            if func.info(*data).width != w || !ret {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "BufferAtomic width differs from its operation's",
-                });
-            }
-        }
-        Op::BufferLoadFormat { rsrc, vindex, .. } => {
-            require_sgpr(func, ra, block, site, *rsrc, 4)?;
-            require_vgpr(func, ra, block, site, *vindex)?;
-        }
-        Op::BufferStoreFormat {
-            rsrc,
-            vindex,
-            soffset,
-            data,
-            ..
-        } => {
-            require_sgpr(func, ra, block, site, *rsrc, 4)?;
-            require_sgpr(func, ra, block, site, *soffset, 1)?;
-            require_vgpr(func, ra, block, site, *vindex)?;
-            require_vgpr(func, ra, block, site, *data)?;
-        }
-        Op::ImageLoad { rsrc, coords, .. } => {
-            require_sgpr(func, ra, block, site, *rsrc, 4)?;
-            for &c in coords {
-                require_vgpr(func, ra, block, site, c)?;
-            }
-        }
-        Op::ImageStore {
-            rsrc, coords, data, ..
-        } => {
-            require_sgpr(func, ra, block, site, *rsrc, 4)?;
-            for &c in coords {
-                require_vgpr(func, ra, block, site, c)?;
-            }
-            require_vgpr(func, ra, block, site, *data)?;
-        }
-        Op::ImageAtomic {
-            op,
-            rsrc,
-            coords,
-            data,
-            ..
-        } => {
-            require_sgpr(func, ra, block, site, *rsrc, 4)?;
-            require_vgpr(func, ra, block, site, *data)?;
-            let w = op.dwords();
-            let mut held = [Some(*data), inst.dst].into_iter().flatten();
-            if held.any(|v| func.info(v).width != w) {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "ImageAtomic width differs from its operation's",
-                });
-            }
-            let lands = inst.dst.map(|v| require_vgpr(func, ra, block, site, v));
-            let lands = lands.transpose()?;
-            for &c in coords {
-                let c = require_vgpr(func, ra, block, site, c)?;
-                if lands.is_some_and(|d| (d..d + w).contains(&c)) {
-                    return Err(CheckError::InvalidOperand {
-                        block,
-                        site,
-                        msg: "an image atomic's result lands on a coordinate it reads",
-                    });
-                }
-            }
-        }
-        Op::ImageSample {
-            rsrc, samp, coords, ..
-        } => {
-            require_sgpr(func, ra, block, site, *rsrc, 4)?;
-            require_sgpr(func, ra, block, site, *samp, 4)?;
-            for &c in coords {
-                require_vgpr(func, ra, block, site, c)?;
-            }
-        }
-        Op::Derivative { src, .. } => {
-            require_vgpr(func, ra, block, site, *src)?;
-        }
-        Op::Bpermute { addr, data } => {
-            require_vgpr(func, ra, block, site, *addr)?;
-            require_vgpr(func, ra, block, site, *data)?;
+            at.sgpr(*rsrc, 4)?;
+            at.vgprs(voff.as_slice())?;
+            atomic(*data, op.dwords(), op.dwords())?;
         }
         Op::DsAtomic {
             op, vaddr, data, ..
         } => {
-            require_vgpr(func, ra, block, site, *vaddr)?;
-            require_vgpr(func, ra, block, site, *data)?;
-            let ret = inst.dst.is_some_and(|d| func.info(d).width == 1);
-            if func.info(*data).width != op.dwords() || !ret {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "DsAtomic width differs from its operation's",
-                });
-            }
+            at.vgpr(*vaddr)?;
+            at.need(inst.dst.is_some(), "DsAtomic gives nothing back")?;
+            atomic(*data, op.dwords(), 1)?;
         }
         Op::GlobalAtomic {
             op,
@@ -1151,52 +916,95 @@ fn check_inst_constraints(
             data,
             ..
         } => {
-            global_address(func, ra, block, site, *base, *addr)?;
-            require_vgpr(func, ra, block, site, *data)?;
-            let ret = inst.dst.is_none_or(|d| func.info(d).width == op.returned());
-            if func.info(*data).width != op.dwords() || !ret {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "GlobalAtomic width differs from its operation's",
-                });
+            at.address(Addr::Global {
+                base: *base,
+                addr: *addr,
+            })?;
+            atomic(*data, op.dwords(), op.returned())?;
+        }
+        Op::BufferLoadFormat { rsrc, vindex, .. } => {
+            at.sgpr(*rsrc, 4)?;
+            at.vgpr(*vindex)?;
+        }
+        Op::BufferStoreFormat {
+            rsrc,
+            vindex,
+            soffset,
+            data,
+            ..
+        } => {
+            at.sgpr(*rsrc, 4)?;
+            at.sgpr(*soffset, 1)?;
+            at.vgprs(&[*vindex, *data])?;
+        }
+        Op::ImageLoad { rsrc, coords, .. } => {
+            at.sgpr(*rsrc, 4)?;
+            at.vgprs(coords)?;
+        }
+        Op::ImageStore {
+            rsrc, coords, data, ..
+        } => {
+            at.sgpr(*rsrc, 4)?;
+            at.vgprs(coords)?;
+            at.vgpr(*data)?;
+        }
+        Op::ImageSample {
+            rsrc, samp, coords, ..
+        } => {
+            at.sgpr(*rsrc, 4)?;
+            at.sgpr(*samp, 4)?;
+            at.vgprs(coords)?;
+        }
+        Op::ImageAtomic {
+            op,
+            rsrc,
+            coords,
+            data,
+            ..
+        } => {
+            at.sgpr(*rsrc, 4)?;
+            let w = op.dwords();
+            atomic(*data, w, w)?;
+            let lands = inst.dst.map(|d| at.vgpr(d)).transpose()?;
+            for &c in coords {
+                let c = at.vgpr(c)?;
+                at.need(
+                    lands.is_none_or(|d| !(d..d + w).contains(&c)),
+                    "an image atomic's result lands on a coordinate it reads",
+                )?;
             }
         }
+        Op::Derivative { src, .. } => at.vgprs(&[*src])?,
+        Op::Bpermute { addr, data } => at.vgprs(&[*addr, *data])?,
         Op::Wmma { a, b, acc, of } => {
-            let at = |v: Val| require_vgpr(func, ra, block, site, v).map(u16::from);
-            let a = at(*a)?;
-            let b = at(*b)?;
-            let acc = at(*acc)?;
-            let d = inst.dst.map_or(Ok(acc), at)?;
-            let whole = func.wave.matrix_elems() as u16;
+            let reg = |v: Val| at.vgpr(v).map(u16::from);
+            let (a, b) = (reg(*a)?, reg(*b)?);
+            let acc = reg(*acc)?;
+            let d = inst.dst.map_or(Ok(acc), reg)?;
+            let whole = at.func.wave.matrix_elems() as u16;
             let apart = |r: u16, n: u16| r + n <= d || d + whole <= r;
-            let n = u16::from(of.dwords(func.wave));
-            if !(apart(a, n) && apart(b, n) && (acc == d || apart(acc, whole))) {
-                return Err(CheckError::InvalidOperand {
-                    block,
-                    site,
-                    msg: "v_wmma writes over a matrix it reads",
-                });
-            }
+            let n = u16::from(of.dwords(at.func.wave));
+            at.need(
+                apart(a, n) && apart(b, n) && (acc == d || apart(acc, whole)),
+                "v_wmma writes over a matrix it reads",
+            )?;
         }
-        Op::VInterpP10 { p, i } => {
-            require_vgpr(func, ra, block, site, *p)?;
-            require_vgpr(func, ra, block, site, *i)?;
-        }
-        Op::VInterpP2 { p, j, acc } => {
-            require_vgpr(func, ra, block, site, *p)?;
-            require_vgpr(func, ra, block, site, *j)?;
-            require_vgpr(func, ra, block, site, *acc)?;
-        }
+        Op::VInterpP10 { p, i } => at.vgprs(&[*p, *i])?,
+        Op::VInterpP2 { p, j, acc } => at.vgprs(&[*p, *j, *acc])?,
         Op::Exp { srcs, .. } => {
-            for v in srcs.iter().flatten() {
-                require_vgpr(func, ra, block, site, *v)?;
-            }
+            (srcs.iter().flatten()).try_for_each(|&v| at.vgpr(v).map(drop))?;
         }
         Op::SetM0(s) | Op::ExecSaveAnd(s) | Op::ExecSet(s) | Op::ExecOr(s) | Op::ExecMaskOff(s) => {
-            require_sgpr(func, ra, block, site, *s, 1)?;
+            at.sgpr(*s, 1)?;
         }
-        Op::Const(_)
+        Op::Copy(_)
+        | Op::Un(..)
+        | Op::Bin(..)
+        | Op::Cmp(..)
+        | Op::AddU64(..)
+        | Op::BfeU32 { .. }
+        | Op::BfeI32 { .. }
+        | Op::Const(_)
         | Op::Undef
         | Op::UserSgpr { .. }
         | Op::SysSgpr(_)
@@ -1219,35 +1027,25 @@ fn check_inst_constraints(
     Ok(())
 }
 
-fn validate_term_static(
-    func: &Function,
-    ra: At<'_>,
-    block: BlockId,
-    term: &Term,
-) -> Result<(), CheckError> {
-    let site = Site::Term;
+fn validate_term(at: At<'_>, term: &Term) -> Result<(), CheckError> {
     match term {
-        Term::CondBranchScc { cond, .. } => require_scc(func, ra, block, site, *cond),
+        Term::CondBranchScc { cond, .. } => at.scc(*cond),
         Term::TailJump { pc, outputs } => {
-            require_sgpr(func, ra, block, site, *pc, 2)?;
-            for &(dst_v, val) in outputs {
-                if u32::from(dst_v) >= ra.ra.num_vgprs || overlaps_rows(func, ra.ra, dst_v, 1) {
+            at.sgpr(*pc, 2)?;
+            for &(vgpr, val) in outputs {
+                if u32::from(vgpr) >= at.ra.num_vgprs || overlaps_rows(at.func, at.ra, vgpr, 1) {
                     return Err(CheckError::OutOfRange {
                         val,
-                        loc: PhysLoc::Vgpr(dst_v),
+                        loc: PhysLoc::Vgpr(vgpr),
                         width: 1,
                     });
                 }
-                if dst_v == ra.ra.scratch_vgpr {
-                    return Err(CheckError::ScratchOverlapTailOutput { block, vgpr: dst_v });
+                if vgpr == at.ra.scratch_vgpr {
+                    let block = at.block;
+                    return Err(CheckError::ScratchOverlapTailOutput { block, vgpr });
                 }
-                if check_val_loc(func, ra, val)? == PhysLoc::Scc {
-                    return Err(CheckError::InvalidOperand {
-                        block,
-                        site,
-                        msg: "tail output cannot read scc",
-                    });
-                }
+                let loc = at.loc(val)?;
+                at.need(loc != PhysLoc::Scc, "tail output cannot read scc")?;
             }
             Ok(())
         }
@@ -1255,40 +1053,30 @@ fn validate_term_static(
     }
 }
 
-fn validate_edge_copies_static(func: &Function, ra: &RegAlloc) -> Result<(), CheckError> {
-    let nblks = func.blocks.len();
-    for (&(from, to), copies) in &ra.edge_copies {
-        if from.0 >= nblks || to.0 >= nblks {
-            if let Some(&copy) = copies.first() {
-                return Err(CheckError::IllegalEdgeCopy { from, to, copy });
-            }
-            continue;
+fn copy_fits(func: &Function, ra: &RegAlloc, copy: &EdgeCopy, along_wave: bool) -> bool {
+    let held = |at: PhysLoc| match at {
+        PhysLoc::Sgpr(r) => u32::from(r) + u32::from(copy.width) <= ra.num_sgprs,
+        PhysLoc::Vgpr(r) => {
+            u32::from(r) + u32::from(copy.width) <= ra.num_vgprs
+                && !overlaps_rows(func, ra, r, copy.width)
         }
-        let is_linear = func.blocks[from.0].term.succs().contains(&to);
-        for &copy in copies {
-            let ok = copy.width >= 1
-                && match (copy.dst, copy.src) {
-                    (PhysLoc::Sgpr(d), PhysLoc::Sgpr(s)) => {
-                        is_linear
-                            && u32::from(d) + u32::from(copy.width) <= ra.num_sgprs
-                            && u32::from(s) + u32::from(copy.width) <= ra.num_sgprs
-                    }
-                    (PhysLoc::Vgpr(d), PhysLoc::Vgpr(s)) => {
-                        u32::from(d) + u32::from(copy.width) <= ra.num_vgprs
-                            && u32::from(s) + u32::from(copy.width) <= ra.num_vgprs
-                            && !overlaps_rows(func, ra, d, copy.width)
-                            && !overlaps_rows(func, ra, s, copy.width)
-                    }
-                    (PhysLoc::Vgpr(d), PhysLoc::Sgpr(s)) => {
-                        u32::from(d) + u32::from(copy.width) <= ra.num_vgprs
-                            && u32::from(s) + u32::from(copy.width) <= ra.num_sgprs
-                            && !overlaps_rows(func, ra, d, copy.width)
-                    }
-                    _ => false,
-                };
-            if !ok {
-                return Err(CheckError::IllegalEdgeCopy { from, to, copy });
-            }
+        PhysLoc::Scc => false,
+    };
+    let way = match (copy.dst, copy.src) {
+        (PhysLoc::Sgpr(_), PhysLoc::Sgpr(_)) => along_wave,
+        (dst, _) => matches!(dst, PhysLoc::Vgpr(_)),
+    };
+    copy.width >= 1 && way && held(copy.dst) && held(copy.src)
+}
+
+fn validate_edge_copies(func: &Function, ra: &RegAlloc) -> Result<(), CheckError> {
+    for (&(from, to), copies) in &ra.edge_copies {
+        let blocks = &func.blocks;
+        let there = from.0 < blocks.len() && to.0 < blocks.len();
+        let along_wave = there && blocks[from.0].term.succs().contains(&to);
+        let fits = |c: &EdgeCopy| there && copy_fits(func, ra, c, along_wave);
+        if let Some(&copy) = copies.iter().find(|c| !fits(c)) {
+            return Err(CheckError::IllegalEdgeCopy { from, to, copy });
         }
     }
     Ok(())
@@ -1433,98 +1221,51 @@ fn phi_pairs_for_edge(phis: &[Phi], indices: &[usize], from: BlockId) -> Vec<(Va
 }
 
 /// Physical state an IR operation overwrites on GFX12 besides its explicit destination.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 struct Clobbers {
     scc: bool,
     scratch_sgpr: bool,
     scratch_vgpr: bool,
 }
 
-/// Implicit register writes of each IR op under GFX12 lowering.
+// Kept apart from gfx12::clobbers_scc: lowering keeps a condition in scc by
+// that table, and this one checks it.
 fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
-    let is_vgpr = dst_bank == Some(Bank::Vgpr);
-    let scratch_sgpr = matches!(*op, Op::Combine(_) | Op::AddU64(_, _)) && !is_vgpr;
-    let scratch_vgpr = match *op {
-        Op::Un(UnOp::Abs, _) => is_vgpr,
-        Op::Bin(_, _, _)
-        | Op::AddU64(_, _)
-        | Op::BfeU32 { .. }
-        | Op::BfeI32 { .. }
-        | Op::Select { .. }
-        | Op::Combine(_) => is_vgpr,
-        Op::Cmp(_, _, _) => dst_bank != Some(Bank::Scc),
+    let vector = dst_bank == Some(Bank::Vgpr);
+    let mut c = Clobbers::default();
+    match *op {
+        Op::WorkgroupId(axis) => c.scc = axis != 0,
+        Op::Un(un, _) => {
+            c.scc = !vector && matches!(un, UnOp::Not | UnOp::Neg | UnOp::BitCount);
+            c.scratch_vgpr = vector && un == UnOp::Abs;
+        }
+        Op::Bin(bin, _, _) => {
+            c.scc = !vector && !matches!(bin, BinOp::Mul | BinOp::MulHiU | BinOp::MulHiI);
+            c.scratch_vgpr = vector;
+        }
+        Op::AddU64(_, _) => {
+            c.scc = !vector;
+            c.scratch_sgpr = !vector;
+            c.scratch_vgpr = vector;
+        }
+        Op::BfeU32 { .. } | Op::BfeI32 { .. } => {
+            c.scc = !vector;
+            c.scratch_vgpr = vector;
+        }
+        Op::Combine(_) => {
+            c.scratch_sgpr = !vector;
+            c.scratch_vgpr = vector;
+        }
+        Op::Select { .. } => c.scratch_vgpr = vector,
+        Op::Cmp(_, _, _) => c.scratch_vgpr = dst_bank != Some(Bank::Scc),
         Op::VFma(_, _, _)
         | Op::VFmaMix { .. }
         | Op::Dot4 { .. }
         | Op::VLshlAddU32 { .. }
         | Op::VTern(_, _, _, _)
-        | Op::BufferAtomic { .. } => true,
-        Op::Un(_, _)
-        | Op::Const(_)
-        | Op::Undef
-        | Op::UserSgpr { .. }
-        | Op::SysSgpr(_)
-        | Op::SysVgpr(_)
-        | Op::WorkgroupId(_)
-        | Op::LocalIdPacked
-        | Op::LaneId
-        | Op::DataAddr
-        | Op::Copy(_)
-        | Op::ReadFirstLane(_)
-        | Op::Extract(_, _)
-        | Op::Wmma { .. }
-        | Op::Load(_)
-        | Op::Store(..)
-        | Op::BufferLoadFormat { .. }
-        | Op::BufferStoreFormat { .. }
-        | Op::ImageLoad { .. }
-        | Op::ImageStore { .. }
-        | Op::ImageAtomic { .. }
-        | Op::ImageSample { .. }
-        | Op::Derivative { .. }
-        | Op::GlobalAtomic { .. }
-        | Op::DsAtomic { .. }
-        | Op::Bpermute { .. }
-        | Op::ReadLane { .. }
-        | Op::RowLoad { .. }
-        | Op::RowStore { .. }
-        | Op::SetM0(_)
-        | Op::LdsParamLoad { .. }
-        | Op::LdsParamRaw { .. }
-        | Op::VInterpP10 { .. }
-        | Op::VInterpP2 { .. }
-        | Op::Exp { .. }
-        | Op::Barrier { .. }
-        | Op::ExecSaveAnd(_)
-        | Op::ExecSet(_)
-        | Op::ExecOr(_)
-        | Op::ExecMaskOff(_)
-        | Op::ExecRead
-        | Op::ExecWqm => false,
-    };
-    Clobbers {
-        scc: writes_scc(op, dst_bank),
-        scratch_sgpr,
-        scratch_vgpr,
-    }
-}
-
-/// Whether the code emit writes for `op` overwrites scc, a `Bank::Scc`
-/// destination aside. Each scalar alu instruction it picks does, but
-/// `s_mov_b32`, the multiplies, `s_cselect_b32`, the bit scans and
-/// `s_brev_b32`; a workgroup id's y and z are an `s_bfe_u32`, its x an
-/// `s_mov_b32`.
-// Kept apart from gfx12::clobbers_scc: lowering keeps a condition in scc by
-// that table, and this one checks it.
-fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
-    let salu = dst_bank != Some(Bank::Vgpr);
-    match *op {
-        Op::WorkgroupId(axis) => axis != 0,
-        Op::Un(un, _) => salu && matches!(un, UnOp::Not | UnOp::Neg | UnOp::BitCount),
-        Op::Bin(bin, _, _) => salu && !matches!(bin, BinOp::Mul | BinOp::MulHiU | BinOp::MulHiI),
-        Op::AddU64(_, _) | Op::BfeU32 { .. } | Op::BfeI32 { .. } => salu,
+        | Op::BufferAtomic { .. } => c.scratch_vgpr = true,
         Op::ExecSaveAnd(_) | Op::ExecOr(_) | Op::ExecMaskOff(_) | Op::ExecWqm | Op::DataAddr => {
-            true
+            c.scc = true;
         }
         Op::Const(_)
         | Op::Undef
@@ -1535,19 +1276,10 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::LaneId
         | Op::Copy(_)
         | Op::ReadFirstLane(_)
-        | Op::Combine(_)
         | Op::Extract(_, _)
-        | Op::Cmp(_, _, _)
-        | Op::Select { .. }
-        | Op::VLshlAddU32 { .. }
-        | Op::VTern(_, _, _, _)
-        | Op::VFma(_, _, _)
-        | Op::VFmaMix { .. }
-        | Op::Dot4 { .. }
         | Op::Wmma { .. }
         | Op::Load(_)
         | Op::Store(..)
-        | Op::BufferAtomic { .. }
         | Op::BufferLoadFormat { .. }
         | Op::BufferStoreFormat { .. }
         | Op::ImageLoad { .. }
@@ -1569,8 +1301,9 @@ fn writes_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::Exp { .. }
         | Op::Barrier { .. }
         | Op::ExecSet(_)
-        | Op::ExecRead => false,
+        | Op::ExecRead => {}
     }
+    c
 }
 
 impl Ctx<'_> {
