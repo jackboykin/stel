@@ -25,6 +25,7 @@ pub(crate) struct ShaderKey {
     wave: WaveSize,
     regs: Regs,
     primitive_id: bool,
+    pub(crate) geometry: Option<Box<ShaderKey>>,
 }
 
 impl ShaderKey {
@@ -44,6 +45,7 @@ impl ShaderKey {
             wave,
             regs: spec.regs,
             primitive_id: spec.primitive_id,
+            geometry: None,
         }
     }
 }

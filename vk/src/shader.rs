@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use stel_compiler::gfx12::raw;
 use stel_compiler::{
-    CompileError, ComputeShader, PipelineLayoutDesc, PixelShader, Regs, Spec, SpecEntry,
-    VertexShader, WaveSize, compile_compute, compile_pixel, compile_vertex,
+    CompileError, ComputeShader, PipelineLayoutDesc, PixelShader, Regs, Source, Spec, SpecEntry,
+    VertexShader, WaveSize, compile_compute, compile_geometry, compile_pixel, compile_vertex,
 };
 use stel_core::error::{Error, ErrorKind};
 
@@ -27,9 +27,9 @@ use super::vk_defs::{
     VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_ERROR_UNKNOWN, VK_LINE_RASTERIZATION_MODE_DEFAULT,
     VK_PIPELINE_COMPILE_REQUIRED, VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT,
     VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT, VK_SUCCESS, VkAllocationCallbacks, VkComputePipelineCreateInfo,
-    VkDevice, VkGraphicsPipelineCreateInfo, VkPipeline, VkPipelineCache, VkPipelineCreateFlags,
-    VkPipelineLayout, VkPipelineLayoutCreateInfo,
+    VK_SHADER_STAGE_GEOMETRY_BIT, VK_SHADER_STAGE_VERTEX_BIT, VK_SUCCESS, VkAllocationCallbacks,
+    VkComputePipelineCreateInfo, VkDevice, VkGraphicsPipelineCreateInfo, VkPipeline,
+    VkPipelineCache, VkPipelineCreateFlags, VkPipelineLayout, VkPipelineLayoutCreateInfo,
     VkPipelineRasterizationDepthClipStateCreateInfoEXT, VkPipelineRasterizationLineStateCreateInfo,
     VkPipelineShaderStageCreateInfo, VkPipelineShaderStageRequiredSubgroupSizeCreateInfo,
     VkPipelineVertexInputDivisorStateCreateInfo, VkResult, VkShaderModuleCreateInfo,
@@ -90,7 +90,10 @@ impl Shader for VertexShader {
     }
 
     fn compile(stage: &Stage, spec: &Spec, layout: &PipelineLayoutDesc) -> Compiled<Self> {
-        compile_vertex(stage.spirv, stage.entry, spec, layout)
+        let Some(next) = stage.geometry.as_deref() else {
+            return compile_vertex(stage.spirv, stage.entry, spec, layout);
+        };
+        compile_geometry(&stage.source(*spec), &next.source(next.spec()), layout)
     }
 }
 
@@ -303,6 +306,7 @@ pub(crate) struct Stage<'a> {
     entries: Vec<SpecEntry>,
     data: &'a [u8],
     wave: WaveSize,
+    geometry: Option<Box<Stage<'a>>>,
 }
 
 impl<'a> Stage<'a> {
@@ -312,7 +316,32 @@ impl<'a> Stage<'a> {
         entries: Vec::new(),
         data: &[],
         wave: WaveSize::W32,
+        geometry: None,
     };
+
+    fn spec(&self) -> Spec<'_> {
+        Spec {
+            entries: &self.entries,
+            data: self.data,
+            regs: regs_asked(),
+            primitive_id: false,
+        }
+    }
+
+    fn source<'s>(&'s self, spec: Spec<'s>) -> Source<'s> {
+        Source {
+            spirv: self.spirv,
+            entry: self.entry,
+            spec,
+        }
+    }
+
+    fn key(&self, spec: &Spec, layout: &PipelineLayoutDesc) -> ShaderKey {
+        let mut key = ShaderKey::new(self.spirv, self.entry, spec, layout, self.wave);
+        let next = self.geometry.as_ref();
+        key.geometry = next.map(|next| Box::new(next.key(&next.spec(), layout)));
+        key
+    }
 
     /// # Safety
     /// `s` is a valid stage naming this driver's module or chaining one's info.
@@ -326,6 +355,7 @@ impl<'a> Stage<'a> {
                 entries,
                 data,
                 wave,
+                geometry: None,
             }
         }
     }
@@ -357,12 +387,10 @@ impl Maker<'_> {
         cached: bool,
     ) -> Result<S, VkResult> {
         let spec = Spec {
-            entries: &stage.entries,
-            data: stage.data,
-            regs: regs_asked(),
             primitive_id,
+            ..stage.spec()
         };
-        let key = ShaderKey::new(stage.spirv, stage.entry, &spec, layout, stage.wave);
+        let key = stage.key(&spec, layout);
         let own = (!cached).then_some(&self.dev.shader_cache);
         let mut caches = self.cache.into_iter().chain(own);
         if let Some(shader) = caches.find_map(|c| c.get(&key)) {
@@ -373,6 +401,9 @@ impl Maker<'_> {
         }
         if !core::ptr::eq(stage.spirv, DUMMY_PS_SPIRV) {
             dump_shader(S::STAGE, stage.spirv, stage.entry, &spec, layout);
+            if let Some(next) = &stage.geometry {
+                dump_shader("geometry", next.spirv, next.entry, &next.spec(), layout);
+            }
         }
         let shader = refusing(|| S::compile(stage, &spec, layout)).map_err(|e| {
             eprintln!("[stel-vk] compiler ({}): {e}", S::STAGE);
@@ -416,11 +447,13 @@ impl Maker<'_> {
         let (layout, stages) =
             unsafe { (bounded(info.layout)?, slice(info.pStages, info.stageCount)) };
         let (mut vertex, mut pixel) = (None, None);
+        let mut geometry = None;
         for s in stages {
             // SAFETY: as above.
             let stage = unsafe { Stage::of(s, WaveSize::W32) };
             match s.stage {
                 VK_SHADER_STAGE_VERTEX_BIT => vertex = Some(stage),
+                VK_SHADER_STAGE_GEOMETRY_BIT => geometry = Some(Box::new(stage)),
                 VK_SHADER_STAGE_FRAGMENT_BIT => pixel = Some(stage),
                 other => {
                     eprintln!("[stel-vk] unsupported graphics shader stage 0x{other:x}");
@@ -428,10 +461,11 @@ impl Maker<'_> {
                 }
             }
         }
-        let Some(vertex) = vertex else {
+        let Some(mut vertex) = vertex else {
             eprintln!("[stel-vk] graphics pipeline missing vertex stage");
             return Err(VK_ERROR_UNKNOWN);
         };
+        vertex.geometry = geometry;
         let ps: PixelShader = match pixel {
             Some(stage) => self.shader(&stage, &layout, false, cached),
             None => self.shader(&Stage::EMPTY_PIXEL, &Default::default(), false, cached),

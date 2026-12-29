@@ -3,7 +3,7 @@ use core::ptr::null;
 use stel_core::gc::v12_0_cb::TARGETS;
 
 use super::cmd::{CommandBuffer, InRendering, Refusal, cb};
-use super::draw::{Draw, DrawResources, Rendering, Resolve};
+use super::draw::{Draw, DrawResources, Rendering, Resolve, rasterized_prim};
 use super::gfx12::draw::emit_draw;
 use super::gfx12::export::build_pixel_export_state;
 use super::handle::handle;
@@ -46,7 +46,10 @@ fn draw_resources(c: &mut CommandBuffer) -> Result<DrawResources, Refusal> {
     }
     let mut xfb_table_va = 0;
     if vs.user_data.xfb.is_some() {
-        let t = xfb::table(&c.state.xfb, c.state.draw.raster.topology);
+        let t = xfb::table(
+            &c.state.xfb,
+            rasterized_prim(vs.gives, c.state.draw.raster.topology),
+        );
         let uploaded = c.upload_words(&t);
         xfb_table_va = uploaded.map_err(|r| (r, "no memory for a transform feedback table"))?;
     }

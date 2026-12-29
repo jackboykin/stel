@@ -169,6 +169,11 @@ pub(crate) fn radv_limits(l: &mut vk_defs::VkPhysicalDeviceLimits) {
     l.pointSizeGranularity = 0.125;
     l.lineWidthGranularity = 0.125;
     l.maxVertexOutputComponents = 128;
+    l.maxGeometryShaderInvocations = 32;
+    l.maxGeometryInputComponents = 64;
+    l.maxGeometryOutputComponents = 128;
+    l.maxGeometryOutputVertices = 256;
+    l.maxGeometryTotalOutputComponents = 1024;
     l.maxFragmentInputComponents = 128;
     l.minTexelBufferOffsetAlignment = 4;
     l.minTexelOffset = -32;

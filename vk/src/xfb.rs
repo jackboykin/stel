@@ -1,22 +1,17 @@
-//! Transform feedback (`VK_EXT_transform_feedback`). A capturing vertex
-//! shader finds its place in each bound buffer by an ordered add over a
+//! Transform feedback (`VK_EXT_transform_feedback`). A capturing shader
+//! finds its place in each bound buffer by an ordered add over a
 //! state block, one subgroup after another in primitive order, and stores
 //! its primitives' vertices there (`stel_compiler::XFB_TABLE_DWORDS`).
 //! Begin readies the block and the card's ordered ids; end hands each
 //! buffer's place to its counter.
 
-use stel_compiler::{XFB_BUFFERS, XFB_TABLE_DWORDS};
+use stel_compiler::{Prim, XFB_BUFFERS, XFB_TABLE_DWORDS};
 use stel_core::gc::v12_0_rsrc::raw_buffer;
 
 use super::cmd::CommandBuffer;
 use super::gfx12::emit_xfb_ordered_id_reset;
 use super::vertex::Bound;
-use super::vk_defs::{
-    VK_ERROR_UNKNOWN, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
-    VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
-    VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_POINT_LIST,
-    VkPrimitiveTopology,
-};
+use super::vk_defs::VK_ERROR_UNKNOWN;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Xfb {
@@ -31,10 +26,10 @@ pub(crate) struct Xfb {
 const STATE_BYTES: u64 = 12 * XFB_BUFFERS as u64;
 const STATE_ALIGN: u64 = 64;
 
-/// The table a capturing vertex shader reads at a draw. A buffer holds no
+/// The table a capturing shader reads at a draw of `prim`s. A buffer holds no
 /// bytes while transform feedback is not active, so nothing is captured
 /// and no subgroup takes a place.
-pub(crate) fn table(x: &Xfb, topology: VkPrimitiveTopology) -> [u32; XFB_TABLE_DWORDS] {
+pub(crate) fn table(x: &Xfb, prim: Prim) -> [u32; XFB_TABLE_DWORDS] {
     let mut t = [0; XFB_TABLE_DWORDS];
     let state = x.active.unwrap_or(0);
     for (words, b) in t.as_chunks_mut::<4>().0.iter_mut().zip(&x.bound) {
@@ -46,20 +41,8 @@ pub(crate) fn table(x: &Xfb, topology: VkPrimitiveTopology) -> [u32; XFB_TABLE_D
     }
     t[16] = state as u32;
     t[17] = (state >> 32) as u32;
-    t[18] = vertices(topology);
+    t[18] = prim as u32;
     t
-}
-
-/// The vertices a primitive the topology draws has, as it is captured.
-fn vertices(topology: VkPrimitiveTopology) -> u32 {
-    match topology {
-        VK_PRIMITIVE_TOPOLOGY_POINT_LIST => 1,
-        VK_PRIMITIVE_TOPOLOGY_LINE_LIST
-        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
-        | VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
-        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => 2,
-        _ => 3,
-    }
 }
 
 /// Bind `bound` from binding `first` on.
@@ -134,7 +117,6 @@ pub(crate) fn end(c: &mut CommandBuffer, saved: &[(u64, u64)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vk_defs::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
     /// Buffer 1 bound at 0x12_0000_1000 with 96 bytes: its descriptor
     /// holds them while active and none otherwise; the state block's
@@ -146,11 +128,11 @@ mod tests {
             va: 0x12_0000_1000,
             bytes: 96,
         };
-        let idle = table(&x, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+        let idle = table(&x, Prim::Triangle);
         assert_eq!(idle[4..8], raw_buffer(0x12_0000_1000, 0));
         assert_eq!(idle[16..19], [0, 0, 3]);
         x.active = Some(0x34_5678_9ac0);
-        let t = table(&x, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP);
+        let t = table(&x, Prim::Line);
         assert_eq!(t[4..8], raw_buffer(0x12_0000_1000, 96));
         assert_eq!(t[..4], raw_buffer(0, 0));
         assert_eq!(t[16..], [0x5678_9ac0, 0x34, 2, 0]);

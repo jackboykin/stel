@@ -99,8 +99,9 @@ const LINES: Status = Proven;
 /// Samplers with border colours of their own.
 const BORDERS: Status = Proven;
 
-/// Vertex shaders that capture their outputs, in stream 0.
 const XFB: Status = Proven;
+
+const GEOMETRY: Status = Proven;
 
 /// 16- and 8-bit values in storage buffers.
 const NARROW_STORAGE: Status = Proven;
@@ -541,6 +542,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::multiDrawIndirect, Proven),
     (Feature::drawIndirectFirstInstance, Proven),
     (Feature::independentBlend, Proven),
+    (Feature::geometryShader, GEOMETRY),
     // A second source in an array of outputs does not compile, and some
     // blends of two sources come out wrong.
     (Feature::dualSrcBlend, Unproven),
@@ -591,9 +593,8 @@ const FEATURES: &[(Feature, Status)] = &[
     // Null descriptors and null index buffers are zeros, which read as no
     // memory.
     (Feature::nullDescriptor, Unproven),
-    // Multiview for draws; not for geometry or tessellation, which the
-    // driver lacks.
     (Feature::multiview, MULTIVIEW),
+    (Feature::multiviewGeometryShader, GEOMETRY),
     (Feature::transformFeedback, XFB),
     (Feature::vertexAttributeInstanceRateDivisor, DIVISOR),
     (Feature::vertexAttributeInstanceRateZeroDivisor, DIVISOR),
@@ -883,7 +884,7 @@ mod tests {
             assert!(gathered.pNext.is_null());
         }
         let core = features();
-        assert_eq!((core.depthClamp, core.geometryShader), (1, 0));
+        assert_eq!((core.depthClamp, core.tessellationShader), (1, 0));
     }
 
     #[test]
@@ -913,7 +914,7 @@ mod tests {
             refused(&info)
         };
         assert_eq!(
-            core_info(|f| f.geometryShader = 1),
+            core_info(|f| f.tessellationShader = 1),
             Some(VK_ERROR_FEATURE_NOT_PRESENT)
         );
         assert_eq!(core_info(|f| f.fullDrawIndexUint32 = 1), None);

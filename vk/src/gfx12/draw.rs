@@ -1,4 +1,6 @@
-use stel_compiler::{InterpMode, MAX_GRAPHICS_USER_SGPRS, PixelShader, PsSource};
+use stel_compiler::{
+    InterpMode, MAX_GRAPHICS_USER_SGPRS, PixelShader, Prim, PsSource, VertexShader,
+};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS, color_target, no_color_target};
 use stel_core::gc::v12_0_db::{DepthTarget, depth_target, no_depth_target};
@@ -19,7 +21,7 @@ use super::regs::{Regs, Shadow, fields};
 use crate::blend::Blend;
 use crate::cmd::State;
 use crate::depth::{DepthBias, DepthStencil};
-use crate::draw::{Draw, DrawResources, Multisample, Raster, Rendering};
+use crate::draw::{Draw, DrawResources, Multisample, Raster, Rendering, rasterized_prim};
 use crate::shader::{GraphicsPipeline, Held};
 use crate::state_defs::{index_type, polygon_mode, restart_index, topology};
 use crate::vertex::IndexBuffer;
@@ -27,9 +29,7 @@ use crate::vk_defs::{
     VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT, VK_FRONT_FACE_CLOCKWISE, VK_INDEX_TYPE_UINT16,
     VK_LINE_RASTERIZATION_MODE_RECTANGULAR, VK_POLYGON_MODE_LINE, VK_POLYGON_MODE_POINT,
     VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY,
-    VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY,
-    VK_PRIMITIVE_TOPOLOGY_PATCH_LIST, VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VkRect2D, VkViewport,
-    zeroed,
+    VK_PRIMITIVE_TOPOLOGY_PATCH_LIST, VkRect2D, VkViewport, zeroed,
 };
 
 fn invalid(what: &'static str) -> Error {
@@ -65,10 +65,16 @@ struct Tests {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+struct Rasterized {
+    raster: Raster,
+    prim: Prim,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct Placed {
     viewport: VkViewport,
     scissor: VkRect2D,
-    raster: Raster,
+    raster: Rasterized,
     has_depth: bool,
 }
 
@@ -90,7 +96,7 @@ pub(crate) struct Made {
     targets: Option<Targets>,
     blend: Option<Blending>,
     tests: Option<Tests>,
-    raster: Option<Raster>,
+    raster: Option<Rasterized>,
     placed: Option<Placed>,
     coverage: Option<Coverage>,
     program: Option<Program>,
@@ -120,7 +126,8 @@ pub(crate) fn emit_draw(
     draw: Draw,
 ) -> Result<(), Error> {
     let tile_pipes = 1 << r::GB_ADDR_CONFIG_NUM_PIPES.get(gb_addr_config);
-    emit_state(w, made, tile_pipes, st, rendering)?;
+    let prim = rasterized_prim(res.pipe.vs.gives, st.draw.raster.topology);
+    emit_state(w, made, tile_pipes, st, prim, rendering)?;
     let program = Program {
         pipe: res.pipe,
         tail_vgprs: res.tail.num_vgprs,
@@ -139,6 +146,7 @@ fn emit_state(
     made: &mut Made,
     tile_pipes: u32,
     st: &State,
+    prim: Prim,
     rendering: &Rendering,
 ) -> Result<(), Error> {
     let &Rendering {
@@ -179,15 +187,19 @@ fn emit_state(
         w.set(r::PA_SU_POLY_OFFSET_CLAMP, &bias)?;
         w.set(r::PA_SU_POLY_OFFSET_DB_FMT_CNTL, &[fmt])
     })?;
-    w.made(&mut made.raster, d.raster, emit_raster)?;
+    let raster = Rasterized {
+        raster: d.raster,
+        prim,
+    };
+    w.made(&mut made.raster, raster, emit_raster)?;
     let placed = Placed {
         viewport: viewport.ok_or(invalid("a draw without a viewport"))?,
         scissor: scissor.ok_or(invalid("a draw without a scissor"))?,
-        raster: d.raster,
+        raster,
         has_depth: depth.is_some_and(|t| t.format != e::Z_INVALID),
     };
     w.made(&mut made.placed, placed, |w, k| {
-        emit_viewport(w, &k.viewport, &k.raster, k.has_depth)?;
+        emit_viewport(w, &k.viewport, &k.raster.raster, k.has_depth)?;
         emit_guardband(w, &k.viewport, &k.raster)?;
         emit_scissor(w, &k.scissor, &k.viewport)
     })?;
@@ -213,53 +225,73 @@ fn emit_targets(w: &mut Regs, k: &Targets) -> Result<(), Error> {
 }
 
 fn emit_vertex_program(w: &mut Regs, pipe: &GraphicsPipeline) -> Result<(), Error> {
-    let (vs, ps) = (&pipe.vs, &pipe.ps);
+    let vs = &pipe.vs;
     let va = pipe.vs_code.va;
     w.set(r::SPI_SHADER_PGM_HI_ES, &[(va >> 40) as u32])?;
     w.set(r::SPI_SHADER_PGM_LO_ES, &[(va >> 8) as u32])?;
     w.set(r::SPI_SHADER_PGM_RSRC1_GS, &vs.rsrc[..2])?;
     w.set(r::SPI_SHADER_PGM_RSRC4_GS, &[vs.rsrc[2]])?;
-    let prim_param = vs.prim_param.is_some();
+    emit_subgroups(w, vs, pipe.ps.inputs.len() as u32)
+}
+
+fn emit_subgroups(w: &mut Regs, vs: &VertexShader, interpolated: u32) -> Result<(), Error> {
+    let (g, geometry) = (&vs.subgroup, vs.gives.is_some());
+    let id = u32::from(vs.prim_param.is_some());
+    // A geometry shader gives the id with each vertex.
+    let (by_vertex, by_prim) = if geometry { (id, 0) } else { (0, id) };
+    let params = vs.outputs.len() as u32 + by_vertex;
+    let layered = vs.layered as u32;
+    if geometry {
+        w.set(r::VGT_GS_MAX_VERT_OUT, &[g.max_verts])?;
+    }
     w.set_all(&[
         (
             r::SPI_SHADER_GS_OUT_CONFIG_PS,
             fields(&[
                 (
                     r::SPI_SHADER_GS_OUT_CONFIG_PS_VS_EXPORT_COUNT,
-                    vs.outputs.len().max(1) as u32 - 1,
+                    params.max(1) - 1,
                 ),
-                (
-                    r::SPI_SHADER_GS_OUT_CONFIG_PS_PRIM_EXPORT_COUNT,
-                    prim_param as u32,
-                ),
+                (r::SPI_SHADER_GS_OUT_CONFIG_PS_PRIM_EXPORT_COUNT, by_prim),
                 (
                     r::SPI_SHADER_GS_OUT_CONFIG_PS_NO_PC_EXPORT,
-                    (vs.outputs.is_empty() && !prim_param) as u32,
+                    (params + by_prim == 0) as u32,
                 ),
-                (
-                    r::SPI_SHADER_GS_OUT_CONFIG_PS_NUM_INTERP,
-                    ps.inputs.len() as u32,
-                ),
+                (r::SPI_SHADER_GS_OUT_CONFIG_PS_NUM_INTERP, interpolated),
             ]),
         ),
         (
             r::VGT_SHADER_STAGES_EN,
             fields(&[
-                (r::VGT_SHADER_STAGES_EN_GS_EN, 0),
+                (r::VGT_SHADER_STAGES_EN_GS_EN, geometry as u32),
                 (r::VGT_SHADER_STAGES_EN_GS_W32_EN, 1),
-                (r::VGT_SHADER_STAGES_EN_PRIMGEN_PASSTHRU_NO_MSG, 1),
+                (
+                    r::VGT_SHADER_STAGES_EN_PRIMGEN_PASSTHRU_NO_MSG,
+                    !geometry as u32,
+                ),
                 (
                     r::VGT_SHADER_STAGES_EN_NGG_WAVE_ID_EN,
                     vs.user_data.xfb.is_some() as u32,
                 ),
             ]),
         ),
-        (r::PA_CL_VS_OUT_CNTL, 0),
+        (
+            r::PA_CL_VS_OUT_CNTL,
+            fields(&[
+                (r::PA_CL_VS_OUT_CNTL_USE_VTX_RENDER_TARGET_INDX, layered),
+                (r::PA_CL_VS_OUT_CNTL_VS_OUT_MISC_VEC_ENA, layered),
+                (r::PA_CL_VS_OUT_CNTL_VS_OUT_MISC_SIDE_BUS_ENA, layered),
+            ]),
+        ),
         (
             r::VGT_GS_INSTANCE_CNT,
             fields(&[
-                (r::VGT_GS_INSTANCE_CNT_CNT, 1),
-                (r::VGT_GS_INSTANCE_CNT_ENABLE, 0),
+                (r::VGT_GS_INSTANCE_CNT_CNT, g.invocations),
+                (r::VGT_GS_INSTANCE_CNT_ENABLE, (g.invocations > 1) as u32),
+                (
+                    r::VGT_GS_INSTANCE_CNT_EN_MAX_VERT_OUT_PER_GS_INSTANCE,
+                    g.apart as u32,
+                ),
             ]),
         ),
         (
@@ -271,27 +303,33 @@ fn emit_vertex_program(w: &mut Regs, pipe: &GraphicsPipeline) -> Result<(), Erro
         ),
         (
             r::SPI_SHADER_POS_FORMAT,
-            fields(&[(
-                r::SPI_SHADER_POS_FORMAT_POS0_EXPORT_FORMAT,
-                e::SPI_SHADER_4COMP,
-            )]),
+            fields(&[
+                (
+                    r::SPI_SHADER_POS_FORMAT_POS0_EXPORT_FORMAT,
+                    e::SPI_SHADER_4COMP,
+                ),
+                (
+                    r::SPI_SHADER_POS_FORMAT_POS1_EXPORT_FORMAT,
+                    layered * e::SPI_SHADER_4COMP,
+                ),
+            ]),
         ),
         (
             r::GE_MAX_OUTPUT_PER_SUBGROUP,
             fields(&[(
                 r::GE_MAX_OUTPUT_PER_SUBGROUP_MAX_VERTS_PER_SUBGROUP,
-                vs.subgroup.verts_out,
+                g.verts_out,
             )]),
         ),
         (
             r::GE_NGG_SUBGRP_CNTL,
-            fields(&[(r::GE_NGG_SUBGRP_CNTL_PRIM_AMP_FACTOR, 1)]),
+            fields(&[(r::GE_NGG_SUBGRP_CNTL_PRIM_AMP_FACTOR, g.max_verts)]),
         ),
         (
             r::GE_CNTL,
             fields(&[
-                (r::GE_CNTL_PRIMS_PER_SUBGRP, vs.subgroup.prims_in),
-                (r::GE_CNTL_VERTS_PER_SUBGRP, vs.subgroup.verts_in),
+                (r::GE_CNTL_PRIMS_PER_SUBGRP, g.prims_in),
+                (r::GE_CNTL_VERTS_PER_SUBGRP, g.verts_in),
                 (r::GE_CNTL_PRIM_GRP_SIZE, 256),
                 (r::GE_CNTL_DIS_PG_SIZE_ADJUST_FOR_STRIP, 1),
             ]),
@@ -326,9 +364,13 @@ fn emit_pixel_program(w: &mut Regs, pipe: &GraphicsPipeline, tail_vgprs: u32) ->
                 slot(at as u32, r::SPI_PS_INPUT_CNTL_0_FLAT_SHADE, flat)
             }),
             PsSource::PointCoord => Some(slot(0x20, r::SPI_PS_INPUT_CNTL_0_PT_SPRITE_TEX, 1)),
-            PsSource::PrimitiveId => vs
-                .prim_param
-                .map(|at| slot(at.into(), r::SPI_PS_INPUT_CNTL_0_PRIM_ATTR, 1)),
+            PsSource::PrimitiveId => vs.prim_param.map(|at| {
+                let how = match vs.gives {
+                    Some(_) => r::SPI_PS_INPUT_CNTL_0_FLAT_SHADE,
+                    None => r::SPI_PS_INPUT_CNTL_0_PRIM_ATTR,
+                };
+                slot(at.into(), how, 1)
+            }),
         };
         let cntl = given.unwrap_or(absent);
         w.set(r::SPI_PS_INPUT_CNTL_0.after(i as u32), &[cntl])?;
@@ -672,7 +714,7 @@ fn emit_coverage(w: &mut Regs, k: &Coverage) -> Result<(), Error> {
 /// are kept whole rather than clipped, and the screen offset that centres
 /// the viewport in the rasterizer's 16.8 fixed-point range
 /// (`radv_emit_guardband_state` over mesa's `ac_compute_guardband`).
-fn emit_guardband(w: &mut Regs, v: &VkViewport, ra: &Raster) -> Result<(), Error> {
+fn emit_guardband(w: &mut Regs, v: &VkViewport, ra: &Rasterized) -> Result<(), Error> {
     let g = guardband(v, ra);
     w.set(
         r::PA_CL_GB_VERT_CLIP_ADJ,
@@ -690,7 +732,7 @@ struct Guardband {
     offset: [u32; 2],
 }
 
-fn guardband(v: &VkViewport, ra: &Raster) -> Guardband {
+fn guardband(v: &VkViewport, &Rasterized { raster: ra, prim }: &Rasterized) -> Guardband {
     // The viewport's pixel bounds (`radv_scissor_from_viewport`).
     let bounds = |at: f32, size: f32| {
         let (mid, half) = (at + size / 2.0, (size / 2.0).abs());
@@ -699,12 +741,9 @@ fn guardband(v: &VkViewport, ra: &Raster) -> Guardband {
     let x = bounds(v.x, v.width);
     let y = bounds(v.y, v.height);
     // Wide points and lines reach past their vertices (mesa's discard distance).
-    let reach = match ra.topology {
-        VK_PRIMITIVE_TOPOLOGY_POINT_LIST => 8191.875,
-        VK_PRIMITIVE_TOPOLOGY_LINE_LIST
-        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
-        | VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
-        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => ra.line_width,
+    let reach = match prim {
+        Prim::Point => 8191.875,
+        Prim::Line => ra.line_width,
         _ if ra.polygon_mode == VK_POLYGON_MODE_POINT => 8191.875,
         _ if ra.polygon_mode == VK_POLYGON_MODE_LINE => ra.line_width,
         _ => 0.0,
@@ -828,7 +867,8 @@ fn emit_scissor(w: &mut Regs, s: &VkRect2D, v: &VkViewport) -> Result<(), Error>
 /// from 0 to 1) and depth is clipped unless clamped; the viewport transform
 /// being always on, with w exported as w, is the queue preamble's
 /// (`PA_CL_VTE_CNTL`).
-fn emit_raster(w: &mut Regs, ra: &Raster) -> Result<(), Error> {
+fn emit_raster(w: &mut Regs, k: &Rasterized) -> Result<(), Error> {
+    let ra = &k.raster;
     let fill = polygon_mode(ra.polygon_mode).ok_or(invalid("polygon mode"))?;
     let bias = ra.depth_bias as u32;
     let cull = |bit| (ra.cull & bit != 0) as u32;
@@ -881,13 +921,10 @@ fn emit_raster(w: &mut Regs, ra: &Raster) -> Result<(), Error> {
 
     w.set(r::PA_CL_CLIP_CNTL, &[clip])?;
 
-    let out = match ra.topology {
-        VK_PRIMITIVE_TOPOLOGY_POINT_LIST => e::POINTLIST,
-        VK_PRIMITIVE_TOPOLOGY_LINE_LIST
-        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
-        | VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
-        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => e::LINESTRIP,
-        _ => e::TRISTRIP,
+    let out = match k.prim {
+        Prim::Point => e::POINTLIST,
+        Prim::Line => e::LINESTRIP,
+        Prim::Triangle => e::TRISTRIP,
     };
     let out = fields(&[(r::VGT_GS_OUT_PRIM_TYPE_OUTPRIM_TYPE, out)]);
     w.set(r::VGT_GS_OUT_PRIM_TYPE, &[out])?;
@@ -999,7 +1036,8 @@ mod tests {
     fn placed(known: &mut Known, st: &State, draw: Draw) -> Vec<u32> {
         let Known { shadow, made, .. } = known;
         recorded(shadow, |w| {
-            emit_state(w, made, 16, st, &st.rendering.unwrap())?;
+            let prim = rasterized_prim(None, st.draw.raster.topology);
+            emit_state(w, made, 16, st, prim, &st.rendering.unwrap())?;
             emit_source(w, st, draw)
         })
     }
@@ -1339,7 +1377,11 @@ mod tests {
             maxDepth: 1.0,
         };
         let tri = Raster::default();
-        let g = guardband(&v, &tri);
+        let of = |raster: Raster| Rasterized {
+            raster,
+            prim: rasterized_prim(None, raster.topology),
+        };
+        let g = guardband(&v, &of(tri));
         assert_eq!(
             g,
             Guardband {
@@ -1353,7 +1395,7 @@ mod tests {
             line_width: 4.0,
             ..tri
         };
-        assert_eq!(guardband(&v, &line).discard, [1.0625, 1.0625]);
+        assert_eq!(guardband(&v, &of(line)).discard, [1.0625, 1.0625]);
     }
 
     #[test]

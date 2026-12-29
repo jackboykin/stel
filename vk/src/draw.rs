@@ -1,4 +1,4 @@
-use stel_compiler::PixelTailKey;
+use stel_compiler::{PixelTailKey, Prim};
 use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS};
 use stel_core::gc::v12_0_db::DepthTarget;
 
@@ -10,9 +10,12 @@ use super::shader::{GraphicsPipeline, Held};
 use super::vertex::VertexInput;
 use super::vk_defs::{
     VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_LINE_RASTERIZATION_MODE_DEFAULT,
-    VK_POLYGON_MODE_FILL, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VkCullModeFlags, VkFrontFace,
-    VkImageAspectFlags, VkImageView, VkLineRasterizationMode, VkPolygonMode, VkPrimitiveTopology,
-    VkRect2D, VkResolveModeFlagBits, VkViewport,
+    VK_POLYGON_MODE_FILL, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+    VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+    VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_POINT_LIST,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VkCullModeFlags, VkFrontFace, VkImageAspectFlags,
+    VkImageView, VkLineRasterizationMode, VkPolygonMode, VkPrimitiveTopology, VkRect2D,
+    VkResolveModeFlagBits, VkViewport,
 };
 
 #[derive(Clone, Copy)]
@@ -57,6 +60,20 @@ impl Rendering {
             d.last_layer = d.first_layer;
         }
         r
+    }
+}
+
+pub(crate) fn rasterized_prim(gives: Option<Prim>, topology: VkPrimitiveTopology) -> Prim {
+    if let Some(prim) = gives {
+        return prim;
+    }
+    match topology {
+        VK_PRIMITIVE_TOPOLOGY_POINT_LIST => Prim::Point,
+        VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP
+        | VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
+        | VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY => Prim::Line,
+        _ => Prim::Triangle,
     }
 }
 
