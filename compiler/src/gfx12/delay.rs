@@ -17,6 +17,7 @@ use alloc::vec::Vec;
 use super::decode::{self, DecodeError, EXEC_LO, Inst, Op, Src, Unit, VCC_HI, VCC_LO};
 use super::effects::{VGPR_BASE, collect_reads_writes};
 use super::encode::{SALU_CYCLE_1, TRANS32_DEP_1, VALU_DEP_1};
+use super::isa_defs;
 use crate::WaveSize;
 
 /// The instruction field can name a VALU result up to 4 instructions back
@@ -175,13 +176,7 @@ fn cost(i: &Inst) -> Result<Alu, i8> {
             _ => Ok(VALU),
         },
         Unit::Sopp => Err(match i.op {
-            Op::SBranch
-            | Op::SCbranchScc0
-            | Op::SCbranchScc1
-            | Op::SCbranchVccz
-            | Op::SCbranchVccnz
-            | Op::SCbranchExecz
-            | Op::SCbranchExecnz => BRANCH,
+            op if op.is(isa_defs::BRANCH) => BRANCH,
             Op::SSendmsg => SENDMSG,
             _ => 0,
         }),
