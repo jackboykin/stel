@@ -66,7 +66,6 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
         ));
     }
     let mut loc = flow.fixed.clone();
-    let kept = (0..32u8).filter(|r| func.kept_sgprs >> r & 1 != 0);
     let mut max = [0u32; 2];
     for (v, l) in loc.iter().enumerate() {
         let w = u32::from(func.values[v].width);
@@ -76,19 +75,9 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
             Some(PhysLoc::Scc) | None => {}
         }
     }
-    for r in kept.clone() {
-        max[0] = max[0].max(u32::from(r) + 1);
-    }
+    max[0] = max[0].max(32 - func.kept_sgprs.leading_zeros());
 
-    let scalar_spec = FileSpec {
-        bank: Bank::Sgpr,
-        limit: sgprs,
-        name: "SGPR",
-        kept: func.kept_sgprs,
-        wrap: PhysLoc::Sgpr,
-        aligned: true,
-    };
-    let scalar_alloc = allocate_file(func, &flow, &scalar_spec, &mut loc, &mut max[0])?;
+    let scalar_alloc = allocate_scalars(func, &flow, sgprs, &mut loc, &mut max[0])?;
 
     let webs = Webs::new(&flow);
     let defs = func.blocks.iter().flat_map(|b| {
@@ -232,7 +221,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
     let exit_loc_of = |pred: BlockId, v: Val| -> Option<PhysLoc> {
         scalar_alloc.exit_loc[pred.0]
             .get(&v)
-            .map(|&r| (scalar_spec.wrap)(r))
+            .map(|&r| PhysLoc::Sgpr(r))
             .or_else(|| loc[v.0 as usize])
     };
     for (bi, blk) in func.blocks.iter().enumerate() {
@@ -290,8 +279,8 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
                         .entry((pred, succ))
                         .or_default()
                         .push(ParallelMove {
-                            dst: (scalar_spec.wrap)(dst_r),
-                            src: (scalar_spec.wrap)(src_r),
+                            dst: PhysLoc::Sgpr(dst_r),
+                            src: PhysLoc::Sgpr(src_r),
                             payload: func.info(v).width,
                         });
                 }
@@ -317,7 +306,7 @@ fn allocate_inner(func: &Function) -> Result<RegAlloc, (Option<Bank>, CompileErr
         let diffs: Vec<(Val, PhysLoc)> = entries
             .iter()
             .filter_map(|(&v, &r)| {
-                let p = (scalar_spec.wrap)(r);
+                let p = PhysLoc::Sgpr(r);
                 (loc[v.0 as usize] != Some(p)).then_some((v, p))
             })
             .collect();
@@ -432,31 +421,28 @@ pub(crate) fn order_parallel_copies(
     Ok(ordered.into_iter().map(copy).collect())
 }
 
-#[derive(Clone, Copy)]
-struct FileSpec {
-    bank: Bank,
+struct Scalars {
     limit: u8,
-    name: &'static str,
     kept: u32,
-    wrap: fn(u8) -> PhysLoc,
-    aligned: bool,
 }
 
-impl FileSpec {
-    fn holds(&self, info: ValInfo) -> bool {
-        match self.bank {
-            Bank::Sgpr | Bank::Vcc => matches!(info.bank, Bank::Sgpr | Bank::Vcc),
-            Bank::Vgpr => info.bank == Bank::Vgpr,
-            Bank::Scc => false,
-        }
-    }
-
-    fn align(&self, info: ValInfo) -> u8 {
-        if self.aligned { align(info) } else { 1 }
+impl Scalars {
+    fn holds(info: ValInfo) -> bool {
+        matches!(info.bank, Bank::Sgpr | Bank::Vcc)
     }
 
     fn is_kept(&self, r: u8) -> bool {
         r < 32 && (self.kept >> r) & 1 != 0
+    }
+
+    fn kept(&self) -> [bool; 256] {
+        core::array::from_fn(|r| self.is_kept(r as u8))
+    }
+
+    fn may_hold(&self, r: u8, w: u8, a: u8) -> bool {
+        r.is_multiple_of(a)
+            && u16::from(r) + u16::from(w) <= u16::from(self.limit)
+            && (r..r + w).all(|k| !self.is_kept(k))
     }
 }
 
@@ -465,7 +451,7 @@ struct PendingReloc {
     moves: Vec<(Val, PhysLoc)>,
 }
 
-struct FileAlloc {
+struct ScalarAlloc {
     entry_loc: Vec<BTreeMap<Val, u8>>,
     exit_loc: Vec<BTreeMap<Val, u8>>,
     inst_relocs: BTreeMap<(BlockId, usize), PendingReloc>,
@@ -485,7 +471,7 @@ struct SpanItem {
     val: Val,
 }
 
-fn spans_of(map: &BTreeMap<Val, u8>, func: &Function, spec: &FileSpec) -> Vec<Span> {
+fn spans_of(map: &BTreeMap<Val, u8>, func: &Function) -> Vec<Span> {
     let mut items: Vec<SpanItem> = map
         .iter()
         .map(|(&val, &reg)| SpanItem {
@@ -507,7 +493,7 @@ fn spans_of(map: &BTreeMap<Val, u8>, func: &Function, spec: &FileSpec) -> Vec<Sp
         val: v,
     } in items
     {
-        let a = spec.align(func.values[v.0 as usize]);
+        let a = align(func.values[v.0 as usize]);
         if let Some(last) = spans.last_mut()
             && r >= last.reg
             && u16::from(r) + u16::from(w) <= u16::from(last.reg) + u16::from(last.width)
@@ -555,73 +541,57 @@ struct Packed {
     use_new: Vec<u8>,
 }
 
+fn settle(
+    spans: &[Span],
+    order: &[usize],
+    limit: u8,
+    busy: &mut [bool; 256],
+    at: &mut [u8],
+) -> bool {
+    order.iter().all(|&i| {
+        let hole = find_hole(busy, limit, spans[i].width, spans[i].align);
+        if let Some(r) = hole {
+            at[i] = r;
+            mark_busy(busy, r, spans[i].width);
+        }
+        hole.is_some()
+    })
+}
+
 fn try_defragment(
-    spec: &FileSpec,
+    file: &Scalars,
     width: u8,
     align: u8,
     live: &[Span],
     uses: &[Span],
 ) -> Option<Packed> {
-    if width > spec.limit {
-        return None;
-    }
-    let mut base_blocked = [false; 256];
-    for r in 0..32u8 {
-        if spec.is_kept(r) {
-            base_blocked[usize::from(r)] = true;
-        }
-    }
-
-    let step = usize::from(align.max(1));
-    let max_r = usize::from(spec.limit - width);
-    let mut cands: Vec<(u32, u8)> = Vec::new();
-    for r in (0..=max_r).step_by(step) {
-        let r = r as u8;
-        if (r..r + width).any(|k| base_blocked[usize::from(k)]) {
-            continue;
-        }
-        let cost: u32 = live
-            .iter()
-            .filter(|s| overlaps(s.reg, s.width, r, width))
-            .map(|s| u32::from(s.width))
-            .sum();
-        cands.push((cost, r));
-    }
-    cands.sort_by_key(|&(cost, r)| (cost, r));
+    let kept = file.kept();
+    let over = |s: &Span, r: u8| overlaps(s.reg, s.width, r, width);
+    let mut cands: Vec<(u32, u8)> = (0..file.limit)
+        .filter(|&r| file.may_hold(r, width, align))
+        .map(|r| {
+            let moved = live.iter().filter(|s| over(s, r));
+            (moved.map(|s| u32::from(s.width)).sum(), r)
+        })
+        .collect();
+    cands.sort_unstable();
+    let regs = |spans: &[Span]| -> Vec<u8> { spans.iter().map(|s| s.reg).collect() };
 
     // First relocate only the live spans overlapping `[r..r+width)`.
     for &(_, r) in &cands {
-        let mut live_new: Vec<u8> = live.iter().map(|s| s.reg).collect();
-        let mut busy = base_blocked;
+        let mut busy = kept;
         mark_busy(&mut busy, r, width);
-        let mut blockers = Vec::new();
-        for (i, sp) in live.iter().enumerate() {
-            if overlaps(sp.reg, sp.width, r, width) {
-                blockers.push(i);
-            } else {
-                mark_busy(&mut busy, sp.reg, sp.width);
-            }
-        }
-        for sp in uses {
+        for sp in live.iter().filter(|s| !over(s, r)).chain(uses) {
             mark_busy(&mut busy, sp.reg, sp.width);
         }
+        let mut blockers: Vec<usize> = (0..live.len()).filter(|&i| over(&live[i], r)).collect();
         blockers.sort_by_key(|&i| (Reverse(live[i].align), Reverse(live[i].width)));
-        let mut ok = true;
-        for i in blockers {
-            if let Some(nr) = find_hole(&busy, spec.limit, live[i].width, live[i].align) {
-                live_new[i] = nr;
-                mark_busy(&mut busy, nr, live[i].width);
-            } else {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            let use_new = uses.iter().map(|s| s.reg).collect();
+        let mut live_new = regs(live);
+        if settle(live, &blockers, file.limit, &mut busy, &mut live_new) {
             return Some(Packed {
                 dst_reg: r,
                 live_new,
-                use_new,
+                use_new: regs(uses),
             });
         }
     }
@@ -629,86 +599,61 @@ fn try_defragment(
     // Then repack every live span outside `[r..r+width)` and place the dying
     // uses, which may sit inside it: the instruction reads them before it
     // writes its result.
-    let cmp_spans = |spans: &[Span], a: usize, b: usize| {
-        spans[b]
-            .align
-            .cmp(&spans[a].align)
-            .then_with(|| spans[b].width.cmp(&spans[a].width))
-            .then_with(|| spans[a].reg.cmp(&spans[b].reg))
+    let widest_first = |spans: &[Span]| {
+        let mut order: Vec<usize> = (0..spans.len()).collect();
+        order.sort_by(|&a, &b| {
+            let (a, b) = (&spans[a], &spans[b]);
+            let size = |s: &Span| Reverse((s.align, s.width));
+            size(a).cmp(&size(b)).then(a.reg.cmp(&b.reg))
+        });
+        order
     };
-    let mut order: Vec<usize> = (0..live.len()).collect();
-    order.sort_by(|&a, &b| cmp_spans(live, a, b));
-    let mut use_order: Vec<usize> = (0..uses.len()).collect();
-    use_order.sort_by(|&a, &b| cmp_spans(uses, a, b));
-
-    for &(_, r) in &cands {
-        let mut live_new: Vec<u8> = live.iter().map(|s| s.reg).collect();
-        let mut busy = base_blocked;
+    let (order, use_order) = (widest_first(live), widest_first(uses));
+    cands.into_iter().find_map(|(_, r)| {
+        let mut busy = kept;
         mark_busy(&mut busy, r, width);
-        let mut ok = true;
-        for &i in &order {
-            if let Some(nr) = find_hole(&busy, spec.limit, live[i].width, live[i].align) {
-                live_new[i] = nr;
-                mark_busy(&mut busy, nr, live[i].width);
-            } else {
-                ok = false;
-                break;
+        let mut live_new = regs(live);
+        if !settle(live, &order, file.limit, &mut busy, &mut live_new) {
+            return None;
+        }
+        let mut busy = kept;
+        for (sp, &r) in live.iter().zip(&live_new) {
+            mark_busy(&mut busy, r, sp.width);
+        }
+        let mut displaced = use_order.clone();
+        displaced.retain(|&i| {
+            let Span { reg, width, .. } = uses[i];
+            let taken = (reg..reg + width).any(|k| busy[usize::from(k)]);
+            if !taken {
+                mark_busy(&mut busy, reg, width);
             }
-        }
-        if !ok {
-            continue;
-        }
-        let mut use_busy = base_blocked;
-        for (i, sp) in live.iter().enumerate() {
-            mark_busy(&mut use_busy, live_new[i], sp.width);
-        }
-        let mut use_new: Vec<u8> = uses.iter().map(|s| s.reg).collect();
-        let mut displaced = Vec::new();
-        for &i in &use_order {
-            let sp = &uses[i];
-            if (sp.reg..sp.reg + sp.width).all(|k| !use_busy[usize::from(k)]) {
-                mark_busy(&mut use_busy, sp.reg, sp.width);
-            } else {
-                displaced.push(i);
-            }
-        }
-        for i in displaced {
-            let sp = &uses[i];
-            if let Some(nr) = find_hole(&use_busy, spec.limit, sp.width, sp.align) {
-                use_new[i] = nr;
-                mark_busy(&mut use_busy, nr, sp.width);
-            } else {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            return Some(Packed {
-                dst_reg: r,
-                live_new,
-                use_new,
-            });
-        }
-    }
-    None
+            taken
+        });
+        let mut use_new = regs(uses);
+        settle(uses, &displaced, file.limit, &mut busy, &mut use_new).then_some(Packed {
+            dst_reg: r,
+            live_new,
+            use_new,
+        })
+    })
 }
 
-struct FileCtx<'a> {
+struct ScalarCtx<'a> {
     func: &'a Function,
     flow: &'a Flow<'a>,
-    spec: &'a FileSpec,
+    file: Scalars,
     phi_wishes: Vec<Vec<Val>>,
 }
 
-impl<'a> FileCtx<'a> {
-    fn new(func: &'a Function, flow: &'a Flow<'a>, spec: &'a FileSpec) -> Self {
+impl<'a> ScalarCtx<'a> {
+    fn new(func: &'a Function, flow: &'a Flow<'a>, limit: u8) -> Self {
         let mut phi_wishes: Vec<Vec<Val>> = vec![Vec::new(); func.values.len()];
         for phi in func.blocks.iter().flat_map(|b| &b.phis) {
-            if !spec.holds(func.info(phi.dst)) {
+            if !Scalars::holds(func.info(phi.dst)) {
                 continue;
             }
             for &(_, iv) in &phi.incoming {
-                if spec.holds(func.info(iv)) {
+                if Scalars::holds(func.info(iv)) {
                     phi_wishes[phi.dst.0 as usize].push(iv);
                     phi_wishes[iv.0 as usize].push(phi.dst);
                 }
@@ -717,18 +662,16 @@ impl<'a> FileCtx<'a> {
         Self {
             func,
             flow,
-            spec,
+            file: Scalars {
+                limit,
+                kept: func.kept_sgprs,
+            },
             phi_wishes,
         }
     }
 
     fn busy_from(&self, map: &BTreeMap<Val, u8>) -> [bool; 256] {
-        let mut busy = [false; 256];
-        for r in 0..32u8 {
-            if self.spec.is_kept(r) {
-                busy[usize::from(r)] = true;
-            }
-        }
+        let mut busy = self.file.kept();
         for (&v, &r) in map {
             mark_busy(&mut busy, r, self.func.values[v.0 as usize].width);
         }
@@ -737,12 +680,11 @@ impl<'a> FileCtx<'a> {
 
     fn exhausted(&self) -> (Option<Bank>, CompileError) {
         (
-            Some(self.spec.bank),
+            Some(Bank::Sgpr),
             CompileError::new(format!(
-                "out of {} registers: {} live at once (limit {}, no spilling)",
-                self.spec.name,
-                self.flow.peak(self.spec.bank == Bank::Vgpr),
-                self.spec.limit
+                "out of SGPR registers: {} live at once (limit {}, no spilling)",
+                self.flow.peak(false),
+                self.file.limit
             )),
         )
     }
@@ -755,42 +697,22 @@ impl<'a> FileCtx<'a> {
         cur: &BTreeMap<Val, u8>,
         live_cur: &BTreeMap<Val, u8>,
     ) -> Option<u8> {
-        let (func, spec) = (self.func, self.spec);
-        match op {
-            Op::Copy(s) if spec.holds(func.info(*s)) => cur.get(s).copied().filter(|&r| {
-                r.is_multiple_of(a)
-                    && u16::from(r) + u16::from(w) <= u16::from(spec.limit)
-                    && (r..r + w).all(|k| !spec.is_kept(k))
-            }),
-            Op::Extract(t, idx) if spec.holds(func.info(*t)) => cur.get(t).copied().and_then(|r| {
-                let at = r.checked_add(*idx)?;
-                (at.is_multiple_of(a)
-                    && u16::from(at) + u16::from(w) <= u16::from(spec.limit)
-                    && (at..at + w).all(|k| !spec.is_kept(k)))
-                .then_some(at)
-            }),
-            Op::Combine(parts)
-                if !parts.is_empty()
-                    && parts
-                        .iter()
-                        .all(|&p| spec.holds(func.info(p)) && func.info(p).width == 1) =>
-            {
-                cur.get(&parts[0]).copied().filter(|&r0| {
-                    r0.is_multiple_of(a)
-                        && u16::from(r0) + u16::from(w) <= u16::from(spec.limit)
-                        && parts
-                            .iter()
-                            .enumerate()
-                            .all(|(k, p)| cur.get(p) == Some(&(r0 + k as u8)))
-                        && (r0..r0 + w).all(|k| !spec.is_kept(k))
-                        && live_cur.iter().all(|(&v, &vr)| {
-                            parts.contains(&v)
-                                || !overlaps(vr, func.values[v.0 as usize].width, r0, w)
-                        })
-                })
+        let func = self.func;
+        let holds = |v: Val| Scalars::holds(func.info(v));
+        let r = match op {
+            Op::Copy(s) if holds(*s) => *cur.get(s)?,
+            Op::Extract(t, idx) if holds(*t) => cur.get(t)?.checked_add(*idx)?,
+            Op::Combine(parts) if (parts.iter()).all(|&p| holds(p) && func.info(p).width == 1) => {
+                let r0 = *cur.get(parts.first()?)?;
+                let in_line = (r0..).zip(parts).all(|(r, p)| cur.get(p) == Some(&r));
+                let clear = live_cur.iter().all(|(v, &r)| {
+                    parts.contains(v) || !overlaps(r, func.values[v.0 as usize].width, r0, w)
+                });
+                (in_line && clear).then_some(r0)?
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        self.file.may_hold(r, w, a).then_some(r)
     }
 
     fn try_phi_wish(
@@ -802,7 +724,7 @@ impl<'a> FileCtx<'a> {
         max: u32,
     ) -> Option<u8> {
         let info = self.func.info(d);
-        let (w, a) = (info.width, self.spec.align(info));
+        let (w, a) = (info.width, align(info));
         for &partner in &self.phi_wishes[d.0 as usize] {
             let cand = cur
                 .get(&partner)
@@ -812,8 +734,7 @@ impl<'a> FileCtx<'a> {
                     _ => None,
                 });
             if let Some(r) = cand
-                && r.is_multiple_of(a)
-                && u16::from(r) + u16::from(w) <= u16::from(self.spec.limit)
+                && self.file.may_hold(r, w, a)
                 && u32::from(r) + u32::from(w) <= max
                 && (r..r + w).all(|k| !busy[usize::from(k)])
             {
@@ -831,8 +752,8 @@ impl<'a> FileCtx<'a> {
         cur: &mut BTreeMap<Val, u8>,
         max: &mut u32,
     ) -> Result<(u8, Option<PendingReloc>), (Option<Bank>, CompileError)> {
-        let (w, a) = (info.width, self.spec.align(info));
-        let mut live_spans = spans_of(live_cur, self.func, self.spec);
+        let (w, a) = (info.width, align(info));
+        let mut live_spans = spans_of(live_cur, self.func);
         let mut standalone_uses = BTreeMap::new();
         for (&u, &ur) in dying_uses {
             let uw = self.func.values[u.0 as usize].width;
@@ -846,8 +767,8 @@ impl<'a> FileCtx<'a> {
                 standalone_uses.insert(u, ur);
             }
         }
-        let use_spans = spans_of(&standalone_uses, self.func, self.spec);
-        let packed = try_defragment(self.spec, w, a, &live_spans, &use_spans)
+        let use_spans = spans_of(&standalone_uses, self.func);
+        let packed = try_defragment(&self.file, w, a, &live_spans, &use_spans)
             .ok_or_else(|| self.exhausted())?;
         let mut copies = Vec::new();
         let mut moves = Vec::new();
@@ -860,14 +781,14 @@ impl<'a> FileCtx<'a> {
                 continue;
             }
             copies.push(ParallelMove {
-                dst: (self.spec.wrap)(nr),
-                src: (self.spec.wrap)(sp.reg),
+                dst: PhysLoc::Sgpr(nr),
+                src: PhysLoc::Sgpr(sp.reg),
                 payload: sp.width,
             });
             for &(v, off) in &sp.members {
                 let new_r = nr + off;
                 cur.insert(v, new_r);
-                moves.push((v, (self.spec.wrap)(new_r)));
+                moves.push((v, PhysLoc::Sgpr(new_r)));
             }
             *max = (*max).max(u32::from(nr) + u32::from(sp.width));
         }
@@ -886,32 +807,31 @@ impl<'a> FileCtx<'a> {
         let blk = &self.func.blocks[bi];
         for phi in &blk.phis {
             let d = phi.dst;
-            if !self.spec.holds(self.func.info(d)) || self.flow.fixed[d.0 as usize].is_some() {
+            if !Scalars::holds(self.func.info(d)) || self.flow.fixed[d.0 as usize].is_some() {
                 continue;
             }
             let info = self.func.info(d);
-            let (w, a) = (info.width, self.spec.align(info));
+            let (w, a) = (info.width, align(info));
             let busy = self.busy_from(cur);
             let chosen = phi.incoming.iter().find_map(|&(pred, iv)| {
                 let &r = exit_loc[pred.0].get(&iv)?;
-                (r.is_multiple_of(a)
-                    && u16::from(r) + u16::from(w) <= u16::from(self.spec.limit)
+                (self.file.may_hold(r, w, a)
                     && u32::from(r) + u32::from(w) <= *max
                     && (r..r + w).all(|k| !busy[usize::from(k)]))
                 .then_some(r)
             });
-            let r = match chosen.or_else(|| find_hole(&busy, self.spec.limit, w, a)) {
+            let r = match chosen.or_else(|| find_hole(&busy, self.file.limit, w, a)) {
                 Some(r) => r,
                 None => self.defragment_phi(w, a, cur, max)?,
             };
-            loc[d.0 as usize] = Some((self.spec.wrap)(r));
+            loc[d.0 as usize] = Some(PhysLoc::Sgpr(r));
             cur.insert(d, r);
             *max = (*max).max(u32::from(r) + u32::from(w));
         }
         // A later phi may have moved an earlier one of this block.
         for phi in &blk.phis {
             if let Some(&r) = cur.get(&phi.dst) {
-                loc[phi.dst.0 as usize] = Some((self.spec.wrap)(r));
+                loc[phi.dst.0 as usize] = Some(PhysLoc::Sgpr(r));
             }
         }
         Ok(())
@@ -924,9 +844,9 @@ impl<'a> FileCtx<'a> {
         cur: &mut BTreeMap<Val, u8>,
         max: &mut u32,
     ) -> Result<u8, (Option<Bank>, CompileError)> {
-        let live_spans = spans_of(cur, self.func, self.spec);
+        let live_spans = spans_of(cur, self.func);
         let packed =
-            try_defragment(self.spec, w, a, &live_spans, &[]).ok_or_else(|| self.exhausted())?;
+            try_defragment(&self.file, w, a, &live_spans, &[]).ok_or_else(|| self.exhausted())?;
         for (sp, &nr) in live_spans.iter().zip(&packed.live_new) {
             if nr == sp.reg {
                 continue;
@@ -940,13 +860,13 @@ impl<'a> FileCtx<'a> {
     }
 }
 
-fn allocate_file(
+fn allocate_scalars(
     func: &Function,
     flow: &Flow<'_>,
-    spec: &FileSpec,
+    limit: u8,
     loc: &mut [Option<PhysLoc>],
     max: &mut u32,
-) -> Result<FileAlloc, (Option<Bank>, CompileError)> {
+) -> Result<ScalarAlloc, (Option<Bank>, CompileError)> {
     let nblks = func.blocks.len();
     let (succs, preds) = dom::edges(func);
     let (idom, _) = dom::dominators(&succs, &preds);
@@ -969,7 +889,7 @@ fn allocate_file(
         }
     }
 
-    let ctx = FileCtx::new(func, flow, spec);
+    let ctx = ScalarCtx::new(func, flow, limit);
 
     // Fixed values are live from launch, so defragmentation may move them
     // before their UserSgpr/SysSgpr op.
@@ -977,7 +897,7 @@ fn allocate_file(
     if nblks > 0 {
         for (v, fl) in flow.fixed.iter().enumerate() {
             if let Some(PhysLoc::Sgpr(r) | PhysLoc::Vgpr(r)) = *fl
-                && spec.holds(func.values[v])
+                && Scalars::holds(func.values[v])
                 && flow.live_in[0].has(v)
             {
                 b0_fixed.insert(Val(v as u32), r);
@@ -1007,11 +927,11 @@ fn allocate_file(
         ctx.place_block_phis(bi, &exit_loc, &mut cur, loc, max)?;
 
         entry_loc[bi] = cur.clone();
-        let after = flow.block_live_after(bi, |v| spec.holds(func.values[v]));
+        let after = flow.block_live_after(bi);
 
         for (ii, inst) in blk.insts.iter().enumerate() {
             let live_set = &after[ii].live;
-            let Some(d) = inst.dst.filter(|&d| spec.holds(func.info(d))) else {
+            let Some(d) = inst.dst.filter(|&d| Scalars::holds(func.info(d))) else {
                 cur.retain(|v, _| live_set.has(v.0 as usize));
                 continue;
             };
@@ -1020,7 +940,7 @@ fn allocate_file(
                 continue;
             }
             let info = func.info(d);
-            let (w, a) = (info.width, spec.align(info));
+            let (w, a) = (info.width, align(info));
 
             let live_cur: BTreeMap<Val, u8> = cur
                 .iter()
@@ -1029,7 +949,7 @@ fn allocate_file(
                 .collect();
             let mut dying_uses: BTreeMap<Val, u8> = BTreeMap::new();
             inst.op.visit_uses(|u| {
-                if spec.holds(func.info(u))
+                if Scalars::holds(func.info(u))
                     && !live_cur.contains_key(&u)
                     && let Some(&r) = cur.get(&u)
                 {
@@ -1041,7 +961,7 @@ fn allocate_file(
             let chosen = ctx
                 .try_alias(&inst.op, w, a, &cur, &live_cur)
                 .or_else(|| ctx.try_phi_wish(d, &busy, &cur, loc, *max))
-                .or_else(|| find_hole(&busy, spec.limit, w, a));
+                .or_else(|| find_hole(&busy, limit, w, a));
 
             let r = match chosen {
                 Some(r) => r,
@@ -1053,7 +973,7 @@ fn allocate_file(
                 }
             };
 
-            loc[d.0 as usize] = Some((spec.wrap)(r));
+            loc[d.0 as usize] = Some(PhysLoc::Sgpr(r));
             *max = (*max).max(u32::from(r) + u32::from(w));
             cur.retain(|v, _| live_set.has(v.0 as usize));
             if after[ii].def_live {
@@ -1077,17 +997,16 @@ fn allocate_file(
             .map(|p| p.dst)
             .chain(blk.insts.iter().filter_map(|i| i.dst));
         for d in defs {
-            if spec.holds(func.info(d)) && loc[d.0 as usize].is_none() {
+            if Scalars::holds(func.info(d)) && loc[d.0 as usize].is_none() {
                 let info = func.info(d);
-                let r =
-                    find_hole(&empty_busy, spec.limit, info.width, spec.align(info)).unwrap_or(0);
-                loc[d.0 as usize] = Some((spec.wrap)(r));
+                let r = find_hole(&empty_busy, limit, info.width, align(info)).unwrap_or(0);
+                loc[d.0 as usize] = Some(PhysLoc::Sgpr(r));
                 *max = (*max).max(u32::from(r) + u32::from(info.width));
             }
         }
     }
 
-    Ok(FileAlloc {
+    Ok(ScalarAlloc {
         entry_loc,
         exit_loc,
         inst_relocs,
@@ -1559,32 +1478,17 @@ impl<'a> Flow<'a> {
             let far = !succs.contains(&c.target);
             def(c.dst, if far { &leaving } else { &after }, false);
         }
-        for inst in blk.insts.iter().rev() {
-            if let Some(d) = inst.dst.filter(|d| self.fixed[d.0 as usize].is_none()) {
-                live.drop(d.0 as usize);
-                if let Op::Wmma { a, b, .. } = inst.op {
-                    [a, b].iter().for_each(|u| live.put(u.0 as usize));
-                }
-                if let Op::ImageAtomic { ref coords, .. } = inst.op {
-                    coords.iter().for_each(|u| live.put(u.0 as usize));
-                }
-                def(d, &live, true);
+        self.back(bi, &mut live, |ii, _, live| {
+            let made = blk.insts[ii].dst;
+            if let Some(d) = made.filter(|d| self.fixed[d.0 as usize].is_none()) {
+                def(d, live, true);
             }
-            inst.op.visit_uses(|u| live.put(u.0 as usize));
-        }
+        });
         live
     }
 
-    fn block_live_after(&self, bi: usize, keep: impl Fn(usize) -> bool) -> Vec<LiveAfter> {
-        let blk = &self.func.blocks[bi];
-        let mut live = self.ends(bi).live;
-        let mut out: Vec<LiveAfter> = (0..blk.insts.len())
-            .map(|_| LiveAfter {
-                live: Set::new(self.func.values.len()),
-                def_live: false,
-            })
-            .collect();
-        for (ii, inst) in blk.insts.iter().enumerate().rev() {
+    fn back(&self, bi: usize, live: &mut Set, mut at: impl FnMut(usize, bool, &Set)) {
+        for (ii, inst) in self.func.blocks[bi].insts.iter().enumerate().rev() {
             let def_live = inst.dst.is_some_and(|d| live.has(d.0 as usize));
             if let Some(d) = inst.dst.filter(|d| self.fixed[d.0 as usize].is_none()) {
                 live.drop(d.0 as usize);
@@ -1595,16 +1499,19 @@ impl<'a> Flow<'a> {
                     coords.iter().for_each(|u| live.put(u.0 as usize));
                 }
             }
-            let mut snap = Set::new(self.func.values.len());
-            for v in live.ones().filter(|&v| keep(v)) {
-                snap.put(v);
-            }
-            out[ii] = LiveAfter {
-                live: snap,
-                def_live,
-            };
+            at(ii, def_live, live);
             inst.op.visit_uses(|u| live.put(u.0 as usize));
         }
+    }
+
+    fn block_live_after(&self, bi: usize) -> Vec<LiveAfter> {
+        let mut live = self.ends(bi).live;
+        let mut out = Vec::new();
+        self.back(bi, &mut live, |_, def_live, live| {
+            let live = live.clone();
+            out.push(LiveAfter { live, def_live });
+        });
+        out.reverse();
         out
     }
 }
