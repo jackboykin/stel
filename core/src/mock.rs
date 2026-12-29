@@ -939,8 +939,8 @@ impl MockPlatform {
 
     pub fn plug(&self, line: usize, detector: u8, sink: Option<sink::Sink>) {
         let sense = dcn::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE;
-        let status =
-            dcn::HPD0_DC_HPD_INT_STATUS.after(u32::from(detector) * dcn::HPD_INSTANCE_DWORDS);
+        let status = dcn::HPD0_DC_HPD_INT_STATUS
+            .after(u32::from(detector) * dcn::HPD0_DC_HPD_INT_STATUS.dwords());
         self.display_reg(status, |word| sense.set(word, sink.is_some().into()));
         self.state.borrow_mut().aux[line].sink = sink;
     }

@@ -1,5 +1,4 @@
 use super::super::dcn::{micro_defs as defs, v4_1_0_regs as dcn};
-use super::super::platform::{field_get, field_set};
 use super::super::psp::gfx_if_defs::GFX_FW_TYPE_DMUB;
 use super::super::reg::Reg;
 use super::super::vbios_defs::CONNECTOR_OBJECT_ID_DISPLAYPORT;
@@ -47,7 +46,7 @@ pub(super) struct Micro {
     tried: bool,
     deaf: bool,
     stuck: bool,
-    pub(super) phys: [Phy; dcn::DIG_INSTANCES as usize],
+    pub(super) phys: [Phy; dcn::DIG0_DIG_BE_CNTL.instances() as usize],
 }
 
 struct Span {
@@ -57,23 +56,20 @@ struct Span {
 
 impl OracleState {
     fn micro_released(&self) -> bool {
-        field_get(self.reg(CNTL), dcn::DMCUB_CNTL_DMCUB_ENABLE) != 0
-            && field_get(self.reg(CNTL2), dcn::DMCUB_CNTL2_DMCUB_SOFT_RESET) == 0
+        dcn::DMCUB_CNTL_DMCUB_ENABLE.get(self.reg(CNTL)) != 0
+            && dcn::DMCUB_CNTL2_DMCUB_SOFT_RESET.get(self.reg(CNTL2)) == 0
     }
 
     pub(super) fn micro_found(&mut self) {
         let released = self.micro_released();
-        let mut phys = [Phy::default(); dcn::DIG_INSTANCES as usize];
+        let mut phys = [Phy::default(); dcn::DIG0_DIG_BE_CNTL.instances() as usize];
         for (i, slot) in phys.iter_mut().enumerate() {
-            let dig = |reg: Reg| self.dmu_reg(reg.after(i as u32 * dcn::DIG_INSTANCE_DWORDS));
-            let dp = |reg: Reg| self.dmu_reg(reg.after(i as u32 * dcn::DP_INSTANCE_DWORDS));
+            let dig = |reg: Reg| self.dmu_reg(reg.after(i as u32 * dcn::DIG0_DIG_BE_CNTL.dwords()));
+            let dp = |reg: Reg| self.dmu_reg(reg.after(i as u32 * dcn::DP0_DP_LINK_CNTL.dwords()));
             if self.dig_be_dp_on(i as u32) {
-                let hpd = field_get(
-                    dig(dcn::DIG0_DIG_BE_CNTL),
-                    dcn::DIG0_DIG_BE_CNTL_DIG_HPD_SELECT,
-                ) as u8;
-                let lanes = (field_get(dp(dcn::DP0_DP_CONFIG), dcn::DP0_DP_CONFIG_DP_UDI_LANES)
-                    as u8)
+                let hpd =
+                    dcn::DIG0_DIG_BE_CNTL_DIG_HPD_SELECT.get(dig(dcn::DIG0_DIG_BE_CNTL)) as u8;
+                let lanes = (dcn::DP0_DP_CONFIG_DP_UDI_LANES.get(dp(dcn::DP0_DP_CONFIG)) as u8)
                     .wrapping_add(1);
                 *slot = Phy {
                     on: true,
@@ -124,17 +120,14 @@ impl OracleState {
     fn micro_window(&self, n: u8, base: u32) -> Option<Span> {
         let nth = |reg: Reg, dwords: u32| reg.after(u32::from(n) * dwords);
         let (wide, narrow) = (
-            dcn::DMCUB_REGION3_CW_OFFSET_INSTANCE_DWORDS,
-            dcn::DMCUB_REGION3_CW_INSTANCE_DWORDS,
+            dcn::DMCUB_REGION3_CW0_OFFSET.dwords(),
+            dcn::DMCUB_REGION3_CW0_BASE_ADDRESS.dwords(),
         );
         let top = self.dmu_reg(nth(dcn::DMCUB_REGION3_CW0_TOP_ADDRESS, narrow));
         let field = dcn::DMCUB_REGION3_CW0_TOP_ADDRESS_DMCUB_REGION3_CW0_TOP_ADDRESS;
-        let open = field_get(
-            top,
-            dcn::DMCUB_REGION3_CW0_TOP_ADDRESS_DMCUB_REGION3_CW0_ENABLE,
-        ) != 0
+        let open = dcn::DMCUB_REGION3_CW0_TOP_ADDRESS_DMCUB_REGION3_CW0_ENABLE.get(top) != 0
             && self.dmu_reg(nth(dcn::DMCUB_REGION3_CW0_BASE_ADDRESS, narrow)) == base;
-        let bytes = field_get(top, field).checked_sub(field_get(base, field))?;
+        let bytes = field.get(top).checked_sub(field.get(base))?;
         let mc = [
             nth(dcn::DMCUB_REGION3_CW0_OFFSET, wide),
             nth(dcn::DMCUB_REGION3_CW0_OFFSET_HIGH, wide),
@@ -144,11 +137,8 @@ impl OracleState {
 
     fn micro_region(&self, mc: [Reg; 2], top: Reg) -> Option<Span> {
         let top = self.dmu_reg(top);
-        let last = field_get(
-            top,
-            dcn::DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_TOP_ADDRESS,
-        );
-        let open = field_get(top, dcn::DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_ENABLE) != 0;
+        let last = dcn::DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_TOP_ADDRESS.get(top);
+        let open = dcn::DMCUB_REGION5_TOP_ADDRESS_DMCUB_REGION5_ENABLE.get(top) != 0;
         self.micro_span(mc, last.checked_add(1)?).filter(|_| open)
     }
 
@@ -187,10 +177,9 @@ impl OracleState {
             (dcn::DMCUB_OUTBOX0_WPTR, 0),
         ];
         let given = self.micro.loaded
-            && field_get(
-                self.dmu_reg(dcn::MMHUBBUB_SOFT_RESET),
-                dcn::MMHUBBUB_SOFT_RESET_DMUIF_SOFT_RESET,
-            ) == 0
+            && dcn::MMHUBBUB_SOFT_RESET_DMUIF_SOFT_RESET
+                .get(self.dmu_reg(dcn::MMHUBBUB_SOFT_RESET))
+                == 0
             && vbios.bytes as usize >= NAVI48_VBIOS.len()
             && image.starts_with(NAVI48_VBIOS)
             && mailbox.bytes >= 2 * ring
@@ -216,11 +205,11 @@ impl OracleState {
             self.regs.insert(CNTL, self.reg(CNTL) & !IDLE);
             return;
         }
-        let asked = field_get(val, defs::GPINT_STATUS) != 0;
+        let asked = defs::GPINT_STATUS.get(val) != 0;
         if addr != ASKED || !asked || self.micro.runs == Runs::Nothing || self.micro.deaf {
             return;
         }
-        let code = field_get(val, defs::GPINT_COMMAND_CODE);
+        let code = defs::GPINT_COMMAND_CODE.get(val);
         let way = self
             .choices
             .choose(What::Firmware("microcontroller side channel", code), 3);
@@ -228,8 +217,7 @@ impl OracleState {
             self.micro.deaf = true;
             return;
         }
-        self.regs
-            .insert(ASKED, field_set(val, defs::GPINT_STATUS, 0));
+        self.regs.insert(ASKED, defs::GPINT_STATUS.set(val, 0));
         match (way, code, self.micro.runs) {
             (0, defs::DMUB_GPINT__STOP_FW, _) => {
                 self.micro.deaf = true;
@@ -257,13 +245,13 @@ impl OracleState {
         while self.reg(RPTR) != self.reg(WPTR) {
             let entry = mailbox + u64::from(self.reg(RPTR));
             let header = self.read_u32_vram(entry);
-            let kind = field_get(header, defs::CMD_HEADER_TYPE);
+            let kind = defs::CMD_HEADER_TYPE.get(header);
             match self
                 .choices
                 .choose(What::Firmware("microcontroller", kind), 3)
             {
                 0 if kind == defs::DMUB_CMD__QUERY_FEATURE_CAPS => {
-                    self.write_u32_vram(entry, field_set(header, defs::CMD_HEADER_RET_STATUS, 0));
+                    self.write_u32_vram(entry, defs::CMD_HEADER_RET_STATUS.set(header, 0));
                     let caps = entry + defs::CMD_HEADER_SIZE as u64;
                     for (at, byte) in (caps..).zip(MICRO_CAPS) {
                         self.vram[at as usize] = byte;
@@ -288,8 +276,8 @@ impl OracleState {
     }
 
     fn micro_vbios(&mut self, entry: u64, header: u32) {
-        let sub = field_get(header, defs::CMD_HEADER_SUB_TYPE);
-        let bytes = field_get(header, defs::CMD_HEADER_PAYLOAD_BYTES) as usize;
+        let sub = defs::CMD_HEADER_SUB_TYPE.get(header);
+        let bytes = defs::CMD_HEADER_PAYLOAD_BYTES.get(header) as usize;
         if sub != defs::DMUB_CMD__VBIOS_DIG1_TRANSMITTER_CONTROL || bytes != defs::TX_CONTROL_SIZE {
             self.refuse("unexpected vbios microcontroller command");
             return;
@@ -304,13 +292,18 @@ impl OracleState {
         let hpdsel = byte(defs::TX_CONTROL_HPDSEL);
         let digfe_sel = byte(defs::TX_CONTROL_DIGFE_SEL);
         let connobj_id = byte(defs::TX_CONTROL_CONNOBJ_ID);
-        if phy >= dcn::DIG_INSTANCES || digfe_sel != 0 || hpdsel == 0 || hpdsel > dcn::HPD_INSTANCES
+        if phy >= dcn::DIG0_DIG_BE_CNTL.instances()
+            || digfe_sel != 0
+            || hpdsel == 0
+            || hpdsel > dcn::HPD0_DC_HPD_INT_STATUS.instances()
         {
             self.refuse("invalid transmitter control target");
             return;
         }
-        let dig = |reg: Reg| Self::dmu_at(reg.after(u32::from(phy) * dcn::DIG_INSTANCE_DWORDS));
-        let dp = |reg: Reg| Self::dmu_at(reg.after(u32::from(phy) * dcn::DP_INSTANCE_DWORDS));
+        let dig =
+            |reg: Reg| Self::dmu_at(reg.after(u32::from(phy) * dcn::DIG0_DIG_BE_CNTL.dwords()));
+        let dp =
+            |reg: Reg| Self::dmu_at(reg.after(u32::from(phy) * dcn::DP0_DP_LINK_CNTL.dwords()));
         let hpd = hpdsel - 1;
         match action {
             defs::ATOM_TRANSMITTER_ACTION_ENABLE => {
@@ -319,8 +312,8 @@ impl OracleState {
                 let cfg = self.reg(dp(dcn::DP0_DP_CONFIG));
                 let scram = self.reg(dp(dcn::DP0_DP_DPHY_SCRAM_CNTL));
                 let ready = self.dig_be_dp_on(phy.into())
-                    && field_get(cfg, dcn::DP0_DP_CONFIG_DP_UDI_LANES) == u32::from(lanes - 1)
-                    && field_get(scram, dcn::DP0_DP_DPHY_SCRAM_CNTL_DPHY_SCRAMBLER_ADVANCE) != 0;
+                    && dcn::DP0_DP_CONFIG_DP_UDI_LANES.get(cfg) == u32::from(lanes - 1)
+                    && dcn::DP0_DP_DPHY_SCRAM_CNTL_DPHY_SCRAMBLER_ADVANCE.get(scram) != 0;
                 if mode_or_drive != defs::ATOM_ENCODER_MODE_DP
                     || !valid_rate
                     || !valid_lanes
@@ -330,11 +323,8 @@ impl OracleState {
                     return;
                 }
                 let cntl_at = dig(dcn::DIG0_DIG_BE_CNTL);
-                let cntl = field_set(
-                    self.reg(cntl_at),
-                    dcn::DIG0_DIG_BE_CNTL_DIG_HPD_SELECT,
-                    u32::from(hpd),
-                );
+                let cntl =
+                    dcn::DIG0_DIG_BE_CNTL_DIG_HPD_SELECT.set(self.reg(cntl_at), u32::from(hpd));
                 self.regs.insert(cntl_at, cntl);
                 self.micro.phys[usize::from(phy)] = Phy {
                     on: true,
@@ -378,31 +368,29 @@ impl OracleState {
                 let clk_at = dig(dcn::DIG0_DIG_BE_CLK_CNTL);
                 self.regs.insert(
                     clk_at,
-                    field_set(self.reg(clk_at), dcn::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN, 0),
+                    dcn::DIG0_DIG_BE_CLK_CNTL_DIG_BE_CLK_EN.set(self.reg(clk_at), 0),
                 );
                 let en_at = dig(dcn::DIG0_DIG_BE_EN_CNTL);
                 self.regs.insert(
                     en_at,
-                    field_set(self.reg(en_at), dcn::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE, 0),
+                    dcn::DIG0_DIG_BE_EN_CNTL_DIG_BE_ENABLE.set(self.reg(en_at), 0),
                 );
                 let cntl_at = dig(dcn::DIG0_DIG_BE_CNTL);
                 let source = dcn::DIG0_DIG_BE_CNTL_DIG_FE_SOURCE_SELECT;
-                let sourced = field_get(self.reg(cntl_at), source);
-                self.regs
-                    .insert(cntl_at, field_set(self.reg(cntl_at), source, 0));
-                for fe in (0..dcn::DIG_INSTANCES).filter(|fe| sourced >> fe & 1 != 0) {
+                let sourced = source.get(self.reg(cntl_at));
+                self.regs.insert(cntl_at, source.set(self.reg(cntl_at), 0));
+                for fe in (0..dcn::DIG0_DIG_BE_CNTL.instances()).filter(|fe| sourced >> fe & 1 != 0)
+                {
                     let fe_at = |reg: Reg| {
-                        Self::dmu_at(reg.after(u32::from(fe) * dcn::DIG_INSTANCE_DWORDS))
+                        Self::dmu_at(reg.after(u32::from(fe) * dcn::DIG0_DIG_BE_CNTL.dwords()))
                     };
                     let (clock, enable) = (
                         fe_at(dcn::DIG0_DIG_FE_CLK_CNTL),
                         fe_at(dcn::DIG0_DIG_FE_EN_CNTL),
                     );
-                    let off =
-                        field_set(self.reg(clock), dcn::DIG0_DIG_FE_CLK_CNTL_DIG_FE_CLK_EN, 0);
+                    let off = dcn::DIG0_DIG_FE_CLK_CNTL_DIG_FE_CLK_EN.set(self.reg(clock), 0);
                     self.regs.insert(clock, off);
-                    let off =
-                        field_set(self.reg(enable), dcn::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE, 0);
+                    let off = dcn::DIG0_DIG_FE_EN_CNTL_DIG_FE_ENABLE.set(self.reg(enable), 0);
                     self.regs.insert(enable, off);
                 }
                 self.micro.phys[usize::from(phy)] = Phy::default();

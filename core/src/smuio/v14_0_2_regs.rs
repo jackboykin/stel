@@ -7,7 +7,8 @@
 //!
 //! Upstream's copyright and license notice is in `NOTICE`.
 
+use super::super::discovery_defs::SMUIO_HWID;
 use super::super::reg::Reg;
 
-pub(crate) const ROM_INDEX: Reg = Reg::extracted(0, 0x00e4);
-pub(crate) const ROM_DATA: Reg = Reg::extracted(0, 0x00e5);
+pub(crate) const ROM_INDEX: Reg = Reg::extracted(SMUIO_HWID, 0, 0x00e4);
+pub(crate) const ROM_DATA: Reg = Reg::extracted(SMUIO_HWID, 0, 0x00e5);

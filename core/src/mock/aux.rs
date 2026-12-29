@@ -1,12 +1,11 @@
 use super::super::dcn::v4_1_0_regs as dcn;
 use super::super::dp::aux::{NATIVE_READ, NATIVE_WRITE};
 use super::super::dp::caps::rate_8b10b;
-use super::super::platform::{field_get, field_set};
-use super::super::reg::{Field, Reg};
+use super::super::reg::{Reg, RegField};
 use super::sink::Sink;
 use super::{BASE_DMU, OracleState};
 
-pub(super) const LINES: usize = dcn::DP_AUX_INSTANCES as usize;
+pub(super) const LINES: usize = dcn::DP_AUX0_AUX_CONTROL.instances() as usize;
 const BUFFER: usize = 32;
 const REPLY_US: u64 = 100;
 
@@ -22,7 +21,7 @@ pub(super) struct Line {
     pub(super) resets: u32,
 }
 
-const PADS: [(Reg, Field); LINES] = [
+const PADS: [(Reg, RegField); LINES] = [
     (
         dcn::DC_GPIO_DDC1_MASK,
         dcn::DC_GPIO_AUX_CTRL_5_DDC_PAD1_I2CMODE,
@@ -55,16 +54,14 @@ fn at(reg: Reg, line: usize) -> u32 {
     let Some(at) = reg.at(BASE_DMU) else {
         panic!("the mock lists no base for the register");
     };
-    at.dword() + line as u32 * dcn::DP_AUX_INSTANCE_DWORDS
+    at.dword() + line as u32 * dcn::DP_AUX0_AUX_CONTROL.dwords()
 }
 
 impl OracleState {
     pub(super) fn sink_awake_on(&self, hpd: u32) -> bool {
         (0..LINES).any(|line| {
-            let on = field_get(
-                self.reg(at(dcn::DP_AUX0_AUX_CONTROL, line)),
-                dcn::DP_AUX0_AUX_CONTROL_AUX_HPD_SEL,
-            );
+            let on = dcn::DP_AUX0_AUX_CONTROL_AUX_HPD_SEL
+                .get(self.reg(at(dcn::DP_AUX0_AUX_CONTROL, line)));
             let sink = self.aux[line].sink.as_ref();
             on == hpd && sink.is_some_and(|s| s.dpcd.get(&0x600) == Some(&1))
         })
@@ -72,7 +69,7 @@ impl OracleState {
 
     fn aux_reg(&self, addr: u32) -> Option<(usize, Reg)> {
         let past = addr.checked_sub(at(dcn::DP_AUX0_AUX_CONTROL, 0))?;
-        let line = (past / dcn::DP_AUX_INSTANCE_DWORDS) as usize;
+        let line = (past / dcn::DP_AUX0_AUX_CONTROL.dwords()) as usize;
         if line >= LINES {
             return None;
         }
@@ -94,7 +91,7 @@ impl OracleState {
         };
         let word = self.reg(addr);
         let engine = &mut self.aux[line];
-        let reading = field_get(word, dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA_RW) != 0;
+        let reading = dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA_RW.get(word) != 0;
         let index = engine.index % BUFFER;
         let byte = if reading {
             engine.got[index]
@@ -102,12 +99,8 @@ impl OracleState {
             engine.sent[index]
         };
         engine.index += usize::from(reading);
-        let word = field_set(word, dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_INDEX, index as u32);
-        Some(field_set(
-            word,
-            dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA,
-            byte.into(),
-        ))
+        let word = dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_INDEX.set(word, index as u32);
+        Some(dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA.set(word, byte.into()))
     }
 
     pub(super) fn aux_write(&mut self, addr: u32, val: u32) -> bool {
@@ -117,49 +110,45 @@ impl OracleState {
         let status = at(dcn::DP_AUX0_AUX_SW_STATUS, line);
         let mut keep = val;
         if reg == dcn::DP_AUX0_AUX_CONTROL {
-            let reset = field_get(val, dcn::DP_AUX0_AUX_CONTROL_AUX_RESET);
+            let reset = dcn::DP_AUX0_AUX_CONTROL_AUX_RESET.get(val);
             let engine = &mut self.aux[line];
             engine.resets += u32::from(reset != 0 && !engine.in_reset);
             engine.in_reset = reset != 0;
-            keep = field_set(val, dcn::DP_AUX0_AUX_CONTROL_AUX_RESET_DONE, reset);
+            keep = dcn::DP_AUX0_AUX_CONTROL_AUX_RESET_DONE.set(val, reset);
         } else if reg == dcn::DP_AUX0_AUX_ARB_CONTROL {
-            let asked = field_get(val, dcn::DP_AUX0_AUX_ARB_CONTROL_AUX_SW_USE_AUX_REG_REQ);
+            let asked = dcn::DP_AUX0_AUX_ARB_CONTROL_AUX_SW_USE_AUX_REG_REQ.get(val);
             let held = dcn::DP_AUX0_AUX_ARB_CONTROL_AUX_REG_RW_CNTL_STATUS;
-            let owner = match field_get(self.reg(addr), held) {
+            let owner = match held.get(self.reg(addr)) {
                 2 => 2,
                 _ => asked,
             };
-            keep = field_set(val, held, owner);
-            keep = field_set(
-                keep,
-                dcn::DP_AUX0_AUX_ARB_CONTROL_AUX_SW_DONE_USING_AUX_REG,
-                0,
-            );
+            keep = held.set(val, owner);
+            keep = dcn::DP_AUX0_AUX_ARB_CONTROL_AUX_SW_DONE_USING_AUX_REG.set(keep, 0);
         } else if reg == dcn::DP_AUX0_AUX_INTERRUPT_CONTROL {
             let acked = dcn::DP_AUX0_AUX_INTERRUPT_CONTROL_AUX_SW_DONE_ACK;
-            if field_get(val, acked) != 0 {
+            if acked.get(val) != 0 {
                 let was = self.reg(status);
                 let done = dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_DONE;
-                self.regs.insert(status, field_set(was, done, 0));
+                self.regs.insert(status, done.set(was, 0));
             }
-            keep = field_set(val, acked, 0);
+            keep = acked.set(val, 0);
         } else if reg == dcn::DP_AUX0_AUX_SW_CONTROL {
             let go = dcn::DP_AUX0_AUX_SW_CONTROL_AUX_SW_GO;
-            if field_get(val, go) != 0 {
-                let count = field_get(val, dcn::DP_AUX0_AUX_SW_CONTROL_AUX_SW_WR_BYTES);
+            if go.get(val) != 0 {
+                let count = dcn::DP_AUX0_AUX_SW_CONTROL_AUX_SW_WR_BYTES.get(val);
                 if let Some(word) = self.aux_send(line, count as usize) {
                     self.aux[line].replying = Some((word, self.scanned_us + REPLY_US));
                     self.aux_replying = true;
                 }
             }
-            keep = field_set(val, go, 0);
+            keep = go.set(val, 0);
         } else {
             let engine = &mut self.aux[line];
-            if field_get(val, dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_AUTOINCREMENT_DISABLE) != 0 {
-                engine.index = field_get(val, dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_INDEX) as usize;
+            if dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_AUTOINCREMENT_DISABLE.get(val) != 0 {
+                engine.index = dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_INDEX.get(val) as usize;
             }
-            if field_get(val, dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA_RW) == 0 {
-                let byte = field_get(val, dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA);
+            if dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA_RW.get(val) == 0 {
+                let byte = dcn::DP_AUX0_AUX_SW_DATA_AUX_SW_DATA.get(val);
                 engine.sent[engine.index % BUFFER] = byte as u8;
                 engine.index += 1;
             }
@@ -170,30 +159,27 @@ impl OracleState {
 
     fn aux_send(&mut self, line: usize, count: usize) -> Option<u32> {
         let control = self.reg(at(dcn::DP_AUX0_AUX_CONTROL, line));
-        let on = field_get(control, dcn::DP_AUX0_AUX_CONTROL_AUX_EN) != 0
-            && field_get(control, dcn::DP_AUX0_AUX_CONTROL_AUX_RESET) == 0;
+        let on = dcn::DP_AUX0_AUX_CONTROL_AUX_EN.get(control) != 0
+            && dcn::DP_AUX0_AUX_CONTROL_AUX_RESET.get(control) == 0;
         let arb = self.reg(at(dcn::DP_AUX0_AUX_ARB_CONTROL, line));
-        let ours = field_get(arb, dcn::DP_AUX0_AUX_ARB_CONTROL_AUX_REG_RW_CNTL_STATUS) == 1;
+        let ours = dcn::DP_AUX0_AUX_ARB_CONTROL_AUX_REG_RW_CNTL_STATUS.get(arb) == 1;
         let (pad, i2c_mode) = PADS[line];
         let pad = self.reg(at(pad, 0));
         let mode = self.reg(at(dcn::DC_GPIO_AUX_CTRL_5, 0));
-        let aux_pad = field_get(pad, dcn::DC_GPIO_DDC1_MASK_AUX_PAD1_MODE) != 0
-            && field_get(pad, dcn::DC_GPIO_DDC1_MASK_DC_GPIO_DDC1CLK_MASK) == 0
-            && field_get(pad, dcn::DC_GPIO_DDC1_MASK_DC_GPIO_DDC1DATA_MASK) == 0
-            && field_get(mode, i2c_mode) == 0;
+        let aux_pad = dcn::DC_GPIO_DDC1_MASK_AUX_PAD1_MODE.get(pad) != 0
+            && dcn::DC_GPIO_DDC1_MASK_DC_GPIO_DDC1CLK_MASK.get(pad) == 0
+            && dcn::DC_GPIO_DDC1_MASK_DC_GPIO_DDC1DATA_MASK.get(pad) == 0
+            && i2c_mode.get(mode) == 0;
         if !(on && ours && aux_pad) {
             return None;
         }
-        let done = field_set(0, dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_DONE, 1);
-        let detector = field_get(control, dcn::DP_AUX0_AUX_CONTROL_AUX_HPD_SEL);
-        let sense =
-            self.reg(at(dcn::HPD0_DC_HPD_INT_STATUS, 0) + detector * dcn::HPD_INSTANCE_DWORDS);
-        if field_get(sense, dcn::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE) == 0 {
-            return Some(field_set(
-                done,
-                dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_HPD_DISCON,
-                1,
-            ));
+        let done = dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_DONE.set(0, 1);
+        let detector = dcn::DP_AUX0_AUX_CONTROL_AUX_HPD_SEL.get(control);
+        let sense = self.reg(
+            at(dcn::HPD0_DC_HPD_INT_STATUS, 0) + detector * dcn::HPD0_DC_HPD_INT_STATUS.dwords(),
+        );
+        if dcn::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE.get(sense) == 0 {
+            return Some(dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_HPD_DISCON.set(done, 1));
         }
         let now = self.scanned_us;
         let live_needs = self.aux[line].sink.as_ref().and_then(|s| s.live_needs);
@@ -205,31 +191,19 @@ impl OracleState {
         let engine = &mut self.aux[line];
         let request = &engine.sent[..count.min(BUFFER)];
         let Some(sink) = engine.sink.as_mut() else {
-            return Some(field_set(
-                done,
-                dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_TIMEOUT,
-                1,
-            ));
+            return Some(dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_TIMEOUT.set(done, 1));
         };
         sink.waited_us += engine.replied_us.map_or(0, |at| now - at);
         let Some(reply) = sink.answer(request) else {
-            return Some(field_set(
-                done,
-                dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_TIMEOUT,
-                1,
-            ));
+            return Some(dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_TIMEOUT.set(done, 1));
         };
         let noise = sink.garbled > 0;
         sink.garbled -= u32::from(noise);
         let len = reply.len().min(BUFFER);
         engine.got[..len].copy_from_slice(&reply[..len]);
         let count = dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_REPLY_BYTE_COUNT;
-        let word = field_set(done, count, len as u32);
-        Some(field_set(
-            word,
-            dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_RECV_INVALID_H,
-            noise.into(),
-        ))
+        let word = count.set(done, len as u32);
+        Some(dcn::DP_AUX0_AUX_SW_STATUS_AUX_SW_RX_RECV_INVALID_H.set(word, noise.into()))
     }
 
     fn live_link_step(&mut self, line: usize, detector: u8, request: &[u8], needs: (u8, u8)) {
@@ -247,8 +221,9 @@ impl OracleState {
             .phys
             .iter()
             .position(|p| p.on && p.hpd == detector);
-        let dp_reg =
-            |phy: usize, reg: Reg| self.dmu_reg(reg.after(phy as u32 * dcn::DP_INSTANCE_DWORDS));
+        let dp_reg = |phy: usize, reg: Reg| {
+            self.dmu_reg(reg.after(phy as u32 * dcn::DP0_DP_LINK_CNTL.dwords()))
+        };
 
         if command == NATIVE_WRITE && (address == 0x102 || address == 0x103) {
             let (pattern_byte, lane_bytes) = if address == 0x102 {
@@ -259,14 +234,10 @@ impl OracleState {
             if let Some(p) = pattern_byte.filter(|&p| p != 0) {
                 let want_sel = pattern_sel(p);
                 let ok = phy_idx.is_some_and(|phy| {
-                    let sel = field_get(
-                        dp_reg(phy, dcn::DP0_DP_DPHY_TRAINING_PATTERN_SEL),
-                        dcn::DP0_DP_DPHY_TRAINING_PATTERN_SEL_DPHY_TRAINING_PATTERN_SEL,
-                    );
-                    let complete = field_get(
-                        dp_reg(phy, dcn::DP0_DP_LINK_CNTL),
-                        dcn::DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE,
-                    );
+                    let sel = dcn::DP0_DP_DPHY_TRAINING_PATTERN_SEL_DPHY_TRAINING_PATTERN_SEL
+                        .get(dp_reg(phy, dcn::DP0_DP_DPHY_TRAINING_PATTERN_SEL));
+                    let complete = dcn::DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE
+                        .get(dp_reg(phy, dcn::DP0_DP_LINK_CNTL));
                     want_sel == Some(sel) && complete == 0
                 });
                 if !ok {
@@ -301,9 +272,9 @@ impl OracleState {
             let dphy = dp_reg(phy, dcn::DP0_DP_DPHY_CNTL);
             let prbs = dp_reg(phy, dcn::DP0_DP_DPHY_PRBS_CNTL);
             self.dig_be_dp_on(phy as u32)
-                && field_get(cfg, dcn::DP0_DP_CONFIG_DP_UDI_LANES) + 1 == u32::from(lanes)
-                && field_get(dphy, dcn::DP0_DP_DPHY_CNTL_DPHY_BYPASS) == 0
-                && field_get(prbs, dcn::DP0_DP_DPHY_PRBS_CNTL_DPHY_PRBS_EN) == 0
+                && dcn::DP0_DP_CONFIG_DP_UDI_LANES.get(cfg) + 1 == u32::from(lanes)
+                && dcn::DP0_DP_DPHY_CNTL_DPHY_BYPASS.get(dphy) == 0
+                && dcn::DP0_DP_DPHY_PRBS_CNTL_DPHY_PRBS_EN.get(prbs) == 0
                 && rate_mbps.is_some_and(|r| r * 10 == self.micro.phys[phy].symclk_10khz)
                 && self.micro.phys[phy].lanes == lanes
         });
@@ -315,17 +286,13 @@ impl OracleState {
             return;
         };
 
-        let complete = field_get(
-            dp_reg(phy, dcn::DP0_DP_LINK_CNTL),
-            dcn::DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE,
-        ) != 0;
+        let complete = dcn::DP0_DP_LINK_CNTL_DP_LINK_TRAINING_COMPLETE
+            .get(dp_reg(phy, dcn::DP0_DP_LINK_CNTL))
+            != 0;
         let framing = dp_reg(phy, dcn::DP0_DP_LINK_FRAMING_CNTL);
         let passthrough = complete
-            && field_get(
-                framing,
-                dcn::DP0_DP_LINK_FRAMING_CNTL_DP_VID_ENHANCED_FRAME_MODE,
-            ) != 0
-            && field_get(framing, dcn::DP0_DP_LINK_FRAMING_CNTL_DP_IDLE_BS_INTERVAL) == 0x2000;
+            && dcn::DP0_DP_LINK_FRAMING_CNTL_DP_VID_ENHANCED_FRAME_MODE.get(framing) != 0
+            && dcn::DP0_DP_LINK_FRAMING_CNTL_DP_IDLE_BS_INTERVAL.get(framing) == 0x2000;
         if told_pattern == 0 {
             if !passthrough && let Some(sink) = self.aux[line].sink.as_mut() {
                 sink.dpcd.extend((0x202..).zip([0u8; 6]));
@@ -333,10 +300,8 @@ impl OracleState {
             return;
         }
 
-        let sel = field_get(
-            dp_reg(phy, dcn::DP0_DP_DPHY_TRAINING_PATTERN_SEL),
-            dcn::DP0_DP_DPHY_TRAINING_PATTERN_SEL_DPHY_TRAINING_PATTERN_SEL,
-        );
+        let sel = dcn::DP0_DP_DPHY_TRAINING_PATTERN_SEL_DPHY_TRAINING_PATTERN_SEL
+            .get(dp_reg(phy, dcn::DP0_DP_DPHY_TRAINING_PATTERN_SEL));
         let pattern_matches = !complete && pattern_sel(told_pattern) == Some(sel);
         let cur_drive = self.micro.phys[phy].drive;
         let cur_swing = cur_drive & 3;

@@ -1,7 +1,6 @@
 use stel_compiler::{ComputeShader, MAX_COMPUTE_USER_SGPRS, PushLoc, WaveSize};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_regs as gc;
-use stel_core::platform::field_set;
 use stel_core::pm4::{Pm4Builder, QueueKind};
 use stel_core::pm4_defs::{
     PACKET3_DISPATCH_DIRECT, PACKET3_DISPATCH_INDIRECT, PACKET3_LOAD_SH_REG_INDEX, PACKET3_SET_BASE,
@@ -110,12 +109,8 @@ impl ScratchRing {
     /// Encodes `COMPUTE_TMPRING_SIZE` / `SPI_TMPRING_SIZE` for GFX12
     /// (`ac_get_scratch_tmpring_size`: WAVES per SE, WAVESIZE in 256-byte units).
     pub(crate) fn new(va: u64, waves_per_se: u32, bytes_per_wave: u32) -> Self {
-        let mut tmpring_size = field_set(0, gc::COMPUTE_TMPRING_SIZE_WAVES, waves_per_se);
-        tmpring_size = field_set(
-            tmpring_size,
-            gc::COMPUTE_TMPRING_SIZE_WAVESIZE,
-            bytes_per_wave >> 8,
-        );
+        let mut tmpring_size = gc::COMPUTE_TMPRING_SIZE_WAVES.set(0, waves_per_se);
+        tmpring_size = gc::COMPUTE_TMPRING_SIZE_WAVESIZE.set(tmpring_size, bytes_per_wave >> 8);
         Self { va, tmpring_size }
     }
 }
@@ -221,11 +216,11 @@ pub(crate) fn emit_dispatch(
                 w.p.push(initiator | from_zero)
             } else {
                 w.p.push(Pm4Builder::type3_compute_header(PACKET3_SET_BASE, 3))?;
-                w.p.push(field_set(
-                    0,
-                    PFP_SET_BASE_BASE_INDEX.1,
-                    PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
-                ))?;
+                w.p.push(
+                    PFP_SET_BASE_BASE_INDEX
+                        .1
+                        .set(0, PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE),
+                )?;
                 w.p.push(va as u32)?;
                 w.p.push((va >> 32) as u32)?;
                 w.p.push(Pm4Builder::type3_compute_header(
@@ -242,7 +237,6 @@ pub(crate) fn emit_dispatch(
 #[cfg(test)]
 mod tests {
     use stel_compiler::ComputeUserData;
-    use stel_core::discovery_defs::GC_HWID;
     use stel_core::pm4_defs::{PACKET3_SET_SH_REG, PACKET3_SET_SH_REG_START};
 
     use super::super::regs::Shadow;
@@ -299,8 +293,7 @@ mod tests {
             )
         });
 
-        let sh_off =
-            |reg| props.ips.reg_offset(GC_HWID, reg).unwrap().dword() - PACKET3_SET_SH_REG_START;
+        let sh_off = |reg| props.ips.reg_at(reg).unwrap().dword() - PACKET3_SET_SH_REG_START;
         let user0 = sh_off(gc::COMPUTE_USER_DATA_0);
         let rlimits = sh_off(gc::COMPUTE_RESOURCE_LIMITS);
         let pk = packets(&pm4);
@@ -417,12 +410,8 @@ mod tests {
                 .collect();
             all
         };
-        let user0 = props
-            .ips
-            .reg_offset(GC_HWID, gc::COMPUTE_USER_DATA_0)
-            .unwrap()
-            .dword()
-            - PACKET3_SET_SH_REG_START;
+        let user0 =
+            props.ips.reg_at(gc::COMPUTE_USER_DATA_0).unwrap().dword() - PACKET3_SET_SH_REG_START;
         let initiator = gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
             | gc::COMPUTE_DISPATCH_INITIATOR_ORDER_MODE.mask()
             | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask()
@@ -461,12 +450,8 @@ mod tests {
                 None,
             )
         });
-        let user0 = props
-            .ips
-            .reg_offset(GC_HWID, gc::COMPUTE_USER_DATA_0)
-            .unwrap()
-            .dword()
-            - PACKET3_SET_SH_REG_START;
+        let user0 =
+            props.ips.reg_at(gc::COMPUTE_USER_DATA_0).unwrap().dword() - PACKET3_SET_SH_REG_START;
         let pk = packets(&pm4);
         assert!(
             pk.iter()
@@ -496,8 +481,7 @@ mod tests {
                 None,
             )
         });
-        let sh_off =
-            |reg| props.ips.reg_offset(GC_HWID, reg).unwrap().dword() - PACKET3_SET_SH_REG_START;
+        let sh_off = |reg| props.ips.reg_at(reg).unwrap().dword() - PACKET3_SET_SH_REG_START;
         let base_lo = sh_off(gc::COMPUTE_DISPATCH_SCRATCH_BASE_LO);
         let tmpring = sh_off(gc::COMPUTE_TMPRING_SIZE);
         let pk = packets(&pm4);

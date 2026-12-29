@@ -4,7 +4,6 @@
 
 use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS, blend_reg};
 use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
-use stel_core::platform::field_set;
 use stel_core::reg::Reg;
 
 use crate::blend::{Attachment, Blend};
@@ -64,31 +63,15 @@ pub(crate) fn blend_control(a: &Attachment) -> Option<u32> {
             (VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA),
         ],
     );
-    let mut v = field_set(0, r::CB_BLEND0_CONTROL_ENABLE, 1);
-    v = field_set(v, r::CB_BLEND0_CONTROL_COLOR_COMB_FCN, blend_op(color.op)?);
-    v = field_set(
-        v,
-        r::CB_BLEND0_CONTROL_COLOR_SRCBLEND,
-        blend_factor(color.src)?,
-    );
-    v = field_set(
-        v,
-        r::CB_BLEND0_CONTROL_COLOR_DESTBLEND,
-        blend_factor(color.dst)?,
-    );
+    let mut v = r::CB_BLEND0_CONTROL_ENABLE.set(0, 1);
+    v = r::CB_BLEND0_CONTROL_COLOR_COMB_FCN.set(v, blend_op(color.op)?);
+    v = r::CB_BLEND0_CONTROL_COLOR_SRCBLEND.set(v, blend_factor(color.src)?);
+    v = r::CB_BLEND0_CONTROL_COLOR_DESTBLEND.set(v, blend_factor(color.dst)?);
     if alpha != color {
-        v = field_set(v, r::CB_BLEND0_CONTROL_SEPARATE_ALPHA_BLEND, 1);
-        v = field_set(v, r::CB_BLEND0_CONTROL_ALPHA_COMB_FCN, blend_op(alpha.op)?);
-        v = field_set(
-            v,
-            r::CB_BLEND0_CONTROL_ALPHA_SRCBLEND,
-            blend_factor(alpha.src)?,
-        );
-        v = field_set(
-            v,
-            r::CB_BLEND0_CONTROL_ALPHA_DESTBLEND,
-            blend_factor(alpha.dst)?,
-        );
+        v = r::CB_BLEND0_CONTROL_SEPARATE_ALPHA_BLEND.set(v, 1);
+        v = r::CB_BLEND0_CONTROL_ALPHA_COMB_FCN.set(v, blend_op(alpha.op)?);
+        v = r::CB_BLEND0_CONTROL_ALPHA_SRCBLEND.set(v, blend_factor(alpha.src)?);
+        v = r::CB_BLEND0_CONTROL_ALPHA_DESTBLEND.set(v, blend_factor(alpha.dst)?);
     }
     Some(v)
 }
@@ -122,7 +105,7 @@ pub(crate) fn blend_regs(
         let v = if i > 0 && dual {
             0
         } else if b.logic_op.is_some() && float {
-            field_set(0, r::CB_BLEND0_CONTROL_DISABLE_ROP3, 1)
+            r::CB_BLEND0_CONTROL_DISABLE_ROP3.set(0, 1)
         } else if a.enable {
             blend_control(a)?
         } else {
@@ -134,18 +117,15 @@ pub(crate) fn blend_regs(
         Some(op) => logic_op(op)?,
         None => e::ROP3_COPY,
     };
-    let mut control = field_set(0, r::CB_COLOR_CONTROL_ROP3, rop3);
+    let mut control = r::CB_COLOR_CONTROL_ROP3.set(0, rop3);
     let mode = if mask != 0 {
         e::CB_NORMAL
     } else {
         e::CB_DISABLE
     };
-    control = field_set(control, r::CB_COLOR_CONTROL_MODE, mode);
-    control = field_set(
-        control,
-        r::CB_COLOR_CONTROL_DISABLE_DUAL_QUAD,
-        (RBPLUS && (dual || b.logic_op.is_some())) as u32,
-    );
+    control = r::CB_COLOR_CONTROL_MODE.set(control, mode);
+    control = r::CB_COLOR_CONTROL_DISABLE_DUAL_QUAD
+        .set(control, (RBPLUS && (dual || b.logic_op.is_some())) as u32);
     out[TARGETS] = (r::CB_TARGET_MASK, mask);
     out[TARGETS + 1] = (r::CB_COLOR_CONTROL, control);
     let constants = [

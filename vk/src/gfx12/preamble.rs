@@ -11,7 +11,6 @@
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::gc::v12_0_cb_defs as e;
-use stel_core::platform::field_set;
 use stel_core::pm4::Pm4Builder;
 use stel_core::pm4_defs::{
     PACKET3_CONTEXT_CONTROL, PACKET3_EVENT_WRITE, PACKET3_SET_CONTEXT_REG, PACKET3_SET_SH_REG,
@@ -147,7 +146,7 @@ fn pixel_pipe_stat(words: &mut Vec<u32>, rbs: u32) -> Result<(), Error> {
     if enable > (instances.mask() >> instances.shift()) as u64 {
         return Err(ErrorKind::Unsupported.at("render backends", 0u8, rbs));
     }
-    let set = |v: u32, (_, f): (usize, Field), x: u32| field_set(v, f, x);
+    let set = |v: u32, (_, f): (usize, Field), x: u32| f.set(v, x);
     words.push(Pm4Builder::type3_header(PACKET3_EVENT_WRITE, 3));
     words.push(set(
         set(0, f::PFP_EVENT_WRITE_EVENT_TYPE, e::PIXEL_PIPE_STAT_CONTROL),
@@ -174,11 +173,11 @@ fn compute(words: &mut Vec<u32>, env: &Env) -> Result<(), Error> {
     for &reg in mesa::COMPUTE.indexed {
         debug_assert!(!reg.name.is_empty());
         words.push(Pm4Builder::type3_header(PACKET3_SET_SH_REG_INDEX, 2));
-        words.push(field_set(
-            (reg.offset - f::SI_SH_REG_OFFSET) / 4,
-            f::PFP_SET_SH_REG_INDEX_INDEX.1,
-            reg.index,
-        ));
+        words.push(
+            f::PFP_SET_SH_REG_INDEX_INDEX
+                .1
+                .set((reg.offset - f::SI_SH_REG_OFFSET) / 4, reg.index),
+        );
         words.push(reg.value);
     }
     Ok(())
@@ -199,7 +198,7 @@ fn ge_rings(words: &mut Vec<u32>, env: &Env) -> Result<(), Error> {
     let va = env.rings_va;
     let mut regs = mesa::GE_RINGS.regs.to_vec();
     for reg in &mut regs {
-        let size = |f: Field, x: u32| field_set(reg.value, f, x);
+        let size = |f: Field, x: u32| f.set(reg.value, x);
         reg.value = match reg.name {
             "SPI_ATTRIBUTE_RING_BASE" => (va >> 16) as u32,
             "SPI_ATTRIBUTE_RING_SIZE" => size(
@@ -325,11 +324,9 @@ mod tests {
             other[2],
             vec![
                 Pm4Builder::type3_header(PACKET3_SET_SH_REG_INDEX, 2),
-                field_set(
-                    (idx.offset - f::SI_SH_REG_OFFSET) / 4,
-                    f::PFP_SET_SH_REG_INDEX_INDEX.1,
-                    idx.index
-                ),
+                f::PFP_SET_SH_REG_INDEX_INDEX
+                    .1
+                    .set((idx.offset - f::SI_SH_REG_OFFSET) / 4, idx.index),
                 idx.value,
             ]
         );

@@ -1,5 +1,4 @@
 use super::super::card::level;
-use super::super::discovery_defs::UVD_HWID;
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::{GmcConfig, MmhubContext};
 use super::super::ledger::{Event, Wait};
@@ -8,8 +7,7 @@ use super::super::mem::{PAGE_SIZE, VramBlock};
 use super::super::mes::v12_0::MES_VMIDS;
 use super::super::nbif::v6_3_1::{Hdp, VCN_DOORBELLS, flush_hdp, route_vcn_doorbells};
 use super::super::platform::{
-    FenceWord, LogLevel, Platform, field_get, field_set, flush_mmio_read, ring_doorbell32, rreg32,
-    wreg32,
+    FenceWord, LogLevel, Platform, flush_mmio_read, ring_doorbell32, rreg32, wreg32,
 };
 use super::super::pm4::{HANG_MS, IndirectBuffer, Stood};
 use super::super::props::IpTable;
@@ -159,12 +157,12 @@ impl Waiting {
 pub(crate) const SHOWN: Block = Block::new(
     "vcn",
     &[
-        shown!(UVD_HWID, UVD_POWER_STATUS),
-        shown!(UVD_HWID, UVD_STATUS),
-        shown!(UVD_HWID, UVD_RB_RPTR),
-        shown!(UVD_HWID, UVD_RB_WPTR),
-        shown!(UVD_HWID, VCN_RB_ENABLE),
-        shown!(UVD_HWID, VCN_RB1_DB_CTRL),
+        shown!(UVD_POWER_STATUS),
+        shown!(UVD_STATUS),
+        shown!(UVD_RB_RPTR),
+        shown!(UVD_RB_WPTR),
+        shown!(VCN_RB_ENABLE),
+        shown!(VCN_RB1_DB_CTRL),
     ],
 );
 
@@ -535,7 +533,7 @@ pub(crate) struct Vcn {
 
 /// A register's word as the ram the psp loads names it.
 fn within(ips: &IpTable, reg: Reg) -> Result<u32, Error> {
-    let addr = ips.reg_offset(UVD_HWID, reg)?.dword() << 2;
+    let addr = ips.reg_at(reg)?.dword() << 2;
     let window =
         |soc: u32, len: u32, ip: u32| (soc..soc + len).contains(&addr).then(|| addr - soc + ip);
     window(VCN_VID_SOC_ADDRESS, 0x2600, VCN_VID_IP_ADDRESS)
@@ -626,13 +624,13 @@ async fn power_down_vcn<P: Platform>(
     ips: &IpTable,
     smu: &mut SmuState,
 ) -> Result<(), Error> {
-    let power = ips.reg_offset(UVD_HWID, UVD_POWER_STATUS)?;
+    let power = ips.reg_at(UVD_POWER_STATUS)?;
     wreg32(
         p,
         power,
         rreg32(p, power) & !UVD_POWER_STATUS_UVD_PG_MODE.mask(),
     );
-    flush_mmio_read(p, ips.reg_offset(UVD_HWID, UVD_STATUS)?);
+    flush_mmio_read(p, ips.reg_at(UVD_STATUS)?);
     smu.send_told(p, ips, PPSMC_MSG_POWERDOWNVCN, Some(0), Event::VideoDown)
         .await
         .map(|_| ())
@@ -671,11 +669,11 @@ impl Vcn {
     }
 
     async fn rest<P: Platform>(&self, p: &P, ips: &IpTable) -> Result<(), Error> {
-        let power = ips.reg_offset(UVD_HWID, UVD_POWER_STATUS)?;
+        let power = ips.reg_at(UVD_POWER_STATUS)?;
         // A gone card reads all ones, whose low bit is also 1.
         let tiles_off = |got: u32| {
             got != u32::MAX
-                && field_get(got, UVD_POWER_STATUS_UVD_POWER_STATUS)
+                && UVD_POWER_STATUS_UVD_POWER_STATUS.get(got)
                     == UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF
         };
         if let Err(got) = step::until(
@@ -691,7 +689,7 @@ impl Vcn {
                 .at("video block power status", power, got)
                 .want(UVD_POWER_STATUS__UVD_POWER_STATUS_TILES_OFF));
         }
-        let wptr = rreg32(p, ips.reg_offset(UVD_HWID, UVD_RB_WPTR)?);
+        let wptr = rreg32(p, ips.reg_at(UVD_RB_WPTR)?);
         if wptr == u32::MAX {
             return Err(ErrorKind::Lost.at("video ring write pointer", self.wptr, wptr));
         }
@@ -721,13 +719,13 @@ impl VcnPowered {
         gmc: &GmcConfig,
         gb_addr_config: u32,
     ) -> Result<[u8; START_REGS * 8], Error> {
-        let reg = |r: Reg| ips.reg_offset(UVD_HWID, r);
+        let reg = |r: Reg| ips.reg_at(r);
         let mc = |at: u64| gmc.vram_to_mc(self.block.offset() + at);
         let power = reg(UVD_POWER_STATUS)?;
         wreg32(
             p,
             power,
-            field_set(rreg32(p, power), UVD_POWER_STATUS_UVD_POWER_STATUS, 1),
+            UVD_POWER_STATUS_UVD_POWER_STATUS.set(rreg32(p, power), 1),
         );
         wreg32(
             p,
@@ -737,7 +735,7 @@ impl VcnPowered {
                 | UVD_POWER_STATUS_UVD_PG_EN.mask(),
         );
 
-        let vcpu = field_set(0, UVD_VCPU_CNTL_PRB_TIMEOUT_VAL, 0xff) | UVD_VCPU_CNTL_CLK_EN.mask();
+        let vcpu = UVD_VCPU_CNTL_PRB_TIMEOUT_VAL.set(0, 0xff) | UVD_VCPU_CNTL_CLK_EN.mask();
         let (context, shared) = (mc(CONTEXT_AT), mc(SHARED_AT));
         // The host cannot write these registers itself: only the psp can.
         let regs: [(Reg, u32); START_REGS] = [
@@ -751,7 +749,7 @@ impl VcnPowered {
                     | UVD_LMI_CTRL_MASK_MC_URGENT.mask()
                     | UVD_LMI_CTRL_DATA_COHERENCY_EN.mask()
                     | UVD_LMI_CTRL_VCPU_DATA_COHERENCY_EN.mask()
-                    | field_set(0, UVD_LMI_CTRL_WRITE_CLEAN_TIMER, 8)
+                    | UVD_LMI_CTRL_WRITE_CLEAN_TIMER.set(0, 8)
                     | 0x0010_0000,
             ),
             (UVD_LMI_VCPU_CACHE_64BIT_BAR_LOW, 0),
@@ -774,7 +772,7 @@ impl VcnPowered {
             (UVD_VCPU_CNTL, vcpu),
             (
                 UVD_LMI_CTRL2,
-                field_set(0, UVD_LMI_CTRL2_RE_OFLD_MIF_WR_REQ_NUM, 0x1f),
+                UVD_LMI_CTRL2_RE_OFLD_MIF_WR_REQ_NUM.set(0, 0x1f),
             ),
             (UVD_MASTINT_EN, UVD_MASTINT_EN_VCPU_EN.mask()),
         ];
@@ -794,7 +792,7 @@ impl Vcn {
         gmc: &GmcConfig,
         block: VramBlock,
     ) -> Result<Self, Error> {
-        let reg = |r: Reg| ips.reg_offset(UVD_HWID, r);
+        let reg = |r: Reg| ips.reg_at(r);
         let hdp = Hdp::find(ips)?;
         let ring = gmc.vram_to_mc(block.offset() + RING_AT);
         wreg32(p, reg(UVD_RB_BASE_LO)?, ring as u32);
@@ -820,7 +818,7 @@ impl Vcn {
         wreg32(
             p,
             reg(VCN_RB1_DB_CTRL)?,
-            field_set(0, VCN_RB1_DB_CTRL_OFFSET, DOORBELL) | VCN_RB1_DB_CTRL_EN.mask(),
+            VCN_RB1_DB_CTRL_OFFSET.set(0, DOORBELL) | VCN_RB1_DB_CTRL_EN.mask(),
         );
         flush_mmio_read(p, reg(UVD_STATUS)?);
         Ok(Self {

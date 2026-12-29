@@ -1,6 +1,5 @@
 use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::{Error, ErrorKind};
-use stel_core::platform::field_set;
 use stel_core::pm4::Pm4Builder;
 use stel_core::pm4_defs::{
     PACKET3_SET_CONTEXT_REG, PACKET3_SET_CONTEXT_REG_START, PACKET3_SET_SH_REG,
@@ -9,7 +8,7 @@ use stel_core::pm4_defs::{
 };
 use stel_core::pm4_fields::PFP_SET_UCONFIG_REG_INDEX_INDEX;
 use stel_core::props::IpTable;
-use stel_core::reg::{Field, Reg};
+use stel_core::reg::{Reg, RegField};
 
 const SPACES: [(u32, u32); 3] = [
     (PACKET3_SET_SH_REG, PACKET3_SET_SH_REG_START),
@@ -50,8 +49,9 @@ impl Shadow {
     }
 }
 
-pub(crate) fn fields(of: &[(Field, u32)]) -> u32 {
-    of.iter().fold(0, |word, &(f, v)| field_set(word, f, v))
+pub(crate) fn fields(of: &[(RegField, u32)]) -> u32 {
+    debug_assert!(of.windows(2).all(|w| w[0].0.reg() == w[1].0.reg()));
+    of.iter().fold(0, |word, &(f, v)| f.set(word, v))
 }
 
 pub(crate) struct Regs<'a, 'b> {
@@ -111,7 +111,7 @@ impl<'a, 'b> Regs<'a, 'b> {
         if !self.shadow.take(slot, &[value]) {
             return Ok(());
         }
-        let at = field_set(at, PFP_SET_UCONFIG_REG_INDEX_INDEX.1, index);
+        let at = PFP_SET_UCONFIG_REG_INDEX_INDEX.1.set(at, index);
         self.write(PACKET3_SET_UCONFIG_REG_INDEX, at, &[value])
     }
 

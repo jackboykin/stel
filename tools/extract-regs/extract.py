@@ -20,71 +20,56 @@ GOLDEN = re.compile(
 )
 
 
-def registers(root, block):
-    """A block's registers, a base's index and a dword offset each, and their fields."""
-    offsets = cheader.values(root / f"{block}_offset.h")
-    masks = cheader.values(root / f"{block}_sh_mask.h")
-    facts = {
-        name.removeprefix("reg").upper(): (
-            "Reg",
-            f"Reg::extracted({offsets[f'{name}_BASE_IDX']}, 0x{offset:04x})",
-        )
-        for name, offset in offsets.items()
-        if f"{name}_BASE_IDX" in offsets
-    }
+def row(offsets, name):
+    """Which of a row a register is the first of, as `.row(how many, how far
+    apart)`: one the header lists once per instance, `regHUBP0_...` then
+    `regHUBP1_...`, each as far on from the last and from one base. Any other
+    stands alone."""
+    for m in re.finditer(r"0(?=_)", name):
+        places = []
+        while (nth := f"{name[: m.start()]}{len(places)}{name[m.end() :]}") in offsets:
+            places.append((offsets[nth], offsets[f"{nth}_BASE_IDX"]))
+        steps = {b - a for (a, _), (b, _) in zip(places, places[1:])}
+        if len(steps) == 1 and len({base for _, base in places}) == 1:
+            return f".row({len(places)}, 0x{steps.pop():04x})"
+    return ""
+
+
+def registers(root, spec, wanted):
+    """The registers and fields asked for of a block, a register by the
+    hardware id whose bases it counts from, a base's index and a dword offset,
+    and a field by its register, which comes with it. Two blocks that are one
+    design `strip` what tells their names apart."""
+
+    def said(name):
+        return name.removeprefix("reg").removeprefix(spec.get("strip", "")).upper()
+
+    offsets = cheader.values(root / f"{spec['at']}_offset.h")
+    masks = cheader.values(root / f"{spec['at']}_sh_mask.h")
+    known = {said(n): n for n in offsets if f"{n}_BASE_IDX" in offsets}
+    facts, fields = {}, {}
     for name, shift in masks.items():
         field = name.removesuffix("__SHIFT")
-        if f"{field}_MASK" in masks:
-            facts[field.replace("__", "_").upper()] = (
-                "Field",
-                f"Field::extracted({shift}, 0x{masks[f'{field}_MASK']:08x})",
-            )
-    return facts
+        rust = said(field.replace("__", "_"))
+        if rust not in wanted or f"{field}_MASK" not in masks:
+            continue
+        reg, bits = said(field.split("__")[0]), f"{shift}, 0x{masks[f'{field}_MASK']:08x}"
+        if reg in known:
+            facts[reg] = None
+            fields[rust] = ("RegField", f"RegField::extracted({reg}, {bits})")
+        else:
+            fields[rust] = ("Field", f"Field::extracted({bits})")
+    for rust, name in known.items():
+        if rust in wanted or rust in facts:
+            facts.pop(rust, None)
+            facts[rust] = ("Reg", place(spec, offsets, name) + row(offsets, name))
+    return facts | fields
 
 
-def rows(root, block, odd, wanted):
-    """Registers the header lists once per instance, `regHUBP0_...` then
-    `regHUBP1_...`: how many instances it has, and how far apart they lie,
-    refused unless every register asked for of every instance lies that far on
-    from the last. A row is named by what comes before its number, and `odd`
-    says which registers are another row's, `#` the number in their names."""
-    offsets = cheader.values(root / f"{block}_offset.h")
-    firsts = {n.removeprefix("reg"): n for n in offsets if f"{n}_BASE_IDX" in offsets}
-    asked = [n for n in firsts if n.upper() in wanted]
-    taken = {
-        row: [n for n in asked if re.fullmatch(p.replace("#", "0"), n)] for row, p in odd.items()
-    }
-    facts = {}
-    for row in dict.fromkeys(re.findall(r"(\w+)_INSTANCE(?:S|_DWORDS)\b", " ".join(wanted))):
-        number = odd.get(row, f"{row}#").split("#")[0]
-        own = taken.get(row) or [
-            n
-            for n in asked
-            if n.startswith(f"{row}0_") and not any(n in others for others in taken.values())
-        ]
-        if not own:
-            raise SystemExit(f"{row}: the code asks for none of its registers")
-
-        def nth(name, i):
-            if row in odd:
-                return "reg" + re.sub(rf"^({number})0_", rf"\g<1>{i}_", name)
-            return f"reg{row}{i}{name[len(row) + 1 :]}"
-
-        count = 1
-        while all(nth(n, count) in offsets for n in own):
-            count += 1
-        if count < 2 or any(nth(n, count) in offsets for n in own):
-            raise SystemExit(f"{row}: its registers do not run to the same instance")
-        distance = offsets[nth(own[0], 1)] - offsets[nth(own[0], 0)]
-        for name in own:
-            for i in range(count):
-                if offsets[nth(name, i)] != offsets[nth(name, 0)] + i * distance:
-                    raise SystemExit(f"{nth(name, i)} is not {i} instances of {distance:#x} on")
-                if offsets[f"{nth(name, i)}_BASE_IDX"] != offsets[f"{nth(name, 0)}_BASE_IDX"]:
-                    raise SystemExit(f"{nth(name, i)} has another base")
-        facts[f"{row}_INSTANCES"] = ("u8", f"{count}")
-        facts[f"{row}_INSTANCE_DWORDS"] = ("u32", f"0x{distance:04x}")
-    return facts
+def place(spec, offsets, name):
+    ids = spec["id"] if isinstance(spec["id"], dict) else {"": spec["id"]}
+    of = next(i for prefix, i in ids.items() if name.removeprefix("reg").startswith(prefix))
+    return f"Reg::extracted({of}, {offsets[f'{name}_BASE_IDX']}, 0x{offsets[name]:04x})"
 
 
 def shifts(path):
@@ -110,10 +95,10 @@ def array(path, name, row):
 
 
 def golden(root, spec, block):
-    offsets = cheader.values(root / f"{block}_offset.h")
+    offsets = cheader.values(root / f"{block['at']}_offset.h")
     return {
         rust: [
-            f"GoldenSetting {{ reg: Reg::extracted({offsets[f'{reg}_BASE_IDX']}, 0x{offsets[reg]:04x}), "
+            f"GoldenSetting {{ reg: {place(block, offsets, reg)}, "
             f"mask: 0x{int(mask, 0):08x}, value: 0x{int(value, 0):08x} }}"
             for reg, mask, value in array(root / spec["source"], c, GOLDEN)
         ]
@@ -168,16 +153,17 @@ def module(root, pin, output, entry):
     facts = {}
     block = entry.get("registers")
     if block:
-        header(f"{block}_offset.h")
-        header(f"{block}_sh_mask.h")
-        facts |= registers(root, block) | rows(root, block, entry.get("rows", {}), wanted)
+        header(f"{block['at']}_offset.h")
+        header(f"{block['at']}_sh_mask.h")
+        facts |= registers(root, block, wanted)
     if "shifts" in entry:
         facts |= shifts(header(entry["shifts"]))
+    strip = block.get("strip", "") if block else ""
     for rel, ty, *(only, *seeds) in (
         [*c, ""] if len(c) == 2 else c for c in entry.get("consts", [])
     ):
         for name, value in cheader.values(header(rel), *map(header, seeds)).items():
-            rust = name.removeprefix("reg").upper()
+            rust = name.removeprefix("reg").removeprefix(strip).upper()
             if rust in wanted and rust not in facts and rust.startswith(only):
                 said = cheader.literal(value, "u32" if ty == "RegAt" else ty)
                 facts[rust] = (ty, f"RegAt::extracted({said})" if ty == "RegAt" else said)

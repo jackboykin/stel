@@ -6,8 +6,7 @@
 //! (`radv_gfx12_emit_fb_ds_state`). The driver uses no hiz, so its
 //! registers keep their zero.
 
-use super::super::platform::field_set;
-use super::super::reg::Reg;
+use super::super::reg::{Reg, RegField};
 use super::v12_0_cb_defs::{ADDR3_64KB_2D, STENCIL_8, STENCIL_INVALID, Z_INVALID};
 use super::v12_0_regs as r;
 
@@ -32,41 +31,30 @@ pub struct DepthTarget {
 }
 
 pub fn depth_target(t: &DepthTarget) -> [(Reg, u32); 15] {
-    let mut view = field_set(0, r::DB_DEPTH_VIEW_SLICE_START, t.first_layer);
-    view = field_set(view, r::DB_DEPTH_VIEW_SLICE_MAX, t.last_layer);
-    let mut view1 = field_set(0, r::DB_DEPTH_VIEW1_MIPID, t.level);
-    view1 = field_set(
-        view1,
-        r::DB_DEPTH_VIEW1_Z_READ_ONLY,
-        t.depth_read_only as u32,
-    );
-    view1 = field_set(
-        view1,
-        r::DB_DEPTH_VIEW1_STENCIL_READ_ONLY,
-        t.stencil_read_only as u32,
-    );
-    let mut override2 = field_set(0, r::DB_RENDER_OVERRIDE2_CENTROID_COMPUTATION_MODE, 1);
-    override2 = field_set(
-        override2,
-        r::DB_RENDER_OVERRIDE2_DECOMPRESS_Z_ON_FLUSH,
-        (t.samples >= 4) as u32,
-    );
-    let mut size = field_set(0, r::DB_DEPTH_SIZE_XY_X_MAX, t.width - 1);
-    size = field_set(size, r::DB_DEPTH_SIZE_XY_Y_MAX, t.height - 1);
-    let mut z = field_set(0, r::DB_Z_INFO_FORMAT, t.format);
-    z = field_set(z, r::DB_Z_INFO_NUM_SAMPLES, t.samples.max(1).ilog2());
-    z = field_set(z, r::DB_Z_INFO_SW_MODE, ADDR3_64KB_2D);
-    z = field_set(z, r::DB_Z_INFO_MAXMIP, t.levels - 1);
+    let mut view = r::DB_DEPTH_VIEW_SLICE_START.set(0, t.first_layer);
+    view = r::DB_DEPTH_VIEW_SLICE_MAX.set(view, t.last_layer);
+    let mut view1 = r::DB_DEPTH_VIEW1_MIPID.set(0, t.level);
+    view1 = r::DB_DEPTH_VIEW1_Z_READ_ONLY.set(view1, t.depth_read_only as u32);
+    view1 = r::DB_DEPTH_VIEW1_STENCIL_READ_ONLY.set(view1, t.stencil_read_only as u32);
+    let mut override2 = r::DB_RENDER_OVERRIDE2_CENTROID_COMPUTATION_MODE.set(0, 1);
+    override2 =
+        r::DB_RENDER_OVERRIDE2_DECOMPRESS_Z_ON_FLUSH.set(override2, (t.samples >= 4) as u32);
+    let mut size = r::DB_DEPTH_SIZE_XY_X_MAX.set(0, t.width - 1);
+    size = r::DB_DEPTH_SIZE_XY_Y_MAX.set(size, t.height - 1);
+    let mut z = r::DB_Z_INFO_FORMAT.set(0, t.format);
+    z = r::DB_Z_INFO_NUM_SAMPLES.set(z, t.samples.max(1).ilog2());
+    z = r::DB_Z_INFO_SW_MODE.set(z, ADDR3_64KB_2D);
+    z = r::DB_Z_INFO_MAXMIP.set(z, t.levels - 1);
     let stencil_format = if t.stencil {
         STENCIL_8
     } else {
         STENCIL_INVALID
     };
-    let mut s = field_set(0, r::DB_STENCIL_INFO_FORMAT, stencil_format);
-    s = field_set(s, r::DB_STENCIL_INFO_SW_MODE, ADDR3_64KB_2D);
-    s = field_set(s, r::DB_STENCIL_INFO_TILE_STENCIL_DISABLE, 1);
+    let mut s = r::DB_STENCIL_INFO_FORMAT.set(0, stencil_format);
+    s = r::DB_STENCIL_INFO_SW_MODE.set(s, ADDR3_64KB_2D);
+    s = r::DB_STENCIL_INFO_TILE_STENCIL_DISABLE.set(s, 1);
     let (z_base, s_base) = (t.va >> 8, t.stencil_va >> 8);
-    let hi = |field, base: u64| field_set(0, field, (base >> 32) as u32);
+    let hi = |field: RegField, base: u64| field.set(0, (base >> 32) as u32);
     [
         (r::DB_DEPTH_VIEW, view),
         (r::DB_DEPTH_VIEW1, view1),
@@ -101,15 +89,15 @@ pub fn depth_target(t: &DepthTarget) -> [(Reg, u32); 15] {
 /// No depth target, as radv's gfx12 null depth state: both formats
 /// invalid, stencil tiling and hiz off.
 pub fn no_depth_target() -> [(Reg, u32); 4] {
-    let mut s = field_set(0, r::DB_STENCIL_INFO_FORMAT, STENCIL_INVALID);
-    s = field_set(s, r::DB_STENCIL_INFO_TILE_STENCIL_DISABLE, 1);
+    let mut s = r::DB_STENCIL_INFO_FORMAT.set(0, STENCIL_INVALID);
+    s = r::DB_STENCIL_INFO_TILE_STENCIL_DISABLE.set(s, 1);
     [
-        (r::DB_Z_INFO, field_set(0, r::DB_Z_INFO_FORMAT, Z_INVALID)),
+        (r::DB_Z_INFO, r::DB_Z_INFO_FORMAT.set(0, Z_INVALID)),
         (r::DB_STENCIL_INFO, s),
         (r::PA_SC_HIZ_INFO, 0),
         (
             r::DB_RENDER_OVERRIDE2,
-            field_set(0, r::DB_RENDER_OVERRIDE2_CENTROID_COMPUTATION_MODE, 1),
+            r::DB_RENDER_OVERRIDE2_CENTROID_COMPUTATION_MODE.set(0, 1),
         ),
     ]
 }

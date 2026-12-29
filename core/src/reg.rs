@@ -2,18 +2,67 @@
 //! type that a bare number is not. Only the extracted tables make them, so
 //! every one comes from a reference.
 
-/// A register as its block's table names it: a dword offset from one of the
-/// block's bases, which discovery reads off the card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reg {
+    block: u16,
     base: u8,
+    instances: u8,
     offset: u32,
+    dwords: u32,
 }
 
 impl Reg {
     /// For the extracted tables; the lint refuses a call anywhere else.
-    pub const fn extracted(base: u8, offset: u32) -> Self {
-        Self { base, offset }
+    pub const fn extracted(block: u16, base: u8, offset: u32) -> Self {
+        Self {
+            block,
+            base,
+            instances: 1,
+            offset,
+            dwords: 0,
+        }
+    }
+
+    pub const fn row(self, instances: u8, dwords: u32) -> Self {
+        Self {
+            instances,
+            dwords,
+            ..self
+        }
+    }
+
+    pub const fn block(self) -> u16 {
+        self.block
+    }
+
+    pub const fn instances(self) -> u8 {
+        self.instances
+    }
+
+    pub const fn dwords(self) -> u32 {
+        self.dwords
+    }
+
+    pub fn index(self, i: u32) -> Option<u8> {
+        u8::try_from(i).ok().filter(|&i| i < self.instances)
+    }
+
+    pub const fn nth(self, i: u8) -> Option<Self> {
+        if i < self.instances || self.instances == 1 {
+            Some(self.after((i as u32).wrapping_mul(self.dwords)))
+        } else {
+            None
+        }
+    }
+
+    pub const fn whole(self) -> RegField {
+        RegField {
+            reg: self,
+            field: Field {
+                shift: 0,
+                mask: u32::MAX,
+            },
+        }
     }
 
     /// The dword offset from the block's base, which is also what a packet
@@ -28,8 +77,8 @@ impl Reg {
     /// nothing.
     pub const fn after(self, dwords: u32) -> Self {
         Self {
-            base: self.base,
             offset: self.offset.wrapping_add(dwords),
+            ..self
         }
     }
 
@@ -96,6 +145,50 @@ impl Field {
     /// `word` with the field holding `value`, cut to the field's width.
     pub const fn set(self, word: u32, value: u32) -> u32 {
         (word & !self.mask) | (value.wrapping_shl(self.shift) & self.mask)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegField {
+    reg: Reg,
+    field: Field,
+}
+
+impl RegField {
+    /// For the extracted tables; the lint refuses a call anywhere else.
+    pub const fn extracted(reg: Reg, shift: u32, mask: u32) -> Self {
+        Self {
+            reg,
+            field: Field { shift, mask },
+        }
+    }
+
+    pub const fn reg(self) -> Reg {
+        self.reg
+    }
+
+    pub const fn of(self, reg: Reg) -> Self {
+        Self { reg, ..self }
+    }
+
+    pub const fn field(self) -> Field {
+        self.field
+    }
+
+    pub const fn shift(self) -> u32 {
+        self.field.shift
+    }
+
+    pub const fn mask(self) -> u32 {
+        self.field.mask
+    }
+
+    pub const fn get(self, word: u32) -> u32 {
+        self.field.get(word)
+    }
+
+    pub const fn set(self, word: u32, value: u32) -> u32 {
+        self.field.set(word, value)
     }
 }
 

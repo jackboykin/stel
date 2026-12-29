@@ -1,4 +1,5 @@
 pub mod bits;
+pub mod bus;
 pub mod card;
 pub mod device;
 pub mod discovery;

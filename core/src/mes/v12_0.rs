@@ -41,7 +41,7 @@ use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
 };
-use super::super::platform::{Platform, field_set, ring_doorbell, rreg32, wreg32};
+use super::super::platform::{Platform, ring_doorbell, rreg32, wreg32};
 use super::super::props::IpTable;
 use super::super::reg::Reg;
 use super::super::state::{At, Block, Shown, shown};
@@ -124,9 +124,9 @@ impl Frame {
 
 const fn mes_header(opcode: u32) -> u32 {
     let mut h = 0u32;
-    h = field_set(h, MES_API_HEADER_TYPE, MES_API_TYPE_SCHEDULER);
-    h = field_set(h, MES_API_HEADER_OPCODE, opcode);
-    field_set(h, MES_API_HEADER_DWSIZE, API_FRAME_SIZE_IN_DWORDS)
+    h = MES_API_HEADER_TYPE.set(h, MES_API_TYPE_SCHEDULER);
+    h = MES_API_HEADER_OPCODE.set(h, opcode);
+    MES_API_HEADER_DWSIZE.set(h, API_FRAME_SIZE_IN_DWORDS)
 }
 
 pub(crate) const PIPE_PAGES: usize = 10;
@@ -196,7 +196,7 @@ pub struct MesContext {
 pub(crate) const SHOWN: Block = Block::new(
     "mes",
     &[
-        shown!(GC_HWID, CP_MES_CNTL),
+        shown!(CP_MES_CNTL),
         shown!(me 3, CP_MES_INSTR_PNTR, 2),
         shown!(me 3, CP_MES_GP3_LO, 2),
     ],
@@ -231,8 +231,8 @@ impl MesContext {
         let sched = adopt_pipe(p, sched, AMDGPU_NAVI10_DOORBELL_MES_RING0 << 1);
         let kiq = adopt_pipe(p, kiq, AMDGPU_NAVI10_DOORBELL_MES_RING1 << 1);
         let mqd_mc = gmc.vram_to_mc(kiq.mqd_vram.offset());
-        let mqd_lo = ips.reg_offset(GC_HWID, CP_MQD_BASE_ADDR)?;
-        let mqd_hi = ips.reg_offset(GC_HWID, CP_MQD_BASE_ADDR_HI)?;
+        let mqd_lo = ips.reg_at(CP_MQD_BASE_ADDR)?;
+        let mqd_hi = ips.reg_at(CP_MQD_BASE_ADDR_HI)?;
         grbm_select(p, ips, 3, Pipe::Kiq as u32, 0, 0)?;
         let lo = rreg32(p, mqd_lo);
         let hi = rreg32(p, mqd_hi);
@@ -274,7 +274,7 @@ impl MesContext {
         enable_mes_pipes(p, ips, false, ucode_start_addr).await?;
 
         // Configure `RLC_CP_SCHEDULERS` BEFORE enabling MES pipes (`mes_v12_0.c:1961-1985`).
-        let sched_reg = ips.reg_offset(GC_HWID, RLC_CP_SCHEDULERS)?;
+        let sched_reg = ips.reg_at(RLC_CP_SCHEDULERS)?;
         let mut sched_val = rreg32(p, sched_reg) & 0xffff_ff00;
         sched_val |= (3 << 5) | (1 << 3) | 0x80;
         wreg32(p, sched_reg, sched_val);
@@ -385,7 +385,7 @@ impl MesContext {
         doorbell_dword: u32,
     ) -> Result<(), Error> {
         let mut pkt = Frame::new(MES_SCH_API_RESET);
-        let only = field_set(0, MES_RESET_RESET_QUEUE_ONLY, 1);
+        let only = MES_RESET_RESET_QUEUE_ONLY.set(0, 1);
         pkt.put(MES_RESET_RESET_QUEUE_ONLY_WORD, only.to_le_bytes());
         pkt.put(MES_RESET_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
         pkt.put(MES_RESET_QUEUE_TYPE, kind.mes_queue_type().to_le_bytes());
@@ -402,11 +402,7 @@ impl MesContext {
         doorbell_dword: u32,
     ) -> Result<(), Error> {
         let mut pkt = Frame::new(MES_SCH_API_SUSPEND);
-        let all = field_set(
-            0,
-            MES_SUSPEND_SUSPEND_ALL_GANGS,
-            u32::from(gang_context_mc == 0),
-        );
+        let all = MES_SUSPEND_SUSPEND_ALL_GANGS.set(0, u32::from(gang_context_mc == 0));
         pkt.put(MES_SUSPEND_SUSPEND_ALL_GANGS_WORD, all.to_le_bytes());
         pkt.put(MES_SUSPEND_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
         pkt.put(MES_SUSPEND_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
@@ -423,11 +419,7 @@ impl MesContext {
         doorbell_dword: u32,
     ) -> Result<(), Error> {
         let mut pkt = Frame::new(MES_SCH_API_RESUME);
-        let all = field_set(
-            0,
-            MES_RESUME_RESUME_ALL_GANGS,
-            u32::from(gang_context_mc == 0),
-        );
+        let all = MES_RESUME_RESUME_ALL_GANGS.set(0, u32::from(gang_context_mc == 0));
         pkt.put(MES_RESUME_RESUME_ALL_GANGS_WORD, all.to_le_bytes());
         pkt.put(MES_RESUME_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
         pkt.put(MES_RESUME_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
@@ -466,7 +458,7 @@ impl MesContext {
         let wptr = gmc.vram_to_mc(sched.wptr_vram.offset());
         pkt.put(MES_ADD_QUEUE_WPTR_ADDR, wptr.to_le_bytes());
         pkt.put(MES_ADD_QUEUE_QUEUE_TYPE, MES_QUEUE_TYPE_SCHQ.to_le_bytes());
-        let legacy = field_set(0, MES_ADD_QUEUE_MAP_LEGACY_KQ, 1);
+        let legacy = MES_ADD_QUEUE_MAP_LEGACY_KQ.set(0, 1);
         pkt.put(MES_ADD_QUEUE_MAP_LEGACY_KQ_WORD, legacy.to_le_bytes());
         self.submit_and_poll(p, gmc, Pipe::Kiq, pkt, MES_ADD_QUEUE_API_STATUS)
             .await
@@ -516,12 +508,12 @@ impl MesContext {
         }
 
         let mut flags = 0u32;
-        flags = field_set(flags, MES_SET_HW_RSRC_DISABLE_RESET, 1);
-        flags = field_set(flags, MES_SET_HW_RSRC_USE_DIFFERENT_VMID_COMPUTE, 1);
-        flags = field_set(flags, MES_SET_HW_RSRC_DISABLE_MES_LOG, 1);
-        flags = field_set(flags, MES_SET_HW_RSRC_ENABLE_LEVEL_PROCESS_QUANTUM_CHECK, 1);
-        flags = field_set(flags, MES_SET_HW_RSRC_ENABLE_REG_ACTIVE_POLL, 1);
-        flags = field_set(flags, MES_SET_HW_RSRC_UNMAPPED_DOORBELL_HANDLING, 2);
+        flags = MES_SET_HW_RSRC_DISABLE_RESET.set(flags, 1);
+        flags = MES_SET_HW_RSRC_USE_DIFFERENT_VMID_COMPUTE.set(flags, 1);
+        flags = MES_SET_HW_RSRC_DISABLE_MES_LOG.set(flags, 1);
+        flags = MES_SET_HW_RSRC_ENABLE_LEVEL_PROCESS_QUANTUM_CHECK.set(flags, 1);
+        flags = MES_SET_HW_RSRC_ENABLE_REG_ACTIVE_POLL.set(flags, 1);
+        flags = MES_SET_HW_RSRC_UNMAPPED_DOORBELL_HANDLING.set(flags, 2);
         pkt.put(MES_SET_HW_RSRC_FLAGS, flags.to_le_bytes());
         pkt.put(MES_SET_HW_RSRC_OVERSUBSCRIPTION_TIMER, 50u32.to_le_bytes());
         self.submit_and_poll(p, gmc, pipe, pkt, MES_SET_HW_RSRC_API_STATUS)
@@ -701,39 +693,39 @@ async fn enable_mes_pipes<P: Platform>(
     enable: bool,
     ucode_start_addr: u64,
 ) -> Result<(), Error> {
-    let cntl_reg = ips.reg_offset(GC_HWID, CP_MES_CNTL)?;
+    let cntl_reg = ips.reg_at(CP_MES_CNTL)?;
     if !enable {
         let mut data = rreg32(p, cntl_reg);
-        data = field_set(data, CP_MES_CNTL_MES_PIPE0_ACTIVE, 0);
-        data = field_set(data, CP_MES_CNTL_MES_PIPE1_ACTIVE, 0);
-        data = field_set(data, CP_MES_CNTL_MES_INVALIDATE_ICACHE, 1);
-        data = field_set(data, CP_MES_CNTL_MES_PIPE0_RESET, 1);
-        data = field_set(data, CP_MES_CNTL_MES_PIPE1_RESET, 1);
-        data = field_set(data, CP_MES_CNTL_MES_HALT, 1);
+        data = CP_MES_CNTL_MES_PIPE0_ACTIVE.set(data, 0);
+        data = CP_MES_CNTL_MES_PIPE1_ACTIVE.set(data, 0);
+        data = CP_MES_CNTL_MES_INVALIDATE_ICACHE.set(data, 1);
+        data = CP_MES_CNTL_MES_PIPE0_RESET.set(data, 1);
+        data = CP_MES_CNTL_MES_PIPE1_RESET.set(data, 1);
+        data = CP_MES_CNTL_MES_HALT.set(data, 1);
         wreg32(p, cntl_reg, data);
         return Ok(());
     }
 
-    let start_lo = ips.reg_offset(GC_HWID, CP_MES_PRGRM_CNTR_START)?;
-    let start_hi = ips.reg_offset(GC_HWID, CP_MES_PRGRM_CNTR_START_HI)?;
+    let start_lo = ips.reg_at(CP_MES_PRGRM_CNTR_START)?;
+    let start_hi = ips.reg_at(CP_MES_PRGRM_CNTR_START_HI)?;
     let pc = ucode_start_addr >> 2;
 
     for pipe in 0..2u32 {
         grbm_select(p, ips, 3, pipe, 0, 0)?;
         let mut data = rreg32(p, cntl_reg);
         data = if pipe == 0 {
-            field_set(data, CP_MES_CNTL_MES_PIPE0_RESET, 1)
+            CP_MES_CNTL_MES_PIPE0_RESET.set(data, 1)
         } else {
-            field_set(data, CP_MES_CNTL_MES_PIPE1_RESET, 1)
+            CP_MES_CNTL_MES_PIPE1_RESET.set(data, 1)
         };
         wreg32(p, cntl_reg, data);
 
         wreg32(p, start_lo, pc as u32);
         wreg32(p, start_hi, (pc >> 32) as u32);
 
-        let mut active = field_set(0, CP_MES_CNTL_MES_PIPE0_ACTIVE, 1);
+        let mut active = CP_MES_CNTL_MES_PIPE0_ACTIVE.set(0, 1);
         if pipe == 1 {
-            active = field_set(active, CP_MES_CNTL_MES_PIPE1_ACTIVE, 1);
+            active = CP_MES_CNTL_MES_PIPE1_ACTIVE.set(active, 1);
         }
         wreg32(p, cntl_reg, active);
     }
@@ -753,39 +745,28 @@ fn init_pipe_mqd<P: Platform>(p: &P, gmc: &GmcConfig, ps: &MesPipeState) {
     let wptr_mc = gmc.vram_to_mc(ps.wptr_vram.offset());
 
     let eop_size = (MES_EOP_BYTES / 4).trailing_zeros() - 1;
-    let eop_cntl = field_set(
-        CP_HQD_EOP_CONTROL_DEFAULT,
-        CP_HQD_EOP_CONTROL_EOP_SIZE,
-        eop_size,
-    );
-    let mqd_cntl = field_set(CP_MQD_CONTROL_DEFAULT, CP_MQD_CONTROL_VMID, 0);
+    let eop_cntl = CP_HQD_EOP_CONTROL_EOP_SIZE.set(CP_HQD_EOP_CONTROL_DEFAULT, eop_size);
+    let mqd_cntl = CP_MQD_CONTROL_VMID.set(CP_MQD_CONTROL_DEFAULT, 0);
 
     let q_size = (MES_RING_BYTES / 4).trailing_zeros() - 1;
     let rptr_blk = ((PAGE_SIZE as usize / 4).trailing_zeros() - 1) << 8;
     let mut pq_cntl = CP_HQD_PQ_CONTROL_DEFAULT;
-    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_QUEUE_SIZE, q_size);
-    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_RPTR_BLOCK_SIZE, rptr_blk);
-    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_UNORD_DISPATCH, 1);
-    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_TUNNEL_DISPATCH, 0);
-    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_PRIV_STATE, 1);
-    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_KMD_QUEUE, 1);
-    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_NO_UPDATE_RPTR, 1);
+    pq_cntl = CP_HQD_PQ_CONTROL_QUEUE_SIZE.set(pq_cntl, q_size);
+    pq_cntl = CP_HQD_PQ_CONTROL_RPTR_BLOCK_SIZE.set(pq_cntl, rptr_blk);
+    pq_cntl = CP_HQD_PQ_CONTROL_UNORD_DISPATCH.set(pq_cntl, 1);
+    pq_cntl = CP_HQD_PQ_CONTROL_TUNNEL_DISPATCH.set(pq_cntl, 0);
+    pq_cntl = CP_HQD_PQ_CONTROL_PRIV_STATE.set(pq_cntl, 1);
+    pq_cntl = CP_HQD_PQ_CONTROL_KMD_QUEUE.set(pq_cntl, 1);
+    pq_cntl = CP_HQD_PQ_CONTROL_NO_UPDATE_RPTR.set(pq_cntl, 1);
 
     let mut db_cntl = 0u32;
-    db_cntl = field_set(
-        db_cntl,
-        CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET,
-        ps.doorbell_dword,
-    );
-    db_cntl = field_set(db_cntl, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN, 1);
-    db_cntl = field_set(db_cntl, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_SOURCE, 0);
-    db_cntl = field_set(db_cntl, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_HIT, 0);
+    db_cntl = CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET.set(db_cntl, ps.doorbell_dword);
+    db_cntl = CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN.set(db_cntl, 1);
+    db_cntl = CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_SOURCE.set(db_cntl, 0);
+    db_cntl = CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_HIT.set(db_cntl, 0);
 
-    let persistent = field_set(
-        CP_HQD_PERSISTENT_STATE_DEFAULT,
-        CP_HQD_PERSISTENT_STATE_PRELOAD_SIZE,
-        0x55,
-    );
+    let persistent =
+        CP_HQD_PERSISTENT_STATE_PRELOAD_SIZE.set(CP_HQD_PERSISTENT_STATE_DEFAULT, 0x55);
 
     p.vram_write32(m.at(CMQD_HEADER), 0xc031_0800);
     p.vram_write32(m.at(CMQD_COMPUTE_PIPELINESTAT_ENABLE), 1);
@@ -839,64 +820,60 @@ fn init_kiq_hqd_regs<P: Platform>(p: &P, ips: &IpTable, ps: &MesPipeState) -> Re
     let m = ps.mqd_vram;
     grbm_select(p, ips, 3, Pipe::Kiq as u32, 0, 0)?;
 
-    let vmid_reg = ips.reg_offset(GC_HWID, CP_HQD_VMID)?;
-    wreg32(
-        p,
-        vmid_reg,
-        field_set(rreg32(p, vmid_reg), CP_HQD_VMID_VMID, 0),
-    );
+    let vmid_reg = ips.reg_at(CP_HQD_VMID)?;
+    wreg32(p, vmid_reg, CP_HQD_VMID_VMID.set(rreg32(p, vmid_reg), 0));
 
-    let db_reg = ips.reg_offset(GC_HWID, CP_HQD_PQ_DOORBELL_CONTROL)?;
+    let db_reg = ips.reg_at(CP_HQD_PQ_DOORBELL_CONTROL)?;
     wreg32(
         p,
         db_reg,
-        field_set(rreg32(p, db_reg), CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN, 0),
+        CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN.set(rreg32(p, db_reg), 0),
     );
 
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, CP_MQD_BASE_ADDR)?,
+        ips.reg_at(CP_MQD_BASE_ADDR)?,
         p.vram_read32(m.at(CMQD_CP_MQD_BASE_ADDR_LO)),
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, CP_MQD_BASE_ADDR_HI)?,
+        ips.reg_at(CP_MQD_BASE_ADDR_HI)?,
         p.vram_read32(m.at(CMQD_CP_MQD_BASE_ADDR_HI)),
     );
-    wreg32(p, ips.reg_offset(GC_HWID, CP_MQD_CONTROL)?, 0);
+    wreg32(p, ips.reg_at(CP_MQD_CONTROL)?, 0);
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, CP_HQD_PQ_BASE)?,
+        ips.reg_at(CP_HQD_PQ_BASE)?,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_BASE_LO)),
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, CP_HQD_PQ_BASE_HI)?,
+        ips.reg_at(CP_HQD_PQ_BASE_HI)?,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_BASE_HI)),
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, CP_HQD_PQ_RPTR_REPORT_ADDR)?,
+        ips.reg_at(CP_HQD_PQ_RPTR_REPORT_ADDR)?,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_LO)),
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, CP_HQD_PQ_RPTR_REPORT_ADDR_HI)?,
+        ips.reg_at(CP_HQD_PQ_RPTR_REPORT_ADDR_HI)?,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_RPTR_REPORT_ADDR_HI)),
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, CP_HQD_PQ_CONTROL)?,
+        ips.reg_at(CP_HQD_PQ_CONTROL)?,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_CONTROL)),
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, CP_HQD_PQ_WPTR_POLL_ADDR)?,
+        ips.reg_at(CP_HQD_PQ_WPTR_POLL_ADDR)?,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_LO)),
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, CP_HQD_PQ_WPTR_POLL_ADDR_HI)?,
+        ips.reg_at(CP_HQD_PQ_WPTR_POLL_ADDR_HI)?,
         p.vram_read32(m.at(CMQD_CP_HQD_PQ_WPTR_POLL_ADDR_HI)),
     );
     wreg32(
@@ -906,10 +883,10 @@ fn init_kiq_hqd_regs<P: Platform>(p: &P, ips: &IpTable, ps: &MesPipeState) -> Re
     );
     wreg32(
         p,
-        ips.reg_offset(GC_HWID, CP_HQD_PERSISTENT_STATE)?,
+        ips.reg_at(CP_HQD_PERSISTENT_STATE)?,
         p.vram_read32(m.at(CMQD_CP_HQD_PERSISTENT_STATE)),
     );
-    wreg32(p, ips.reg_offset(GC_HWID, CP_HQD_ACTIVE)?, 1);
+    wreg32(p, ips.reg_at(CP_HQD_ACTIVE)?, 1);
 
     grbm_select(p, ips, 0, 0, 0, 0)
 }
@@ -927,34 +904,30 @@ fn init_aggregated_doorbells<P: Platform>(
         CP_MES_DOORBELL_CONTROL5,
     ];
     for (reg, &db) in REGS.iter().zip(dbs.iter()) {
-        let off = ips.reg_offset(GC_HWID, *reg)?;
+        let off = ips.reg_at(*reg)?;
         let mut val = rreg32(p, off);
-        val = field_set(val, CP_MES_DOORBELL_CONTROL1_DOORBELL_OFFSET, db);
-        val = field_set(val, CP_MES_DOORBELL_CONTROL1_DOORBELL_EN, 1);
-        val = field_set(val, CP_MES_DOORBELL_CONTROL1_DOORBELL_HIT, 0);
+        val = CP_MES_DOORBELL_CONTROL1_DOORBELL_OFFSET.set(val, db);
+        val = CP_MES_DOORBELL_CONTROL1_DOORBELL_EN.set(val, 1);
+        val = CP_MES_DOORBELL_CONTROL1_DOORBELL_HIT.set(val, 0);
         wreg32(p, off, val);
     }
-    let gfx_ctl = ips.reg_offset(GC_HWID, CP_HQD_GFX_CONTROL)?;
-    wreg32(
-        p,
-        gfx_ctl,
-        field_set(0, CP_HQD_GFX_CONTROL_DB_UPDATED_MSG_EN, 1),
-    );
+    let gfx_ctl = ips.reg_at(CP_HQD_GFX_CONTROL)?;
+    wreg32(p, gfx_ctl, CP_HQD_GFX_CONTROL_DB_UPDATED_MSG_EN.set(0, 1));
     Ok(())
 }
 
 fn enable_unmapped_doorbell<P: Platform>(p: &P, ips: &IpTable, enable: bool) -> Result<(), Error> {
-    let reg = ips.reg_offset(GC_HWID, CP_UNMAPPED_DOORBELL)?;
+    let reg = ips.reg_at(CP_UNMAPPED_DOORBELL)?;
     let mut val = rreg32(p, reg);
-    val = field_set(val, CP_UNMAPPED_DOORBELL_PROC_LSB, 0xd);
-    val = field_set(val, CP_UNMAPPED_DOORBELL_ENABLE, u32::from(enable));
+    val = CP_UNMAPPED_DOORBELL_PROC_LSB.set(val, 0xd);
+    val = CP_UNMAPPED_DOORBELL_ENABLE.set(val, u32::from(enable));
     wreg32(p, reg, val);
     Ok(())
 }
 
 fn read_mes_version<P: Platform>(p: &P, ips: &IpTable, pipe: u32) -> Result<u32, Error> {
     grbm_select(p, ips, 3, pipe, 0, 0)?;
-    let ver = rreg32(p, ips.reg_offset(GC_HWID, CP_MES_GP3_LO)?);
+    let ver = rreg32(p, ips.reg_at(CP_MES_GP3_LO)?);
     grbm_select(p, ips, 0, 0, 0, 0)?;
     Ok(ver)
 }

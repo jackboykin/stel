@@ -19,7 +19,7 @@ use alloc::{format, vec};
 use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 use stel_core::gc::v12_0_surface::{Dim, Layout, Surface, Tiling, layout};
 use stel_core::gc::{v12_0_regs as r, v12_0_rsrc_defs as d};
-use stel_core::platform::field_get as field;
+use stel_core::reg::Field;
 
 use crate::bc::Bc;
 use crate::{SimError, math};
@@ -237,8 +237,8 @@ impl Tsharp {
             levels: u32,
             samples: u32,
         }
-        let uav3d = field(w[5], d::SQ_IMG_RSRC_WORD5_UAV3D) != 0;
-        let kind = field(w[3], d::SQ_IMG_RSRC_WORD3_TYPE);
+        let uav3d = d::SQ_IMG_RSRC_WORD5_UAV3D.get(w[5]) != 0;
+        let kind = d::SQ_IMG_RSRC_WORD3_TYPE.get(w[3]);
         let ViewFlags { array, msaa, cube } = match kind {
             r::SQ_RSRC_IMG_2D => ViewFlags {
                 array: false,
@@ -277,15 +277,15 @@ impl Tsharp {
             levels,
             samples,
         } = if msaa {
-            let log_s = field(w[3], d::SQ_IMG_RSRC_WORD3_LAST_LEVEL);
+            let log_s = d::SQ_IMG_RSRC_WORD3_LAST_LEVEL.get(w[3]);
             MipSamples {
                 level: 0,
                 levels: 1,
                 samples: 1u32 << log_s,
             }
         } else {
-            let level = field(w[1], d::SQ_IMG_RSRC_WORD1_BASE_LEVEL);
-            let levels = field(w[1], d::SQ_IMG_RSRC_WORD1_MAX_MIP) + 1;
+            let level = d::SQ_IMG_RSRC_WORD1_BASE_LEVEL.get(w[1]);
+            let levels = d::SQ_IMG_RSRC_WORD1_MAX_MIP.get(w[1]) + 1;
             if level >= levels {
                 return Err(unsupported(format!("a view of level {level} of {levels}")));
             }
@@ -295,17 +295,17 @@ impl Tsharp {
                 samples: 1,
             }
         };
-        let tiling = match field(w[3], d::SQ_IMG_RSRC_WORD3_SW_MODE) {
+        let tiling = match d::SQ_IMG_RSRC_WORD3_SW_MODE.get(w[3]) {
             ADDR3_LINEAR => Tiling::Linear,
             ADDR3_64KB_2D => Tiling::Swizzle64K2d,
             m => return Err(unsupported(format!("swizzle mode {m}"))),
         };
-        let format = Format::of(field(w[1], d::SQ_IMG_RSRC_WORD1_FORMAT))?;
-        let width_hi = field(w[2], d::SQ_IMG_RSRC_WORD2_WIDTH_HI);
-        let width = (field(w[1], d::SQ_IMG_RSRC_WORD1_WIDTH_LO) | (width_hi << 2)) + 1;
-        let height = field(w[2], d::SQ_IMG_RSRC_WORD2_HEIGHT) + 1;
-        let base_layer = field(w[4], d::SQ_IMG_RSRC_WORD4_BASE_ARRAY);
-        let depth = field(w[4], d::SQ_IMG_RSRC_WORD4_DEPTH);
+        let format = Format::of(d::SQ_IMG_RSRC_WORD1_FORMAT.get(w[1]))?;
+        let width_hi = d::SQ_IMG_RSRC_WORD2_WIDTH_HI.get(w[2]);
+        let width = (d::SQ_IMG_RSRC_WORD1_WIDTH_LO.get(w[1]) | (width_hi << 2)) + 1;
+        let height = d::SQ_IMG_RSRC_WORD2_HEIGHT.get(w[2]) + 1;
+        let base_layer = d::SQ_IMG_RSRC_WORD4_BASE_ARRAY.get(w[4]);
+        let depth = d::SQ_IMG_RSRC_WORD4_DEPTH.get(w[4]);
         // A plain 2d view of one linear level states its rows' pitch where
         // any other view states its last layer.
         let pitched = !array && !msaa && tiling == Tiling::Linear && levels == 1 && base_layer == 0;
@@ -343,7 +343,7 @@ impl Tsharp {
         let layout = layout(surface)
             .ok_or_else(|| unsupported(format!("a surface with no layout: {surface:?}")))?;
         if pitched {
-            let stated = (depth | (field(w[4], d::SQ_IMG_RSRC_WORD4_PITCH_MSB) << 14)) + 1;
+            let stated = (depth | (d::SQ_IMG_RSRC_WORD4_PITCH_MSB.get(w[4]) << 14)) + 1;
             if layout.custom_pitch() != Some(stated) {
                 return Err(unsupported(format!(
                     "a linear view {width} wide that states a pitch of {stated}"
@@ -356,24 +356,24 @@ impl Tsharp {
             d::SQ_IMG_RSRC_WORD3_DST_SEL_Z,
             d::SQ_IMG_RSRC_WORD3_DST_SEL_W,
         ];
-        let sel = sels.map(|f| field(w[3], f));
+        let sel = sels.map(|f| f.get(w[3]));
         if let Some(s) = sel
             .iter()
             .find(|&&s| s != r::SQ_SEL_0 && s != r::SQ_SEL_1 && s < r::SQ_SEL_X)
         {
             return Err(unsupported(format!("image swizzle selector {s}")));
         }
-        let level_of = |n: u32| match field(w[3], d::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP) {
+        let level_of = |n: u32| match d::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP.get(w[3]) {
             0 => (n >> level).max(1),
             _ => n.div_ceil(1 << level),
         };
         Ok(Tsharp {
             va: (u64::from(w[0]) << 8)
-                | (u64::from(field(w[1], d::SQ_IMG_RSRC_WORD1_BASE_ADDRESS_HI)) << 40),
+                | (u64::from(d::SQ_IMG_RSRC_WORD1_BASE_ADDRESS_HI.get(w[1])) << 40),
             format,
             layout,
             level,
-            shown: (field(w[3], d::SQ_IMG_RSRC_WORD3_LAST_LEVEL) + 1).saturating_sub(level),
+            shown: (d::SQ_IMG_RSRC_WORD3_LAST_LEVEL.get(w[3]) + 1).saturating_sub(level),
             deep: kind == r::SQ_RSRC_IMG_3D,
             width: level_of(width),
             height: level_of(height),
@@ -564,31 +564,31 @@ pub(crate) struct Ssharp {
 
 impl Ssharp {
     pub(crate) fn parse(w: [u32; 4]) -> Result<Ssharp, SimError> {
-        let along = |f| Address::of(field(w[0], f));
+        let along = |f: Field| Address::of(f.get(w[0]));
         Ok(Ssharp {
             filter: filter(w)?,
             address: [
                 along(d::SQ_IMG_SAMP_WORD0_CLAMP_X)?,
                 along(d::SQ_IMG_SAMP_WORD0_CLAMP_Y)?,
             ],
-            unnormalized: field(w[0], d::SQ_IMG_SAMP_WORD0_FORCE_UNNORMALIZED) != 0,
-            trunc: field(w[0], d::SQ_IMG_SAMP_WORD0_TRUNC_COORD) != 0,
+            unnormalized: d::SQ_IMG_SAMP_WORD0_FORCE_UNNORMALIZED.get(w[0]) != 0,
+            trunc: d::SQ_IMG_SAMP_WORD0_TRUNC_COORD.get(w[0]) != 0,
         })
     }
 }
 
 fn filter(w: [u32; 4]) -> Result<Filter, SimError> {
     let refused = [
-        ("a lod bias", field(w[2], d::SQ_IMG_SAMP_WORD2_LOD_BIAS)),
-        ("a minimum lod", field(w[1], d::SQ_IMG_SAMP_WORD1_MIN_LOD)),
+        ("a lod bias", d::SQ_IMG_SAMP_WORD2_LOD_BIAS.get(w[2])),
+        ("a minimum lod", d::SQ_IMG_SAMP_WORD1_MIN_LOD.get(w[1])),
     ];
     if let Some((what, _)) = refused.iter().find(|x| x.1 != 0) {
         return Err(unsupported(format!("a sampler with {what}")));
     }
     // At lod 0 the spec magnifies, but where the hardware draws the line
     // between its two filters is not modelled: they must agree.
-    let mag = field(w[2], d::SQ_IMG_SAMP_WORD2_XY_MAG_FILTER);
-    let min = field(w[2], d::SQ_IMG_SAMP_WORD2_XY_MIN_FILTER);
+    let mag = d::SQ_IMG_SAMP_WORD2_XY_MAG_FILTER.get(w[2]);
+    let min = d::SQ_IMG_SAMP_WORD2_XY_MIN_FILTER.get(w[2]);
     if mag != min {
         return Err(unsupported(format!(
             "a sampler magnifying with {mag}, minifying with {min}"
@@ -597,12 +597,12 @@ fn filter(w: [u32; 4]) -> Result<Filter, SimError> {
     match mag {
         // Without TRUNC_COORD the hardware's nearest texel is not the
         // spec's floor (radv sets it for every nearest-only sampler).
-        r::SQ_TEX_XY_FILTER_POINT if field(w[0], d::SQ_IMG_SAMP_WORD0_TRUNC_COORD) == 0 => Err(
+        r::SQ_TEX_XY_FILTER_POINT if d::SQ_IMG_SAMP_WORD0_TRUNC_COORD.get(w[0]) == 0 => Err(
             unsupported("nearest filtering without coordinate truncation".into()),
         ),
         r::SQ_TEX_XY_FILTER_POINT => Ok(Filter::Nearest),
         r::SQ_TEX_XY_FILTER_BILINEAR
-            if field(w[0], d::SQ_IMG_SAMP_WORD0_FILTER_MODE) != r::SQ_IMG_FILTER_MODE_BLEND =>
+            if d::SQ_IMG_SAMP_WORD0_FILTER_MODE.get(w[0]) != r::SQ_IMG_FILTER_MODE_BLEND =>
         {
             Err(unsupported("min or max reduction".into()))
         }

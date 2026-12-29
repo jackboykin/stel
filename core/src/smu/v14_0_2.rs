@@ -1,13 +1,13 @@
 use core::marker::PhantomData;
 
-use super::super::discovery_defs::{MMRCC_CONFIG_MEMSIZE, MP0_HWID, MP1_HWID};
+use super::super::discovery_defs::{MMRCC_CONFIG_MEMSIZE, MP1_HWID};
 use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::le::Le;
 use super::super::ledger::{Event, Wait};
 use super::super::mem::Page;
 use super::super::nbif::v6_3_1::{rreg32_smn, set_bus_master};
-use super::super::platform::{LogLevel, Platform, field_get, rreg32, wreg32};
+use super::super::platform::{LogLevel, Platform, rreg32, wreg32};
 use super::super::props::{ClockCaps, ClockRange, DeviceProps, IpTable, IpVersion};
 use super::super::psp::gfx_if_defs::MBOX_READY_FLAG;
 use super::super::psp::v14_0_regs::{
@@ -99,9 +99,9 @@ async fn send_mailbox<P: Platform, const POLL_IDLE: bool>(
     arg: Option<u32>,
     told: Option<Event>,
 ) -> Result<u32, Error> {
-    let r_msg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_66)?;
-    let r_arg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_82)?;
-    let r_resp = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_90)?;
+    let r_msg = ips.reg_at(MP1_SMN_C2PMSG_66)?;
+    let r_arg = ips.reg_at(MP1_SMN_C2PMSG_82)?;
+    let r_resp = ips.reg_at(MP1_SMN_C2PMSG_90)?;
 
     if POLL_IDLE && wait_nonzero(p, r_resp, 2000).await == 0 {
         return Err(ErrorKind::SmuTimeout.at("smu mailbox idle before message", msg, 0u8));
@@ -339,12 +339,12 @@ impl SmuState {
 pub(crate) const SHOWN: Block = Block::new(
     "smu",
     &[
-        shown!(MP1_HWID, MP1_SMN_C2PMSG_66),
-        shown!(MP1_HWID, MP1_SMN_C2PMSG_82),
-        shown!(MP1_HWID, MP1_SMN_C2PMSG_90),
-        shown!(MP1_HWID, MP1_SMN_C2PMSG_53),
-        shown!(MP1_HWID, MP1_SMN_C2PMSG_54),
-        shown!(MP1_HWID, MP1_SMN_C2PMSG_75),
+        shown!(MP1_SMN_C2PMSG_66),
+        shown!(MP1_SMN_C2PMSG_82),
+        shown!(MP1_SMN_C2PMSG_90),
+        shown!(MP1_SMN_C2PMSG_53),
+        shown!(MP1_SMN_C2PMSG_54),
+        shown!(MP1_SMN_C2PMSG_75),
         Shown::new(
             "SMNMP1_FIRMWARE_FLAGS",
             At::Smn(MP1_PUBLIC | SMNMP1_FIRMWARE_FLAGS),
@@ -373,11 +373,11 @@ pub(crate) const SHOWN: Block = Block::new(
 ///    PSP sOS reset (`C2PMSG_81 == 0`), PSP bootloader ready (`C2PMSG_35` bit 31),
 ///    and BAR0 VRAM span.
 pub(crate) async fn mode1_reset<P: Platform>(p: &P, ips: &IpTable) -> Result<(), Error> {
-    let r_arg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_53)?;
-    let r_resp = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_54)?;
-    let r_msg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_75)?;
-    let c35 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_35)?;
-    let c81 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_81)?;
+    let r_arg = ips.reg_at(MP1_SMN_C2PMSG_53)?;
+    let r_resp = ips.reg_at(MP1_SMN_C2PMSG_54)?;
+    let r_msg = ips.reg_at(MP1_SMN_C2PMSG_75)?;
+    let c35 = ips.reg_at(MPASP_SMN_C2PMSG_35)?;
+    let c81 = ips.reg_at(MPASP_SMN_C2PMSG_81)?;
 
     set_bus_master(p, false)?;
     let saved = save_pci_state(p)?;
@@ -761,7 +761,7 @@ async fn wait_fw_interrupts_enabled<P: Platform>(p: &P, ips: &IpTable) -> Result
     let read = || rreg32_smn(p, ips, smn_addr);
     let on = |r: Result<u32, Error>| {
         r.map_or(true, |flags| {
-            field_get(flags, MP1_CRU1_MP1_FIRMWARE_FLAGS_INTERRUPTS_ENABLED) != 0
+            MP1_CRU1_MP1_FIRMWARE_FLAGS_INTERRUPTS_ENABLED.get(flags) != 0
         })
     };
     match step::until(p, Wait::SmuBoot, (1000, 2_000_000), read, on).await {
@@ -842,9 +842,9 @@ pub(crate) enum DisplayClock {
 /// has never answered reads zero, so the wait for the message before is not
 /// held against this one.
 async fn dal_send<P: Platform>(p: &P, ips: &IpTable, msg: u32, arg: u32) -> Result<u32, Error> {
-    let r_msg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_74)?;
-    let r_arg = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_51)?;
-    let r_resp = ips.reg_offset(MP1_HWID, MP1_SMN_C2PMSG_52)?;
+    let r_msg = ips.reg_at(MP1_SMN_C2PMSG_74)?;
+    let r_arg = ips.reg_at(MP1_SMN_C2PMSG_51)?;
+    let r_resp = ips.reg_at(MP1_SMN_C2PMSG_52)?;
     if rreg32(p, r_resp) == 0 {
         wait_nonzero(p, r_resp, DAL_ANSWER_MS).await;
     }

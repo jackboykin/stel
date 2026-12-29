@@ -5,7 +5,6 @@
 //! the kernel's `soc24_enum.h`, which agrees with mesa where both define them.
 //! The rules are mesa's for gfx12 (`ac_descriptors.c`), cited at each.
 
-use super::super::platform::{field_get, field_set};
 use super::v12_0_regs::{SQ_OOB_COMPLETE, SQ_SEL_0, SQ_SEL_1, SQ_SEL_X};
 use super::v12_0_rsrc_defs as d;
 pub use super::v12_0_rsrc_defs::{SQ_BUF_RSRC_DWORDS, SQ_IMG_RSRC_DWORDS, SQ_IMG_SAMP_DWORDS};
@@ -40,8 +39,8 @@ fn buffer(
     swizzle: [Swizzle; 4],
     oob: u32,
 ) -> [u32; SQ_BUF_RSRC_DWORDS] {
-    let mut w1 = field_set(0, d::SQ_BUF_RSRC_WORD1_BASE_ADDRESS_HI, (va >> 32) as u32);
-    w1 = field_set(w1, d::SQ_BUF_RSRC_WORD1_STRIDE, stride);
+    let mut w1 = d::SQ_BUF_RSRC_WORD1_BASE_ADDRESS_HI.set(0, (va >> 32) as u32);
+    w1 = d::SQ_BUF_RSRC_WORD1_STRIDE.set(w1, stride);
     let sels = [
         d::SQ_BUF_RSRC_WORD3_DST_SEL_X,
         d::SQ_BUF_RSRC_WORD3_DST_SEL_Y,
@@ -50,10 +49,10 @@ fn buffer(
     ];
     let mut w3 = 0;
     for (f, s) in sels.into_iter().zip(swizzle) {
-        w3 = field_set(w3, f, sel(s));
+        w3 = f.set(w3, sel(s));
     }
-    w3 = field_set(w3, d::SQ_BUF_RSRC_WORD3_FORMAT, format);
-    w3 = field_set(w3, d::SQ_BUF_RSRC_WORD3_OOB_SELECT, oob);
+    w3 = d::SQ_BUF_RSRC_WORD3_FORMAT.set(w3, format);
+    w3 = d::SQ_BUF_RSRC_WORD3_OOB_SELECT.set(w3, oob);
     [va as u32, w1, records, w3]
 }
 
@@ -87,13 +86,13 @@ pub fn attr_ring(va: u64, bytes: u32, params: u32) -> [u32; SQ_BUF_RSRC_DWORDS] 
         [0, 1, 2, 3],
         d::OOB_SELECT_STRUCTURED_WITH_OFFSET,
     );
-    desc[1] = field_set(desc[1], d::SQ_BUF_RSRC_WORD1_SWIZZLE_ENABLE, 3);
-    desc[3] = field_set(desc[3], d::SQ_BUF_RSRC_WORD3_INDEX_STRIDE, 2);
+    desc[1] = d::SQ_BUF_RSRC_WORD1_SWIZZLE_ENABLE.set(desc[1], 3);
+    desc[3] = d::SQ_BUF_RSRC_WORD3_INDEX_STRIDE.set(desc[3], 2);
     desc
 }
 
 pub fn raw_buffer_va(b: &[u32; SQ_BUF_RSRC_DWORDS]) -> u64 {
-    b[0] as u64 | (field_get(b[1], d::SQ_BUF_RSRC_WORD1_BASE_ADDRESS_HI) as u64) << 32
+    b[0] as u64 | (d::SQ_BUF_RSRC_WORD1_BASE_ADDRESS_HI.get(b[1]) as u64) << 32
 }
 
 /// A texel buffer: `bytes` at `va` as elements of `stride` bytes in image
@@ -194,13 +193,13 @@ pub fn image(v: &ImageView) -> [u32; SQ_IMG_RSRC_DWORDS] {
     let max_mip = if msaa { log_samples } else { v.levels - 1 };
     let base_level = if msaa { 0 } else { v.base_level };
     let last_level = if msaa { log_samples } else { v.last_level };
-    let mut w1 = field_set(0, d::SQ_IMG_RSRC_WORD1_BASE_ADDRESS_HI, (v.va >> 40) as u32);
-    w1 = field_set(w1, d::SQ_IMG_RSRC_WORD1_MAX_MIP, max_mip);
-    w1 = field_set(w1, d::SQ_IMG_RSRC_WORD1_FORMAT, v.format);
-    w1 = field_set(w1, d::SQ_IMG_RSRC_WORD1_BASE_LEVEL, base_level);
-    w1 = field_set(w1, d::SQ_IMG_RSRC_WORD1_WIDTH_LO, v.width - 1);
-    let mut w2 = field_set(0, d::SQ_IMG_RSRC_WORD2_WIDTH_HI, (v.width - 1) >> 2);
-    w2 = field_set(w2, d::SQ_IMG_RSRC_WORD2_HEIGHT, v.height - 1);
+    let mut w1 = d::SQ_IMG_RSRC_WORD1_BASE_ADDRESS_HI.set(0, (v.va >> 40) as u32);
+    w1 = d::SQ_IMG_RSRC_WORD1_MAX_MIP.set(w1, max_mip);
+    w1 = d::SQ_IMG_RSRC_WORD1_FORMAT.set(w1, v.format);
+    w1 = d::SQ_IMG_RSRC_WORD1_BASE_LEVEL.set(w1, base_level);
+    w1 = d::SQ_IMG_RSRC_WORD1_WIDTH_LO.set(w1, v.width - 1);
+    let mut w2 = d::SQ_IMG_RSRC_WORD2_WIDTH_HI.set(0, (v.width - 1) >> 2);
+    w2 = d::SQ_IMG_RSRC_WORD2_HEIGHT.set(w2, v.height - 1);
     let sels = [
         d::SQ_IMG_RSRC_WORD3_DST_SEL_X,
         d::SQ_IMG_RSRC_WORD3_DST_SEL_Y,
@@ -209,30 +208,26 @@ pub fn image(v: &ImageView) -> [u32; SQ_IMG_RSRC_DWORDS] {
     ];
     let mut w3 = 0;
     for (f, s) in sels.into_iter().zip(v.swizzle) {
-        w3 = field_set(w3, f, sel(s));
+        w3 = f.set(w3, sel(s));
     }
-    w3 = field_set(
-        w3,
-        d::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP,
-        v.no_edge_clamp as u32,
-    );
-    w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_LAST_LEVEL, last_level);
-    w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_SW_MODE, v.tiling.swizzle());
-    w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_BC_SWIZZLE, v.border_swizzle);
-    w3 = field_set(w3, d::SQ_IMG_RSRC_WORD3_TYPE, v.dim);
+    w3 = d::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP.set(w3, v.no_edge_clamp as u32);
+    w3 = d::SQ_IMG_RSRC_WORD3_LAST_LEVEL.set(w3, last_level);
+    w3 = d::SQ_IMG_RSRC_WORD3_SW_MODE.set(w3, v.tiling.swizzle());
+    w3 = d::SQ_IMG_RSRC_WORD3_BC_SWIZZLE.set(w3, v.border_swizzle);
+    w3 = d::SQ_IMG_RSRC_WORD3_TYPE.set(w3, v.dim);
     // DEPTH is the last layer; with a pitch of the surface's own it carries
     // the pitch's low bits instead, and PITCH_MSB the rest.
-    let mut w4 = field_set(0, d::SQ_IMG_RSRC_WORD4_BASE_ARRAY, v.base_layer);
+    let mut w4 = d::SQ_IMG_RSRC_WORD4_BASE_ARRAY.set(0, v.base_layer);
     w4 = match v.pitch {
         Some(p) => {
-            let w = field_set(w4, d::SQ_IMG_RSRC_WORD4_DEPTH, p - 1);
-            field_set(w, d::SQ_IMG_RSRC_WORD4_PITCH_MSB, (p - 1) >> 14)
+            let w = d::SQ_IMG_RSRC_WORD4_DEPTH.set(w4, p - 1);
+            d::SQ_IMG_RSRC_WORD4_PITCH_MSB.set(w, (p - 1) >> 14)
         }
-        None => field_set(w4, d::SQ_IMG_RSRC_WORD4_DEPTH, v.last_layer),
+        None => d::SQ_IMG_RSRC_WORD4_DEPTH.set(w4, v.last_layer),
     };
-    let mut w5 = field_set(0, d::SQ_IMG_RSRC_WORD5_PERF_MOD, 4);
-    w5 = field_set(w5, d::SQ_IMG_RSRC_WORD5_UAV3D, v.uav3d as u32);
-    let w6 = field_set(0, d::SQ_IMG_RSRC_WORD6_MAX_UNCOMPRESSED_BLOCK_SIZE, 1);
+    let mut w5 = d::SQ_IMG_RSRC_WORD5_PERF_MOD.set(0, 4);
+    w5 = d::SQ_IMG_RSRC_WORD5_UAV3D.set(w5, v.uav3d as u32);
+    let w6 = d::SQ_IMG_RSRC_WORD6_MAX_UNCOMPRESSED_BLOCK_SIZE.set(0, 1);
     [(v.va >> 8) as u32, w1, w2, w3, w4, w5, w6, 0]
 }
 
@@ -273,56 +268,28 @@ pub fn sampler(s: &Sampler) -> [u32; SQ_IMG_SAMP_DWORDS] {
     } else {
         0
     };
-    let mut w0 = field_set(0, d::SQ_IMG_SAMP_WORD0_CLAMP_X, s.clamp[0]);
-    w0 = field_set(w0, d::SQ_IMG_SAMP_WORD0_CLAMP_Y, s.clamp[1]);
-    w0 = field_set(w0, d::SQ_IMG_SAMP_WORD0_CLAMP_Z, s.clamp[2]);
-    w0 = field_set(w0, d::SQ_IMG_SAMP_WORD0_MAX_ANISO_RATIO, s.max_aniso_ratio);
-    w0 = field_set(w0, d::SQ_IMG_SAMP_WORD0_DEPTH_COMPARE_FUNC, s.depth_compare);
-    w0 = field_set(
-        w0,
-        d::SQ_IMG_SAMP_WORD0_FORCE_UNNORMALIZED,
-        s.unnormalized as u32,
-    );
-    w0 = field_set(
-        w0,
-        d::SQ_IMG_SAMP_WORD0_ANISO_THRESHOLD,
-        s.max_aniso_ratio >> 1,
-    );
-    w0 = field_set(w0, d::SQ_IMG_SAMP_WORD0_ANISO_BIAS, s.max_aniso_ratio);
-    w0 = field_set(
-        w0,
-        d::SQ_IMG_SAMP_WORD0_DISABLE_CUBE_WRAP,
-        !s.cube_wrap as u32,
-    );
-    w0 = field_set(w0, d::SQ_IMG_SAMP_WORD0_TRUNC_COORD, s.trunc_coord as u32);
-    w0 = field_set(w0, d::SQ_IMG_SAMP_WORD0_FILTER_MODE, s.filter_mode);
-    let mut w1 = field_set(
-        0,
-        d::SQ_IMG_SAMP_WORD1_MIN_LOD,
-        s.min_lod.clamp(0, LOD_MAX) as u32,
-    );
-    w1 = field_set(
-        w1,
-        d::SQ_IMG_SAMP_WORD1_MAX_LOD,
-        s.max_lod.clamp(0, LOD_MAX) as u32,
-    );
+    let mut w0 = d::SQ_IMG_SAMP_WORD0_CLAMP_X.set(0, s.clamp[0]);
+    w0 = d::SQ_IMG_SAMP_WORD0_CLAMP_Y.set(w0, s.clamp[1]);
+    w0 = d::SQ_IMG_SAMP_WORD0_CLAMP_Z.set(w0, s.clamp[2]);
+    w0 = d::SQ_IMG_SAMP_WORD0_MAX_ANISO_RATIO.set(w0, s.max_aniso_ratio);
+    w0 = d::SQ_IMG_SAMP_WORD0_DEPTH_COMPARE_FUNC.set(w0, s.depth_compare);
+    w0 = d::SQ_IMG_SAMP_WORD0_FORCE_UNNORMALIZED.set(w0, s.unnormalized as u32);
+    w0 = d::SQ_IMG_SAMP_WORD0_ANISO_THRESHOLD.set(w0, s.max_aniso_ratio >> 1);
+    w0 = d::SQ_IMG_SAMP_WORD0_ANISO_BIAS.set(w0, s.max_aniso_ratio);
+    w0 = d::SQ_IMG_SAMP_WORD0_DISABLE_CUBE_WRAP.set(w0, !s.cube_wrap as u32);
+    w0 = d::SQ_IMG_SAMP_WORD0_TRUNC_COORD.set(w0, s.trunc_coord as u32);
+    w0 = d::SQ_IMG_SAMP_WORD0_FILTER_MODE.set(w0, s.filter_mode);
+    let mut w1 = d::SQ_IMG_SAMP_WORD1_MIN_LOD.set(0, s.min_lod.clamp(0, LOD_MAX) as u32);
+    w1 = d::SQ_IMG_SAMP_WORD1_MAX_LOD.set(w1, s.max_lod.clamp(0, LOD_MAX) as u32);
     let bias = s.lod_bias.clamp(LOD_BIAS_MIN, LOD_BIAS_MAX) as u32;
-    let mut w2 = field_set(0, d::SQ_IMG_SAMP_WORD2_LOD_BIAS, bias);
-    w2 = field_set(w2, d::SQ_IMG_SAMP_WORD2_XY_MAG_FILTER, s.mag_filter);
-    w2 = field_set(w2, d::SQ_IMG_SAMP_WORD2_XY_MIN_FILTER, s.min_filter);
-    w2 = field_set(w2, d::SQ_IMG_SAMP_WORD2_MIP_FILTER, s.mip_filter);
-    w2 = field_set(w2, d::SQ_IMG_SAMP_WORD2_ANISO_OVERRIDE, 1);
-    w2 = field_set(w2, d::SQ_IMG_SAMP_WORD2_PERF_MIP_LO, perf_mip);
-    let mut w3 = field_set(0, d::SQ_IMG_SAMP_WORD3_PERF_MIP_HI, perf_mip >> 2);
-    w3 = field_set(
-        w3,
-        d::SQ_IMG_SAMP_WORD3_BORDER_COLOR_TYPE,
-        s.border_color_type,
-    );
-    w3 = field_set(
-        w3,
-        d::SQ_IMG_SAMP_WORD3_BORDER_COLOR_PTR,
-        s.border_color_ptr,
-    );
+    let mut w2 = d::SQ_IMG_SAMP_WORD2_LOD_BIAS.set(0, bias);
+    w2 = d::SQ_IMG_SAMP_WORD2_XY_MAG_FILTER.set(w2, s.mag_filter);
+    w2 = d::SQ_IMG_SAMP_WORD2_XY_MIN_FILTER.set(w2, s.min_filter);
+    w2 = d::SQ_IMG_SAMP_WORD2_MIP_FILTER.set(w2, s.mip_filter);
+    w2 = d::SQ_IMG_SAMP_WORD2_ANISO_OVERRIDE.set(w2, 1);
+    w2 = d::SQ_IMG_SAMP_WORD2_PERF_MIP_LO.set(w2, perf_mip);
+    let mut w3 = d::SQ_IMG_SAMP_WORD3_PERF_MIP_HI.set(0, perf_mip >> 2);
+    w3 = d::SQ_IMG_SAMP_WORD3_BORDER_COLOR_TYPE.set(w3, s.border_color_type);
+    w3 = d::SQ_IMG_SAMP_WORD3_BORDER_COLOR_PTR.set(w3, s.border_color_ptr);
     [w0, w1, w2, w3]
 }

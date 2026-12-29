@@ -1,6 +1,5 @@
 use core::fmt;
 
-use super::discovery_defs::GC_HWID;
 use super::error::Error;
 use super::gc::v12_0::grbm_select;
 use super::nbif::v6_3_1::rreg32_smn;
@@ -10,7 +9,7 @@ use super::reg::Reg;
 
 #[derive(Clone, Copy)]
 pub(crate) enum At {
-    Reg(u16, Reg),
+    Reg(Reg),
     Pipes { me: u8, reg: Reg },
     Smn(u32),
 }
@@ -28,20 +27,20 @@ impl Shown {
 }
 
 macro_rules! shown {
-    (me $me:literal, $($reg:ident)::+, $pipes:literal) => {
-        Shown::new(shown!(@last $($reg)+), At::Pipes { me: $me, reg: $($reg)::+ }, $pipes)
-    };
-    ($hwid:expr, $($reg:ident)::+) => {
-        shown!($hwid, $($reg)::+, 1)
-    };
-    ($hwid:expr, $($reg:ident)::+, $reads:literal) => {
-        Shown::new(shown!(@last $($reg)+), At::Reg($hwid, $($reg)::+), $reads)
-    };
     (@last $name:ident) => {
         stringify!($name)
     };
     (@last $_:ident $($rest:ident)+) => {
         shown!(@last $($rest)+)
+    };
+    (me $me:literal, $($reg:ident)::+, $pipes:literal) => {
+        Shown::new(shown!(@last $($reg)+), At::Pipes { me: $me, reg: $($reg)::+ }, $pipes)
+    };
+    ($($reg:ident)::+) => {
+        shown!($($reg)::+, 1)
+    };
+    ($($reg:ident)::+, $reads:literal) => {
+        Shown::new(shown!(@last $($reg)+), At::Reg($($reg)::+), $reads)
     };
 }
 pub(crate) use shown;
@@ -116,12 +115,10 @@ impl State {
             rest = after;
             for (n, word) in (0..shown.reads).zip(these) {
                 *word = match shown.at {
-                    At::Reg(hwid, reg) => {
-                        ips.reg_offset(hwid, reg).map_or(UNREAD, |r| rreg32(p, r))
-                    }
+                    At::Reg(reg) => ips.reg_at(reg).map_or(UNREAD, |r| rreg32(p, r)),
                     At::Pipes { me, reg } => {
                         let word = grbm_select(p, ips, me.into(), n.into(), 0, 0)
-                            .and_then(|()| ips.reg_offset(GC_HWID, reg))
+                            .and_then(|()| ips.reg_at(reg))
                             .map_or(UNREAD, |r| rreg32(p, r));
                         _ = grbm_select(p, ips, 0, 0, 0, 0);
                         word

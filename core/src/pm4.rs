@@ -45,7 +45,7 @@ use super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START,
     AMDGPU_NAVI10_DOORBELL_USERQUEUE_END, AMDGPU_NAVI10_DOORBELL_USERQUEUE_START,
 };
-use super::platform::{FenceWord, Platform, field_set, ring_doorbell};
+use super::platform::{FenceWord, Platform, ring_doorbell};
 use super::pm4_defs::{
     BOTTOM_OF_PIPE_TS, CACHE_FLUSH_AND_INV_TS_EVENT, CS_DONE, CS_PARTIAL_FLUSH, PACKET_TYPE3,
     PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_CMD_RAW_WAIT, PACKET3_DMA_DATA_CP_SYNC,
@@ -150,13 +150,10 @@ pub enum FenceSignal {
 }
 
 /// `RELEASE_MEM`'s event: the colour and depth caches flushed at end of pipe.
-const EOP_FLUSH_EVENT: u32 = field_set(
-    field_set(
-        0,
-        PFP_RELEASE_MEM_EVENT_TYPE.1,
-        CACHE_FLUSH_AND_INV_TS_EVENT,
-    ),
-    PFP_RELEASE_MEM_EVENT_INDEX.1,
+const EOP_FLUSH_EVENT: u32 = PFP_RELEASE_MEM_EVENT_INDEX.1.set(
+    PFP_RELEASE_MEM_EVENT_TYPE
+        .1
+        .set(0, CACHE_FLUSH_AND_INV_TS_EVENT),
     PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE,
 );
 
@@ -271,7 +268,7 @@ impl<'a> Pm4Builder<'a> {
     }
 
     pub fn event_write(&mut self, event_type: u32, event_index: u32) -> Result<(), Error> {
-        let ev = (event_type & 0x3f) | field_set(0, PFP_EVENT_WRITE_EVENT_INDEX.1, event_index);
+        let ev = (event_type & 0x3f) | PFP_EVENT_WRITE_EVENT_INDEX.1.set(0, event_index);
         self.push(Self::type3_header(PACKET3_EVENT_WRITE, 1))?;
         self.push(ev)
     }
@@ -282,7 +279,7 @@ impl<'a> Pm4Builder<'a> {
         event_index: u32,
         va: u64,
     ) -> Result<(), Error> {
-        let ev = (event_type & 0x3f) | field_set(0, PFP_EVENT_WRITE_EVENT_INDEX.1, event_index);
+        let ev = (event_type & 0x3f) | PFP_EVENT_WRITE_EVENT_INDEX.1.set(0, event_index);
         self.push(Self::type3_header(PACKET3_EVENT_WRITE, 3))?;
         self.push(ev)?;
         self.push(va as u32)?;
@@ -293,25 +290,19 @@ impl<'a> Pm4Builder<'a> {
         if (dst_va & 7) != 0 {
             return Err(ErrorKind::InvalidArgument.at("write_timestamp va", dst_va, 8u8));
         }
-        let event = field_set(0, PFP_RELEASE_MEM_EVENT_TYPE.1, BOTTOM_OF_PIPE_TS)
-            | field_set(
-                0,
-                PFP_RELEASE_MEM_EVENT_INDEX.1,
-                PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE,
-            );
-        let data = field_set(
-            0,
-            PFP_RELEASE_MEM_DST_SEL.1,
-            PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER,
-        ) | field_set(
-            0,
-            PFP_RELEASE_MEM_INT_SEL.1,
-            PFP_RELEASE_MEM_INT_SEL_SEND_DATA_AND_WRITE_CONFIRM,
-        ) | field_set(
-            0,
-            PFP_RELEASE_MEM_DATA_SEL.1,
-            PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER,
-        );
+        let event = PFP_RELEASE_MEM_EVENT_TYPE.1.set(0, BOTTOM_OF_PIPE_TS)
+            | PFP_RELEASE_MEM_EVENT_INDEX
+                .1
+                .set(0, PFP_RELEASE_MEM_EVENT_INDEX_END_OF_PIPE);
+        let data = PFP_RELEASE_MEM_DST_SEL
+            .1
+            .set(0, PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER)
+            | PFP_RELEASE_MEM_INT_SEL
+                .1
+                .set(0, PFP_RELEASE_MEM_INT_SEL_SEND_DATA_AND_WRITE_CONFIRM)
+            | PFP_RELEASE_MEM_DATA_SEL
+                .1
+                .set(0, PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER);
         self.put(&[
             Self::type3_header(PACKET3_RELEASE_MEM, 7),
             event,
@@ -327,22 +318,19 @@ impl<'a> Pm4Builder<'a> {
     /// The caches a compute unit reads through ahead of the l2, where
     /// shaders meet (`ac_barrier.c`).
     pub const LANE_CACHES: u32 = {
-        let gcr = field_set(0, GCR_CNTL_GLK_INV, 1);
-        field_set(gcr, GCR_CNTL_GLV_INV, 1)
+        let gcr = GCR_CNTL_GLK_INV.set(0, 1);
+        GCR_CNTL_GLV_INV.set(gcr, 1)
     };
 
-    pub const L2_OUT: u32 = field_set(0, GCR_CNTL_GL2_WB, 1);
+    pub const L2_OUT: u32 = GCR_CNTL_GL2_WB.set(0, 1);
 
-    pub const L2_THROUGH: u32 = field_set(Self::L2_OUT, GCR_CNTL_GL2_INV, 1);
+    pub const L2_THROUGH: u32 = GCR_CNTL_GL2_INV.set(Self::L2_OUT, 1);
 
-    pub const EVERY_CACHE: u32 = field_set(
-        Self::LANE_CACHES | Self::L2_THROUGH,
-        GCR_CNTL_GLI_INV,
-        GLI_ALL,
-    );
+    pub const EVERY_CACHE: u32 =
+        GCR_CNTL_GLI_INV.set(Self::LANE_CACHES | Self::L2_THROUGH, GLI_ALL);
 
     fn pws_release(&mut self, event: u32) -> Result<(), Error> {
-        let dw1 = field_set(event, PFP_RELEASE_MEM_PWS_ENABLE.1, 1);
+        let dw1 = PFP_RELEASE_MEM_PWS_ENABLE.1.set(event, 1);
         self.put(&[
             Self::type3_header(PACKET3_RELEASE_MEM, 7),
             dw1,
@@ -356,10 +344,10 @@ impl<'a> Pm4Builder<'a> {
     }
 
     fn pws_acquire(&mut self, stage: u32, counter: u32, gcr: u32) -> Result<(), Error> {
-        let mut dw1 = field_set(0, PFP_ACQUIRE_MEM_PWS_STAGE_SEL.1, stage);
-        dw1 = field_set(dw1, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL.1, counter);
-        dw1 = field_set(dw1, PFP_ACQUIRE_MEM_PWS_ENA2.1, 1);
-        let dw6 = field_set(0, PFP_ACQUIRE_MEM_PWS_ENA.1, 1);
+        let mut dw1 = PFP_ACQUIRE_MEM_PWS_STAGE_SEL.1.set(0, stage);
+        dw1 = PFP_ACQUIRE_MEM_PWS_COUNTER_SEL.1.set(dw1, counter);
+        dw1 = PFP_ACQUIRE_MEM_PWS_ENA2.1.set(dw1, 1);
+        let dw6 = PFP_ACQUIRE_MEM_PWS_ENA.1.set(0, 1);
         self.put(&[
             Self::type3_header(PACKET3_ACQUIRE_MEM, 7),
             dw1,
@@ -376,12 +364,10 @@ impl<'a> Pm4Builder<'a> {
     /// `CS_DONE` and `PWS_ENABLE`). Non-blocking: upcoming shader register
     /// writes can be processed before `compute_acquire` waits on `CS_SELECT`.
     pub fn compute_release(&mut self) -> Result<(), Error> {
-        let mut event = field_set(0, PFP_RELEASE_MEM_EVENT_TYPE.1, CS_DONE);
-        event = field_set(
-            event,
-            PFP_RELEASE_MEM_EVENT_INDEX.1,
-            PFP_RELEASE_MEM_EVENT_INDEX_SHADER_DONE,
-        );
+        let mut event = PFP_RELEASE_MEM_EVENT_TYPE.1.set(0, CS_DONE);
+        event = PFP_RELEASE_MEM_EVENT_INDEX
+            .1
+            .set(event, PFP_RELEASE_MEM_EVENT_INDEX_SHADER_DONE);
         self.pws_release(event)
     }
 
@@ -454,7 +440,7 @@ impl<'a> Pm4Builder<'a> {
             | PACKET3_RELEASE_MEM_GCR_GL2_INV
             | PACKET3_RELEASE_MEM_GCR_GL2_WB
             | PACKET3_RELEASE_MEM_GCR_SEQ;
-        event = field_set(event, PFP_RELEASE_MEM_GLK_INV.1, 1);
+        event = PFP_RELEASE_MEM_GLK_INV.1.set(event, 1);
         self.pws_release(event)?;
         self.pws_acquire(
             PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP,
@@ -629,7 +615,7 @@ const fn indirect_buffer(kind: QueueKind, va: u64, dwords: u32) -> [u32; 4] {
         Pm4Builder::type3_header(PACKET3_INDIRECT_BUFFER, 3),
         va as u32,
         (va >> 32) as u32,
-        field_set(0, size_field, dwords) | ib_control_flags(kind),
+        size_field.set(0, dwords) | ib_control_flags(kind),
     ]
 }
 
@@ -644,16 +630,13 @@ pub const fn release_mem_fence64(fence_va: u64, value: u64, signal: FenceSignal)
         FenceSignal::Silent => 0,
         FenceSignal::Interrupt => PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM,
     };
-    let data = field_set(
-        0,
-        PFP_RELEASE_MEM_DST_SEL.1,
-        PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER,
-    ) | field_set(0, PFP_RELEASE_MEM_INT_SEL.1, int_sel)
-        | field_set(
-            0,
-            PFP_RELEASE_MEM_DATA_SEL.1,
-            PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA,
-        );
+    let data = PFP_RELEASE_MEM_DST_SEL
+        .1
+        .set(0, PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER)
+        | PFP_RELEASE_MEM_INT_SEL.1.set(0, int_sel)
+        | PFP_RELEASE_MEM_DATA_SEL
+            .1
+            .set(0, PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA);
     [
         Pm4Builder::type3_header(PACKET3_RELEASE_MEM, 7),
         EOP_FLUSH_EVENT | PACKET3_RELEASE_MEM_GCR_GL2_WB | PACKET3_RELEASE_MEM_GCR_SEQ,
@@ -1141,50 +1124,32 @@ fn init_compute_mqd<P: Platform, S>(p: &P, gmc: &GmcConfig, q: &GfxQueue<S>) {
     let eop_va = q.base_va.saturating_add(OFF_EOP) >> 8;
     let fence_va = q.fence_va();
 
-    let eop_cntl = field_set(
+    let eop_cntl = CP_HQD_EOP_CONTROL_EOP_SIZE.set(
         CP_HQD_EOP_CONTROL_DEFAULT,
-        CP_HQD_EOP_CONTROL_EOP_SIZE,
         (COMPUTE_EOP_BYTES / 4).trailing_zeros() - 1,
     );
-    let mqd_cntl = field_set(CP_MQD_CONTROL_DEFAULT, CP_MQD_CONTROL_VMID, 0);
+    let mqd_cntl = CP_MQD_CONTROL_VMID.set(CP_MQD_CONTROL_DEFAULT, 0);
 
     let mut pq_cntl = CP_HQD_PQ_CONTROL_DEFAULT;
-    pq_cntl = field_set(
-        pq_cntl,
-        CP_HQD_PQ_CONTROL_QUEUE_SIZE,
-        (GFX_RING_BYTES as u32 / 4).trailing_zeros() - 1,
-    );
-    pq_cntl = field_set(
-        pq_cntl,
-        CP_HQD_PQ_CONTROL_RPTR_BLOCK_SIZE,
-        (PAGE_SIZE as u32 / 4).trailing_zeros() - 1,
-    );
-    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_UNORD_DISPATCH, 1);
-    pq_cntl = field_set(pq_cntl, CP_HQD_PQ_CONTROL_TUNNEL_DISPATCH, 0);
+    pq_cntl =
+        CP_HQD_PQ_CONTROL_QUEUE_SIZE.set(pq_cntl, (GFX_RING_BYTES as u32 / 4).trailing_zeros() - 1);
+    pq_cntl =
+        CP_HQD_PQ_CONTROL_RPTR_BLOCK_SIZE.set(pq_cntl, (PAGE_SIZE as u32 / 4).trailing_zeros() - 1);
+    pq_cntl = CP_HQD_PQ_CONTROL_UNORD_DISPATCH.set(pq_cntl, 1);
+    pq_cntl = CP_HQD_PQ_CONTROL_TUNNEL_DISPATCH.set(pq_cntl, 0);
 
     let mut db_cntl = 0u32;
-    db_cntl = field_set(
-        db_cntl,
-        CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET,
-        q.doorbell_dword(),
-    );
-    db_cntl = field_set(db_cntl, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN, 1);
-    db_cntl = field_set(db_cntl, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_SOURCE, 0);
-    db_cntl = field_set(db_cntl, CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_HIT, 0);
+    db_cntl = CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET.set(db_cntl, q.doorbell_dword());
+    db_cntl = CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN.set(db_cntl, 1);
+    db_cntl = CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_SOURCE.set(db_cntl, 0);
+    db_cntl = CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_HIT.set(db_cntl, 0);
 
-    let persistent = field_set(
-        CP_HQD_PERSISTENT_STATE_DEFAULT,
-        CP_HQD_PERSISTENT_STATE_PRELOAD_SIZE,
-        0x55,
-    );
-    let ib_cntl = field_set(
-        CP_HQD_IB_CONTROL_DEFAULT,
-        CP_HQD_IB_CONTROL_MIN_IB_AVAIL_SIZE,
-        3,
-    );
-    let mut quantum = field_set(0, CP_HQD_QUANTUM_QUANTUM_EN, 1);
-    quantum = field_set(quantum, CP_HQD_QUANTUM_QUANTUM_SCALE, 1);
-    quantum = field_set(quantum, CP_HQD_QUANTUM_QUANTUM_DURATION, 1);
+    let persistent =
+        CP_HQD_PERSISTENT_STATE_PRELOAD_SIZE.set(CP_HQD_PERSISTENT_STATE_DEFAULT, 0x55);
+    let ib_cntl = CP_HQD_IB_CONTROL_MIN_IB_AVAIL_SIZE.set(CP_HQD_IB_CONTROL_DEFAULT, 3);
+    let mut quantum = CP_HQD_QUANTUM_QUANTUM_EN.set(0, 1);
+    quantum = CP_HQD_QUANTUM_QUANTUM_SCALE.set(quantum, 1);
+    quantum = CP_HQD_QUANTUM_QUANTUM_DURATION.set(quantum, 1);
 
     p.vram_write32(m.at(CMQD_HEADER), 0xc031_0800);
     p.vram_write32(m.at(CMQD_COMPUTE_PIPELINESTAT_ENABLE), 1);
@@ -1248,36 +1213,24 @@ fn init_gfx_mqd<P: Platform, S>(p: &P, gmc: &GmcConfig, q: &GfxQueue<S>) {
     let fence_va = q.fence_va();
 
     let mut mqd_cntl = CP_GFX_MQD_CONTROL_DEFAULT;
-    mqd_cntl = field_set(mqd_cntl, CP_GFX_MQD_CONTROL_VMID, 0);
-    mqd_cntl = field_set(mqd_cntl, CP_GFX_MQD_CONTROL_PRIV_STATE, 1);
-    mqd_cntl = field_set(mqd_cntl, CP_GFX_MQD_CONTROL_CACHE_POLICY, 0);
+    mqd_cntl = CP_GFX_MQD_CONTROL_VMID.set(mqd_cntl, 0);
+    mqd_cntl = CP_GFX_MQD_CONTROL_PRIV_STATE.set(mqd_cntl, 1);
+    mqd_cntl = CP_GFX_MQD_CONTROL_CACHE_POLICY.set(mqd_cntl, 0);
 
-    let vmid = field_set(CP_GFX_HQD_VMID_DEFAULT, CP_GFX_HQD_VMID_VMID, 0);
-    let prio = field_set(
-        CP_GFX_HQD_QUEUE_PRIORITY_DEFAULT,
-        CP_GFX_HQD_QUEUE_PRIORITY_PRIORITY_LEVEL,
-        0,
-    );
-    let quantum = field_set(CP_GFX_HQD_QUANTUM_DEFAULT, CP_GFX_HQD_QUANTUM_QUANTUM_EN, 1);
+    let vmid = CP_GFX_HQD_VMID_VMID.set(CP_GFX_HQD_VMID_DEFAULT, 0);
+    let prio = CP_GFX_HQD_QUEUE_PRIORITY_PRIORITY_LEVEL.set(CP_GFX_HQD_QUEUE_PRIORITY_DEFAULT, 0);
+    let quantum = CP_GFX_HQD_QUANTUM_QUANTUM_EN.set(CP_GFX_HQD_QUANTUM_DEFAULT, 1);
 
     let rb_bufsz = (GFX_RING_BYTES as u32 / 4).trailing_zeros() - 1;
     let mut hqd_cntl = CP_GFX_HQD_CNTL_DEFAULT;
-    hqd_cntl = field_set(hqd_cntl, CP_GFX_HQD_CNTL_RB_BUFSZ, rb_bufsz);
-    hqd_cntl = field_set(
-        hqd_cntl,
-        CP_GFX_HQD_CNTL_RB_BLKSZ,
-        rb_bufsz.saturating_sub(2),
-    );
-    hqd_cntl = field_set(hqd_cntl, CP_GFX_HQD_CNTL_KMD_QUEUE, 0);
-    hqd_cntl = field_set(hqd_cntl, CP_GFX_HQD_CNTL_RB_NON_PRIV, 1);
+    hqd_cntl = CP_GFX_HQD_CNTL_RB_BUFSZ.set(hqd_cntl, rb_bufsz);
+    hqd_cntl = CP_GFX_HQD_CNTL_RB_BLKSZ.set(hqd_cntl, rb_bufsz.saturating_sub(2));
+    hqd_cntl = CP_GFX_HQD_CNTL_KMD_QUEUE.set(hqd_cntl, 0);
+    hqd_cntl = CP_GFX_HQD_CNTL_RB_NON_PRIV.set(hqd_cntl, 1);
 
     let mut db_cntl = CP_RB_DOORBELL_CONTROL_DEFAULT;
-    db_cntl = field_set(
-        db_cntl,
-        CP_RB_DOORBELL_CONTROL_DOORBELL_OFFSET,
-        q.doorbell_dword(),
-    );
-    db_cntl = field_set(db_cntl, CP_RB_DOORBELL_CONTROL_DOORBELL_EN, 1);
+    db_cntl = CP_RB_DOORBELL_CONTROL_DOORBELL_OFFSET.set(db_cntl, q.doorbell_dword());
+    db_cntl = CP_RB_DOORBELL_CONTROL_DOORBELL_EN.set(db_cntl, 1);
 
     p.vram_write32(m.at(GMQD_SHADOW_BASE_LO), shadow_va as u32);
     p.vram_write32(m.at(GMQD_SHADOW_BASE_HI), (shadow_va >> 32) as u32);

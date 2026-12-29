@@ -20,7 +20,6 @@ use std::{format, panic, vec};
 
 use super::card::{Card, Open, level};
 use super::device::Whole;
-use super::discovery_defs::OSSSYS_HWID;
 use super::error::{Error, ErrorKind};
 use super::iface::{Engine, IndirectBuffer, MAX_QUEUES};
 use super::ih::v7_0::{IH_RING_ENTRIES, IrqEvent, IrqHandler, PlatformIrqIo};
@@ -29,9 +28,7 @@ use super::ledger::Op;
 use super::mem::{BLOCK_SIZE, PAGE_SIZE, PAGES_PER_BLOCK, VramBlock};
 use super::mock::{Choice, MockPlatform, Reach, Target, Walker, What, Which, draw, vram_at};
 use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
-use super::platform::{
-    DmaBuf, FenceWord, Platform, block, field_set, ring_doorbell, rreg32, wreg32,
-};
+use super::platform::{DmaBuf, FenceWord, Platform, block, ring_doorbell, rreg32, wreg32};
 use super::pm4::{HANG_MS, Pm4Builder, RING_UNITS};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
 use super::sync::{Solo, Token};
@@ -2228,17 +2225,11 @@ fn each_invariant_refuses_what_it_forbids() {
     // A ring that overflowed with the flag held clear.
     let mut world = small_world();
     let p = &world.p;
-    let cntl = world.change(|whole, _| {
-        whole
-            .props()
-            .ips
-            .reg_offset(OSSSYS_HWID, IH_RB_CNTL)
-            .unwrap()
-    });
+    let cntl = world.change(|whole, _| whole.props().ips.reg_at(IH_RB_CNTL).unwrap());
     wreg32(
         p,
         cntl,
-        field_set(rreg32(p, cntl), IH_RB_CNTL_WPTR_OVERFLOW_CLEAR, 1),
+        IH_RB_CNTL_WPTR_OVERFLOW_CLEAR.set(rreg32(p, cntl), 1),
     );
     for i in 0..IH_RING_ENTRIES as u64 {
         world.write(0, 5, 0, 0, i << 32, 1);

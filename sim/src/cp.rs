@@ -8,7 +8,6 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use stel_core::discovery_defs::GC_HWID;
 use stel_core::error::Error;
 use stel_core::gc::v12_0_regs as gc;
 use stel_core::pm4_defs as p;
@@ -49,7 +48,7 @@ pub struct Cp {
 impl Cp {
     pub fn new(ips: &IpTable) -> Result<Cp, Error> {
         let at = |reg: Reg| {
-            let dword = ips.reg_offset(GC_HWID, reg)?.dword();
+            let dword = ips.reg_at(reg)?.dword();
             Ok::<_, Error>((dword - p::PACKET3_SET_SH_REG_START) as usize)
         };
         Ok(Cp {

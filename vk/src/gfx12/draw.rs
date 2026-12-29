@@ -4,7 +4,6 @@ use stel_core::gc::v12_0_cb::{ColorTarget, TARGETS, color_target, no_color_targe
 use stel_core::gc::v12_0_db::{DepthTarget, depth_target, no_depth_target};
 use stel_core::gc::v12_0_rsrc::attr_ring;
 use stel_core::gc::{v12_0_cb_defs as e, v12_0_regs as r};
-use stel_core::platform::{field_get, field_set};
 use stel_core::pm4::Pm4Builder;
 use stel_core::pm4_defs::{PACKET3_INDEX_BASE, PACKET3_INDEX_BUFFER_SIZE, PACKET3_SET_BASE};
 use stel_core::pm4_fields::{
@@ -120,7 +119,7 @@ pub(crate) fn emit_draw(
     res: &DrawResources,
     draw: Draw,
 ) -> Result<(), Error> {
-    let tile_pipes = 1 << field_get(gb_addr_config, r::GB_ADDR_CONFIG_NUM_PIPES);
+    let tile_pipes = 1 << r::GB_ADDR_CONFIG_NUM_PIPES.get(gb_addr_config);
     emit_state(w, made, tile_pipes, st, rendering)?;
     let program = Program {
         pipe: res.pipe,
@@ -601,27 +600,19 @@ fn emit_coverage(w: &mut Regs, k: &Coverage) -> Result<(), Error> {
     let max_dist = [0, 4, 6, 7][log_samples as usize];
     w.set(
         r::PA_SC_SAMPLE_PROPERTIES,
-        &[field_set(
-            0,
-            r::PA_SC_SAMPLE_PROPERTIES_MAX_SAMPLE_DIST,
-            max_dist,
-        )],
+        &[r::PA_SC_SAMPLE_PROPERTIES_MAX_SAMPLE_DIST.set(0, max_dist)],
     )?;
     let mut eqaa = fields(&[
         (r::DB_EQAA_HIGH_QUALITY_INTERSECTIONS, 1),
         (r::DB_EQAA_STATIC_ANCHOR_ASSOCIATIONS, 1),
     ]);
     if msaa {
-        eqaa = field_set(eqaa, r::DB_EQAA_MASK_EXPORT_NUM_SAMPLES, log_samples);
-        eqaa = field_set(eqaa, r::DB_EQAA_ALPHA_TO_MASK_NUM_SAMPLES, log_samples);
+        eqaa = r::DB_EQAA_MASK_EXPORT_NUM_SAMPLES.set(eqaa, log_samples);
+        eqaa = r::DB_EQAA_ALPHA_TO_MASK_NUM_SAMPLES.set(eqaa, log_samples);
     }
     w.set(r::DB_EQAA, &[eqaa])?;
     emit_sample_locations(w, samples)?;
-    let conservative = field_set(
-        0,
-        r::PA_SC_CONSERVATIVE_RASTERIZATION_CNTL_NULL_SQUAD_AA_MASK_ENABLE,
-        1,
-    );
+    let conservative = r::PA_SC_CONSERVATIVE_RASTERIZATION_CNTL_NULL_SQUAD_AA_MASK_ENABLE.set(0, 1);
     w.set(r::PA_SC_CONSERVATIVE_RASTERIZATION_CNTL, &[conservative])?;
     // Each bit is one combination of the four cliprects; all pass when none is set.
     w.set(r::PA_SC_CLIPRECT_RULE, &[0xffff])?;
@@ -662,11 +653,7 @@ fn emit_coverage(w: &mut Regs, k: &Coverage) -> Result<(), Error> {
     };
     w.set(
         r::PA_CL_VRS_CNTL,
-        &[field_set(
-            0,
-            r::PA_CL_VRS_CNTL_SAMPLE_ITER_COMBINER_MODE,
-            vrs,
-        )],
+        &[r::PA_CL_VRS_CNTL_SAMPLE_ITER_COMBINER_MODE.set(0, vrs)],
     )?;
     // Binning off; gfx12 still wants 128x128 bins named (2 = log2(128) - 5).
     let binner = fields(&[
@@ -691,15 +678,8 @@ fn emit_guardband(w: &mut Regs, v: &VkViewport, ra: &Raster) -> Result<(), Error
         r::PA_CL_GB_VERT_CLIP_ADJ,
         &[g.clip[1], g.discard[1], g.clip[0], g.discard[0]].map(f32::to_bits),
     )?;
-    let offset = field_set(
-        0,
-        r::PA_SU_HARDWARE_SCREEN_OFFSET_HW_SCREEN_OFFSET_X,
-        g.offset[0] >> 4,
-    ) | field_set(
-        0,
-        r::PA_SU_HARDWARE_SCREEN_OFFSET_HW_SCREEN_OFFSET_Y,
-        g.offset[1] >> 4,
-    );
+    let offset = r::PA_SU_HARDWARE_SCREEN_OFFSET_HW_SCREEN_OFFSET_X.set(0, g.offset[0] >> 4)
+        | r::PA_SU_HARDWARE_SCREEN_OFFSET_HW_SCREEN_OFFSET_Y.set(0, g.offset[1] >> 4);
     w.set(r::PA_SU_HARDWARE_SCREEN_OFFSET, &[offset])
 }
 
@@ -815,7 +795,7 @@ fn emit_viewport(w: &mut Regs, v: &VkViewport, ra: &Raster, has_depth: bool) -> 
     ];
     w.set(r::PA_CL_VPORT_XSCALE, &values.map(f32::to_bits))?;
     let off = !ra.depth_clamp && !has_depth;
-    let control = field_set(0, r::DB_VIEWPORT_CONTROL_DISABLE_VIEWPORT_CLAMP, off as u32);
+    let control = r::DB_VIEWPORT_CONTROL_DISABLE_VIEWPORT_CLAMP.set(0, off as u32);
     w.set(r::DB_VIEWPORT_CONTROL, &[control])
 }
 
@@ -877,25 +857,17 @@ fn emit_raster(w: &mut Regs, ra: &Raster) -> Result<(), Error> {
 
     // Line width in eighths of a pixel.
     let width = (ra.line_width * 8.0).clamp(0.0, 65535.0) as u32;
-    let line = field_set(0, r::PA_SU_LINE_CNTL_WIDTH, width);
+    let line = r::PA_SU_LINE_CNTL_WIDTH.set(0, width);
     w.set(r::PA_SU_LINE_CNTL, &[line])?;
     // A rectangular line ends square to its direction; every other kind
     // ends along an axis, as the card's own lines do.
     let square = ra.line_mode == VK_LINE_RASTERIZATION_MODE_RECTANGULAR;
-    let ends = field_set(
-        0,
-        r::PA_SC_LINE_CNTL_PERPENDICULAR_ENDCAP_ENA,
-        square as u32,
-    );
+    let ends = r::PA_SC_LINE_CNTL_PERPENDICULAR_ENDCAP_ENA.set(0, square as u32);
     w.set(r::PA_SC_LINE_CNTL, &[ends])?;
     // Stippling restarts with each line of a list, and with each strip.
     let list = ra.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST
         || ra.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY;
-    let reset = field_set(
-        0,
-        r::PA_SC_LINE_STIPPLE_RESET_AUTO_RESET_CNTL,
-        if list { 1 } else { 2 },
-    );
+    let reset = r::PA_SC_LINE_STIPPLE_RESET_AUTO_RESET_CNTL.set(0, if list { 1 } else { 2 });
     w.set(r::PA_SC_LINE_STIPPLE_RESET, &[reset])?;
 
     let unclipped = !ra.depth_clip as u32;
@@ -927,7 +899,7 @@ fn emit_raster(w: &mut Regs, ra: &Raster) -> Result<(), Error> {
     // mesa writes the primitive type with index 1 on every gfx9 and later
     // (`ac_cmdbuf_set_ucfg_reg_idx`); AMD's gfx12 packet table calls that
     // index reserved. mesa is what has run on the card, so it is followed.
-    let prim = field_set(0, r::VGT_PRIMITIVE_TYPE_PRIM_TYPE, prim);
+    let prim = r::VGT_PRIMITIVE_TYPE_PRIM_TYPE.set(0, prim);
     w.set_index(r::VGT_PRIMITIVE_TYPE, 1, prim)?;
 
     // Draws without indices ignore restarting (radv keeps the hardware's
@@ -948,10 +920,7 @@ fn emit_source(w: &mut Regs, st: &State, draw: Draw) -> Result<(), Error> {
     if let Draw::Indirect { va, .. } = draw {
         // The base the indirect draw packet's offsets count from (radv
         // writes the command's own address and offset 0).
-        let base = fields(&[(
-            PFP_SET_BASE_BASE_INDEX.1,
-            PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE,
-        )]);
+        let base = (PFP_SET_BASE_BASE_INDEX.1).set(0, PFP_SET_BASE_BASE_INDEX_PATCH_TABLE_BASE);
         let header = Pm4Builder::type3_header(PACKET3_SET_BASE, 3);
         w.p.put(&[header, base, va as u32, (va >> 32) as u32])?;
     }
@@ -975,7 +944,7 @@ fn emit_index(w: &mut Regs, st: &State, draw: Draw) -> Result<(), Error> {
     let size = if ty == VK_INDEX_TYPE_UINT16 { 2 } else { 4 };
     let count = (bytes / size).saturating_sub(first as u64);
     let start = va + first as u64 * size;
-    let value = field_set(0, r::VGT_INDEX_TYPE_INDEX_TYPE, hw);
+    let value = r::VGT_INDEX_TYPE_INDEX_TYPE.set(0, hw);
     let index = PFP_SET_UCONFIG_REG_INDEX_INDEX_INDEX_TYPE;
     w.set_index(r::VGT_INDEX_TYPE, index, value)?;
     if st.draw.raster.primitive_restart {
@@ -993,7 +962,6 @@ fn emit_index(w: &mut Regs, st: &State, draw: Draw) -> Result<(), Error> {
 mod tests {
     use std::collections::HashMap;
 
-    use stel_core::discovery_defs::GC_HWID;
     use stel_core::gc::v12_0_cb::{ColorEncoding, ColorTarget, TARGETS};
     use stel_core::gc::v12_0_cb_defs::{COLOR_8_8_8_8, NUMBER_UNORM, SWAP_ALT};
     use stel_core::gc::v12_0_surface::{Dim, Tiling};
@@ -1002,7 +970,7 @@ mod tests {
         PACKET3_SET_UCONFIG_REG_INDEX, PACKET3_SET_UCONFIG_REG_START,
     };
     use stel_core::props::IpTable;
-    use stel_core::reg::{Field, Reg};
+    use stel_core::reg::{Reg, RegField};
 
     use super::*;
     use crate::blend::Attachment;
@@ -1024,7 +992,7 @@ mod tests {
 
     impl Written {
         fn reg(&self, reg: Reg) -> u32 {
-            self.regs[&self.ips.reg_offset(GC_HWID, reg).unwrap().dword()]
+            self.regs[&self.ips.reg_at(reg).unwrap().dword()]
         }
     }
 
@@ -1168,7 +1136,7 @@ mod tests {
             (r::PA_SC_SCREEN_SCISSOR_BR, 0x003c_0064),
             (r::CB_COLOR0_INFO, 0x0002_880a),
             (r::CB_COLOR0_BASE, 0x2345_6789),
-            (r::CB_COLOR0_INFO.after(r::CB_COLOR_EXT_INSTANCE_DWORDS), 0),
+            (r::CB_COLOR0_INFO.nth(1).unwrap(), 0),
             (r::CB_TARGET_MASK, 0xf),
             (r::CB_COLOR_CONTROL, 0x00cc_0010),
             (r::CB_BLEND0_CONTROL, 0),
@@ -1422,7 +1390,7 @@ mod tests {
         #[derive(Clone, Copy)]
         struct FieldExpect {
             reg: Reg,
-            field: Field,
+            field: RegField,
             want: u32,
         }
         let f_exp = |reg, field, want| FieldExpect { reg, field, want };
@@ -1441,7 +1409,7 @@ mod tests {
                 assert_eq!(w.reg(reg), want, "{reg:?}");
             }
             for &fe in fields {
-                assert_eq!(field_get(w.reg(fe.reg), fe.field), fe.want, "{:?}", fe.reg);
+                assert_eq!(fe.field.get(w.reg(fe.reg)), fe.want, "{:?}", fe.reg);
             }
             clear.push
         };

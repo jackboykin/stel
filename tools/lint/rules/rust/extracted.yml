@@ -14,4 +14,4 @@ rule:
   has:
     field: function
     kind: scoped_identifier
-    regex: (^|::)(Reg|RegAt|Field)::extracted$
+    regex: (^|::)(Reg|RegAt|Field|RegField)::extracted$

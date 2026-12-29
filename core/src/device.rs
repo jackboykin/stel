@@ -4,6 +4,7 @@ use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU8, Ordering};
 
+use super::bus::Bus;
 use super::card::level;
 use super::dcn::v4_1_0::{self as dcn4, Aux, CursorImage, Plane, Route, Scan};
 pub use super::dcn::v4_1_0::{CURSOR_SIDE, Plug, Plugs};
@@ -302,7 +303,7 @@ impl Pipe {
     pub fn flip<P: Platform>(&self, p: &P, ips: &IpTable, scanout: Scanout) -> Result<(), Error> {
         let size = [self.lit.surface.width, self.lit.surface.height];
         let plane = self.vram.surface_at(p, size, scanout)?;
-        dcn4::flip(p, ips, self.route, plane)
+        dcn4::flip(Bus::new(p, ips), self.route, plane)
     }
 
     pub fn cursor<P: Platform>(
@@ -311,24 +312,25 @@ impl Pipe {
         ips: &IpTable,
         at: Option<CursorAt>,
     ) -> Result<(), Error> {
+        let bus = Bus::new(p, ips);
         let Some(CursorAt { vram_offset, x, y }) = at else {
-            return dcn4::cursor(p, ips, self.route, None);
+            return dcn4::cursor(bus, self.route, None);
         };
         let side = u64::from(CURSOR_SIDE);
-        let mc_addr =
-            (self.vram).scanned(p, "a cursor in vram", vram_offset, 4096, side * side * 4)?;
+        let mc_addr = (self.vram).scanned(
+            bus.p,
+            "a cursor in vram",
+            vram_offset,
+            4096,
+            side * side * 4,
+        )?;
         let active = [self.lit.timing.h.active, self.lit.timing.v.active];
         let shown = dcn4::place(x, y, active).map(|(at, hot)| CursorImage { mc_addr, at, hot });
-        dcn4::cursor(p, ips, self.route, shown)
+        dcn4::cursor(bus, self.route, shown)
     }
 
-    pub fn shows<P: Platform>(
-        &self,
-        p: &P,
-        ips: &IpTable,
-        vram_offset: u64,
-    ) -> Result<bool, Error> {
-        dcn4::shows(p, ips, self.lit.pipe, self.vram.gmc.vram_to_mc(vram_offset))
+    pub fn shows<P: Platform>(&self, bus: Bus<'_, P>, vram_offset: u64) -> Result<bool, Error> {
+        dcn4::shows(bus, self.route, self.vram.gmc.vram_to_mc(vram_offset))
     }
 }
 
@@ -357,7 +359,7 @@ impl Screen {
     ) {
         let (fb, vram) = (gmc.fb_base, props.vram_size_bytes);
         let (lit, scan) = route
-            .and_then(|route| dcn4::lit_display(p, &props.ips, route, fb, vram))
+            .and_then(|route| dcn4::lit_display(Bus::new(p, &props.ips), route, fb, vram))
             .unzip();
         (self.lit, self.scan) = (lit.unwrap_or_default(), scan);
     }
@@ -876,13 +878,13 @@ impl<R: RawLock> Whole<R> {
         let route = self.core.route()?;
         // A picture scaled from another surface, as the firmware may leave,
         // is blanked, for the planner to show the one asked for.
-        let ips = &self.core.props.ips;
+        let bus = self.core.bus(p);
         if target.is_some()
-            && dcn4::timing_mode(p, ips, route)?.is_some()
-            && dcn4::picture(p, ips, route)? == Picture::Live
-            && !dcn4::unscaled(p, ips, route)?
+            && dcn4::timing_mode(bus, route)?.is_some()
+            && dcn4::picture(bus, route)? == Picture::Live
+            && !dcn4::unscaled(bus, route)?
         {
-            dcn4::blank_picture(p, ips, route).await?;
+            dcn4::blank_picture(bus, route).await?;
         }
         let mut pipe = DisplayPipe {
             whole: self,
@@ -896,7 +898,7 @@ impl<R: RawLock> Whole<R> {
         wire::settle(&mut pipe, target.map(|(target, _)| target)).await?;
         // A picture already shown is of another surface.
         match target {
-            Some((_, plane)) => dcn4::flip(p, ips, route, plane),
+            Some((_, plane)) => dcn4::flip(bus, route, plane),
             None => Ok(()),
         }
     }
@@ -925,7 +927,7 @@ impl<R: RawLock> Whole<R> {
     ) -> Result<bool, Error> {
         self.live()?;
         let connector = self.core.connector(self.display_connector()?)?;
-        let plugged = dcn4::plugged(p, &self.core.props.ips, &connector)?;
+        let plugged = dcn4::plugged(self.core.bus(p), &connector)?;
         let Some((mode, scanout)) = shown.filter(|_| plugged) else {
             self.settle_pipe(p, held, screen, connector, None).await?;
             self.core.refresh_display(p, screen);
@@ -1295,7 +1297,7 @@ impl<R: RawLock> Whole<R> {
                     let vbios = Vbios::read(p, ips, rest)?.image()?;
                     let image = MicroImage::parse(blob)?;
                     self.psp(p, held, async |psp| {
-                        Micro::start(p, ips, gmc, psp, block, &image, vbios).await
+                        Micro::start(self.core.bus(p), gmc, psp, block, &image, vbios).await
                     })
                     .await
                 }
@@ -1331,7 +1333,7 @@ impl<R: RawLock> Whole<R> {
         held: &mut Token<level::Display>,
         block: VramBlock,
     ) -> Result<(), Error> {
-        Micro::stop(p, &self.core.props.ips).await?;
+        Micro::stop(self.core.bus(p)).await?;
         self.books(held, |books| books.vram.free_block(block));
         Ok(())
     }
@@ -1344,7 +1346,7 @@ impl<R: RawLock> Whole<R> {
         self.live()?;
         let mut screen = self.core.screen.take(p, held).await;
         let micro = require_micro(&mut screen.micro)?;
-        micro.probe(p, &self.core.props.ips).await
+        micro.probe(self.core.bus(p)).await
     }
 
     pub async fn create_video_queue<P: Platform>(
@@ -1620,7 +1622,7 @@ impl<R: RawLock> Whole<R> {
 
     pub fn plugged<P: Platform>(&self, p: &P, index: usize) -> Result<bool, Error> {
         let connector = self.core.connector(index)?;
-        dcn4::plugged(p, &self.core.props.ips, &connector)
+        dcn4::plugged(self.core.bus(p), &connector)
     }
 
     pub async fn aux<'a, P: Platform>(
@@ -1633,7 +1635,7 @@ impl<R: RawLock> Whole<R> {
 
     pub fn phy_stands<P: Platform>(&self, p: &P, index: usize) -> Result<bool, Error> {
         let connector = self.core.connector(index)?;
-        Ok(link::lanes(p, &self.core.props.ips, &connector)?.is_some())
+        Ok(link::lanes(self.core.bus(p), &connector)?.is_some())
     }
 
     pub async fn train_link<P: Platform>(
@@ -1646,13 +1648,13 @@ impl<R: RawLock> Whole<R> {
     ) -> Result<Drive, Error> {
         self.live()?;
         let connector = self.core.connector(index)?;
-        let ips = &self.core.props.ips;
+        let bus = self.core.bus(p);
         let mut screen = self.core.screen.take(p, held).await;
         let micro = require_micro(&mut screen.micro)?;
-        let mut aux = Aux::open(p, ips, &connector).await?;
-        link::enable(p, ips, micro, &connector, link).await?;
+        let mut aux = Aux::open(bus, &connector).await?;
+        link::enable(bus, micro, &connector, link).await?;
         caps::power_up(&mut aux).await?;
-        link::train(p, ips, micro, &connector, &mut aux, caps, link).await
+        link::train(bus, micro, &connector, &mut aux, caps, link).await
     }
 
     pub async fn link_holds<P: Platform>(
@@ -1665,10 +1667,10 @@ impl<R: RawLock> Whole<R> {
         self.live()?;
         let connector = self.core.connector(index)?;
         let _screen = self.core.screen.take(p, held).await;
-        if link::lanes(p, &self.core.props.ips, &connector)?.is_none() {
+        if link::lanes(self.core.bus(p), &connector)?.is_none() {
             return Ok(false);
         }
-        let mut aux = Aux::open(p, &self.core.props.ips, &connector).await?;
+        let mut aux = Aux::open(self.core.bus(p), &connector).await?;
         train::holds(&mut aux, link).await
     }
 
@@ -1680,11 +1682,11 @@ impl<R: RawLock> Whole<R> {
     ) -> Result<(), Error> {
         self.live()?;
         let connector = self.core.connector(index)?;
-        let ips = &self.core.props.ips;
+        let bus = self.core.bus(p);
         let mut screen = self.core.screen.take(p, held).await;
-        let sleep = if dcn4::plugged(p, ips, &connector)? {
+        let sleep = if dcn4::plugged(bus, &connector)? {
             async {
-                let mut aux = Aux::open(p, ips, &connector).await?;
+                let mut aux = Aux::open(bus, &connector).await?;
                 caps::power_down(&mut aux).await
             }
             .await
@@ -1692,7 +1694,7 @@ impl<R: RawLock> Whole<R> {
             Ok(())
         };
         let micro = require_micro(&mut screen.micro)?;
-        let off = link::disable(p, ips, micro, &connector).await;
+        let off = link::disable(bus, micro, &connector).await;
         off.and(sleep)
     }
 
@@ -2409,7 +2411,7 @@ impl<P: Host> Device<P> {
 
     pub fn shows(&mut self, vram_offset: u64) -> Result<bool, Error> {
         let pipe = self.pipe()?;
-        pipe.shows(&self.platform, &self.whole.props().ips, vram_offset)
+        pipe.shows(self.whole.core.bus(&self.platform), vram_offset)
     }
 
     pub fn edid(&mut self, into: &mut [u8]) -> Result<usize, Error> {
@@ -2806,6 +2808,10 @@ impl<P: Host> Device<P> {
 }
 
 impl<R: RawLock> Core<R> {
+    fn bus<'a, P: Platform>(&'a self, p: &'a P) -> Bus<'a, P> {
+        Bus::new(p, &self.props.ips)
+    }
+
     fn connector(&self, index: usize) -> Result<Connector, Error> {
         let connectors = self.props.connectors.as_slice();
         connectors.get(index).copied().ok_or(
@@ -2817,7 +2823,7 @@ impl<R: RawLock> Core<R> {
 
     async fn aux<'a, P: Platform>(&'a self, p: &'a P, index: usize) -> Result<Aux<'a, P>, Error> {
         let connector = self.connector(index)?;
-        Aux::open(p, &self.props.ips, &connector).await
+        Aux::open(self.bus(p), &connector).await
     }
 
     fn route(&self) -> Result<Route, Error> {
@@ -2839,11 +2845,11 @@ impl<R: RawLock> Core<R> {
     /// The route of the first displayport a monitor is plugged into, else
     /// of the first displayport.
     fn display_route<P: Platform>(&self, p: &P) -> Option<Route> {
-        let ips = &self.props.ips;
+        let bus = self.bus(p);
         let mut ports = (self.props.connectors.as_slice().iter())
             .filter(|c| c.kind == ConnectorKind::DisplayPort);
         let first = ports.clone().next();
-        let plugged = ports.find(|c| dcn4::plugged(p, ips, c).unwrap_or(false));
+        let plugged = ports.find(|c| dcn4::plugged(bus, c).unwrap_or(false));
         plugged.or(first).map(|c| Route::of(c.phy))
     }
 
@@ -2881,14 +2887,14 @@ impl<R: RawLock> Core<R> {
     /// runs only once those it needs are done.
     async fn end_display<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
         let route = self.route()?;
-        dcn4::blank_picture(p, &self.props.ips, route).await?;
-        dcn4::stop_stream(p, &self.props.ips, route).await?;
+        dcn4::blank_picture(self.bus(p), route).await?;
+        dcn4::stop_stream(self.bus(p), route).await?;
         let slept = async {
             let c = self.display_connector()?;
             caps::power_down(&mut self.aux(p, c).await?).await
         }
         .await;
-        dcn4::stop_timing(p, &self.props.ips, route).await?;
+        dcn4::stop_timing(self.bus(p), route).await?;
         slept
     }
 
@@ -2929,8 +2935,8 @@ impl<R: RawLock> Core<R> {
     }
 
     async fn settle_display<P: Platform>(&mut self, p: &P, arena: Arena) -> Result<(), Error> {
-        dcn4::guard_bus(p, &self.props.ips);
-        let lit = dcn4::lit_route(p, &self.props.ips);
+        dcn4::guard_bus(self.bus(p));
+        let lit = dcn4::lit_route(self.bus(p));
         self.route = lit.or_else(|| self.display_route(p));
         let screen = self.screen.get_mut();
         screen.refresh(p, &self.props, &self.gmc, self.route);
@@ -2938,7 +2944,7 @@ impl<R: RawLock> Core<R> {
         if shown.lit && arena.overlaps_surface(shown.surface) {
             self.darken(p).await;
         } else if let Some(route) = lit {
-            dcn4::adopt(p, &self.props.ips, route).await?;
+            dcn4::adopt(self.bus(p), route).await?;
         }
         init_vram_reservations(&mut self.books.get_mut().vram, &self.props, arena)
     }
@@ -3207,7 +3213,7 @@ impl<R: RawLock> Core<R> {
         self.handoff_hash = fw.hash;
 
         read_connectors(p, staging, &mut self.props)?;
-        let plugs = dcn4::plugs(&self.props.ips, self.props.connectors.as_slice())?;
+        let plugs = dcn4::plugs(self.bus(p), self.props.connectors.as_slice())?;
         subs.plugs.write(plugs);
 
         self.settle_display(p, arena).await?;
@@ -3240,7 +3246,7 @@ impl<R: RawLock> Core<R> {
     ) -> Result<AlwaysOnOut, Error> {
         nbif6::init(p, &self.props.ips)?;
         read_connectors(p, staging, &mut self.props)?;
-        let plugs = dcn4::plugs(&self.props.ips, self.props.connectors.as_slice())?;
+        let plugs = dcn4::plugs(self.bus(p), self.props.connectors.as_slice())?;
         plugs_slot.write(plugs);
         self.hdp = Hdp::find(&self.props.ips)?;
         self.gmc = gmc12::probe_aperture(p, &self.props.ips, self.props.vram_size_bytes)?;
@@ -3881,10 +3887,14 @@ struct DisplayPipe<'a, P: Platform, R: RawLock> {
 impl<P: Platform, R: RawLock> DisplayPipe<'_, P, R> {
     async fn with_micro<T>(
         &mut self,
-        f: impl AsyncFnOnce(&P, &IpTable, &mut Micro) -> Result<T, Error>,
+        f: impl AsyncFnOnce(Bus<'_, P>, &mut Micro) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let micro = self.whole.micro(self.p, self.held, self.screen).await?;
-        f(self.p, &self.whole.core.props.ips, micro).await
+        f(self.whole.core.bus(self.p), micro).await
+    }
+
+    fn bus(&self) -> Bus<'_, P> {
+        self.whole.core.bus(self.p)
     }
 }
 
@@ -3895,49 +3905,49 @@ impl<P: Platform, R: RawLock> DisplayBlock for DisplayPipe<'_, P, R> {
         Self: 'a;
 
     fn plugged(&mut self) -> Result<bool, Error> {
-        dcn4::plugged(self.p, &self.whole.core.props.ips, &self.connector)
+        dcn4::plugged(self.bus(), &self.connector)
     }
 
     async fn aux(&mut self) -> Result<Aux<'_, P>, Error> {
-        Aux::open(self.p, &self.whole.core.props.ips, &self.connector).await
+        Aux::open(self.bus(), &self.connector).await
     }
 
     fn timing_mode(&mut self) -> Result<Option<Mode>, Error> {
-        dcn4::timing_mode(self.p, &self.whole.core.props.ips, self.route)
+        dcn4::timing_mode(self.bus(), self.route)
     }
 
     fn picture(&mut self) -> Result<Picture, Error> {
-        dcn4::picture(self.p, &self.whole.core.props.ips, self.route)
+        dcn4::picture(self.bus(), self.route)
     }
 
     fn stream_on(&mut self) -> Result<bool, Error> {
-        dcn4::stream_on(self.p, &self.whole.core.props.ips, self.route)
+        dcn4::stream_on(self.bus(), self.route)
     }
 
     fn phy_lanes(&mut self) -> Result<Option<u8>, Error> {
-        link::lanes(self.p, &self.whole.core.props.ips, &self.connector)
+        link::lanes(self.bus(), &self.connector)
     }
 
     fn phy_trained(&mut self) -> Result<bool, Error> {
-        link::training_complete(self.p, &self.whole.core.props.ips, &self.connector)
+        link::training_complete(self.bus(), &self.connector)
     }
 
     /// A reset leaves the pipe gated and the block's clocks free to stop
     /// (`DMU_CLK_CNTL`); the microcontroller sets the block up as it boots,
     /// as amdgpu boots it first, so it starts before the pipe powers up.
     async fn start_timing(&mut self, mode: &Mode) -> Result<(), Error> {
-        if dcn4::gated(self.p, &self.whole.core.props.ips, self.route)? {
+        if dcn4::gated(self.bus(), self.route)? {
             (self.whole).micro(self.p, self.held, self.screen).await?;
         }
-        dcn4::start_timing(self.p, &self.whole.core.props.ips, self.route, mode).await
+        dcn4::start_timing(self.bus(), self.route, mode).await
     }
 
     async fn stop_timing(&mut self) -> Result<(), Error> {
-        dcn4::stop_timing(self.p, &self.whole.core.props.ips, self.route).await
+        dcn4::stop_timing(self.bus(), self.route).await
     }
 
     async fn blank_picture(&mut self) -> Result<(), Error> {
-        dcn4::blank_picture(self.p, &self.whole.core.props.ips, self.route).await
+        dcn4::blank_picture(self.bus(), self.route).await
     }
 
     fn show_picture(&mut self) -> Result<(), Error> {
@@ -3946,38 +3956,37 @@ impl<P: Platform, R: RawLock> DisplayBlock for DisplayPipe<'_, P, R> {
             self.route.be,
             0u8,
         ))?;
-        dcn4::show_picture(self.p, &self.whole.core.props.ips, self.route, plane)
+        dcn4::show_picture(self.bus(), self.route, plane)
     }
 
     async fn start_stream(&mut self, mode: &Mode, link: Link) -> Result<(), Error> {
-        let (p, ips) = (self.p, &self.whole.core.props.ips);
-        dcn4::start_stream(p, ips, self.route, mode, link.lane_mbps).await
+        dcn4::start_stream(self.bus(), self.route, mode, link.lane_mbps).await
     }
 
     async fn stop_stream(&mut self) -> Result<(), Error> {
-        dcn4::stop_stream(self.p, &self.whole.core.props.ips, self.route).await
+        dcn4::stop_stream(self.bus(), self.route).await
     }
 
     async fn enable_phy(&mut self, link: Link) -> Result<(), Error> {
         let c = self.connector;
-        self.with_micro(async |p, ips, micro| link::enable(p, ips, micro, &c, link).await)
+        self.with_micro(async |bus, micro| link::enable(bus, micro, &c, link).await)
             .await
     }
 
     async fn disable_phy(&mut self) -> Result<(), Error> {
         let (c, route) = (self.connector, self.route);
-        self.with_micro(async |p, ips, micro| {
-            link::disable(p, ips, micro, &c).await?;
-            dcn4::disable_stream_encoder(p, ips, route)
+        self.with_micro(async |bus, micro| {
+            link::disable(bus, micro, &c).await?;
+            dcn4::disable_stream_encoder(bus, route)
         })
         .await
     }
 
     async fn train_link(&mut self, caps: &Caps, link: Link) -> Result<(), Error> {
         let c = self.connector;
-        self.with_micro(async |p, ips, micro| {
-            let mut aux = Aux::open(p, ips, &c).await?;
-            link::train(p, ips, micro, &c, &mut aux, caps, link)
+        self.with_micro(async |bus, micro| {
+            let mut aux = Aux::open(bus, &c).await?;
+            link::train(bus, micro, &c, &mut aux, caps, link)
                 .await
                 .map(|_| ())
         })

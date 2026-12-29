@@ -1,10 +1,9 @@
 use super::super::dcn::v4_1_0_regs as dcn;
 use super::super::ih::v7_0_regs::SOC15_IH_CLIENTID_DCE;
-use super::super::platform::{field_get, field_set};
-use super::super::reg::{Field, Reg};
+use super::super::reg::{Reg, RegField};
 use super::{BASE_DMU, OracleState};
 
-pub(super) const DETECTORS: usize = dcn::HPD_INSTANCES as usize;
+pub(super) const DETECTORS: usize = dcn::HPD0_DC_HPD_INT_STATUS.instances() as usize;
 
 const LINE_CONTEXTS: [u8; DETECTORS] = [
     dcn::DCN_1_0__CTXID__DC_HPD1_INT,
@@ -32,11 +31,11 @@ fn at(reg: Reg, detector: usize) -> u32 {
     let Some(at) = reg.at(BASE_DMU) else {
         panic!("the mock lists no base for the register");
     };
-    at.dword() + detector as u32 * dcn::HPD_INSTANCE_DWORDS
+    at.dword() + detector as u32 * dcn::HPD0_DC_HPD_INT_STATUS.dwords()
 }
 
-fn set(word: u32, field: Field) -> bool {
-    field_get(word, field) != 0
+fn set(word: u32, field: RegField) -> bool {
+    field.get(word) != 0
 }
 
 impl OracleState {
@@ -85,14 +84,12 @@ impl OracleState {
             };
             let since = if sense == was { since } else { now };
             d.sensed = Some((sense, since));
-            let delay = field_get(
-                filter,
-                if sense {
-                    dcn::HPD0_DC_HPD_TOGGLE_FILT_CNTL_DC_HPD_CONNECT_INT_DELAY
-                } else {
-                    dcn::HPD0_DC_HPD_TOGGLE_FILT_CNTL_DC_HPD_DISCONNECT_INT_DELAY
-                },
-            );
+            let delay = (if sense {
+                dcn::HPD0_DC_HPD_TOGGLE_FILT_CNTL_DC_HPD_CONNECT_INT_DELAY
+            } else {
+                dcn::HPD0_DC_HPD_TOGGLE_FILT_CNTL_DC_HPD_DISCONNECT_INT_DELAY
+            })
+            .get(filter);
             if d.delayed == sense {
                 continue;
             }
@@ -111,21 +108,10 @@ impl OracleState {
         let n = self.hpd_of(addr, dcn::HPD0_DC_HPD_INT_STATUS)?;
         self.hpd_tick();
         let d = self.hpd[n];
-        let word = field_set(
-            self.reg(addr),
-            dcn::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE_DELAYED,
-            d.delayed.into(),
-        );
-        let word = field_set(
-            word,
-            dcn::HPD0_DC_HPD_INT_STATUS_DC_HPD_INT_STATUS,
-            d.status.into(),
-        );
-        Some(field_set(
-            word,
-            dcn::HPD0_DC_HPD_INT_STATUS_DC_HPD_RX_INT_STATUS,
-            d.pulsed.into(),
-        ))
+        let word =
+            dcn::HPD0_DC_HPD_INT_STATUS_DC_HPD_SENSE_DELAYED.set(self.reg(addr), d.delayed.into());
+        let word = dcn::HPD0_DC_HPD_INT_STATUS_DC_HPD_INT_STATUS.set(word, d.status.into());
+        Some(dcn::HPD0_DC_HPD_INT_STATUS_DC_HPD_RX_INT_STATUS.set(word, d.pulsed.into()))
     }
 
     pub(super) fn hpd_write(&mut self, addr: u32, val: u32) -> bool {

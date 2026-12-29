@@ -9,7 +9,6 @@ use std::vec::Vec;
 use super::super::gmc::mmhub_v4_1_0_regs as mh;
 use super::super::ih::v7_0_regs::{SOC21_IH_CLIENTID_VCN, VCN_5_0__SRCID__UVD_ENC_GENERAL_PURPOSE};
 use super::super::nbif::v6_3_1_regs as nbif;
-use super::super::platform::field_get;
 use super::super::psp::gfx_if_defs::{GFX_FW_TYPE_VCN, GFX_FW_TYPE_VCN0_RAM};
 use super::super::vcn::messages::{BODY_AT, ENGINE_BYTES};
 use super::super::vcn::{messages_defs as msg, v5_0_0_regs as vcn};
@@ -221,7 +220,7 @@ impl OracleState {
             SEM => self.vcn.sem = val & 1 != 0,
             RANGE_LO | RANGE_HI => _ = self.regs.insert(addr, val),
             REQ => {
-                let contexts = field_get(val, mh::MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ);
+                let contexts = mh::MMVM_INVALIDATE_ENG0_REQ_PER_VMID_INVALIDATE_REQ.get(val);
                 let answered = if self.vcn.sem { contexts } else { 0 };
                 // The engine answers whatever its range, and forgets only
                 // within it: one left as a reset leaves it forgets nothing.
@@ -240,24 +239,18 @@ impl OracleState {
             BASE_NBIF,
             nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL
         ));
-        let first = field_get(
-            port,
-            nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_RANGE_OFFSET,
-        );
-        let count = field_get(
-            port,
-            nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_RANGE_SIZE,
-        );
-        let routed = field_get(
-            port,
-            nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_ENABLE,
-        ) != 0
+        let first =
+            nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_RANGE_OFFSET.get(port);
+        let count =
+            nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_RANGE_SIZE.get(port);
+        let routed = nbif::GDC_S2A0_S2A_DOORBELL_ENTRY_4_CTRL_S2A_DOORBELL_PORT4_ENABLE.get(port)
+            != 0
             && (first..first + count).contains(&dword_index);
         let ctl_at = reg_addr!(BASE_VCN, vcn::VCN_RB1_DB_CTRL);
         let ctl = self.reg(ctl_at);
         let ours = routed
             && ctl & vcn::VCN_RB1_DB_CTRL_EN.mask() != 0
-            && field_get(ctl, vcn::VCN_RB1_DB_CTRL_OFFSET) == dword_index;
+            && vcn::VCN_RB1_DB_CTRL_OFFSET.get(ctl) == dword_index;
         if ours && !self.vcn.posted {
             self.regs.insert(ctl_at, ctl | 1 << 31);
             self.vcn.wptr = val as u32 & vcn::UVD_RB_WPTR_RB_WPTR.mask();

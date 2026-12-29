@@ -19,7 +19,6 @@
 //! core reads fills, so a reader's checker can tell one entry from another.
 
 use super::super::ih::v7_0_regs as ih;
-use super::super::platform::field_get;
 use super::{BASE_OSSSYS, MOCK_MC_BASE, OracleState};
 
 const ENTRY_BYTES: u32 = 32;
@@ -43,8 +42,7 @@ impl OracleState {
     /// The ring's bytes, if it is enabled.
     fn ih_bytes(&self) -> Option<u32> {
         let cntl = self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_CNTL));
-        (field_get(cntl, ih::IH_RB_CNTL_RB_ENABLE) != 0)
-            .then(|| 4 << field_get(cntl, ih::IH_RB_CNTL_RB_SIZE))
+        (ih::IH_RB_CNTL_RB_ENABLE.get(cntl) != 0).then(|| 4 << ih::IH_RB_CNTL_RB_SIZE.get(cntl))
     }
 
     /// The card raises an interrupt, as a client and source would, for
@@ -68,18 +66,18 @@ impl OracleState {
         self.ih.wptr = (at + ENTRY_BYTES) & (bytes - 1);
         if self.ih.lapped || self.ih.wptr == self.ih.rptr {
             self.ih.lapped = true;
-            let flags = field_get(cntl, ih::IH_RB_CNTL_WPTR_OVERFLOW_ENABLE) != 0;
+            let flags = ih::IH_RB_CNTL_WPTR_OVERFLOW_ENABLE.get(cntl) != 0;
             self.ih.overflow |= flags && !self.ih.clearing;
         }
         let wptr = self.ih_wptr();
-        if field_get(cntl, ih::IH_RB_CNTL_WPTR_WRITEBACK_ENABLE) != 0 {
+        if ih::IH_RB_CNTL_WPTR_WRITEBACK_ENABLE.get(cntl) != 0 {
             let wb = u64::from(self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_WPTR_ADDR_LO)))
                 | u64::from(self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_WPTR_ADDR_HI))) << 32;
             self.write_u32_vram(wb.wrapping_sub(MOCK_MC_BASE), wptr);
         }
         self.regs
             .insert(reg_addr!(BASE_OSSSYS, ih::IH_RB_WPTR), wptr);
-        self.ih.msi |= field_get(cntl, ih::IH_RB_CNTL_ENABLE_INTR) != 0;
+        self.ih.msi |= ih::IH_RB_CNTL_ENABLE_INTR.get(cntl) != 0;
     }
 
     fn ih_wptr(&self) -> u32 {
@@ -94,7 +92,7 @@ impl OracleState {
     /// The driver wrote one of the interrupt handler's registers.
     pub(super) fn ih_mmio_write(&mut self, addr: u32, val: u32) {
         if addr == reg_addr!(BASE_OSSSYS, ih::IH_RB_CNTL) {
-            let clearing = field_get(val, ih::IH_RB_CNTL_WPTR_OVERFLOW_CLEAR) != 0;
+            let clearing = ih::IH_RB_CNTL_WPTR_OVERFLOW_CLEAR.get(val) != 0;
             if clearing && !self.ih.clearing {
                 self.ih.overflow = false;
             }
@@ -113,8 +111,8 @@ impl OracleState {
     /// Returns whether it was.
     pub(super) fn ih_doorbell(&mut self, dword_index: u32, val: u64) -> bool {
         let db = self.reg(reg_addr!(BASE_OSSSYS, ih::IH_DOORBELL_RPTR));
-        let ours = field_get(db, ih::IH_DOORBELL_RPTR_ENABLE) != 0
-            && field_get(db, ih::IH_DOORBELL_RPTR_OFFSET) == dword_index;
+        let ours = ih::IH_DOORBELL_RPTR_ENABLE.get(db) != 0
+            && ih::IH_DOORBELL_RPTR_OFFSET.get(db) == dword_index;
         if ours {
             self.ih_read_to(val as u32);
         }
@@ -129,8 +127,8 @@ impl OracleState {
         self.ih.rptr = rptr & (bytes - 1) & !(ENTRY_BYTES - 1);
         self.ih.lapped = false;
         let cntl = self.reg(reg_addr!(BASE_OSSSYS, ih::IH_RB_CNTL));
-        if field_get(cntl, ih::IH_RB_CNTL_RPTR_REARM) != 0 && self.ih.rptr != self.ih.wptr {
-            self.ih.msi |= field_get(cntl, ih::IH_RB_CNTL_ENABLE_INTR) != 0;
+        if ih::IH_RB_CNTL_RPTR_REARM.get(cntl) != 0 && self.ih.rptr != self.ih.wptr {
+            self.ih.msi |= ih::IH_RB_CNTL_ENABLE_INTR.get(cntl) != 0;
         }
     }
 

@@ -9,7 +9,7 @@ use super::dcn::v4_1_0_regs as dcn;
 use super::dcn::v4_1_0_regs::{DCN_1_0__SRCID__DC_HPD1_INT, DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT};
 use super::device::{CURSOR_SIDE, CursorAt, Device, Found, Work, handoff_record};
 use super::discovery::parse_discovery_binary;
-use super::discovery_defs::{DMU_HWID, GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
+use super::discovery_defs::{GC_HWID, MMHUB_HWID, MP0_HWID, MP1_HWID, NBIF_HWID};
 use super::dp::edid::{self, BLOCK};
 use super::edid::Mode;
 use super::error::{Error, ErrorKind};
@@ -488,27 +488,21 @@ fn an_adopted_card_invalidates_whatever_brought_it_up() {
     use super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
     let dev = Device::bring_up(MockPlatform::new(false, true)).unwrap();
     let ips = &dev.props().ips;
-    let engine = |hub, [lo, hi, next]: [super::reg::Reg; 3]| {
+    let engine = |[lo, hi, next]: [super::reg::Reg; 3]| {
         let ours = (next.offset() - lo.offset()) * 17;
-        [lo, hi].map(|reg| ips.reg_offset(hub, reg).unwrap().after(ours))
+        [lo, hi].map(|reg| ips.reg_at(reg).unwrap().after(ours))
     };
     let ranges = [
-        engine(
-            MMHUB_HWID,
-            [
-                mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
-                mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
-                mh::MMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
-            ],
-        ),
-        engine(
-            GC_HWID,
-            [
-                gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
-                gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
-                gh::GCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
-            ],
-        ),
+        engine([
+            mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
+            mh::MMVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
+            mh::MMVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
+        ]),
+        engine([
+            gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_LO32,
+            gh::GCVM_INVALIDATE_ENG0_ADDR_RANGE_HI32,
+            gh::GCVM_INVALIDATE_ENG1_ADDR_RANGE_LO32,
+        ]),
     ];
     let card = dev.handoff().unwrap();
     for at in ranges.as_flattened() {
@@ -548,11 +542,7 @@ fn an_adopted_card_invalidates_whatever_brought_it_up() {
 #[test]
 fn a_card_another_driver_has_run_since_the_handoff_is_reset_not_adopted() {
     let dev = Device::bring_up(MockPlatform::new(false, true)).expect("bring-up");
-    let ring_lo = dev
-        .props()
-        .ips
-        .reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_69)
-        .unwrap();
+    let ring_lo = dev.props().ips.reg_at(MPASP_SMN_C2PMSG_69).unwrap();
     let card = dev.handoff().expect("handoff");
     wreg32(&card, ring_lo, rreg32(&card, ring_lo) ^ 0x1000);
     let dev = Device::bring_up(card).expect("bring-up after another driver");
@@ -1671,9 +1661,7 @@ fn a_microcontroller_that_never_comes_up_is_given_up_on() {
     let mock = MockPlatform::new(false, true);
     let mut dev = Device::bring_up(mock.clone()).unwrap();
     let free = dev.free_vram_bytes();
-    let released = (dev.props().ips)
-        .reg_offset(DMU_HWID, dcn::DMCUB_CNTL2)
-        .unwrap();
+    let released = (dev.props().ips).reg_at(dcn::DMCUB_CNTL2).unwrap();
     mock.otherwise(
         Which::Next(What::Write("mmio_write32", released.dword().into(), 0)),
         1,

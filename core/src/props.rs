@@ -86,7 +86,8 @@ impl IpTable {
     }
 
     /// Where a block's register is on this card.
-    pub fn reg_offset(&self, hw_id: u16, reg: Reg) -> Result<RegAt, Error> {
+    pub fn reg_at(&self, reg: Reg) -> Result<RegAt, Error> {
+        let hw_id = reg.block();
         let entry = self
             .find(hw_id, 0)
             .ok_or(ErrorKind::UnsupportedHardware.at("ip block in discovery", hw_id, 0u8))?;

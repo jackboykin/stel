@@ -37,7 +37,6 @@ use super::super::mes::v12_api_defs::{
     MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
 };
 use super::super::nbif::v6_3_1_regs as nbif;
-use super::super::platform::field_get;
 use super::super::pm4_defs::{
     PACKET_TYPE3, PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_CP_SYNC,
     PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_EVENT_WRITE, PACKET3_INDIRECT_BUFFER, PACKET3_NOP,
@@ -1048,7 +1047,7 @@ impl OracleState {
             let mqd_hi = self.read_u32_vram(mqd_off + gc::GMQD_CP_MQD_BASE_ADDR_HI) as u64;
             let mqd_cntl = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_MQD_CONTROL);
             let mqd_self_ok = (mqd_lo | (mqd_hi << 32)) == (mqd_mc & !3)
-                && field_get(mqd_cntl, gc::CP_GFX_MQD_CONTROL_VMID) == 0;
+                && gc::CP_GFX_MQD_CONTROL_VMID.get(mqd_cntl) == 0;
             let ring_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE) as u64;
             let ring_hi = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_BASE_HI) as u64;
             let rptr_lo = self.read_u32_vram(mqd_off + gc::GMQD_CP_GFX_HQD_RPTR_ADDR) as u64;
@@ -1085,19 +1084,19 @@ impl OracleState {
             let active = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_ACTIVE);
             let wcl_capped = (0..8).all(|pipe| {
                 let v = self.reg(BASE_GC[0] + gc::SPI_WCL_PIPE_PERCENT_CS0.offset() + pipe);
-                (1..0x7f).contains(&field_get(v, gc::SPI_WCL_PIPE_PERCENT_CS0_VALUE))
+                (1..0x7f).contains(&gc::SPI_WCL_PIPE_PERCENT_CS0_VALUE.get(v))
             });
             let mqd_ok = in_range
                 && hdr == 0xc031_0800
                 && (mqd_lo | (mqd_hi << 32)) == (mqd_mc & !3)
-                && field_get(mqd_cntl, gc::CP_MQD_CONTROL_VMID) == 0
+                && gc::CP_MQD_CONTROL_VMID.get(mqd_cntl) == 0
                 && (eop_lo != 0 || eop_hi != 0)
-                && field_get(eop_cntl, gc::CP_HQD_EOP_CONTROL_EOP_SIZE) == 8
-                && field_get(pq_cntl, gc::CP_HQD_PQ_CONTROL_PRIV_STATE) == 0
-                && field_get(pq_cntl, gc::CP_HQD_PQ_CONTROL_KMD_QUEUE) == 0
-                && field_get(db_cntl, gc::CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN) == 1
-                && field_get(db_cntl, gc::CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET) == db
-                && field_get(quantum, gc::CP_HQD_QUANTUM_QUANTUM_EN) == 1
+                && gc::CP_HQD_EOP_CONTROL_EOP_SIZE.get(eop_cntl) == 8
+                && gc::CP_HQD_PQ_CONTROL_PRIV_STATE.get(pq_cntl) == 0
+                && gc::CP_HQD_PQ_CONTROL_KMD_QUEUE.get(pq_cntl) == 0
+                && gc::CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_EN.get(db_cntl) == 1
+                && gc::CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET.get(db_cntl) == db
+                && gc::CP_HQD_QUANTUM_QUANTUM_EN.get(quantum) == 1
                 && active == 0
                 && wcl_capped;
             let ring_lo = self.read_u32_vram(mqd_off + gc::CMQD_CP_HQD_PQ_BASE_LO) as u64;
@@ -1395,14 +1394,14 @@ impl OracleState {
     }
 
     fn event_write_stat(&mut self, root: u64, ev: u32, lo: u32, hi: u32) {
-        if field_get(ev, PFP_EVENT_WRITE_EVENT_INDEX.1)
+        if PFP_EVENT_WRITE_EVENT_INDEX.1.get(ev)
             != PFP_EVENT_WRITE_EVENT_INDEX_PIXEL_PIPE_STAT_CONTROL_OR_DUMP
         {
             return;
         }
-        let kind = field_get(ev, PFP_EVENT_WRITE_EVENT_TYPE.1);
+        let kind = PFP_EVENT_WRITE_EVENT_TYPE.1.get(ev);
         if kind == PIXEL_PIPE_STAT_CONTROL {
-            self.pixel_pipe_enable = field_get(lo, PFP_EVENT_WRITE_INSTANCE_ENABLE.1);
+            self.pixel_pipe_enable = PFP_EVENT_WRITE_INSTANCE_ENABLE.1.get(lo);
         } else if kind == PIXEL_PIPE_STAT_DUMP {
             let va = u64::from(lo) | (u64::from(hi) << 32);
             for i in 0..16u64 {
@@ -1520,7 +1519,7 @@ impl OracleState {
                     };
                     // DATA_SEL (AMD's gfx12 pm4 table): 0 writes nothing, 1
                     // the low half, 3 the gpu clock counter, the rest val.
-                    let (bytes, out) = match field_get(data, PFP_RELEASE_MEM_DATA_SEL.1) {
+                    let (bytes, out) = match PFP_RELEASE_MEM_DATA_SEL.1.get(data) {
                         0 => (0, 0),
                         1 => (4, val),
                         PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER => {
@@ -1534,7 +1533,7 @@ impl OracleState {
                     {
                         self.write_target_bytes(at, &out.to_le_bytes()[..bytes]);
                     }
-                    let int_sel = field_get(data, PFP_RELEASE_MEM_INT_SEL.1);
+                    let int_sel = PFP_RELEASE_MEM_INT_SEL.1.get(data);
                     if int_sel == 1
                         || int_sel == PFP_RELEASE_MEM_INT_SEL_SEND_INTERRUPT_AFTER_WRITE_CONFIRM
                     {

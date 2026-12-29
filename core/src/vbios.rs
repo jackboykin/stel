@@ -1,4 +1,3 @@
-use super::discovery_defs::SMUIO_HWID;
 use super::error::{Error, ErrorKind};
 use super::le::Le;
 use super::nbif::v6_3_1 as nbif6;
@@ -78,8 +77,8 @@ impl<'a> Vbios<'a> {
         ips: &IpTable,
         buf: &'a mut [u8],
     ) -> Result<Self, Error> {
-        let index = ips.reg_offset(SMUIO_HWID, ROM_INDEX)?;
-        let data = ips.reg_offset(SMUIO_HWID, ROM_DATA)?;
+        let index = ips.reg_at(ROM_INDEX)?;
+        let data = ips.reg_at(ROM_DATA)?;
         wreg32(p, index, nbif6::vbios_rom_offset(p, ips)?);
         let first = rreg32(p, data).to_le_bytes();
         let len = length(&Le::new(&first, ErrorKind::VbiosInvalid))?;

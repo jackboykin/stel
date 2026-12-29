@@ -5,7 +5,7 @@ use core::{fmt, ptr};
 use super::error::{Error, ErrorKind};
 use super::ledger::Ledger;
 use super::mem::{PAGE_SIZE, VramAt};
-use super::reg::{Field, RegAt};
+use super::reg::RegAt;
 use super::step::{self, Resume, Until};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,14 +409,4 @@ pub fn wreg32<P: Platform>(p: &P, at: RegAt, val: u32) {
 #[inline]
 pub fn flush_mmio_read<P: Platform>(p: &P, at: RegAt) {
     core::hint::black_box(rreg32(p, at));
-}
-
-#[inline]
-pub const fn field_get(val: u32, field: Field) -> u32 {
-    field.get(val)
-}
-
-#[inline]
-pub const fn field_set(val: u32, field: Field, v: u32) -> u32 {
-    field.set(val, v)
 }

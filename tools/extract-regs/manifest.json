@@ -82,14 +82,7 @@
   },
   "core/src/dcn/v4_1_0_regs.rs": {
     "doc": "DCN 4.1.0 display registers that guard the block's register bus, power, clock and route a pipe from the hub to the timing generator, read back the display the firmware lit, flip its pipe, draw its cursor and watch its scan, the interrupt sources of its blanks and flips, the pin registers a vbios names a connector's hot plug and ddc lines by, its hot plug detectors and their interrupts, its aux engines with the pads they drive, and its microcontroller's reset, windows into memory, mailboxes and scratch words.",
-    "registers": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0",
-    "rows": {
-      "HUBP": "HUBP(REQ|RET)?#_\\w+",
-      "CURSOR": "CURSOR0_#_\\w+",
-      "OTG_PIXEL_RATE": "OTG#_PIXEL_RATE_CNTL",
-      "DMCUB_REGION3_CW_OFFSET": "DMCUB_REGION3_CW#_OFFSET\\w*",
-      "DIG_STREAM_MAPPER": "DIG#_STREAM_MAPPER_CONTROL"
-    },
+    "registers": {"at": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_4_1_0", "id": "DMU_HWID"},
     "consts": [
       ["drivers/gpu/drm/amd/include/ivsrcid/dcn/irqsrcs_dcn_1_0.h", "u8"],
       ["drivers/gpu/drm/amd/display/dc/inc/hw/hubp.h", "u32"],
@@ -132,7 +125,10 @@
   },
   "core/src/smuio/v14_0_2_regs.rs": {
     "doc": "SMUIO 14.0.2 registers that read the card's rom.",
-    "registers": "drivers/gpu/drm/amd/include/asic_reg/smuio/smuio_14_0_2"
+    "registers": {
+      "at": "drivers/gpu/drm/amd/include/asic_reg/smuio/smuio_14_0_2",
+      "id": "SMUIO_HWID"
+    }
   },
   "core/src/vbios_defs.rs": {
     "doc": "Where a vbios image keeps its length and its header, and the layouts and ids of the atom tables that say how a board is wired.",
@@ -167,7 +163,7 @@
   },
   "core/src/nbif/v6_3_1_regs.rs": {
     "doc": "NBIF 6.3.1 registers for doorbell aperture, HDP remap, SMN indirect access, PCIe setup, and where the rom holds the vbios.",
-    "registers": "drivers/gpu/drm/amd/include/asic_reg/nbif/nbif_6_3_1",
+    "registers": {"at": "drivers/gpu/drm/amd/include/asic_reg/nbif/nbif_6_3_1", "id": "NBIF_HWID"},
     "consts": [
       ["drivers/gpu/drm/amd/amdgpu/amdgpu_doorbell.h", "u32"],
       ["include/uapi/linux/kfd_ioctl.h", "u32"]
@@ -175,17 +171,26 @@
   },
   "core/src/gmc/mmhub_v4_1_0_regs.rs": {
     "doc": "MMHUB 4.1.0 VM and aperture registers and extracted L2 cache defaults.",
-    "registers": "drivers/gpu/drm/amd/include/asic_reg/mmhub/mmhub_4_1_0",
+    "registers": {
+      "at": "drivers/gpu/drm/amd/include/asic_reg/mmhub/mmhub_4_1_0",
+      "id": "MMHUB_HWID"
+    },
     "consts": [["drivers/gpu/drm/amd/amdgpu/mmhub_v4_1_0.c", "u32"]]
   },
   "core/src/gmc/gfxhub_v12_0_regs.rs": {
     "doc": "GFXHUB 12.0 VM and aperture registers (under GC block) and extracted L2 cache defaults.",
-    "registers": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0",
+    "registers": {
+      "at": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0",
+      "id": "GC_HWID"
+    },
     "consts": [["drivers/gpu/drm/amd/amdgpu/gfxhub_v12_0.c", "u32"]]
   },
   "core/src/ih/v7_0_regs.rs": {
     "doc": "OSSSYS 7.0.0 interrupt handler registers, clients and sources.",
-    "registers": "drivers/gpu/drm/amd/include/asic_reg/oss/osssys_7_0_0",
+    "registers": {
+      "at": "drivers/gpu/drm/amd/include/asic_reg/oss/osssys_7_0_0",
+      "id": "OSSSYS_HWID"
+    },
     "consts": [
       ["drivers/gpu/drm/amd/include/soc15_ih_clientid.h", "u8"],
       ["drivers/gpu/drm/amd/include/ivsrcid/gfx/irqsrcs_gfx_12_0_0.h", "u8"],
@@ -194,7 +199,10 @@
   },
   "core/src/psp/v14_0_regs.rs": {
     "doc": "MP0/MPASP 14.0.2/14.0.3 mailbox registers and MP1 firmware status SMN address.",
-    "registers": "drivers/gpu/drm/amd/include/asic_reg/mp/mp_14_0_2",
+    "registers": {
+      "at": "drivers/gpu/drm/amd/include/asic_reg/mp/mp_14_0_2",
+      "id": {"MP1_": "MP1_HWID", "": "MP0_HWID"}
+    },
     "consts": [["drivers/gpu/drm/amd/pm/swsmu/inc/smu_v14_0.h", "u32"]]
   },
   "core/src/psp/gfx_if_defs.rs": {
@@ -269,8 +277,7 @@
   },
   "core/src/gc/v12_0_regs.rs": {
     "doc": "GC 12.0.0/12.0.1 registers, bitfields, golden settings, clear-state extents, and MQD defaults.",
-    "registers": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0",
-    "rows": {"CB_COLOR_EXT": "CB_COLOR#_(BASE_EXT|INFO)"},
+    "registers": {"at": "drivers/gpu/drm/amd/include/asic_reg/gc/gc_12_0_0", "id": "GC_HWID"},
     "consts": [
       [
         "drivers/gpu/drm/amd/amdgpu/gfx_v12_0.c", "u32", "",
@@ -339,7 +346,7 @@
   },
   "core/src/vcn/v5_0_0_regs.rs": {
     "doc": "VCN 5.0.0 registers for power, the memory controller and the unified ring, with the ring's commands, the firmware's memory sizes, the page it shares with the driver and the block's indirect address windows.",
-    "registers": "drivers/gpu/drm/amd/include/asic_reg/vcn/vcn_5_0_0",
+    "registers": {"at": "drivers/gpu/drm/amd/include/asic_reg/vcn/vcn_5_0_0", "id": "UVD_HWID"},
     "consts": [
       ["drivers/gpu/drm/amd/amdgpu/amdgpu_vcn.h", "u8", "FW_QUEUE_"],
       ["drivers/gpu/drm/amd/amdgpu/amdgpu_vcn.h", "u32"],

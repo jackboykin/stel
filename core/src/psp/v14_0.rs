@@ -85,20 +85,20 @@ pub(crate) struct FwReserveRegion {
 
 /// Returns true if PSP secure OS is already alive (`MPASP_SMN_C2PMSG_81 != 0`).
 pub(crate) fn is_sos_alive<P: Platform>(p: &P, ips: &IpTable) -> Result<bool, Error> {
-    let reg = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_81)?;
+    let reg = ips.reg_at(MPASP_SMN_C2PMSG_81)?;
     Ok(rreg32(p, reg) != 0)
 }
 
 pub(crate) const SHOWN: Block = Block::new(
     "psp",
     &[
-        shown!(MP0_HWID, MPASP_SMN_C2PMSG_33),
-        shown!(MP0_HWID, MPASP_SMN_C2PMSG_35),
-        shown!(MP0_HWID, MPASP_SMN_C2PMSG_36),
-        shown!(MP0_HWID, MPASP_SMN_C2PMSG_64),
-        shown!(MP0_HWID, MPASP_SMN_C2PMSG_67),
-        shown!(MP0_HWID, MPASP_SMN_C2PMSG_71),
-        shown!(MP0_HWID, MPASP_SMN_C2PMSG_81),
+        shown!(MPASP_SMN_C2PMSG_33),
+        shown!(MPASP_SMN_C2PMSG_35),
+        shown!(MPASP_SMN_C2PMSG_36),
+        shown!(MPASP_SMN_C2PMSG_64),
+        shown!(MPASP_SMN_C2PMSG_67),
+        shown!(MPASP_SMN_C2PMSG_71),
+        shown!(MPASP_SMN_C2PMSG_81),
     ],
 );
 
@@ -205,8 +205,8 @@ impl PspContext<Allocated> {
         bytes: &[u8],
         bl_cmd: u32,
     ) -> Result<(), Error> {
-        let c35 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_35)?;
-        let c36 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_36)?;
+        let c35 = ips.reg_at(MPASP_SMN_C2PMSG_35)?;
+        let c36 = ips.reg_at(MPASP_SMN_C2PMSG_36)?;
 
         wait_mbox_ok(
             p,
@@ -240,9 +240,9 @@ impl PspContext<Allocated> {
         gmc: &GmcConfig,
         sos: &[u8],
     ) -> Result<(), Error> {
-        let c35 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_35)?;
-        let c36 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_36)?;
-        let c81 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_81)?;
+        let c35 = ips.reg_at(MPASP_SMN_C2PMSG_35)?;
+        let c36 = ips.reg_at(MPASP_SMN_C2PMSG_36)?;
+        let c81 = ips.reg_at(MPASP_SMN_C2PMSG_81)?;
 
         wait_mbox_ok(
             p,
@@ -287,10 +287,10 @@ impl PspContext<SosReady> {
         ips: &IpTable,
         gmc: &GmcConfig,
     ) -> Result<PspContext<Ready>, Error> {
-        let c64 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_64)?;
-        let c69 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_69)?;
-        let c70 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_70)?;
-        let c71 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_71)?;
+        let c64 = ips.reg_at(MPASP_SMN_C2PMSG_64)?;
+        let c69 = ips.reg_at(MPASP_SMN_C2PMSG_69)?;
+        let c70 = ips.reg_at(MPASP_SMN_C2PMSG_70)?;
+        let c71 = ips.reg_at(MPASP_SMN_C2PMSG_71)?;
 
         // If an earlier KM ring was left active on sOS, destroy it before re-creating.
         if rreg32(p, c71) != 0 {
@@ -341,9 +341,9 @@ impl PspContext<Ready> {
         backing: PspBacking,
     ) -> Result<Option<Self>, Error> {
         let ring_mc = gmc.vram_to_mc(backing.ring.offset());
-        let lo = rreg32(p, ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_69)?);
-        let hi = rreg32(p, ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_70)?);
-        let size = rreg32(p, ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_71)?);
+        let lo = rreg32(p, ips.reg_at(MPASP_SMN_C2PMSG_69)?);
+        let hi = rreg32(p, ips.reg_at(MPASP_SMN_C2PMSG_70)?);
+        let size = rreg32(p, ips.reg_at(MPASP_SMN_C2PMSG_71)?);
         if lo != ring_mc as u32 || hi != (ring_mc >> 32) as u32 || size != PSP_RING_SIZE {
             return Ok(None);
         }
@@ -552,7 +552,7 @@ impl PspContext<Ready> {
         ips: &IpTable,
         gmc: &GmcConfig,
     ) -> Result<(), Error> {
-        let c67 = ips.reg_offset(MP0_HWID, MPASP_SMN_C2PMSG_67)?;
+        let c67 = ips.reg_at(MPASP_SMN_C2PMSG_67)?;
         let ring_size_dw = PSP_RING_SIZE / 4;
         let frame_dw = (PSP_RB_FRAME_SIZE as u32) / 4;
         // Where the card says its ring's writes end, taken into the ring:

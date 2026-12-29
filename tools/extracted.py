@@ -15,6 +15,8 @@ import sys
 import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# The register a field is of.
+OF = re.compile(r"\bRegField::extracted\((\w+)")
 MODEL = 'any(test, feature = "mock")'
 # A comment or a string, neither of which uses a name, or a quote mark's own literal.
 NOT_CODE = re.compile(r"//[^\n]*|/\*.*?\*/|'\\?\"'|\"(?:\\.|[^\"\\])*\"", re.S)
@@ -131,6 +133,12 @@ def asked(output):
         if file == output:
             continue
         taken = set(re.findall(rf"\b(?:{'|'.join(called(file, module))})\s*::\s*(\w+)", text))
+        # A macro given the module names what it asks for by the argument.
+        for macro in re.finditer(r"\bmacro_rules! (\w+)", text):
+            given = re.findall(rf"\b{macro[1]}!\(([^;]*?)\)", text)
+            if set(re.findall(r"\w+", " ".join(given))) & called(file, module):
+                rules = text[macro.start() : block(text, macro.start())]
+                taken.update(re.findall(r"\$\w+::(\w+)", rules))
         for *path, last in uses(file):
             if path[-1:] != [module]:
                 continue
@@ -145,8 +153,10 @@ def asked(output):
 
 
 def written(output, facts):
-    """The constants the tree asks of `output`, out of each name's type and value."""
-    names = asked(output)
+    """The constants the tree asks of `output`, out of each name's type and
+    value, and those another of them names."""
+    names = asked(output).keys() & facts.keys()
+    names |= {r for n in names for r in OF.findall(facts[n][1]) if r in facts}
     return [f"pub const {n}: {ty} = {v};" for n, (ty, v) in facts.items() if n in names]
 
 
@@ -155,6 +165,11 @@ def gated(output, content):
     under their condition, unless all of it is."""
     names = asked(output)
     whole = next((when for f, when, _ in parts() if f == output), None)
+
+    # A register is needed wherever a field of it is.
+    for field, reg in re.findall(rf"^pub const (\w+): .*{OF.pattern}", content, re.M):
+        if reg not in names or names[field] != names[reg]:
+            names[reg] = names[field] and names.get(reg, names[field]) and MODEL
 
     def gate(m):
         when = names.get(m[2])
@@ -176,15 +191,20 @@ def exported(output):
 
 
 def reached(output, lines):
-    """The `use` that brings the register types from the core's root to a
-    table as deep as `output`."""
+    """The `use`s that bring the register types and the hardware ids from the
+    core's root to a table as deep as `output`."""
     said = "\n".join(lines)
-    types = [t for t in ("Field", "Reg", "RegAt") if f"{t}::extracted(" in said]
-    if not types:
-        return []
-    up = "super::" * len(pathlib.PurePath(output).relative_to("core/src").parts)
-    names = types[0] if len(types) == 1 else "{" + ", ".join(types) + "}"
-    return [f"use {up}reg::{names};", ""]
+    uses = []
+    for module, names in (
+        ("discovery_defs", re.findall(r"\w+_HWID\b", said)),
+        ("reg", re.findall(r"\b(\w+)::extracted\(", said)),
+    ):
+        names = sorted(set(names))
+        if names and module != pathlib.PurePath(output).stem:
+            up = "super::" * len(pathlib.PurePath(output).relative_to("core/src").parts)
+            these = names[0] if len(names) == 1 else "{" + ", ".join(names) + "}"
+            uses.append(f"use {up}{module}::{these};")
+    return [*uses, ""] if uses else []
 
 
 def head(doc, made, *more):

@@ -465,7 +465,6 @@ mod tests {
     fn a_compressed_image_is_viewed_as_texels_or_blocks() {
         use stel_core::gc::v12_0_rsrc_defs as dr;
         use stel_core::gc::v12_0_surface::{Surface, layout};
-        use stel_core::platform::field_get;
         let img = Image {
             va: 0x12_3456_0000,
             ..Image::of_layout(
@@ -497,10 +496,10 @@ mod tests {
         let mut seen = |format| {
             info.format = format;
             let d = image_view(&img, &info).unwrap().sampled;
-            let width = field_get(d[1], dr::SQ_IMG_RSRC_WORD1_WIDTH_LO)
-                | field_get(d[2], dr::SQ_IMG_RSRC_WORD2_WIDTH_HI) << 2;
-            let height = field_get(d[2], dr::SQ_IMG_RSRC_WORD2_HEIGHT);
-            let round_up = field_get(d[3], dr::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP);
+            let width = dr::SQ_IMG_RSRC_WORD1_WIDTH_LO.get(d[1])
+                | dr::SQ_IMG_RSRC_WORD2_WIDTH_HI.get(d[2]) << 2;
+            let height = dr::SQ_IMG_RSRC_WORD2_HEIGHT.get(d[2]);
+            let round_up = dr::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP.get(d[3]);
             ViewDims {
                 width: width + 1,
                 height: height + 1,
@@ -533,7 +532,6 @@ mod tests {
     #[test]
     fn a_depth_stencil_image_is_viewed_by_plane() {
         use stel_core::gc::v12_0_rsrc_defs as d;
-        use stel_core::platform::field_get;
 
         use crate::resource::image;
         use crate::vk_defs::{
@@ -564,7 +562,7 @@ mod tests {
             info.subresourceRange.layerCount = 1;
             let w = image_view(&img, &info).unwrap().sampled;
             let va = u64::from(w[0]) << 8;
-            (va, field_get(w[1], d::SQ_IMG_RSRC_WORD1_FORMAT))
+            (va, d::SQ_IMG_RSRC_WORD1_FORMAT.get(w[1]))
         };
         let img_format = |f| format(f).unwrap().img;
         let (depth, stencil) = (VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT);
