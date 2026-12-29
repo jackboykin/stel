@@ -1,0 +1,5 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) writeonly buffer Out { uint n[]; };
+layout(set = 0, binding = 1) readonly buffer In { vec4 before; uint held[]; };
+void main() { n[gl_LocalInvocationID.x] = held.length(); }

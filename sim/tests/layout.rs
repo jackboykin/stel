@@ -30,3 +30,13 @@ fn vectors_sit_at_any_multiple_of_four_bytes() {
         assert_eq!(f32::from_bits(got), want, "lane {i} component {c}");
     }
 }
+
+#[test]
+fn an_array_past_its_buffers_end_holds_nothing() {
+    let sh = Shader::new("layout/length", 2, 0);
+    for (bytes, held) in [(0, 0), (16, 0), (28, 3)] {
+        let buffers = vec![vec![0xee; LANES * 4], vec![0; bytes]];
+        let out = sh.run(&dispatch([1; 3], buffers, vec![]));
+        assert_eq!(words(&out.buffers[0]), [held; LANES], "{bytes} bytes");
+    }
+}

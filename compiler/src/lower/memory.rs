@@ -134,6 +134,7 @@ impl LowerCtx<'_> {
         // A raw buffer descriptor's third dword is the bytes it binds.
         let bytes = self.func.emit(blk, ValInfo::S1, Op::Extract(rsrc, 2));
         let start = self.emit_const_s(blk, start);
+        let bytes = self.bin(blk, ValInfo::S1, BinOp::MaxU, bytes, start);
         let past = self
             .func
             .emit(blk, ValInfo::S1, Op::Bin(BinOp::Sub, bytes, start));
