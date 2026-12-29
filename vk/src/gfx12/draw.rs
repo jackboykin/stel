@@ -280,7 +280,7 @@ fn emit_vertex_program(w: &mut Regs, pipe: &GraphicsPipeline) -> Result<(), Erro
             r::GE_MAX_OUTPUT_PER_SUBGROUP,
             fields(&[(
                 r::GE_MAX_OUTPUT_PER_SUBGROUP_MAX_VERTS_PER_SUBGROUP,
-                vs.subgroup_verts,
+                vs.subgroup.verts_out,
             )]),
         ),
         (
@@ -290,8 +290,8 @@ fn emit_vertex_program(w: &mut Regs, pipe: &GraphicsPipeline) -> Result<(), Erro
         (
             r::GE_CNTL,
             fields(&[
-                (r::GE_CNTL_PRIMS_PER_SUBGRP, vs.subgroup_verts),
-                (r::GE_CNTL_VERTS_PER_SUBGRP, vs.subgroup_verts),
+                (r::GE_CNTL_PRIMS_PER_SUBGRP, vs.subgroup.prims_in),
+                (r::GE_CNTL_VERTS_PER_SUBGRP, vs.subgroup.verts_in),
                 (r::GE_CNTL_PRIM_GRP_SIZE, 256),
                 (r::GE_CNTL_DIS_PG_SIZE_ADJUST_FOR_STRIP, 1),
             ]),

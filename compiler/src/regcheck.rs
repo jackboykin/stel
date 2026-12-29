@@ -1147,7 +1147,12 @@ fn check_operands(at: At<'_>, inst: &Inst) -> Result<(), CheckError> {
         Op::Exp { srcs, .. } => {
             (srcs.iter().flatten()).try_for_each(|&v| at.vgpr(v).map(drop))?;
         }
-        Op::SetM0(s) | Op::ExecSaveAnd(s) | Op::ExecSet(s) | Op::ExecOr(s) | Op::ExecMaskOff(s) => {
+        Op::SetM0(s)
+        | Op::AllocExports(s)
+        | Op::ExecSaveAnd(s)
+        | Op::ExecSet(s)
+        | Op::ExecOr(s)
+        | Op::ExecMaskOff(s) => {
             at.sgpr(*s, 1)?;
         }
         Op::Copy(_)
@@ -1471,6 +1476,7 @@ fn op_clobbers(op: &Op, dst_bank: Option<Bank>) -> Clobbers {
         | Op::RowLoad { .. }
         | Op::RowStore { .. }
         | Op::SetM0(_)
+        | Op::AllocExports(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }
         | Op::VInterpP10 { .. }

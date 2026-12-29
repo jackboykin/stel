@@ -2,15 +2,192 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::stage::{Located, UserSgprs, entry_point, located};
-use super::xfb::{Capture, Source, Wave};
-use super::{LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, reach};
+use super::xfb::{Capture, Kept, SCRATCH, Source};
+use super::{Analysis, LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, reach};
 use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
 use crate::ir::{Addr, BinOp, BlockId, CmpOp, Function, Op, Term, Val, ValInfo};
 use crate::record::{
-    CompileError, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc, VERTEX_ENTRY_DWORDS, VertexUserData,
+    CompileError, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc, Prim, Subgroup, VERTEX_ENTRY_DWORDS,
+    VertexUserData,
 };
-use crate::spirv::{SpvModule, SpvType};
+use crate::spirv::{SpvFunc, SpvModule, SpvType};
 use crate::spirv_defs as spv;
+
+pub(super) struct Named {
+    pub id: u32,
+    pub storage: u32,
+    pub ty: u32,
+}
+
+pub(super) struct Stage<'a> {
+    pub spv: &'a SpvModule,
+    pub body: &'a SpvFunc,
+    pub analysis: Analysis<'a>,
+    pub outputs: Vec<Located>,
+    instance_index: bool,
+    view_index: bool,
+}
+
+impl<'a> Stage<'a> {
+    pub(super) fn new(
+        spv: &'a SpvModule,
+        model: u32,
+        name: &str,
+        entry: &str,
+        sgprs: &mut UserSgprs,
+    ) -> Result<Self, CompileError> {
+        let (_, body) = entry_point(spv, model, name, entry)?;
+        let analysis = analyze(spv, reach(spv, body)?)?;
+        let mut stage = Self {
+            spv,
+            body,
+            analysis,
+            outputs: Vec::new(),
+            instance_index: false,
+            view_index: false,
+        };
+        let what = format!("{name} output");
+        for Named { id, storage, ty } in stage.globals() {
+            let dec = spv.decoration(id);
+            sgprs.note_global(storage, dec)?;
+            match (storage, dec.and_then(|d| d.builtin)) {
+                (spv::STORAGE_INPUT, Some(spv::BUILTIN_INSTANCEINDEX)) => {
+                    stage.instance_index = true;
+                }
+                (spv::STORAGE_INPUT, Some(spv::BUILTIN_VIEWINDEX)) => stage.view_index = true,
+                (spv::STORAGE_OUTPUT, None) => {
+                    stage.outputs.append(&mut located(spv, &what, id, ty)?);
+                }
+                _ => {}
+            }
+        }
+        stage.outputs.sort_by_key(|share| share.location);
+        Ok(stage)
+    }
+
+    pub(super) fn globals(&self) -> Vec<Named> {
+        let named = (self.spv.globals.iter().flatten())
+            .filter(|g| self.analysis.referenced[g.id as usize])
+            .filter_map(|g| match self.spv.ty(g.ptr_ty) {
+                Some(&SpvType::Pointer { pointee, .. }) => Some(Named {
+                    id: g.id,
+                    storage: g.storage,
+                    ty: pointee,
+                }),
+                _ => None,
+            });
+        named.collect()
+    }
+
+    fn fetched(&self) -> Result<Vec<Located>, CompileError> {
+        let mut inputs = Vec::new();
+        for Named { id, storage, ty } in self.globals() {
+            let builtin = self.spv.decoration(id).and_then(|d| d.builtin);
+            if storage == spv::STORAGE_INPUT && builtin.is_none() {
+                inputs.append(&mut located(self.spv, "vertex input", id, ty)?);
+            }
+        }
+        inputs.sort_by_key(|share| share.location);
+        Ok(inputs)
+    }
+}
+
+pub(super) struct Interface {
+    pub user_data: VertexUserData,
+    fetched: Vec<Located>,
+    pub inputs: u32,
+    pub outputs: Vec<u8>,
+    pub prim_param: Option<u8>,
+    pub uses_instance_id: bool,
+    pub last_prim_vgpr: u8,
+}
+
+impl Interface {
+    pub(super) fn new(
+        first: &Stage,
+        last: &Stage,
+        mut sgprs: UserSgprs,
+        layout: &PipelineLayoutDesc,
+        capture: &Capture,
+        primitive_id: bool,
+        last_prim_vgpr: u8,
+    ) -> Result<Self, CompileError> {
+        let fetched = first.fetched()?;
+        let inputs = (fetched.iter()).fold(0u32, |m, share| m | 1 << share.location);
+        let mut outputs: Vec<u8> = last.outputs.iter().map(|share| share.location).collect();
+        outputs.dedup();
+        let has_inputs = inputs != 0;
+        // A primitive's parameters come after its vertices', of which the card
+        // takes there to be one at least (`radv_set_vs_output_param`).
+        let after = if core::ptr::eq(first, last) { 1 } else { 0 };
+        let prim_param = primitive_id.then(|| outputs.len().max(after) as u8);
+        let uses_instance_id = first.instance_index || has_inputs;
+
+        // SPI_SHADER_USER_DATA_GS_0..31, which the hardware loads into s8..s39.
+        // The attribute ring's descriptor is four dwords and must be 4-aligned, so it goes first.
+        let attr_ring = (!outputs.is_empty() || primitive_id).then(|| sgprs.take(4));
+        let sets = sgprs.sets();
+        let vertex_table = has_inputs.then(|| sgprs.take_va());
+        let base_vertex = sgprs.take(1);
+        let base_instance = uses_instance_id.then(|| sgprs.take(1));
+        let view_index = (first.view_index || last.view_index).then(|| sgprs.take(1));
+        let xfb = (!capture.dwords.is_empty()).then(|| sgprs.take_va());
+        let push = sgprs.push(
+            layout.push_bytes,
+            first.analysis.push_indexed || last.analysis.push_indexed,
+            MAX_GRAPHICS_USER_SGPRS,
+            "vertex ",
+            "SPI_SHADER_USER_DATA_GS",
+        )?;
+        let user_data = VertexUserData {
+            attr_ring,
+            sets,
+            push,
+            vertex_table,
+            base_vertex,
+            base_instance,
+            view_index,
+            xfb,
+            count: sgprs.next,
+        };
+        Ok(Self {
+            user_data,
+            fetched,
+            inputs,
+            outputs,
+            prim_param,
+            uses_instance_id,
+            last_prim_vgpr,
+        })
+    }
+
+    pub(super) fn function(&self) -> Function {
+        // Hardware preloads s0..s7 + user_sgprs; v0..v3 (or v0..v4 with instance_id).
+        let min_vgprs = if self.uses_instance_id { 5 } else { 4 };
+        Function::new(8, 8 + u32::from(self.user_data.count), min_vgprs)
+    }
+
+    pub(super) fn lowered(
+        self,
+        func: Function,
+        subgroup: Subgroup,
+        gives: Option<Prim>,
+        layered: bool,
+    ) -> LoweredVertex {
+        LoweredVertex {
+            func,
+            user_data: self.user_data,
+            inputs: self.inputs,
+            outputs: self.outputs,
+            prim_param: self.prim_param,
+            uses_instance_id: self.uses_instance_id,
+            last_prim_vgpr: self.last_prim_vgpr,
+            subgroup,
+            gives,
+            layered,
+        }
+    }
+}
 
 pub fn lower_vertex(
     spv: &SpvModule,
@@ -19,117 +196,82 @@ pub fn lower_vertex(
     rows: u8,
     primitive_id: bool,
 ) -> Result<LoweredVertex, CompileError> {
-    let (ep, spv_fn) = entry_point(spv, spv::EXEC_MODEL_VERTEX, "vertex", entry_name)?;
-    let analysis = analyze(spv, reach(spv, spv_fn)?)?;
-    let referenced_ids = &analysis.referenced;
-    let capture = Capture::parse(spv, ep.func_id, referenced_ids)?;
-
     let mut sgprs = UserSgprs::default();
-    let mut uses_instance_index = false;
-    let mut uses_view_index = false;
-    let mut input_locs: Vec<Located> = Vec::new();
-    let mut output_locs: Vec<Located> = Vec::new();
-
-    for gvar in spv.globals.iter().flatten() {
-        let gid = gvar.id;
-        if !referenced_ids[gid as usize] {
-            continue;
-        }
-        let dec = spv.decoration(gid);
-        let pointee = match spv.ty(gvar.ptr_ty) {
-            Some(SpvType::Pointer { pointee, .. }) => *pointee,
-            _ => continue,
-        };
-        sgprs.note_global(gvar.storage, dec)?;
-        match gvar.storage {
-            spv::STORAGE_INPUT => {
-                if let Some(bi) = dec.and_then(|d| d.builtin) {
-                    match bi {
-                        spv::BUILTIN_INSTANCEINDEX => uses_instance_index = true,
-                        spv::BUILTIN_VIEWINDEX => uses_view_index = true,
-                        _ => {}
-                    }
-                } else {
-                    input_locs.append(&mut located(spv, "vertex input", gid, pointee)?);
-                }
-            }
-            spv::STORAGE_OUTPUT if dec.and_then(|d| d.builtin).is_none() => {
-                output_locs.append(&mut located(spv, "vertex output", gid, pointee)?);
-            }
-            _ => {}
-        }
-    }
-    input_locs.sort_by_key(|spec| spec.location);
-    output_locs.sort_by_key(|spec| spec.location);
-
-    let inputs_mask = input_locs
-        .iter()
-        .fold(0u32, |m, spec| m | (1u32 << spec.location));
-    // Variables may share a location, each with components of its own.
-    let mut outputs: Vec<u8> = output_locs.iter().map(|spec| spec.location).collect();
-    outputs.dedup();
-    let has_inputs = inputs_mask != 0;
-    // A primitive's parameters come after its vertices', of which the card
-    // takes there to be one at least (`radv_set_vs_output_param`).
-    let prim_param = primitive_id.then(|| outputs.len().max(1) as u8);
-    let has_outputs = !outputs.is_empty() || primitive_id;
-    let uses_instance_id = uses_instance_index || has_inputs;
-
-    // SPI_SHADER_USER_DATA_GS_0..31, which the hardware loads into s8..s39.
-    // The attribute ring's descriptor is four dwords and must be 4-aligned, so it goes first.
-    let attr_ring = has_outputs.then(|| sgprs.take(4));
-    let sets = sgprs.sets();
-    let vertex_table = has_inputs.then(|| sgprs.take_va());
-    let base_vertex = sgprs.take(1);
-    let base_instance = uses_instance_id.then(|| sgprs.take(1));
-    let view_index = uses_view_index.then(|| sgprs.take(1));
-    let xfb = (!capture.dwords.is_empty()).then(|| sgprs.take_va());
-    let push = sgprs.push(
-        layout.push_bytes,
-        analysis.push_indexed,
-        MAX_GRAPHICS_USER_SGPRS,
-        "vertex ",
-        "SPI_SHADER_USER_DATA_GS",
+    let vs = Stage::new(
+        spv,
+        spv::EXEC_MODEL_VERTEX,
+        "vertex",
+        entry_name,
+        &mut sgprs,
     )?;
-    let ud = VertexUserData {
-        attr_ring,
-        sets,
-        push,
-        vertex_table,
-        base_vertex,
-        base_instance,
-        view_index,
-        xfb,
-        count: sgprs.next,
-    };
-
-    // Hardware preloads s0..s7 + user_sgprs; v0..v3 (or v0..v4 with instance_id).
-    let min_sgprs = 8 + ud.count as u32;
-    let min_vgprs = if uses_instance_id { 5 } else { 4 };
-    let mut func = Function::new(8, min_sgprs, min_vgprs);
+    let capture = Capture::parse(spv, vs.body.id, &vs.analysis.referenced)?;
+    let face = Interface::new(
+        &vs,
+        &vs,
+        sgprs,
+        layout,
+        &capture,
+        primitive_id,
+        primitive_id.into(),
+    )?;
+    let mut func = face.function();
     func.lds_bytes = capture.lds_bytes();
 
-    let mut ctx = LowerCtx::new(spv, spv_fn, layout, &mut func, analysis, Vec::new());
-    ctx.rows = (rows > 0).then_some(0);
-    ctx.most_rows = rows;
-    ctx.lower_vertex_entry(&ud, &input_locs, &output_locs, &capture, prim_param)?;
+    let mut ctx = LowerCtx::new(
+        spv,
+        vs.body,
+        layout,
+        &mut func,
+        vs.analysis,
+        Vec::new(),
+        rows,
+    );
+    ctx.lower_vertex_entry(&face, &vs.outputs, &capture)?;
     ctx.settle_phis();
 
-    Ok(LoweredVertex {
-        func,
-        user_data: ud,
-        inputs: inputs_mask,
-        outputs,
-        prim_param,
-        uses_instance_id,
-        subgroup_verts: capture.subgroup_verts(),
-    })
+    let verts = capture.subgroup_verts();
+    let subgroup = Subgroup {
+        verts_in: verts,
+        prims_in: verts,
+        verts_out: verts,
+        invocations: 1,
+        max_verts: 1,
+        apart: false,
+    };
+    Ok(face.lowered(func, subgroup, None, false))
 }
 
-struct VertexAttrRsrc<'a> {
-    shares: &'a [Located],
+#[derive(Clone, Copy)]
+struct Ring {
+    rsrc: Val,
+    off: Val,
+}
+
+struct VertexAttrRsrc {
     rsrc: Val,
     step: Val,
+}
+
+/// Bits of `Launch::merged` where the wave's counts begin.
+pub(super) const VERTICES: u8 = 0;
+pub(super) const PRIMITIVES: u8 = 8;
+
+/// What the card launches a wave with: `gs_tg_info` in s2, `merged_wave_info`
+/// in s3 and its place in the attribute ring in s5; in v0 a primitive's first
+/// three vertices and its invocation, in v1 its id and in v2 its other three
+/// vertices; in v3 and v4 a vertex's index and instance.
+pub(super) struct Launch {
+    pub group: Val,
+    pub merged: Val,
+    pub prim: [Option<Val>; 3],
+    vertex: Val,
+    instance: Option<Val>,
+    ring: Option<Ring>,
+    base_vertex: Val,
+    base_instance: Option<Val>,
+    attrs: Vec<VertexAttrRsrc>,
+    pub all: Val,
+    pub lane: Val,
 }
 
 impl LowerCtx<'_> {
@@ -173,92 +315,54 @@ impl LowerCtx<'_> {
         self.func.emit(blk, ValInfo::V1, pick)
     }
 
-    fn lower_vertex_entry(
+    pub(super) fn launch(
         &mut self,
-        ud: &VertexUserData,
-        input_locs: &[Located],
-        output_locs: &[Located],
-        cap: &Capture,
-        prim_param: Option<u8>,
-    ) -> Result<(), CompileError> {
-        let entry = self.func.new_block();
+        entry: BlockId,
+        face: &Interface,
+    ) -> Result<Launch, CompileError> {
         self.entry_blk = entry;
-        let es_setup_blk = self.func.new_block();
-        let prim_check_blk = self.func.new_block();
-        let prim_blk = self.func.new_block();
-        let end_blk = self.func.new_block();
-        self.func.blocks[end_blk.0].term = Term::EndPgm;
-
-        // Hardware preloaded system registers on GFX12 NGG merged ES+GS:
-        // s3 = merged_wave_info, s5 = gs_attr_offset, v0 = packed passthrough prim,
-        // v3 = vertex_id, v4 = instance_id.
-        let merged_info = self.func.emit(entry, ValInfo::S1, Op::SysSgpr(3));
-        let gs_attr_off = if ud.attr_ring.is_some() {
-            Some(self.func.emit(entry, ValInfo::S1, Op::SysSgpr(5)))
-        } else {
-            None
-        };
-        let prim_v0 = self.func.emit(entry, ValInfo::V1, Op::SysVgpr(0));
-        let prim_id =
-            prim_param.map(|slot| (slot, self.func.emit(entry, ValInfo::V1, Op::SysVgpr(1))));
-        let raw_vid = self.func.emit(entry, ValInfo::V1, Op::SysVgpr(3));
-        let raw_iid = if ud.base_instance.is_some() {
-            Some(self.func.emit(entry, ValInfo::V1, Op::SysVgpr(4)))
-        } else {
-            None
-        };
-
-        let attr_ring_rsrc = ud.attr_ring.map(|s| {
-            self.func
-                .emit(entry, ValInfo::S4, Op::UserSgpr { idx: s, width: 4 })
-        });
+        let ud = &face.user_data;
+        let sys_s = |r| (ValInfo::S1, Op::SysSgpr(r));
+        let sys_v = |r| (ValInfo::V1, Op::SysVgpr(r));
+        let user = |idx, width| (ValInfo::sgpr(width), Op::UserSgpr { idx, width });
+        macro_rules! take {
+            ($of:expr) => {{
+                let (info, op) = $of;
+                self.func.emit(entry, info, op)
+            }};
+        }
+        let group = take!(sys_s(2));
+        let merged = take!(sys_s(3));
+        let ring_off = ud.attr_ring.map(|_| take!(sys_s(5)));
+        let prim = [0, 1, 2].map(|r| (r <= face.last_prim_vgpr).then(|| take!(sys_v(r))));
+        let vertex = take!(sys_v(3));
+        let instance = ud.base_instance.map(|_| take!(sys_v(4)));
+        let ring = ring_off.zip(ud.attr_ring.map(|s| take!(user(s, 4))));
+        let ring = ring.map(|(off, rsrc)| Ring { rsrc, off });
         self.emit_common_user_sgprs(entry, &ud.sets, ud.push);
-        self.view_index = ud.view_index.map(|s| {
-            self.func
-                .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
-        });
-        let vtx_table_va = ud.vertex_table.map(|s| {
-            self.func
-                .emit(entry, ValInfo::S2, Op::UserSgpr { idx: s, width: 2 })
-        });
-        let base_vertex_sgpr = self.func.emit(
-            entry,
-            ValInfo::S1,
-            Op::UserSgpr {
-                idx: ud.base_vertex,
-                width: 1,
-            },
-        );
-        let base_instance_sgpr = ud.base_instance.map(|s| {
-            self.func
-                .emit(entry, ValInfo::S1, Op::UserSgpr { idx: s, width: 1 })
-        });
+        self.view_index = ud.view_index.map(|s| take!(user(s, 1)));
+        let table = ud.vertex_table.map(|s| take!(user(s, 2)));
+        let base_vertex = take!(user(ud.base_vertex, 1));
+        let base_instance = ud.base_instance.map(|s| take!(user(s, 1)));
 
         self.register_common_globals()?;
 
         // Each location's entry: its descriptor, then how it steps.
-        let mut vtx_rsrcs = Vec::with_capacity(input_locs.len());
-        if let Some(vt_va) = vtx_table_va {
-            for shares in input_locs.chunk_by(|a, b| a.location == b.location) {
+        let mut attrs = Vec::with_capacity(face.fetched.len());
+        if let Some(table) = table {
+            for shares in face.fetched.chunk_by(|a, b| a.location == b.location) {
                 let at = i32::from(shares[0].location) * VERTEX_ENTRY_DWORDS as i32 * 4;
                 let base = Addr::Scalar {
-                    base: vt_va,
+                    base: table,
                     soffset: None,
                 };
                 let mut load = |offset| self.func.load(entry, base.dwords(offset, 4));
                 let rsrc = load(at);
                 let step = load(at + 16);
-                vtx_rsrcs.push(VertexAttrRsrc { shares, rsrc, step });
+                attrs.push(VertexAttrRsrc { rsrc, step });
             }
         }
 
-        // Vertices first: lanes below the vertex count run the body and
-        // export a position. The primitive export comes last, as mesa
-        // orders it on gfx11 and later (`has_ngg_early_prim_export`); a
-        // primitive exported first, with `done`, leaves the vertices'
-        // positions unsent and nothing is rasterized. With
-        // `PRIMGEN_PASSTHRU_NO_MSG` no `GS_ALLOC_REQ` message is sent.
-        //
         // The wave's lanes are given by the counts, not by the exec it
         // launches with: on the card that is one lane (seen on navi 48), and a
         // compare under it would leave every other vertex unexported. So
@@ -267,52 +371,93 @@ impl LowerCtx<'_> {
         let all = self.emit_const_s(entry, u32::MAX);
         self.func.emit_void(entry, Op::ExecSet(all));
         let lane = self.func.emit(entry, ValInfo::V1, Op::LaneId);
-        let feed = ud
-            .xfb
-            .map(|table| self.load_feed(entry, cap, table, merged_info, lane));
-        let num_es = self.func.emit(
-            entry,
-            ValInfo::S1,
-            Op::BfeU32 {
-                src: merged_info,
-                offset: 0,
-                width: 8,
-            },
-        );
-        let is_es = self
-            .func
-            .emit(entry, self.func.vcc(), Op::Cmp(CmpOp::LtU32, lane, num_es));
-        let wave_exec = self
-            .func
-            .emit(entry, self.func.mask(), Op::ExecSaveAnd(is_es));
-        self.sealed.insert(entry);
+        Ok(Launch {
+            group,
+            merged,
+            prim,
+            vertex,
+            instance,
+            ring,
+            base_vertex,
+            base_instance,
+            attrs,
+            all,
+            lane,
+        })
+    }
 
+    pub(super) fn bits_of(&mut self, blk: BlockId, src: Val, offset: u8, width: u8) -> Val {
+        let field = Op::BfeU32 { src, offset, width };
+        self.func.emit(blk, ValInfo::S1, field)
+    }
+
+    pub(super) fn only_counted(&mut self, blk: BlockId, l: &Launch, of: u8) -> Val {
+        let count = self.bits_of(blk, l.merged, of, 8);
+        self.only_below(blk, l.lane, count)
+    }
+
+    pub(super) fn wave_of(&mut self, blk: BlockId, l: &Launch) -> Val {
+        self.bits_of(blk, l.merged, 24, 4)
+    }
+
+    pub(super) fn place_of(&mut self, blk: BlockId, l: &Launch) -> Val {
+        let wave = self.wave_of(blk, l);
+        let place = Op::VLshlAddU32 {
+            a: self.ensure_vgpr(blk, wave),
+            shift: 5,
+            b: l.lane,
+        };
+        self.func.emit(blk, ValInfo::V1, place)
+    }
+
+    pub(super) fn leave_with_any(&mut self, from: BlockId, on: BlockId, off: BlockId) {
+        let past = Term::CondBranchExecZ {
+            if_zero: off,
+            if_nonzero: on,
+        };
+        self.leave(from, past);
+    }
+
+    pub(super) fn only_below(&mut self, blk: BlockId, index: Val, count: Val) -> Val {
+        let below = Op::Cmp(CmpOp::LtU32, index, count);
+        let below = self.func.emit(blk, self.func.vcc(), below);
+        self.func
+            .emit(blk, self.func.mask(), Op::ExecSaveAnd(below))
+    }
+
+    pub(super) fn vertex_body(
+        &mut self,
+        top: BlockId,
+        l: &Launch,
+        face: &Interface,
+        outputs: &[Located],
+        clips: usize,
+    ) -> Result<(), CompileError> {
         let vtx_idx = self.func.emit(
-            es_setup_blk,
+            top,
             ValInfo::V1,
-            Op::Bin(BinOp::Add, raw_vid, base_vertex_sgpr),
+            Op::Bin(BinOp::Add, l.vertex, l.base_vertex),
         );
         self.vs_vertex_index = Some(vtx_idx);
 
-        if let (Some(ri), Some(bi)) = (raw_iid, base_instance_sgpr) {
+        if let (Some(ri), Some(bi)) = (l.instance, l.base_instance) {
             let v = Op::Bin(BinOp::Add, ri, bi);
-            self.vs_instance_index = Some(self.func.emit(es_setup_blk, ValInfo::V1, v));
+            self.vs_instance_index = Some(self.func.emit(top, ValInfo::V1, v));
         }
 
-        for VertexAttrRsrc { shares, rsrc, step } in vtx_rsrcs {
+        let locations = face.fetched.chunk_by(|a, b| a.location == b.location);
+        for (shares, &VertexAttrRsrc { rsrc, step }) in locations.zip(&l.attrs) {
             let width = shares
                 .iter()
                 .map(|s| s.component + s.comps)
                 .max()
                 .unwrap_or(1) as u8;
-            let idx = match (raw_iid, base_instance_sgpr) {
-                (Some(iid), Some(base)) => {
-                    self.attribute_index(es_setup_blk, step, vtx_idx, iid, base)
-                }
+            let idx = match (l.instance, l.base_instance) {
+                (Some(iid), Some(base)) => self.attribute_index(top, step, vtx_idx, iid, base),
                 _ => vtx_idx,
             };
             let loaded = self.func.emit(
-                es_setup_blk,
+                top,
                 ValInfo::vgpr(width),
                 Op::BufferLoadFormat {
                     rsrc,
@@ -328,7 +473,7 @@ impl LowerCtx<'_> {
                     (share.component..share.component + share.comps)
                         .map(|c| {
                             self.func
-                                .emit(es_setup_blk, ValInfo::V1, Op::Extract(loaded, c as u8))
+                                .emit(top, ValInfo::V1, Op::Extract(loaded, c as u8))
                         })
                         .collect()
                 };
@@ -341,33 +486,41 @@ impl LowerCtx<'_> {
                     self.set_val(share.gid, LoweredVal::Ptr(input));
                     continue;
                 }
-                let slot = self.stage_var(es_setup_blk, share, None)?;
+                let slot = self.stage_var(top, share, None)?;
                 for (c, v) in vals.into_iter().enumerate() {
-                    self.write_var(es_setup_blk, slot, share.first + c, v);
+                    self.write_var(top, slot, share.first + c, v);
                 }
             }
         }
 
-        let pos_slot = self.alloc_local_var(es_setup_blk, ValInfo::V1, 4, Some(0));
-        self.vs_pos_slot = Some(pos_slot);
-        let psize_slot = self.alloc_local_var(es_setup_blk, ValInfo::V1, 1, Some(1.0f32.to_bits()));
-        self.vs_psize_slot = Some(psize_slot);
-        let clip = cap.dwords.iter().filter_map(|d| match d.from {
-            Source::Builtin {
-                builtin: spv::BUILTIN_CLIPDISTANCE,
-                comp,
-            } => Some(comp as usize + 1),
-            _ => None,
-        });
-        if let Some(n) = clip.max() {
-            self.vs_clip_slot = Some(self.alloc_local_var(es_setup_blk, ValInfo::V1, n, Some(0)));
-        }
+        self.declare_outputs(top, outputs, clips)?;
+        self.declare_vars(top)?;
+        self.sealed.insert(top);
+        self.lower_body_after(top)
+    }
 
-        // Each location's variable, and where in it the location's scalars are.
-        let mut out_slots: Vec<(usize, Located)> = Vec::with_capacity(output_locs.len());
-        for share in output_locs {
-            let slot = self.stage_var(es_setup_blk, share, Some(0))?;
-            out_slots.push((slot, *share));
+    pub(super) fn declare_outputs(
+        &mut self,
+        top: BlockId,
+        outputs: &[Located],
+        clips: usize,
+    ) -> Result<(), CompileError> {
+        let after_geometry = self.geo.is_some();
+        let mut keep = |builtin, comps, init| {
+            let slot = self.alloc_local_var(top, ValInfo::V1, comps, Some(init));
+            self.builtin_slots.insert(builtin, slot);
+        };
+        keep(spv::BUILTIN_POSITION, 4, 0);
+        keep(spv::BUILTIN_POINTSIZE, 1, 1.0f32.to_bits());
+        if clips > 0 {
+            keep(spv::BUILTIN_CLIPDISTANCE, clips, 0);
+        }
+        if after_geometry {
+            keep(spv::BUILTIN_LAYER, 1, 0);
+            keep(spv::BUILTIN_PRIMITIVEID, 1, 0);
+        }
+        for share in outputs {
+            self.stage_var(top, share, Some(0))?;
         }
 
         for gvar in self.spv.globals.iter().flatten() {
@@ -385,7 +538,7 @@ impl LowerCtx<'_> {
                 ));
             }
             let builtin = self.spv.decoration(gid).and_then(|d| d.builtin);
-            if let Some(slot) = builtin.and_then(|b| self.vs_builtin_slot(b)) {
+            if let Some(&slot) = builtin.and_then(|b| self.builtin_slots.get(&b)) {
                 self.set_val(
                     gid,
                     LoweredVal::Ptr(Ptr::LocalVar {
@@ -401,229 +554,214 @@ impl LowerCtx<'_> {
                 );
             }
         }
+        Ok(())
+    }
 
-        self.declare_vars(es_setup_blk)?;
+    fn output_slot(&self, from: Source) -> Result<(usize, usize), CompileError> {
+        match from {
+            Source::Var { var, comp } => match self.val(var) {
+                Some(&LoweredVal::Ptr(Ptr::LocalVar { slot, .. })) => Ok((slot, comp as usize)),
+                _ => Err(CompileError::new(format!("output {var} has no location"))),
+            },
+            Source::Builtin { builtin, comp } => (self.builtin_slots.get(&builtin))
+                .map(|&slot| (slot, comp as usize))
+                .ok_or_else(|| CompileError::new(format!("built-in {builtin} is not kept"))),
+        }
+    }
 
-        self.sealed.insert(es_setup_blk);
+    pub(super) fn keep_vertex(
+        &mut self,
+        blk: BlockId,
+        kept: &Kept,
+        at: Val,
+    ) -> Result<(), CompileError> {
+        let vals = (kept.dwords.iter())
+            .map(|&(_, from)| self.output(blk, from))
+            .collect::<Result<Vec<Val>, _>>()?;
+        let at = self.shared_at(blk, at, kept.stride);
+        for (&(offset, _), v) in kept.dwords.iter().zip(vals) {
+            let data = self.ensure_vgpr(blk, v);
+            self.func.store(blk, at.dwords(offset as i32, 1), data);
+        }
+        Ok(())
+    }
 
-        self.lower_body_after(es_setup_blk)?;
+    pub(super) fn take_vertex(
+        &mut self,
+        blk: BlockId,
+        kept: &Kept,
+        at: Val,
+    ) -> Result<(), CompileError> {
+        let at = self.shared_at(blk, at, kept.stride);
+        for &(offset, from) in &kept.dwords {
+            let (slot, comp) = self.output_slot(from)?;
+            let v = self.func.load(blk, at.dwords(offset as i32, 1));
+            self.write_var(blk, slot, comp, v);
+        }
+        Ok(())
+    }
 
-        let after_es = match &feed {
-            Some(feed) => {
-                let wave = Wave {
-                    all: wave_exec,
-                    lane,
-                    prim: prim_v0,
-                };
-                self.capture(cap, feed, &wave, prim_check_blk)?
+    pub(super) fn shared_at(&mut self, blk: BlockId, index: Val, stride: u32) -> Addr {
+        let addr = self.scale_by_const(blk, index, stride);
+        Addr::Shared { addr }
+    }
+
+    fn output(&mut self, blk: BlockId, from: Source) -> Result<Val, CompileError> {
+        let (slot, comp) = self.output_slot(from)?;
+        Ok(self.read_var(blk, slot, comp))
+    }
+
+    pub(super) fn export_position(
+        &mut self,
+        blk: BlockId,
+        layered: bool,
+    ) -> Result<(), CompileError> {
+        let builtin = |builtin, comp| Source::Builtin { builtin, comp };
+        let mut srcs = [None; 4];
+        for (comp, src) in (0..).zip(&mut srcs) {
+            *src = Some(self.output(blk, builtin(spv::BUILTIN_POSITION, comp))?);
+        }
+        let position = Op::Exp {
+            dest: EXP_POS0,
+            srcs,
+            enabled_mask: 0xf,
+            done: !layered,
+        };
+        self.func.emit_void(blk, position);
+        if layered {
+            let layer = self.output(blk, builtin(spv::BUILTIN_LAYER, 0))?;
+            let misc = Op::Exp {
+                dest: EXP_POS0 + 1,
+                srcs: [None, None, Some(layer), None],
+                enabled_mask: 0b100,
+                done: true,
+            };
+            self.func.emit_void(blk, misc);
+        }
+        Ok(())
+    }
+
+    pub(super) fn store_vertex_params(
+        &mut self,
+        blk: BlockId,
+        l: &Launch,
+        outputs: &[Located],
+        id: bool,
+    ) -> Result<(), CompileError> {
+        let mut params = Vec::new();
+        for shares in outputs.chunk_by(|a, b| a.location == b.location) {
+            let mut vec4 = [None; 4];
+            for share in shares {
+                for c in 0..share.comps {
+                    let (var, comp) = (share.gid, (share.first + c) as u32);
+                    vec4[share.component + c] = Some(self.output(blk, Source::Var { var, comp })?);
+                }
             }
+            params.push(vec4);
+        }
+        if id {
+            let (builtin, comp) = (spv::BUILTIN_PRIMITIVEID, 0);
+            let id = self.output(blk, Source::Builtin { builtin, comp })?;
+            params.push([Some(id), None, None, None]);
+        }
+        self.store_params(blk, l, 0, &params);
+        Ok(())
+    }
+
+    fn store_params(&mut self, blk: BlockId, l: &Launch, first: u8, params: &[[Option<Val>; 4]]) {
+        let Some(ring) = l.ring.filter(|_| !params.is_empty()) else {
+            return;
+        };
+        // `ac_nir_lower_intrinsics_to_args.c:312`: (gs_attr_offset & 0x7fff) << 9 (512B increments).
+        let off = self.bits_of(blk, ring.off, 0, 15);
+        let nine = self.emit_const_s(blk, 9);
+        let soffset = self.bin(blk, ValInfo::S1, BinOp::Shl, off, nine);
+        let vindex = self.place_of(blk, l);
+        let zero = self.emit_const_s(blk, 0);
+        let zero = self.ensure_vgpr(blk, zero);
+        for (slot, vec4) in (u32::from(first)..).zip(params) {
+            let vec4 = vec4.map(|v| v.map_or(zero, |v| self.ensure_vgpr(blk, v)));
+            let data = Op::Combine(vec4.to_vec());
+            let data = self.func.emit(blk, ValInfo::V4, data);
+            let store = Op::BufferStoreFormat {
+                rsrc: ring.rsrc,
+                vindex,
+                soffset,
+                data,
+                offset: slot * 16,
+                coherent: true,
+            };
+            self.func.emit_void(blk, store);
+        }
+    }
+
+    fn lower_vertex_entry(
+        &mut self,
+        face: &Interface,
+        outputs: &[Located],
+        cap: &Capture,
+    ) -> Result<(), CompileError> {
+        let [entry, top, prim_check_blk, prim_blk, end_blk] =
+            core::array::from_fn(|_| self.func.new_block());
+        self.func.blocks[end_blk.0].term = Term::EndPgm;
+
+        let l = self.launch(entry, face)?;
+        let kept = cap.kept(SCRATCH);
+        let feed = self.load_feed(entry, cap, face, &l, &kept);
+
+        // Vertices first: lanes below the vertex count run the body and
+        // export a position. The primitive export comes last, as mesa
+        // orders it on gfx11 and later (`has_ngg_early_prim_export`); a
+        // primitive exported first, with `done`, leaves the vertices'
+        // positions unsent and nothing is rasterized. With
+        // `PRIMGEN_PASSTHRU_NO_MSG` no `GS_ALLOC_REQ` message is sent.
+        self.only_counted(entry, &l, VERTICES);
+        self.sealed.insert(entry);
+
+        self.vertex_body(top, &l, face, outputs, cap.clips())?;
+
+        let prim = l.prim[0].ok_or_else(|| CompileError::new("a primitive's lane has no v0"))?;
+        let after_es = match &feed {
+            Some(feed) => self.capture(cap, feed, &l, prim, prim_check_blk)?,
             None => prim_check_blk,
         };
-        let past = Term::CondBranchExecZ {
-            if_zero: after_es,
-            if_nonzero: es_setup_blk,
-        };
-        self.leave(entry, past);
+        self.leave_with_any(entry, top, after_es);
 
         let exit = self.exit_blk;
-        let px = self.read_var(exit, pos_slot, 0);
-        let py = self.read_var(exit, pos_slot, 1);
-        let pz = self.read_var(exit, pos_slot, 2);
-        let pw = self.read_var(exit, pos_slot, 3);
-        self.func.emit_void(
-            exit,
-            Op::Exp {
-                dest: EXP_POS0,
-                srcs: [Some(px), Some(py), Some(pz), Some(pw)],
-                enabled_mask: 0xf,
-                done: true,
-            },
-        );
-
+        self.export_position(exit, false)?;
         if let Some(feed) = &feed {
-            let vals = self.captured(exit, cap, &out_slots)?;
-            self.store_vertex(exit, cap, feed, &vals);
+            self.keep_vertex(exit, &kept, feed.tid)?;
         }
-
-        if let (Some(ar_rsrc), Some(raw_attr_off)) = (attr_ring_rsrc, gs_attr_off)
-            && !out_slots.is_empty()
-        {
-            let (attr_byte_off, vindex) =
-                self.attr_ring_place(exit, raw_attr_off, merged_info, lane);
-            let zero_s = self.emit_const_s(exit, 0);
-            let zero_v = self.ensure_vgpr(exit, zero_s);
-            let at_one = |a: &(usize, Located), b: &(usize, Located)| a.1.location == b.1.location;
-            for (param_idx, shares) in out_slots.chunk_by(at_one).enumerate() {
-                let mut vec4 = vec![zero_v; 4];
-                for &(slot, share) in shares {
-                    for c in 0..share.comps {
-                        let v = self.read_var(exit, slot, share.first + c);
-                        vec4[share.component + c] = self.ensure_vgpr(exit, v);
-                    }
-                }
-                let data = self.func.emit(exit, ValInfo::V4, Op::Combine(vec4));
-                self.func.emit_void(
-                    exit,
-                    Op::BufferStoreFormat {
-                        rsrc: ar_rsrc,
-                        vindex,
-                        soffset: attr_byte_off,
-                        data,
-                        offset: (param_idx as u32) * 16,
-                        coherent: true,
-                    },
-                );
-            }
-        }
+        self.store_vertex_params(exit, &l, outputs, false)?;
         self.leave(exit, Term::Branch(after_es));
         self.sealed.insert(prim_check_blk);
 
-        self.func.emit_void(prim_check_blk, Op::ExecSet(wave_exec));
-        let num_gs = self.func.emit(
-            prim_check_blk,
-            ValInfo::S1,
-            Op::BfeU32 {
-                src: merged_info,
-                offset: 8,
-                width: 8,
-            },
-        );
-        let is_gs = self.func.emit(
-            prim_check_blk,
-            self.func.vcc(),
-            Op::Cmp(CmpOp::LtU32, lane, num_gs),
-        );
-        self.func
-            .emit(prim_check_blk, self.func.mask(), Op::ExecSaveAnd(is_gs));
-        let past = Term::CondBranchExecZ {
-            if_zero: end_blk,
-            if_nonzero: prim_blk,
-        };
-        self.leave(prim_check_blk, past);
+        self.func.emit_void(prim_check_blk, Op::ExecSet(l.all));
+        self.only_counted(prim_check_blk, &l, PRIMITIVES);
+        self.leave_with_any(prim_check_blk, prim_blk, end_blk);
         // Each primitive's id, where the pixel stage finds it: in the ring
         // as the vertices' parameters are, at the primitive's lane
         // (`emit_ngg_nogs_prim_id_store_per_prim_to_attr_ring`).
-        if let (Some((slot, id)), Some((rsrc, raw_attr_off))) =
-            (prim_id, attr_ring_rsrc.zip(gs_attr_off))
-        {
-            let (soffset, vindex) = self.attr_ring_place(prim_blk, raw_attr_off, merged_info, lane);
-            let zero_s = self.emit_const_s(prim_blk, 0);
-            let zero_v = self.ensure_vgpr(prim_blk, zero_s);
-            let data = vec![id, zero_v, zero_v, zero_v];
-            let data = self.func.emit(prim_blk, ValInfo::V4, Op::Combine(data));
-            self.func.emit_void(
-                prim_blk,
-                Op::BufferStoreFormat {
-                    rsrc,
-                    vindex,
-                    soffset,
-                    data,
-                    offset: u32::from(slot) * 16,
-                    coherent: true,
-                },
-            );
+        if let Some((slot, id)) = face.prim_param.zip(l.prim[1]) {
+            self.store_params(prim_blk, &l, slot, &[[Some(id), None, None, None]]);
         }
-        self.func.emit_void(
-            prim_blk,
-            Op::Exp {
-                dest: EXP_PRIM,
-                srcs: [Some(prim_v0), None, None, None],
-                enabled_mask: 0x1,
-                done: true,
-            },
-        );
-        self.func.blocks[prim_blk.0].term = Term::EndPgm;
+        self.export_primitive(prim_blk, prim);
         self.sealed.insert(prim_blk);
         self.sealed.insert(end_blk);
         self.finish_layout();
         Ok(())
     }
 
-    /// Where a lane's parameters go in the attribute ring: the byte offset
-    /// of its subgroup's, and its own index among them.
-    fn attr_ring_place(
-        &mut self,
-        blk: BlockId,
-        raw_attr_off: Val,
-        merged_info: Val,
-        lane: Val,
-    ) -> (Val, Val) {
-        // `ac_nir_lower_intrinsics_to_args.c:312`: (gs_attr_offset & 0x7fff) << 9 (512B increments).
-        let off_lo = self.func.emit(
+    pub(super) fn export_primitive(&mut self, blk: BlockId, prim: Val) {
+        self.func.emit_void(
             blk,
-            ValInfo::S1,
-            Op::BfeU32 {
-                src: raw_attr_off,
-                offset: 0,
-                width: 15,
+            Op::Exp {
+                dest: EXP_PRIM,
+                srcs: [Some(prim), None, None, None],
+                enabled_mask: 0x1,
+                done: true,
             },
         );
-        let nine = self.emit_const_s(blk, 9);
-        let attr_byte_off = self
-            .func
-            .emit(blk, ValInfo::S1, Op::Bin(BinOp::Shl, off_lo, nine));
-        // `local_invocation_index` = (subgroup_id << 5) | lane_id.
-        let subgrp_id = self.func.emit(
-            blk,
-            ValInfo::S1,
-            Op::BfeU32 {
-                src: merged_info,
-                offset: 24,
-                width: 4,
-            },
-        );
-        let subgrp_v = self.ensure_vgpr(blk, subgrp_id);
-        let vindex = self.func.emit(
-            blk,
-            ValInfo::V1,
-            Op::VLshlAddU32 {
-                a: subgrp_v,
-                shift: 5,
-                b: lane,
-            },
-        );
-        (attr_byte_off, vindex)
-    }
-
-    pub(super) fn vs_builtin_slot(&self, builtin: u32) -> Option<usize> {
-        match builtin {
-            spv::BUILTIN_POSITION => self.vs_pos_slot,
-            spv::BUILTIN_POINTSIZE => self.vs_psize_slot,
-            spv::BUILTIN_CLIPDISTANCE => self.vs_clip_slot,
-            _ => None,
-        }
-    }
-
-    /// The values of the dwords `cap` takes, as the shader leaves them at
-    /// `exit`.
-    fn captured(
-        &mut self,
-        exit: BlockId,
-        cap: &Capture,
-        out_slots: &[(usize, Located)],
-    ) -> Result<Vec<Val>, CompileError> {
-        let mut vals = Vec::with_capacity(cap.dwords.len());
-        for d in &cap.dwords {
-            let (slot, comp) = match d.from {
-                Source::Var { var, comp } => {
-                    let &(slot, _) =
-                        out_slots
-                            .iter()
-                            .find(|(_, s)| s.gid == var)
-                            .ok_or_else(|| {
-                                CompileError::new(format!("captured output {var} has no location"))
-                            })?;
-                    (slot, comp)
-                }
-                Source::Builtin { builtin, comp } => {
-                    let slot = self.vs_builtin_slot(builtin).ok_or_else(|| {
-                        CompileError::new(format!("captured built-in {builtin} is not kept"))
-                    })?;
-                    (slot, comp)
-                }
-            };
-            vals.push(self.read_var(exit, slot, comp as usize));
-        }
-        Ok(vals)
+        self.func.blocks[blk.0].term = Term::EndPgm;
     }
 }

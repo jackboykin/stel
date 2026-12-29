@@ -27,6 +27,7 @@ pub const SALU_CYCLE_1: u16 = 9;
 /// `0xffff` for `s_barrier_wait`).
 pub const BARRIER_WORKGROUP_SRC: Src = Src::Inline(0xc1);
 pub const BARRIER_WORKGROUP_IMM: u16 = 0xffff;
+pub const MSG_GS_ALLOC_REQ: u16 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Vop3pMods {

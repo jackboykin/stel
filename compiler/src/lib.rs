@@ -36,8 +36,8 @@ pub use record::{
     BindingDesc, BindingKind, CompileError, ComputeShader, ComputeUserData, DESCRIPTOR_SLOT_BYTES,
     ExportFormat, InterpMode, MAX_COLOR_TARGETS, MAX_COMPUTE_USER_SGPRS, MAX_GRAPHICS_USER_SGPRS,
     MAX_SET_BYTES, MAX_SETS, PipelineLayoutDesc, PixelShader, PixelTail, PixelTailKey,
-    PixelUserData, PsInput, PsSource, PushLoc, SetLayoutDesc, VERTEX_ENTRY_DWORDS, VertexShader,
-    VertexUserData, XFB_BUFFERS, XFB_TABLE_DWORDS,
+    PixelUserData, Prim, PsInput, PsSource, PushLoc, SetLayoutDesc, Subgroup, VERTEX_ENTRY_DWORDS,
+    VertexShader, VertexUserData, XFB_BUFFERS, XFB_TABLE_DWORDS,
 };
 pub use spec::{Regs, Spec, SpecEntry};
 
@@ -104,16 +104,13 @@ pub fn placed<L>(
 }
 
 fn compile_stage<L, S>(
-    spirv_words: &[u32],
-    spec: &Spec,
-    wave: WaveSize,
-    lower: impl Fn(&spirv::SpvModule, u8) -> Result<L, CompileError>,
+    regs: Regs,
+    lower: impl Fn(u8) -> Result<L, CompileError>,
     func: impl Fn(&mut L) -> &mut ir::Function,
     emit: impl FnOnce(&L, &regalloc::RegAlloc) -> Result<S, CompileError>,
     exec_words: impl FnOnce(&S) -> &[u32],
 ) -> Result<S, CompileError> {
-    let module = spirv::SpvModule::parse(spirv_words, spec, wave)?;
-    let (lowered, ra) = placed(|rows| lower(&module, rows), &func, spec.regs)?;
+    let (lowered, ra) = placed(lower, &func, regs)?;
     #[cfg(debug_assertions)]
     {
         let mut lowered = lowered;
@@ -140,11 +137,10 @@ pub fn compile_compute(
     layout: &PipelineLayoutDesc,
     wave: WaveSize,
 ) -> Result<ComputeShader, CompileError> {
+    let m = spirv::SpvModule::parse(spirv_words, spec, wave)?;
     compile_stage(
-        spirv_words,
-        spec,
-        wave,
-        |m, rows| lower::lower_compute(m, entry, layout, rows),
+        spec.regs,
+        |rows| lower::lower_compute(&m, entry, layout, rows),
         |l| &mut l.func,
         gfx12::emit::emit_compute,
         |sh| &sh.code[..sh.exec_size / 4],
@@ -157,11 +153,35 @@ pub fn compile_vertex(
     spec: &Spec,
     layout: &PipelineLayoutDesc,
 ) -> Result<VertexShader, CompileError> {
+    let m = spirv::SpvModule::parse(spirv_words, spec, WaveSize::W32)?;
     compile_stage(
-        spirv_words,
-        spec,
-        WaveSize::W32,
-        |m, rows| lower::lower_vertex(m, entry, layout, rows, spec.primitive_id),
+        spec.regs,
+        |rows| lower::lower_vertex(&m, entry, layout, rows, spec.primitive_id),
+        |l| &mut l.func,
+        gfx12::emit::emit_vertex,
+        |sh| &sh.code[..sh.exec_size / 4],
+    )
+}
+
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub spirv: &'a [u32],
+    pub entry: &'a str,
+    pub spec: Spec<'a>,
+}
+
+/// What `vertex.spec` says of registers and `primitive_id` is said of both.
+pub fn compile_geometry(
+    vertex: &Source,
+    geometry: &Source,
+    layout: &PipelineLayoutDesc,
+) -> Result<VertexShader, CompileError> {
+    let parse = |s: &Source| spirv::SpvModule::parse(s.spirv, &s.spec, WaveSize::W32);
+    let (vs, gs) = (parse(vertex)?, parse(geometry)?);
+    let stages = [(&vs, vertex.entry), (&gs, geometry.entry)];
+    compile_stage(
+        vertex.spec.regs,
+        |rows| lower::lower_geometry(stages, layout, rows, vertex.spec.primitive_id),
         |l| &mut l.func,
         gfx12::emit::emit_vertex,
         |sh| &sh.code[..sh.exec_size / 4],
@@ -174,11 +194,10 @@ pub fn compile_pixel(
     spec: &Spec,
     layout: &PipelineLayoutDesc,
 ) -> Result<PixelShader, CompileError> {
+    let m = spirv::SpvModule::parse(spirv_words, spec, WaveSize::W32)?;
     compile_stage(
-        spirv_words,
-        spec,
-        WaveSize::W32,
-        |m, rows| lower::lower_pixel(m, entry, layout, rows),
+        spec.regs,
+        |rows| lower::lower_pixel(&m, entry, layout, rows),
         |l| &mut l.func,
         gfx12::emit::emit_pixel,
         |sh| &sh.code[..sh.exec_size / 4],

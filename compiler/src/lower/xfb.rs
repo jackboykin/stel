@@ -1,7 +1,7 @@
-//! Transform feedback from the ngg vertex shader, by mesa's gfx12 design
+//! Transform feedback from the ngg program, by mesa's gfx12 design
 //! (`ac_nir_ngg_build_streamout_buffer_info`, `ngg_nogs_build_streamout`).
 //!
-//! Each vertex lane writes the dwords it captures to lds. Lanes 0 to 3 of
+//! Each vertex's captured dwords are left in lds. Lanes 0 to 3 of
 //! the subgroup's first wave then claim the subgroup's room in buffers 0 to
 //! 3: an ordered add over the state block, which takes subgroups in the
 //! order they were launched. Each such lane leaves in lds the offset its
@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::LowerCtx;
+use super::vertex::{Interface, Launch};
 use crate::ir::{Addr, Atomic, BinOp, BlockId, BufAtomic, CmpOp, Op, Term, Val, ValInfo};
 use crate::record::{CompileError, XFB_BUFFERS};
 use crate::spirv::{Decorations, SpvModule, SpvType};
@@ -20,10 +21,10 @@ use crate::spirv_defs as spv;
 
 /// Bytes of lds before the vertices: each buffer's offset at `4b`, then the
 /// primitives it lets the subgroup emit at `16 + 4b`.
-const SCRATCH: u32 = 32;
-const LDS_LIMIT: u32 = 65536;
+pub(super) const SCRATCH: u32 = 32;
+pub(super) const LDS_LIMIT: u32 = 65536;
 /// The most vertices, and primitives, a subgroup holds.
-const SUBGROUP_LIMIT: u32 = 128;
+pub(super) const SUBGROUP_LIMIT: u32 = 128;
 /// The most vertices a primitive has.
 const PRIM_VERTS: u32 = 3;
 
@@ -52,6 +53,43 @@ pub(super) struct Dword {
     pub from: Source,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(super) struct Kept {
+    pub stride: u32,
+    /// Where in lds each is in the first vertex, and the output it holds.
+    pub dwords: Vec<(u32, Source)>,
+}
+
+/// An odd count of dwords, so that lanes reading one dword of consecutive
+/// vertices meet in no lds bank.
+pub(super) fn stride(bytes: u32) -> u32 {
+    bytes | 4
+}
+
+impl Kept {
+    pub(super) fn packed(base: u32, from: impl IntoIterator<Item = Source>) -> Self {
+        let at = (base..).step_by(4);
+        let dwords: Vec<_> = at.zip(from).collect();
+        Self {
+            stride: stride(4 * dwords.len() as u32),
+            dwords,
+        }
+    }
+
+    pub(super) fn moved(&self, by: u32) -> Self {
+        let mut to = self.clone();
+        to.dwords.iter_mut().for_each(|d| d.0 += by);
+        to
+    }
+
+    fn place(&self, from: Source) -> Result<i32, CompileError> {
+        let found = self.dwords.iter().find(|d| d.1 == from);
+        found
+            .map(|d| d.0 as i32)
+            .ok_or_else(|| CompileError::new("a captured dword is not kept"))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Capture {
     /// By buffer, then offset.
@@ -70,7 +108,7 @@ impl Capture {
         referenced: &[bool],
     ) -> Result<Self, CompileError> {
         let mut cap = Self::default();
-        if !spv.exec_modes(entry).contains(&spv::EXEC_MODE_XFB) {
+        if spv.exec_mode(entry, spv::EXEC_MODE_XFB).is_none() {
             return Ok(cap);
         }
         for gvar in spv.globals.iter().flatten() {
@@ -81,19 +119,13 @@ impl Capture {
                 continue;
             };
             let dec = spv.decoration(gvar.id);
-            let Some(SpvType::Struct { fields }) = spv.ty(pointee) else {
-                let n = spv.components(pointee)? as u32;
-                let builtin = dec.and_then(|d| d.builtin);
-                cap.add(dec, None, n, |comp| source(gvar.id, builtin, 0, comp))?;
-                continue;
-            };
             let mut first = 0;
-            for (i, &field) in fields.iter().enumerate() {
-                let member = spv.member_decorations.get(&(pointee, i as u32));
-                let n = spv.components(field)? as u32;
-                let builtin = member.and_then(|d| d.builtin);
-                cap.add(member, dec, n, |comp| source(gvar.id, builtin, first, comp))?;
-                first += n;
+            for Part { ty, dec: own } in parts(spv, gvar.id, pointee) {
+                let at = places(spv, ty)?;
+                let builtin = own.and_then(|d| d.builtin);
+                let from = |comp| source(gvar.id, builtin, first, comp);
+                cap.add(own, dec, 0, &at, from)?;
+                first += at.len() as u32;
             }
         }
         cap.check()?;
@@ -101,13 +133,12 @@ impl Capture {
         Ok(cap)
     }
 
-    /// Takes the `n` dwords of an output decorated by `own`, inside a
-    /// variable decorated by `outer` when it is a block's member.
     fn add(
         &mut self,
         own: Option<&Decorations>,
         outer: Option<&Decorations>,
-        n: u32,
+        nth_block: u32,
+        at: &[u32],
         from: impl Fn(u32) -> Source,
     ) -> Result<(), CompileError> {
         let Some(offset) = own.and_then(|d| d.offset) else {
@@ -121,7 +152,7 @@ impl Capture {
         }
         let buffer = get(|d| d.xfb_buffer)
             .ok_or_else(|| CompileError::new("a captured output has no XfbBuffer"))?;
-        let buffer = buffer as usize;
+        let buffer = buffer.saturating_add(nth_block) as usize;
         if buffer >= XFB_BUFFERS {
             return Err(CompileError::new(format!(
                 "transform feedback buffer {buffer} is past the last, {}",
@@ -138,9 +169,9 @@ impl Capture {
         if stride != 0 {
             self.strides[buffer] = stride;
         }
-        for comp in 0..n {
+        for (comp, &at) in (0..).zip(at) {
             let offset = offset
-                .checked_add(4 * comp)
+                .checked_add(at)
                 .ok_or_else(|| CompileError::new("a captured output lies past 4 GiB"))?;
             let from = from(comp);
             self.dwords.push(Dword {
@@ -175,25 +206,55 @@ impl Capture {
         (0..XFB_BUFFERS).filter(|&b| self.strides[b] != 0)
     }
 
-    /// Bytes a vertex takes in lds: an odd count of dwords, so that lanes
-    /// reading one dword of consecutive vertices meet in no lds bank.
-    fn vertex_bytes(&self) -> u32 {
-        (4 * self.dwords.len() as u32) | 4
+    pub(super) fn kept(&self, base: u32) -> Kept {
+        Kept::packed(base, self.dwords.iter().map(|d| d.from))
+    }
+
+    pub(super) fn clips(&self) -> usize {
+        let clips = self.dwords.iter().filter_map(|d| match d.from {
+            Source::Builtin {
+                builtin: spv::BUILTIN_CLIPDISTANCE,
+                comp,
+            } => Some(comp as usize + 1),
+            _ => None,
+        });
+        clips.max().unwrap_or(0)
     }
 
     pub(super) fn subgroup_verts(&self) -> u32 {
         if self.dwords.is_empty() {
             return SUBGROUP_LIMIT;
         }
-        ((LDS_LIMIT - SCRATCH) / self.vertex_bytes()).min(SUBGROUP_LIMIT)
+        ((LDS_LIMIT - SCRATCH) / self.kept(0).stride).min(SUBGROUP_LIMIT)
     }
 
     pub(super) fn lds_bytes(&self) -> u32 {
         if self.dwords.is_empty() {
             return 0;
         }
-        SCRATCH + self.subgroup_verts() * self.vertex_bytes()
+        SCRATCH + self.subgroup_verts() * self.kept(0).stride
     }
+}
+
+pub(super) struct Part<'a> {
+    pub ty: u32,
+    pub dec: Option<&'a Decorations>,
+}
+
+pub(super) fn parts(spv: &SpvModule, gid: u32, ty: u32) -> Vec<Part<'_>> {
+    let Some(SpvType::Struct { fields }) = spv.ty(ty) else {
+        let dec = spv.decoration(gid);
+        return vec![Part { ty, dec }];
+    };
+    let member = |(i, &field)| Part {
+        ty: field,
+        dec: spv.member_decorations.get(&(ty, i)),
+    };
+    (0..).zip(fields).map(member).collect()
+}
+
+fn places(spv: &SpvModule, ty: u32) -> Result<Vec<u32>, CompileError> {
+    Ok((0..spv.components(ty)? as u32).map(|k| 4 * k).collect())
 }
 
 /// Component `comp` of a built-in, or of what lies `first` components into
@@ -215,18 +276,11 @@ pub(super) struct Feed {
     state: Val,
     prim_verts: Val,
     ordered_id: Val,
-    prims: Val,
-    /// The lane's vertex, and primitive, in the subgroup.
-    tid: Val,
-}
-
-/// The wave as the vertex shader leaves it to the capture.
-pub(super) struct Wave {
-    /// Every lane of the wave.
-    pub all: Val,
-    pub lane: Val,
-    /// The packed primitive the hardware gives each primitive lane.
-    pub prim: Val,
+    pub prims: Val,
+    pub tid: Val,
+    /// The lane's primitive's among those given; past them all if it has none.
+    pub place: Val,
+    kept: Kept,
 }
 
 /// The blocks of the first wave's claim, in the order they run.
@@ -252,10 +306,11 @@ impl LowerCtx<'_> {
         &mut self,
         blk: BlockId,
         cap: &Capture,
-        table: u8,
-        merged_info: Val,
-        lane: Val,
-    ) -> Feed {
+        face: &Interface,
+        l: &Launch,
+        kept: &Kept,
+    ) -> Option<Feed> {
+        let table = face.user_data.xfb?;
         let base = self.func.emit(
             blk,
             ValInfo::S2,
@@ -275,42 +330,19 @@ impl LowerCtx<'_> {
         }
         let state = load(TABLE_STATE, 2);
         let prim_verts = load(TABLE_PRIM_VERTS, 1);
-        // `gs_tg_info`: the subgroup's ordered id in bits 0..12, its
-        // primitives in bits 22..31.
-        let tg = self.func.emit(blk, ValInfo::S1, Op::SysSgpr(2));
-        let bfe = |src, offset, width| Op::BfeU32 { src, offset, width };
-        let ordered_id = self.func.emit(blk, ValInfo::S1, bfe(tg, 0, 12));
-        let prims = self.func.emit(blk, ValInfo::S1, bfe(tg, 22, 9));
-        let wave = self.func.emit(blk, ValInfo::S1, bfe(merged_info, 24, 4));
-        let tid = self.func.emit(
-            blk,
-            ValInfo::V1,
-            Op::VLshlAddU32 {
-                a: wave,
-                shift: 5,
-                b: lane,
-            },
-        );
-        Feed {
+        let ordered_id = self.bits_of(blk, l.group, 0, 12);
+        let prims = self.bits_of(blk, l.group, 22, 9);
+        let tid = self.place_of(blk, l);
+        Some(Feed {
             descs,
             state,
             prim_verts,
             ordered_id,
             prims,
             tid,
-        }
-    }
-
-    /// Writes a vertex lane's captured dwords, `vals` in the order of
-    /// `cap.dwords`, to its vertex's place in lds.
-    pub(super) fn store_vertex(&mut self, blk: BlockId, cap: &Capture, feed: &Feed, vals: &[Val]) {
-        let bytes = self.emit_const_s(blk, cap.vertex_bytes());
-        let at = self.bin(blk, ValInfo::V1, BinOp::Mul, feed.tid, bytes);
-        for (k, &v) in vals.iter().enumerate() {
-            let data = self.ensure_vgpr(blk, v);
-            let to = Addr::Shared { addr: at }.dwords(lds_dword(k), 1);
-            self.func.store(blk, to, data);
-        }
+            place: tid,
+            kept: kept.clone(),
+        })
     }
 
     fn branch(&mut self, from: BlockId, term: Term) {
@@ -353,7 +385,8 @@ impl LowerCtx<'_> {
         &mut self,
         cap: &Capture,
         feed: &Feed,
-        wave: &Wave,
+        l: &Launch,
+        prim: Val,
         next: BlockId,
     ) -> Result<BlockId, CompileError> {
         // The card recovers a subgroup that hangs by its ordered id in s2,
@@ -366,7 +399,7 @@ impl LowerCtx<'_> {
             core::array::from_fn(|_| self.func.new_block());
         let done = self.func.new_block();
 
-        self.func.emit_void(head, Op::ExecSet(wave.all));
+        self.func.emit_void(head, Op::ExecSet(l.all));
         let mut bytes = Vec::new();
         for (b, desc) in feed.descs.iter().enumerate() {
             if let &Some(desc) = desc {
@@ -390,11 +423,7 @@ impl LowerCtx<'_> {
         // Every vertex is in lds before the first wave claims room for them.
         self.func.emit_void(meet, Op::Barrier { meet: true });
         let four = self.emit_const_s(meet, 4);
-        let claims = self
-            .func
-            .emit(meet, self.func.vcc(), Op::Cmp(CmpOp::LtU32, feed.tid, four));
-        self.func
-            .emit(meet, self.func.mask(), Op::ExecSaveAnd(claims));
+        self.only_below(meet, feed.tid, four);
         let to_claim = Term::CondBranchExecZ {
             if_zero: share,
             if_nonzero: setup,
@@ -405,9 +434,9 @@ impl LowerCtx<'_> {
             retry,
             claimed,
         };
-        self.claim(cap, feed, wave.lane, &bytes, &claim, share)?;
+        self.claim(cap, feed, l.lane, &bytes, &claim, share)?;
 
-        self.func.emit_void(share, Op::ExecSet(wave.all));
+        self.func.emit_void(share, Op::ExecSet(l.all));
         self.func.emit_void(share, Op::Barrier { meet: true });
         let at = self.emit_const_s(share, 0);
         let at = self.ensure_vgpr(share, at);
@@ -430,10 +459,7 @@ impl LowerCtx<'_> {
         let past = Op::Cmp(CmpOp::LtI32, least, zero);
         let past = self.func.emit(share, self.func.vcc(), past);
         let four = self.emit_const_s(share, 4);
-        let lanes = Op::Cmp(CmpOp::LtU32, feed.tid, four);
-        let lanes = self.func.emit(share, self.func.vcc(), lanes);
-        self.func
-            .emit(share, self.func.mask(), Op::ExecSaveAnd(lanes));
+        self.only_below(share, feed.tid, four);
         let to_settle = Term::CondBranchExecZ {
             if_zero: store,
             if_nonzero: settle,
@@ -445,20 +471,17 @@ impl LowerCtx<'_> {
             past,
             offsets,
         };
-        self.settle(cap, feed, wave.lane, &bytes, &at)?;
+        self.settle(cap, feed, l.lane, &bytes, &at)?;
         self.branch(settle, Term::Branch(store));
 
-        self.func.emit_void(store, Op::ExecSet(wave.all));
-        let emits = Op::Cmp(CmpOp::LtU32, feed.tid, emit);
-        let emits = self.func.emit(store, self.func.vcc(), emits);
-        self.func
-            .emit(store, self.func.mask(), Op::ExecSaveAnd(emits));
+        self.func.emit_void(store, Op::ExecSet(l.all));
+        self.only_below(store, feed.place, emit);
         let to_store = Term::CondBranchExecZ {
             if_zero: done,
             if_nonzero: stores[0],
         };
         self.branch(store, to_store);
-        self.store_prims(cap, feed, wave.prim, offsets, &stores, done)?;
+        self.store_prims(cap, feed, prim, offsets, &stores, done)?;
 
         // The primitive is exported once its vertices are in memory.
         self.func.emit_void(done, Op::Barrier { meet: false });
@@ -630,7 +653,7 @@ impl LowerCtx<'_> {
         done: BlockId,
     ) -> Result<(), CompileError> {
         let first = blocks[0];
-        let lead = self.bin(first, ValInfo::V1, BinOp::Mul, feed.tid, feed.prim_verts);
+        let lead = self.bin(first, ValInfo::V1, BinOp::Mul, feed.place, feed.prim_verts);
         let mut bases = [None; XFB_BUFFERS];
         for b in cap.written() {
             let stride = self.emit_const_s(first, cap.strides[b]);
@@ -647,11 +670,10 @@ impl LowerCtx<'_> {
                 width: 8,
             };
             let vertex = self.func.emit(blk, ValInfo::V1, vertex);
-            let bytes = self.emit_const_s(blk, cap.vertex_bytes());
-            let at = self.bin(blk, ValInfo::V1, BinOp::Mul, vertex, bytes);
+            let at = self.shared_at(blk, vertex, feed.kept.stride);
             let mut vals = Vec::with_capacity(cap.dwords.len());
-            for k in 0..cap.dwords.len() {
-                let from = Addr::Shared { addr: at }.dwords(lds_dword(k), 1);
+            for d in &cap.dwords {
+                let from = at.dwords(feed.kept.place(d.from)?, 1);
                 vals.push(self.func.load(blk, from));
             }
             for (d, data) in cap.dwords.iter().zip(vals) {
@@ -681,11 +703,6 @@ impl LowerCtx<'_> {
         }
         Ok(())
     }
-}
-
-/// Where the `k`th captured dword of a vertex lies in lds, past its start.
-fn lds_dword(k: usize) -> i32 {
-    (SCRATCH as usize + 4 * k) as i32
 }
 
 #[cfg(test)]
@@ -832,9 +849,9 @@ void main() {
             ..Decorations::default()
         };
         let from = |comp| Source::Var { var: 1, comp };
-        cap.add(Some(&dec), None, 1, from).unwrap();
+        cap.add(Some(&dec), None, 0, &[0], from).unwrap();
         dec.stream = Some(1);
-        let err = cap.add(Some(&dec), None, 1, from).unwrap_err();
+        let err = cap.add(Some(&dec), None, 0, &[0], from).unwrap_err();
         assert!(err.msg.contains("stream 1"), "{err}");
     }
 
@@ -844,7 +861,7 @@ void main() {
         let table = vs.user_data.xfb.unwrap();
         assert_eq!(table % 2, 0);
         assert_eq!(vs.user_data.count, table + 2);
-        assert_eq!(vs.subgroup_verts, 128);
+        assert_eq!(vs.subgroup.verts_in, 128);
         // Nine dwords a vertex, the eight it captures and one for the banks,
         // past the 32 bytes of scratch: 4640 bytes, in 1 KiB.
         assert_eq!(lds_blocks(vs.rsrc[1]), 10);
@@ -881,7 +898,7 @@ gl_PointSize = 1.0;
         let vs = vertex(&compile_glsl_stage("vert", &src));
         // 129 dwords a vertex: 516 bytes, so 126 fit in what lds has past
         // the scratch.
-        assert_eq!(vs.subgroup_verts, 126);
+        assert_eq!(vs.subgroup.verts_in, 126);
         assert_eq!(lds_blocks(vs.rsrc[1]), 128);
     }
 
@@ -1004,7 +1021,7 @@ gl_PointSize = 1.0;
         let without = vertex(&without_xfb_mode(&compile_glsl_stage("vert", CAPTURES)));
         let plain = vertex(&compile_glsl_stage("vert", PLAIN));
         assert_eq!(without.user_data.xfb, None);
-        assert_eq!(without.subgroup_verts, 128);
+        assert_eq!(without.subgroup.verts_in, 128);
         assert_eq!(without, plain);
     }
 }

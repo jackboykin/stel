@@ -26,13 +26,14 @@ pub fn lower_pixel(
     let referenced_ids = &analysis.referenced;
 
     let early_fragment_tests = spv
-        .exec_modes(ep.func_id)
-        .contains(&spv::EXEC_MODE_EARLYFRAGMENTTESTS);
+        .exec_mode(ep.func_id, spv::EXEC_MODE_EARLYFRAGMENTTESTS)
+        .is_some();
 
     let mut sgprs = UserSgprs::default();
     let mut uses_frag_coord = false;
     let mut uses_front_facing = false;
     let mut uses_sample_id = false;
+    let mut uses_layer = false;
     let mut uses_sample_position = false;
     let mut primitive_id = false;
     let mut point_coord = false;
@@ -68,6 +69,7 @@ pub fn lower_pixel(
                         spv::BUILTIN_FRAGCOORD => uses_frag_coord = true,
                         spv::BUILTIN_FRONTFACING => uses_front_facing = true,
                         spv::BUILTIN_SAMPLEID => uses_sample_id = true,
+                        spv::BUILTIN_LAYER => uses_layer = true,
                         spv::BUILTIN_SAMPLEPOSITION => uses_sample_position = true,
                         spv::BUILTIN_PRIMITIVEID => primitive_id = true,
                         spv::BUILTIN_POINTCOORD => point_coord = true,
@@ -268,7 +270,7 @@ pub fn lower_pixel(
     } else {
         None
     };
-    let ancillary_vgpr = if uses_sample_id || uses_sample_mask {
+    let ancillary_vgpr = if uses_sample_id || uses_sample_mask || uses_layer {
         spi_ps_input_ena |= d::SPI_PS_INPUT_ENA_ANCILLARY_ENA.1;
         let v = next_vgpr;
         next_vgpr += 1;
@@ -306,9 +308,7 @@ pub fn lower_pixel(
     let min_vgprs = (next_vgpr as u32).max(1);
     let mut func = Function::new(0, min_sgprs, min_vgprs);
 
-    let mut ctx = LowerCtx::new(spv, spv_fn, layout, &mut func, analysis, Vec::new());
-    ctx.rows = (rows > 0).then_some(0);
-    ctx.most_rows = rows;
+    let mut ctx = LowerCtx::new(spv, spv_fn, layout, &mut func, analysis, Vec::new(), rows);
     ctx.whole_quads = whole_quads;
     let tracks_helpers = whole_quads && (demotes || asks_helper);
     ctx.mask_helpers = whole_quads && writes_memory || tracks_helpers;
@@ -627,8 +627,7 @@ impl LowerCtx<'_> {
                 let st = [0, 1].map(|chan| self.ps_channel(entry, attr, chan, Some(weights)).0);
                 self.ps_point_coord = Some(st);
             }
-            self.ps_primitive_id =
-                primitive_attr.map(|attr| self.ps_channel(entry, attr, 0, None).0);
+            self.primitive_id = primitive_attr.map(|attr| self.ps_channel(entry, attr, 0, None).0);
         }
 
         let mut color_slots: Vec<ColorSlot> = Vec::with_capacity(ps_outputs.len());

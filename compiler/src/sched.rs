@@ -96,6 +96,7 @@ fn is_full_barrier(op: &Op) -> bool {
             | Op::ExecWqm
             | Op::Exp { .. }
             | Op::SetM0(_)
+            | Op::AllocExports(_)
             | Op::RowStore { .. }
             | Op::RowLoad { .. }
     )

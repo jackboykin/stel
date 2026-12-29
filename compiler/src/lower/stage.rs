@@ -81,9 +81,7 @@ pub fn lower_compute(
     func.workgroup = workgroup;
     func.lds_bytes = lds_bytes;
 
-    let mut ctx = LowerCtx::new(spv, spv_fn, layout, &mut func, analysis, lds_offsets);
-    ctx.rows = (rows > 0).then_some(0);
-    ctx.most_rows = rows;
+    let mut ctx = LowerCtx::new(spv, spv_fn, layout, &mut func, analysis, lds_offsets, rows);
     ctx.lower_entry(&user_data, zero_lds)?;
     ctx.settle_phis();
     Ok(LoweredCompute { func, user_data })
@@ -618,10 +616,28 @@ impl LowerCtx<'_> {
                 })
             }
             spv::BUILTIN_PRIMITIVEID => {
-                let v = self.ps_primitive_id.ok_or_else(|| {
-                    CompileError::new("PrimitiveId is read in the pixel stage alone")
+                let v = self.primitive_id.ok_or_else(|| {
+                    CompileError::new("PrimitiveId is read in a stage that is given none")
                 })?;
                 Ok(LoweredVal::Scalar(v))
+            }
+            spv::BUILTIN_INVOCATIONID => {
+                let geo = self.geo.as_ref();
+                let v = geo.map(|g| g.invocation).ok_or_else(|| {
+                    CompileError::new("InvocationId is read in the geometry stage alone")
+                })?;
+                Ok(LoweredVal::Scalar(v))
+            }
+            spv::BUILTIN_LAYER => {
+                let src = self
+                    .ps_ancillary
+                    .ok_or_else(|| CompileError::new("Layer is read in the pixel stage alone"))?;
+                let layer = Op::BfeU32 {
+                    src,
+                    offset: 16,
+                    width: 14,
+                };
+                Ok(LoweredVal::Scalar(self.func.emit(blk, ValInfo::V1, layer)))
             }
             spv::BUILTIN_VERTEXINDEX => {
                 let v = self

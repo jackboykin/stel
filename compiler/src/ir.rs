@@ -575,6 +575,9 @@ pub enum Op {
         data: Val,
     },
     SetM0(Val),
+    /// Asks for a subgroup's export space, once and before any export: its
+    /// vertices from bit 0, its primitives from bit 12.
+    AllocExports(Val),
     /// An attribute of the provoking vertex, in every lane of its quad.
     LdsParamLoad {
         attr: u8,
@@ -671,6 +674,7 @@ macro_rules! each_use {
             | Op::BfeI32 { src: a, .. }
             | Op::Derivative { src: a, .. }
             | Op::SetM0(a)
+            | Op::AllocExports(a)
             | Op::ExecSaveAnd(a)
             | Op::ExecOr(a)
             | Op::ExecSet(a)
@@ -794,6 +798,7 @@ impl Op {
                 | Self::DsAtomic { .. }
                 | Self::RowStore { .. }
                 | Self::SetM0(_)
+                | Self::AllocExports(_)
                 | Self::Exp { .. }
                 | Self::Barrier { .. }
                 | Self::ExecSaveAnd(_)
@@ -1101,6 +1106,7 @@ impl Function {
             | Op::RowLoad { .. }
             | Op::RowStore { .. }
             | Op::SetM0(_)
+            | Op::AllocExports(_)
             | Op::LdsParamLoad { .. }
             | Op::LdsParamRaw { .. }
             | Op::VInterpP10 { .. }

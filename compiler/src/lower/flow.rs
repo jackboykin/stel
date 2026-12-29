@@ -79,7 +79,7 @@ struct Flow {
 }
 
 impl LowerCtx<'_> {
-    fn place(&mut self, b: BlockId) {
+    pub(super) fn place(&mut self, b: BlockId) {
         self.placed.push(b);
     }
 
@@ -261,7 +261,9 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn lower_body_after(&mut self, entry: BlockId) -> Result<(), CompileError> {
-        self.layout_base = self.func.blocks.len();
+        if self.placed.is_empty() {
+            self.layout_base = self.func.blocks.len();
+        }
         let first = self.open(entry);
         self.link(entry, first);
         self.lower_body_top(first)?;

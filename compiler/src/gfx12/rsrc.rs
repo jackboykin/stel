@@ -96,14 +96,14 @@ pub(super) fn compute_resource_limits(workgroup: [u32; 3], wave: WaveSize) -> u3
     ])
 }
 
-/// `SPI_SHADER_PGM_RSRC1_GS`, `RSRC2_GS` and `RSRC4_GS` of a wave32 ngg vertex
+/// `SPI_SHADER_PGM_RSRC1_GS`, `RSRC2_GS` and `RSRC4_GS` of a wave32 ngg
 /// shader, which takes `lds_bytes` of lds for its subgroup. Ngg never runs
 /// in wgp mode on this generation (`radv_should_use_wgp_mode`).
 pub(super) fn gs_pgm_rsrc(
     num_vgprs: u32,
     user_sgprs: u32,
     uses_instance_id: bool,
-    primitive_id: bool,
+    last_prim_vgpr: u8,
     lds_bytes: u32,
     scratch: bool,
     exec_size_bytes: usize,
@@ -115,11 +115,12 @@ pub(super) fn gs_pgm_rsrc(
         ),
         (d::SPI_SHADER_PGM_RSRC1_GS_FLOAT_MODE, FLOAT_MODE),
         (d::SPI_SHADER_PGM_RSRC1_GS_FWD_PROGRESS, 1),
-        // The second vgpr of a primitive's lane is its id (`radv_shader.c`,
+        // The vgprs of a primitive's lane: its vertices, or its first three
+        // and the invocation; its id; its other three (`radv_shader.c`,
         // `gs_vgpr_comp_cnt`).
         (
             d::SPI_SHADER_PGM_RSRC1_GS_GS_VGPR_COMP_CNT,
-            primitive_id as u32,
+            last_prim_vgpr.into(),
         ),
     ]);
 

@@ -7,8 +7,8 @@ use super::rsrc::{
 };
 use crate::WaveSize;
 use crate::gfx12::encode::{
-    Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Label, MAX_SGPRS, MAX_VGPRS, Vop3Mods,
-    Vop3pMods,
+    Asm, BARRIER_WORKGROUP_IMM, BARRIER_WORKGROUP_SRC, Label, MAX_SGPRS, MAX_VGPRS,
+    MSG_GS_ALLOC_REQ, Vop3Mods, Vop3pMods,
 };
 use crate::gfx12::inst::{Cpol, Dst, EXEC_HI, Img, M0, Mem, NULL, Src, TTMP0};
 use crate::gfx12::isa_defs as d;
@@ -137,7 +137,7 @@ pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, Co
         out.num_vgprs,
         user_sgprs,
         lv.uses_instance_id,
-        lv.prim_param.is_some(),
+        lv.last_prim_vgpr,
         lv.func.lds_bytes,
         scratch_bytes_per_wave > 0,
         out.exec_size,
@@ -150,7 +150,9 @@ pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, Co
         inputs: lv.inputs,
         outputs: lv.outputs.clone(),
         prim_param: lv.prim_param,
-        subgroup_verts: lv.subgroup_verts,
+        subgroup: lv.subgroup,
+        gives: lv.gives,
+        layered: lv.layered,
         scratch_bytes_per_wave,
         num_sgprs: out.num_sgprs,
         num_vgprs: out.num_vgprs,
@@ -1434,6 +1436,11 @@ impl<'a> Emitter<'a> {
             Op::SetM0(s) => {
                 let ss = self.src_of(s)?;
                 self.emit_s_mov(Dst::Sgpr(M0), ss);
+            }
+            Op::AllocExports(s) => {
+                let ss = self.src_of(s)?;
+                self.emit_s_mov(Dst::Sgpr(M0), ss);
+                self.asm.sopp(d::Op::SSendmsg, MSG_GS_ALLOC_REQ);
             }
             Op::LdsParamLoad { attr, chan } => {
                 let vd = self.vdst(dst, "LdsParamLoad")?;

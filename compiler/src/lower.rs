@@ -5,8 +5,8 @@ use alloc::{format, vec};
 
 use crate::ir::{Bank, BinOp, BlockId, CmpOp, Function, Op, UnOp, Val, ValInfo};
 use crate::record::{
-    CompileError, ComputeUserData, MAX_SETS, PipelineLayoutDesc, PixelUserData, PsInput,
-    VertexUserData,
+    CompileError, ComputeUserData, MAX_SETS, PipelineLayoutDesc, PixelUserData, Prim, PsInput,
+    Subgroup, VertexUserData,
 };
 use crate::spirv::{Constant, Lay, SpvBlock, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
 use crate::spirv_defs as spv;
@@ -17,6 +17,7 @@ mod coop;
 mod divergence;
 mod double;
 mod flow;
+mod geometry;
 mod glsl;
 mod image;
 mod int64;
@@ -31,6 +32,7 @@ mod subgroup;
 mod vertex;
 mod xfb;
 
+pub use geometry::lower_geometry;
 pub use pixel::lower_pixel;
 pub use stage::lower_compute;
 pub use vertex::lower_vertex;
@@ -121,6 +123,10 @@ enum Ptr {
         comp: Option<usize>,
         interp: Option<Interpolant>,
     },
+    PerVertex {
+        ty: u32,
+        at: u32,
+    },
     OutputStruct {
         struct_ty: u32,
     },
@@ -208,7 +214,10 @@ pub struct LoweredVertex {
     pub outputs: Vec<u8>,
     pub prim_param: Option<u8>,
     pub uses_instance_id: bool,
-    pub subgroup_verts: u32,
+    pub subgroup: Subgroup,
+    pub gives: Option<Prim>,
+    pub layered: bool,
+    pub last_prim_vgpr: u8,
 }
 
 pub struct LoweredPixel {
@@ -612,13 +621,11 @@ struct LowerCtx<'a> {
     local_id_packed: Option<Val>,
     workgroup_id_vals: [Option<Val>; 3],
     vs_vertex_index: Option<Val>,
-    ps_primitive_id: Option<Val>,
+    primitive_id: Option<Val>,
     ps_point_coord: Option<[Val; 2]>,
     vs_instance_index: Option<Val>,
-    vs_pos_slot: Option<usize>,
-    vs_psize_slot: Option<usize>,
-    /// Where `gl_ClipDistance` is kept, when it is captured.
-    vs_clip_slot: Option<usize>,
+    builtin_slots: BTreeMap<u32, usize>,
+    geo: Option<geometry::Geo>,
     ps_frag_coord: Option<[Val; 4]>,
     ps_front_face: Option<Val>,
     /// Each set of barycentric weights, by its `SPI_PS_INPUT_ENA` bit.
@@ -682,6 +689,7 @@ impl<'a> LowerCtx<'a> {
         func: &'a mut Function,
         analysis: Analysis<'a>,
         lds_offsets: Vec<Option<u32>>,
+        rows: u8,
     ) -> Self {
         let id_count = spv.id_count;
         Self {
@@ -702,12 +710,11 @@ impl<'a> LowerCtx<'a> {
             local_id_packed: None,
             workgroup_id_vals: [None; 3],
             vs_vertex_index: None,
-            ps_primitive_id: None,
+            primitive_id: None,
             ps_point_coord: None,
             vs_instance_index: None,
-            vs_pos_slot: None,
-            vs_psize_slot: None,
-            vs_clip_slot: None,
+            builtin_slots: BTreeMap::new(),
+            geo: None,
             ps_frag_coord: None,
             ps_front_face: None,
             ps_ij: [None; 7],
@@ -720,8 +727,8 @@ impl<'a> LowerCtx<'a> {
             live_lanes: None,
             mask_helpers: false,
             helper: None,
-            rows: None,
-            most_rows: 0,
+            rows: (rows > 0).then_some(0),
+            most_rows: rows,
             local_vars: Vec::new(),
             var_defs: BTreeMap::new(),
             incomplete_phis: BTreeMap::new(),
@@ -743,6 +750,24 @@ impl<'a> LowerCtx<'a> {
             phis_resolved: vec![false; id_count],
             other: None,
         }
+    }
+
+    /// Continues the same program with another module's entry point.
+    fn turn_to(&mut self, spv: &'a SpvModule, spv_fn: &'a SpvFunc, analysis: Analysis<'a>) {
+        self.spv = spv;
+        self.spv_fn = spv_fn;
+        self.analysis = analysis;
+        self.vals = vec![None; spv.id_count];
+        self.phis_resolved = vec![false; spv.id_count];
+        self.other = None;
+        self.builtin_slots.clear();
+        self.joins.clear();
+        self.ret = flow::Ret::default();
+        self.frames.clear();
+        self.resume.clear();
+        self.loop_joins.clear();
+        self.switch_exits.clear();
+        self.bank_log.clear();
     }
 
     fn known(&self, id: u32) -> Option<u32> {
@@ -804,6 +829,13 @@ impl<'a> LowerCtx<'a> {
 
     fn emit_const_s(&mut self, blk: BlockId, v: u32) -> Val {
         self.emit_const_wide(blk, 1, v)
+    }
+
+    fn emit_const_v(&mut self, blk: BlockId, v: u32) -> Val {
+        let s = self.emit_const_s(blk, v);
+        let copy = self.func.emit(blk, ValInfo::V1, Op::Copy(s));
+        self.consts.insert(copy, v);
+        copy
     }
 
     fn emit_const_lanes(&mut self, blk: BlockId, v: u32) -> Val {
@@ -1735,6 +1767,8 @@ impl<'a> LowerCtx<'a> {
                 let out = self.shuffle(blk, inst)?;
                 self.set_val(res, out);
             }
+            spv::OPEMITVERTEX => self.emit_vertex(blk)?,
+            spv::OPENDPRIMITIVE => self.end_primitive(blk)?,
             spv::OPCONTROLBARRIER => {
                 let meet = self.scope(inst, 0)? == spv::SCOPE_WORKGROUP;
                 if meet || self.wider_than_a_wave(inst, 1)? {

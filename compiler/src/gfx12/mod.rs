@@ -160,6 +160,7 @@ pub(crate) fn clobbers_scc(op: &Op, dst_bank: Option<Bank>) -> bool {
         | Op::RowLoad { .. }
         | Op::RowStore { .. }
         | Op::SetM0(_)
+        | Op::AllocExports(_)
         | Op::LdsParamLoad { .. }
         | Op::LdsParamRaw { .. }
         | Op::VInterpP10 { .. }

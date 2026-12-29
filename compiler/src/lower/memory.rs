@@ -430,6 +430,17 @@ impl LowerCtx<'_> {
                 }
                 Ok(Ptr::StageInput { vals, comp, interp })
             }
+            Ptr::PerVertex { ty, at } => {
+                let Some((&which, rest)) = indices.split_first() else {
+                    return Ok(ptr);
+                };
+                let which = match self.known(which) {
+                    Some(k) => Ok(k),
+                    None => Err(self.index(blk, which)?),
+                };
+                let from = self.vertex_in(blk, which, ty, at)?;
+                self.lower_access_chain(blk, from, rest)
+            }
             Ptr::OutputStruct { struct_ty } => {
                 let member_idx_id = need_op(indices, 0, "OutputStruct OpAccessChain")?;
                 let member_idx = self.known(member_idx_id).ok_or_else(|| {
@@ -448,9 +459,11 @@ impl LowerCtx<'_> {
                     .member_decorations
                     .get(&(struct_ty, member_idx))
                     .and_then(|d| d.builtin);
-                let slot = bi.and_then(|b| self.vs_builtin_slot(b)).ok_or_else(|| {
-                    CompileError::new(format!("gl_PerVertex member builtin {bi:?} is not kept"))
-                })?;
+                let slot = bi
+                    .and_then(|b| self.builtin_slots.get(&b).copied())
+                    .ok_or_else(|| {
+                        CompileError::new(format!("gl_PerVertex member builtin {bi:?} is not kept"))
+                    })?;
                 if indices.len() > 1 {
                     let c = self.known(indices[1]).ok_or_else(|| {
                         CompileError::new("dynamic component index on gl_Position unsupported")
@@ -1032,6 +1045,15 @@ impl LowerCtx<'_> {
                 let count = self.spv.components(ty)?;
                 self.load_table(blk, &elems, idx, first..first + count)
             }
+            Ptr::PerVertex { ty, at } => {
+                let each = self.spv.components(ty)?.max(1);
+                let mut all = Vec::with_capacity(width);
+                for k in 0..width / each {
+                    let from = self.vertex_in(blk, Ok(k as u32), ty, at)?;
+                    all.extend(self.lower_load(blk, from, ty)?.as_components()?);
+                }
+                Ok(LoweredVal::from_components(all))
+            }
             Ptr::OutputStruct { .. } => Err(CompileError::new(
                 "cannot load whole gl_PerVertex output struct directly",
             )),
@@ -1502,6 +1524,7 @@ impl LowerCtx<'_> {
             | Ptr::Subpass { .. }
             | Ptr::TexelBuffer { .. }
             | Ptr::StageInput { .. }
+            | Ptr::PerVertex { .. }
             | Ptr::OutputStruct { .. }
             | Ptr::ConstArray { .. } => Err(CompileError::new(
                 "cannot store to read-only or non-writable pointer",

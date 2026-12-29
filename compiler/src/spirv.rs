@@ -387,7 +387,7 @@ pub struct SpvModule {
     pub glsl_std_450: Option<u32>,
     pub entry_points: Vec<EntryPoint>,
     pub local_sizes: Vec<Option<[u32; 3]>>,
-    pub exec_modes: Vec<Vec<u32>>,
+    pub exec_modes: Vec<Vec<(u32, u32)>>,
     pub decorations: Vec<Option<Decorations>>,
     pub member_decorations: BTreeMap<(u32, u32), Decorations>,
     pub types: Vec<Option<SpvType>>,
@@ -405,7 +405,7 @@ struct RawModule {
     glsl_std_450: Option<u32>,
     entry_points: Vec<EntryPoint>,
     local_sizes: BTreeMap<u32, [u32; 3]>,
-    exec_modes: BTreeMap<u32, Vec<u32>>,
+    exec_modes: BTreeMap<u32, Vec<(u32, u32)>>,
     decorations: BTreeMap<u32, Decorations>,
     member_decorations: BTreeMap<(u32, u32), Decorations>,
     types: BTreeMap<u32, SpvType>,
@@ -574,7 +574,9 @@ impl SpvModule {
                 }
                 spv::OPEXECUTIONMODE | spv::OPEXECUTIONMODEID => {
                     if ops.len() >= 2 {
-                        m.exec_modes.entry(ops[0]).or_default().push(ops[1]);
+                        let literal = ops.get(2).copied().unwrap_or(0);
+                        let modes = m.exec_modes.entry(ops[0]).or_default();
+                        modes.push((ops[1], literal));
                     }
                     if ops.len() >= 5 && ops[1] == spv::EXEC_MODE_LOCALSIZE {
                         m.local_sizes.insert(ops[0], [ops[2], ops[3], ops[4]]);
@@ -867,8 +869,10 @@ impl SpvModule {
         self.local_sizes.get(id as usize).copied().flatten()
     }
 
-    pub fn exec_modes(&self, id: u32) -> &[u32] {
-        self.exec_modes.get(id as usize).map_or(&[], Vec::as_slice)
+    /// The mode's first literal, or 0 if it takes none.
+    pub fn exec_mode(&self, id: u32, mode: u32) -> Option<u32> {
+        let modes = self.exec_modes.get(id as usize)?;
+        modes.iter().find(|m| m.0 == mode).map(|m| m.1)
     }
 
     pub fn decoration(&self, id: u32) -> Option<&Decorations> {

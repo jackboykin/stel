@@ -162,7 +162,26 @@ pub struct VertexUserData {
     pub count: u8,
 }
 
-/// Compiled GFX12 wave32 NGG passthrough vertex shader (hardware GS stage).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Prim {
+    Point = 1,
+    Line = 2,
+    Triangle = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Subgroup {
+    pub verts_in: u32,
+    pub prims_in: u32,
+    pub verts_out: u32,
+    pub invocations: u32,
+    pub max_verts: u32,
+    /// Each invocation has a subgroup of its own.
+    pub apart: bool,
+}
+
+/// Compiled GFX12 wave32 NGG shader (hardware GS stage), with the geometry
+/// shader in it if there is one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VertexShader {
     pub code: Vec<u32>,
@@ -173,13 +192,14 @@ pub struct VertexShader {
     /// Sorted SPIR-V varying output locations exported to the attribute ring;
     /// `outputs[slot]` is stored at attribute ring offset `slot * 16`.
     pub outputs: Vec<u8>,
-    /// The attribute ring slot each primitive's id is stored at, after the
-    /// vertices' slots, when the pixel stage reads it.
+    /// The attribute ring slot of `PrimitiveId`, after the outputs' slots, when
+    /// the pixel stage reads it: stored once a primitive, or with each vertex
+    /// by a geometry shader.
     pub prim_param: Option<u8>,
-    /// The most vertices, and the most primitives, a subgroup may hold:
-    /// 128, unless the lds transform feedback takes for each vertex allows
-    /// fewer. `GE_CNTL` and `GE_MAX_OUTPUT_PER_SUBGROUP` are set from it.
-    pub subgroup_verts: u32,
+    pub subgroup: Subgroup,
+    /// What its geometry shader emits, if it has one.
+    pub gives: Option<Prim>,
+    pub layered: bool,
     pub scratch_bytes_per_wave: u32,
     pub num_sgprs: u32,
     pub num_vgprs: u32,
@@ -200,7 +220,7 @@ pub struct PsInput {
 
 /// Where a pixel shader's input comes from: the vertex stage's output at a
 /// location, the place in a point being shaded, or the primitive's id,
-/// which the vertex stage gives when it is built to (`Spec::primitive_id`).
+/// which the stage before gives when it is built to (`Spec::primitive_id`).
 /// What a primitive gives comes after everything else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PsSource {
