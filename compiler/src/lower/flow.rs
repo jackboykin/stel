@@ -844,8 +844,21 @@ impl LowerCtx<'_> {
         self.resume.push((self.joins[cont].blk, false));
         self.body(&lp.body, h, body_flow)?;
         self.resume.pop();
+        let after = match lp.merge {
+            Merge::Own(_) => self.joins[exit].blk,
+            _ => self.after(flow),
+        };
+        let mut looked = mark;
+        let left = |cx: &Self, since: usize| cx.bank_log[since..].iter().any(|&b| b < latch);
         if let Some(c) = &lp.cont {
-            let cb = self.enter_join(cont)?;
+            let mut cb = self.enter_join(cont)?;
+            if left(self, looked) {
+                let next = self.open(cb);
+                self.link_execz(cb, after, next);
+                self.enter(next);
+                cb = next;
+            }
+            looked = self.bank_log.len();
             self.resume.push((self.joins[latch].blk, false));
             let f = Flow {
                 join: latch,
@@ -855,12 +868,7 @@ impl LowerCtx<'_> {
             self.resume.pop();
         }
         let lb = self.enter_join(latch)?;
-        let leaves = self.bank_log[mark..].iter().any(|&b| b < latch);
-        if leaves {
-            let after = match lp.merge {
-                Merge::Own(_) => self.joins[exit].blk,
-                _ => self.after(flow),
-            };
+        if left(self, looked) {
             self.link_execz(lb, after, h);
         } else {
             self.link(lb, h);

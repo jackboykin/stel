@@ -1,0 +1,26 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer In { uint ia[]; };
+layout(set = 0, binding = 1) buffer Out { uint ou[]; };
+layout(push_constant) uniform P { uint steps; uint most; } p;
+
+// Every lane has broken out before the count runs out, and the count comes
+// by one of two ways: the last turn has no lane to make it for.
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint x = ia[i & 63u];
+    uint r = 0u, k = 0u;
+    do {
+        r = r * 3u + (x ^ k);
+        if (k >= (x & 7u)) break;
+        if ((p.steps >> k & 1u) != 0u) {
+            k += 1u;
+            r += ia[k & 63u];
+        } else {
+            k += 2u;
+            r ^= ia[(k + x) & 63u];
+        }
+    } while (k < p.most);
+    ou[2u * i] = r;
+    ou[2u * i + 1u] = k;
+}

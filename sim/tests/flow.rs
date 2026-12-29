@@ -108,6 +108,8 @@ judged! {
     lanes_go_from_one_case_s_test_to_the_next: "switchlanes" [[0, 0]];
     a_value_all_lanes_share_is_kept_where_some_return: "scalarkept" [[0, 0]];
     a_switch_whose_default_nothing_reaches: "unreached" [[0, 0]];
+    a_wave_every_lane_has_left_goes_by_no_count: "emptylatch" [[0x55, 40], [0, 5]];
+    a_pair_made_past_one_way_out_of_a_loop_is_taken_by_another: "breakwith" [[9, 1], [0, 1], [40, 3]];
 }
 
 fn count(sh: &Shader, of: impl Fn(&Op) -> bool) -> Vec<usize> {

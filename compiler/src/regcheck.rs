@@ -361,6 +361,7 @@ struct CfgInfo {
     vector_phis: Vec<Vec<usize>>,
     const_zero: Vec<bool>,
     undef: Vec<bool>,
+    exec: Vec<bool>,
     parks: Vec<bool>,
 }
 
@@ -667,6 +668,7 @@ fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMa
     }
     validate_ways(func)?;
     validate_scalars(func)?;
+    validate_branches(func)?;
     validate_edge_copies(func, ra)?;
     Ok((entry_s, entry_v))
 }
@@ -768,6 +770,98 @@ fn validate_scalars(func: &Function) -> Result<(), CheckError> {
             if ways.any(|&(from, v)| from.0 == b && scalar(v) && !here[v.0 as usize]) {
                 return Err(refuse(Site::Edge(to)));
             }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Hollow {
+    some: Option<Vec<bool>>,
+    none: Option<Vec<bool>>,
+}
+
+impl Hollow {
+    fn join(into: &mut Option<Vec<bool>>, from: Option<&Vec<bool>>) {
+        match (&mut *into, from) {
+            (Some(a), Some(b)) => a.iter_mut().zip(b).for_each(|(a, b)| *a |= b),
+            (None, Some(b)) => *into = Some(b.clone()),
+            (_, None) => {}
+        }
+    }
+
+    fn step(&mut self, func: &Function, cfg: &CfgInfo, i: &Inst) {
+        match i.op {
+            Op::ExecSet(m) if cfg.const_zero[m.0 as usize] => {
+                let some = self.some.take();
+                Self::join(&mut self.none, some.as_ref());
+            }
+            Op::ExecSaveAnd(_) | Op::ExecMaskOff(_) => {
+                Self::join(&mut self.none, self.some.as_ref());
+            }
+            Op::ExecSet(_) | Op::ExecOr(_) => {
+                if matches!(i.op, Op::ExecSet(_)) {
+                    Self::join(&mut self.none, self.some.as_ref());
+                }
+                let made = self.none.as_ref().map(|n| vec![false; n.len()]);
+                self.some = self.some.take().or(made);
+            }
+            _ => {}
+        }
+        let Some(d) = i.dst.filter(|&d| func.info(d).bank != Bank::Vgpr) else {
+            return;
+        };
+        for (rests, empty) in [(&mut self.some, false), (&mut self.none, true)] {
+            let Some(rests) = rests else { continue };
+            let (mut on, mut lanes) = (i.op == Op::Undef, false);
+            i.op.visit_uses(|u| {
+                on |= rests[u.0 as usize];
+                lanes |= cfg.exec[u.0 as usize];
+            });
+            let known = empty && lanes && matches!(i.op, Op::Bin(BinOp::And, ..));
+            rests[d.0 as usize] = on && !known;
+        }
+    }
+}
+
+fn validate_branches(func: &Function) -> Result<(), CheckError> {
+    let cfg = build_cfg(func);
+    let mut at = vec![Hollow::default(); func.blocks.len()];
+    at[0].some = Some(vec![false; func.values.len()]);
+    let mut work = vec![BlockId(0)];
+    while let Some(b) = work.pop() {
+        let blk = &func.blocks[b.0];
+        let mut out = at[b.0].clone();
+        blk.insts.iter().for_each(|i| out.step(func, &cfg, i));
+        for to in blk.term.succs() {
+            let mut next = at[to.0].clone();
+            let (some, none) = match blk.term {
+                Term::CondBranchExecZ { if_zero, .. } if if_zero == to => (None, out.none.clone()),
+                Term::CondBranchExecZ { .. } => (out.some.clone(), None),
+                _ => (out.some.clone(), out.none.clone()),
+            };
+            for (into, from) in [(&mut next.some, some), (&mut next.none, none)] {
+                let Some(mut from) = from else { continue };
+                let left = from.clone();
+                for phi in &func.blocks[to.0].phis {
+                    let way = phi.incoming.iter().find(|w| w.0 == b);
+                    from[phi.dst.0 as usize] = way.is_some_and(|w| left[w.1.0 as usize]);
+                }
+                Hollow::join(into, Some(&from));
+            }
+            if next != at[to.0] {
+                at[to.0] = next;
+                work.push(to);
+            }
+        }
+        if let (Term::CondBranchScc { cond, .. }, Some(rests)) = (&blk.term, &out.none)
+            && rests[cond.0 as usize]
+        {
+            return Err(CheckError::InvalidOperand {
+                block: b,
+                site: Site::Term,
+                msg: "a wave with no lane on goes by what nothing made",
+            });
         }
     }
     Ok(())
@@ -1167,6 +1261,7 @@ fn build_cfg(func: &Function) -> CfgInfo {
     let mut vector_phis = vec![Vec::new(); n];
     let mut const_zero = vec![false; func.values.len()];
     let mut undef = vec![false; func.values.len()];
+    let mut exec = vec![false; func.values.len()];
 
     for (bi, blk) in func.blocks.iter().enumerate() {
         for (pi, phi) in blk.phis.iter().enumerate() {
@@ -1177,11 +1272,10 @@ fn build_cfg(func: &Function) -> CfgInfo {
             }
         }
         for inst in &blk.insts {
-            if let (Some(d), Op::Const(0)) = (inst.dst, &inst.op) {
-                const_zero[d.0 as usize] = true;
-            }
-            if let (Some(d), Op::Undef) = (inst.dst, &inst.op) {
-                undef[d.0 as usize] = true;
+            if let Some(d) = inst.dst {
+                const_zero[d.0 as usize] = inst.op == Op::Const(0);
+                undef[d.0 as usize] = inst.op == Op::Undef;
+                exec[d.0 as usize] = inst.op == Op::ExecRead;
             }
         }
     }
@@ -1194,6 +1288,7 @@ fn build_cfg(func: &Function) -> CfgInfo {
         vector_phis,
         const_zero,
         undef,
+        exec,
         parks,
     }
 }
@@ -2689,6 +2784,43 @@ mod tests {
         assert_eq!(made_in(false), Ok(()));
         let refused = made_in(true).unwrap_err().to_string();
         assert!(refused.contains("can come without it"), "{refused}");
+    }
+
+    #[test]
+    fn a_wave_with_no_lane_on_goes_by_no_undefined_scalar() {
+        let latch = |guarded: bool| {
+            let mut func = Function::new(0, 1, 1);
+            let [b0, arm, latch, turn, end] = [(); 5].map(|()| func.new_block());
+            let s0 = func.emit(b0, ValInfo::S1, Op::UserSgpr { idx: 0, width: 1 });
+            let nothing = func.emit(b0, ValInfo::S1, Op::Undef);
+            let skip = |to: BlockId, next: BlockId| Term::CondBranchExecZ {
+                if_zero: to,
+                if_nonzero: next,
+            };
+            let lanes = func.emit(b0, func.vcc(), Op::Cmp(CmpOp::LtU32, s0, s0));
+            func.emit(b0, func.mask(), Op::ExecSaveAnd(lanes));
+            func.blocks[b0.0].term = skip(latch, arm);
+            let made = func.emit(arm, ValInfo::S1, Op::Bin(BinOp::Add, s0, s0));
+            func.blocks[arm.0].term = Term::Branch(latch);
+            let count = func.new_val(ValInfo::S1);
+            func.blocks[latch.0].phis.push(Phi {
+                dst: count,
+                incoming: vec![(b0, nothing), (arm, made)],
+            });
+            let at = if guarded { turn } else { latch };
+            func.blocks[latch.0].term = skip(end, turn);
+            let cond = func.emit(at, ValInfo::SCC, Op::Cmp(CmpOp::LtU32, count, s0));
+            func.blocks[at.0].term = Term::CondBranchScc {
+                cond,
+                if_true: b0,
+                if_false: end,
+            };
+            func.blocks[end.0].term = Term::EndPgm;
+            validate_branches(&func)
+        };
+        assert_eq!(latch(true), Ok(()));
+        let refused = latch(false).unwrap_err().to_string();
+        assert!(refused.contains("what nothing made"), "{refused}");
     }
 
     #[test]
