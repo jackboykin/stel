@@ -73,7 +73,7 @@ fn loop_filter_edge(
     let prev_col = col - (dx << sub_x);
 
     let idx = row * state.stride + col;
-    let mi_size = state.mi_sizes[idx];
+    let mi_size = state.mi_size(idx);
     let lf_stride = state.lf_tx_stride[plane];
     let tx_sz =
         state.loopfilter_tx_sizes[plane][(row >> sub_y) * lf_stride + (col >> sub_x)] as usize;

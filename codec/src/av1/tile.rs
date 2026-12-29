@@ -173,12 +173,9 @@ pub(super) struct FrameDecodeState {
     pub(super) mf_mvs: [Vec<[i16; 2]>; TOTAL_REFS_PER_FRAME],
     skip_modes: Vec<bool>,
     pub(super) skips: Vec<bool>,
-    tx_sizes: Vec<usize>,
-    inter_tx_sizes: Vec<usize>,
-    pub(super) mi_sizes: Vec<usize>,
+    inter_tx_sizes: Vec<u8>,
+    mi_sizes: Vec<u8>,
     pub(super) segment_ids: Vec<u8>,
-    palette_sizes: [Vec<usize>; 2],
-    palette_colors: [Vec<[u16; PALETTE_COLORS]>; 2],
     pub(super) delta_lfs: Vec<[i8; FRAME_LF_COUNT]>,
     tx_types: Vec<u8>,
     pub(super) cdef_idx: Vec<i8>,
@@ -288,15 +285,9 @@ impl FrameDecodeState {
             mf_mvs,
             skip_modes: vec![false; cells],
             skips: vec![false; cells],
-            tx_sizes: vec![TX_4X4; cells],
-            inter_tx_sizes: vec![TX_4X4; cells],
-            mi_sizes: vec![BLOCK_4X4; cells],
+            inter_tx_sizes: vec![TX_4X4 as u8; cells],
+            mi_sizes: vec![BLOCK_4X4 as u8; cells],
             segment_ids: vec![0; cells],
-            palette_sizes: [vec![0; cells], vec![0; cells]],
-            palette_colors: [
-                vec![[0; PALETTE_COLORS]; cells],
-                vec![[0; PALETTE_COLORS]; cells],
-            ],
             delta_lfs: vec![[0; FRAME_LF_COUNT]; cells],
             tx_types: vec![DCT_DCT; cells],
             cdef_idx: vec![-1; cells],
@@ -306,6 +297,14 @@ impl FrameDecodeState {
             lr_sgr_xqd,
             lr_cols,
         }
+    }
+
+    pub(super) fn mi_size(&self, idx: usize) -> usize {
+        self.mi_sizes[idx].into()
+    }
+
+    fn inter_tx_size(&self, idx: usize) -> usize {
+        self.inter_tx_sizes[idx].into()
     }
 
     fn idx(&self, r: usize, c: usize) -> usize {
@@ -406,6 +405,8 @@ pub(super) fn decode_tile(
         above_dc_ctx: core::array::from_fn(|_| vec![0u8; cols_aligned]),
         left_level_ctx: core::array::from_fn(|_| vec![0u8; rows_aligned]),
         left_dc_ctx: core::array::from_fn(|_| vec![0u8; rows_aligned]),
+        above_palettes: core::array::from_fn(|_| vec![Palette::default(); cols_aligned]),
+        left_palettes: core::array::from_fn(|_| vec![Palette::default(); rows_aligned]),
         above_seg_pred_ctx: vec![0u8; cols_aligned],
         left_seg_pred_ctx: vec![0u8; rows_aligned],
         block_decoded: [[[false; 34]; 34]; 3],
@@ -491,6 +492,12 @@ pub(super) fn decode_tile(
     Ok(())
 }
 
+#[derive(Clone, Copy, Default)]
+struct Palette {
+    size: usize,
+    colors: [u16; PALETTE_COLORS],
+}
+
 struct TileDecoder<'a, 'b> {
     sequence: &'a SequenceHeader,
     header: &'a CodedFrameHeader,
@@ -512,6 +519,8 @@ struct TileDecoder<'a, 'b> {
     above_dc_ctx: [Vec<u8>; 3],
     left_level_ctx: [Vec<u8>; 3],
     left_dc_ctx: [Vec<u8>; 3],
+    above_palettes: [Vec<Palette>; 2],
+    left_palettes: [Vec<Palette>; 2],
     above_seg_pred_ctx: Vec<u8>,
     left_seg_pred_ctx: Vec<u8>,
     /// Indexed by `[plane][y + 1][x + 1]` for `y, x` in `-1..=32`.
@@ -721,9 +730,9 @@ impl TileDecoder<'_, '_> {
         let avail_l = self.is_inside(r as isize, c as isize - 1);
         let bsl = tables_defs::MI_WIDTH_LOG2[b_size];
         let above = avail_u
-            && tables_defs::MI_WIDTH_LOG2[self.frame.mi_sizes[self.frame.idx(r - 1, c)]] < bsl;
+            && tables_defs::MI_WIDTH_LOG2[self.frame.mi_size(self.frame.idx(r - 1, c))] < bsl;
         let left = avail_l
-            && tables_defs::MI_HEIGHT_LOG2[self.frame.mi_sizes[self.frame.idx(r, c - 1)]] < bsl;
+            && tables_defs::MI_HEIGHT_LOG2[self.frame.mi_size(self.frame.idx(r, c - 1))] < bsl;
         let ctx = usize::from(left) * 2 + usize::from(above);
 
         if has_rows && has_cols {
@@ -844,6 +853,14 @@ impl TileDecoder<'_, '_> {
             }
         }
 
+        for plane in 0..2 {
+            let palette = Palette {
+                size: self.palette_size[plane],
+                colors: self.palette_colors[plane],
+            };
+            self.above_palettes[plane][c..c + bw4].fill(palette);
+            self.left_palettes[plane][r..r + bh4].fill(palette);
+        }
         self.compute_prediction()?;
         self.residual()?;
 
@@ -853,13 +870,8 @@ impl TileDecoder<'_, '_> {
                 self.frame.is_inters[idx] = self.is_inter;
                 self.frame.skip_modes[idx] = self.skip_mode;
                 self.frame.skips[idx] = self.skip;
-                self.frame.tx_sizes[idx] = self.tx_size;
-                self.frame.mi_sizes[idx] = self.mi_size;
+                self.frame.mi_sizes[idx] = self.mi_size as u8;
                 self.frame.segment_ids[idx] = self.segment_id;
-                for plane in 0..2 {
-                    self.frame.palette_sizes[plane][idx] = self.palette_size[plane];
-                    self.frame.palette_colors[plane][idx] = self.palette_colors[plane];
-                }
                 self.frame.delta_lfs[idx] = self.delta_lf;
             }
         }
@@ -2097,8 +2109,9 @@ impl TileDecoder<'_, '_> {
             let above_w = if self.avail_u
                 && self.frame.is_inters[self.frame.idx(self.mi_row - 1, self.mi_col)]
             {
-                tables_defs::NUM_4X4_BLOCKS_WIDE
-                    [self.frame.mi_sizes[self.frame.idx(self.mi_row - 1, self.mi_col)]]
+                tables_defs::NUM_4X4_BLOCKS_WIDE[self
+                    .frame
+                    .mi_size(self.frame.idx(self.mi_row - 1, self.mi_col))]
                     * 4
             } else if self.avail_u {
                 self.get_above_tx_width(self.mi_row, self.mi_col)
@@ -2108,8 +2121,9 @@ impl TileDecoder<'_, '_> {
             let left_h = if self.avail_l
                 && self.frame.is_inters[self.frame.idx(self.mi_row, self.mi_col - 1)]
             {
-                tables_defs::NUM_4X4_BLOCKS_HIGH
-                    [self.frame.mi_sizes[self.frame.idx(self.mi_row, self.mi_col - 1)]]
+                tables_defs::NUM_4X4_BLOCKS_HIGH[self
+                    .frame
+                    .mi_size(self.frame.idx(self.mi_row, self.mi_col - 1))]
                     * 4
             } else if self.avail_l {
                 self.get_left_tx_height(self.mi_row, self.mi_col)
@@ -2157,7 +2171,7 @@ impl TileDecoder<'_, '_> {
             for row in self.mi_row..(self.mi_row + bh4) {
                 for col in self.mi_col..(self.mi_col + bw4) {
                     let idx = self.frame.idx(row, col);
-                    self.frame.inter_tx_sizes[idx] = self.tx_size;
+                    self.frame.inter_tx_sizes[idx] = self.tx_size as u8;
                 }
             }
         }
@@ -2209,7 +2223,7 @@ impl TileDecoder<'_, '_> {
             for i in 0..h4 {
                 for j in 0..w4 {
                     let idx = self.frame.idx(row + i, col + j);
-                    self.frame.inter_tx_sizes[idx] = tx_sz;
+                    self.frame.inter_tx_sizes[idx] = tx_sz as u8;
                 }
             }
             self.tx_size = tx_sz;
@@ -2225,10 +2239,10 @@ impl TileDecoder<'_, '_> {
             }
             let idx = self.frame.idx(row - 1, col);
             if self.frame.skips[idx] && self.frame.is_inters[idx] {
-                return tables_defs::NUM_4X4_BLOCKS_WIDE[self.frame.mi_sizes[idx]] * 4;
+                return tables_defs::NUM_4X4_BLOCKS_WIDE[self.frame.mi_size(idx)] * 4;
             }
         }
-        tables_defs::TX_WIDTH[self.frame.inter_tx_sizes[self.frame.idx(row - 1, col)]]
+        tables_defs::TX_WIDTH[self.frame.inter_tx_size(self.frame.idx(row - 1, col))]
     }
 
     /// 8.3.2 (`get_left_tx_height`)
@@ -2239,10 +2253,10 @@ impl TileDecoder<'_, '_> {
             }
             let idx = self.frame.idx(row, col - 1);
             if self.frame.skips[idx] && self.frame.is_inters[idx] {
-                return tables_defs::NUM_4X4_BLOCKS_HIGH[self.frame.mi_sizes[idx]] * 4;
+                return tables_defs::NUM_4X4_BLOCKS_HIGH[self.frame.mi_size(idx)] * 4;
             }
         }
-        tables_defs::TX_HEIGHT[self.frame.inter_tx_sizes[self.frame.idx(row, col - 1)]]
+        tables_defs::TX_HEIGHT[self.frame.inter_tx_size(self.frame.idx(row, col - 1))]
     }
 
     /// 5.11.24
@@ -2763,7 +2777,7 @@ impl TileDecoder<'_, '_> {
         }
         let row = start_y >> MI_SIZE_LOG2;
         let col = start_x >> MI_SIZE_LOG2;
-        let luma_tx = self.frame.inter_tx_sizes[self.frame.idx(row, col)];
+        let luma_tx = self.frame.inter_tx_size(self.frame.idx(row, col));
         let luma_w = tables_defs::TX_WIDTH[luma_tx];
         let luma_h = tables_defs::TX_HEIGHT[luma_tx];
         if w <= luma_w && h <= luma_h {
@@ -3274,14 +3288,10 @@ impl TileDecoder<'_, '_> {
             - 2;
         if self.y_mode == DC_PRED {
             let mut ctx = 0usize;
-            if self.avail_u
-                && self.frame.palette_sizes[0][self.frame.idx(self.mi_row - 1, self.mi_col)] > 0
-            {
+            if self.avail_u && self.above_palettes[0][self.mi_col].size > 0 {
                 ctx += 1;
             }
-            if self.avail_l
-                && self.frame.palette_sizes[0][self.frame.idx(self.mi_row, self.mi_col - 1)] > 0
-            {
+            if self.avail_l && self.left_palettes[0][self.mi_row].size > 0 {
                 ctx += 1;
             }
             if self
@@ -3375,14 +3385,12 @@ impl TileDecoder<'_, '_> {
     fn get_palette_cache(&self, plane: usize) -> Vec<u16> {
         let mut cache = Vec::new();
         if !(self.mi_row * MI_SIZE).is_multiple_of(64) {
-            let idx = self.frame.idx(self.mi_row - 1, self.mi_col);
-            let n = self.frame.palette_sizes[plane][idx];
-            cache.extend_from_slice(&self.frame.palette_colors[plane][idx][..n]);
+            let above = &self.above_palettes[plane][self.mi_col];
+            cache.extend_from_slice(&above.colors[..above.size]);
         }
         if self.avail_l {
-            let idx = self.frame.idx(self.mi_row, self.mi_col - 1);
-            let n = self.frame.palette_sizes[plane][idx];
-            cache.extend_from_slice(&self.frame.palette_colors[plane][idx][..n]);
+            let left = &self.left_palettes[plane][self.mi_row];
+            cache.extend_from_slice(&left.colors[..left.size]);
         }
         cache.sort_unstable();
         cache.dedup();

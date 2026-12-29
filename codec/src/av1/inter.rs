@@ -828,7 +828,7 @@ fn overlapped_motion_compensation(
             let cand_row = block.mi_row - 1;
             let cand_col = x4 | 1;
             let cand_idx = cand_row * state.stride + cand_col;
-            let step4 = tables_defs::NUM_4X4_BLOCKS_WIDE[state.mi_sizes[cand_idx]].clamp(2, 16);
+            let step4 = tables_defs::NUM_4X4_BLOCKS_WIDE[state.mi_size(cand_idx)].clamp(2, 16);
             if state.ref_frames[cand_idx][0] > INTRA_FRAME {
                 n_count += 1;
                 let pred_w = w.min((step4 * MI_SIZE) >> sub_x);
@@ -864,7 +864,7 @@ fn overlapped_motion_compensation(
             let cand_row = y4 | 1;
             let cand_col = block.mi_col - 1;
             let cand_idx = cand_row * state.stride + cand_col;
-            let step4 = tables_defs::NUM_4X4_BLOCKS_HIGH[state.mi_sizes[cand_idx]].clamp(2, 16);
+            let step4 = tables_defs::NUM_4X4_BLOCKS_HIGH[state.mi_size(cand_idx)].clamp(2, 16);
             if state.ref_frames[cand_idx][0] > INTRA_FRAME {
                 n_count += 1;
                 let pred_w = (w >> 1).min(32 >> sub_x);

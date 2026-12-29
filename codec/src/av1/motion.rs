@@ -465,7 +465,7 @@ impl MvStackBuilder<'_> {
             }
             let r = mv_row as usize;
             let c = mv_col as usize;
-            let cand_sz = self.ctx.frame.mi_sizes[r * self.ctx.frame.stride + c];
+            let cand_sz = self.ctx.frame.mi_size(r * self.ctx.frame.stride + c);
             let mut len = bw4.min(tables_defs::NUM_4X4_BLOCKS_WIDE[cand_sz]);
             if delta_row.abs() > 1 {
                 len = len.max(2);
@@ -497,7 +497,7 @@ impl MvStackBuilder<'_> {
             }
             let r = mv_row as usize;
             let c = mv_col as usize;
-            let cand_sz = self.ctx.frame.mi_sizes[r * self.ctx.frame.stride + c];
+            let cand_sz = self.ctx.frame.mi_size(r * self.ctx.frame.stride + c);
             let mut len = bh4.min(tables_defs::NUM_4X4_BLOCKS_HIGH[cand_sz]);
             if delta_col.abs() > 1 {
                 len = len.max(2);
@@ -661,7 +661,7 @@ impl MvStackBuilder<'_> {
     /// 7.10.2.8
     fn search_stack(&mut self, idx: usize, cand_list: usize, weight: i32) {
         let cand_mode = self.ctx.frame.y_modes[idx];
-        let cand_size = self.ctx.frame.mi_sizes[idx];
+        let cand_size = self.ctx.frame.mi_size(idx);
         let large = tables_defs::NUM_4X4_BLOCKS_WIDE[cand_size]
             .min(tables_defs::NUM_4X4_BLOCKS_HIGH[cand_size])
             >= 2;
@@ -779,7 +779,7 @@ impl MvStackBuilder<'_> {
                 let r = mv_row as usize;
                 let c = mv_col as usize;
                 self.add_extra_mv_candidate(r, c, is_compound);
-                let sz = self.ctx.frame.mi_sizes[r * self.ctx.frame.stride + c];
+                let sz = self.ctx.frame.mi_size(r * self.ctx.frame.stride + c);
                 idx += if pass == 0 {
                     tables_defs::NUM_4X4_BLOCKS_WIDE[sz]
                 } else {
@@ -1042,7 +1042,9 @@ pub(super) fn find_warp_samples(
     let mut do_top_right = true;
 
     if avail_u {
-        let src_sz = ctx.frame.mi_sizes[(ctx.mi_row - 1) * ctx.frame.stride + ctx.mi_col];
+        let src_sz = ctx
+            .frame
+            .mi_size((ctx.mi_row - 1) * ctx.frame.stride + ctx.mi_col);
         let src_w = tables_defs::NUM_4X4_BLOCKS_WIDE[src_sz];
         if w4 <= src_w {
             let col_off = -((ctx.mi_col & (src_w - 1)) as isize);
@@ -1057,7 +1059,9 @@ pub(super) fn find_warp_samples(
             let end = w4.min(ctx.frame.mi_cols - ctx.mi_col);
             let mut i = 0;
             while i < end {
-                let sz = ctx.frame.mi_sizes[(ctx.mi_row - 1) * ctx.frame.stride + ctx.mi_col + i];
+                let sz = ctx
+                    .frame
+                    .mi_size((ctx.mi_row - 1) * ctx.frame.stride + ctx.mi_col + i);
                 let step = w4.min(tables_defs::NUM_4X4_BLOCKS_WIDE[sz]);
                 add_warp_sample(ctx, -1, i as isize, mv0, &mut out, &mut scanned);
                 i += step;
@@ -1065,7 +1069,9 @@ pub(super) fn find_warp_samples(
         }
     }
     if avail_l {
-        let src_sz = ctx.frame.mi_sizes[ctx.mi_row * ctx.frame.stride + ctx.mi_col - 1];
+        let src_sz = ctx
+            .frame
+            .mi_size(ctx.mi_row * ctx.frame.stride + ctx.mi_col - 1);
         let src_h = tables_defs::NUM_4X4_BLOCKS_HIGH[src_sz];
         if h4 <= src_h {
             let row_off = -((ctx.mi_row & (src_h - 1)) as isize);
@@ -1077,7 +1083,9 @@ pub(super) fn find_warp_samples(
             let end = h4.min(ctx.frame.mi_rows - ctx.mi_row);
             let mut i = 0;
             while i < end {
-                let sz = ctx.frame.mi_sizes[(ctx.mi_row + i) * ctx.frame.stride + ctx.mi_col - 1];
+                let sz = ctx
+                    .frame
+                    .mi_size((ctx.mi_row + i) * ctx.frame.stride + ctx.mi_col - 1);
                 let step = h4.min(tables_defs::NUM_4X4_BLOCKS_HIGH[sz]);
                 add_warp_sample(ctx, i as isize, -1, mv0, &mut out, &mut scanned);
                 i += step;
@@ -1119,7 +1127,7 @@ fn add_warp_sample(
     if refs[0] != ctx.ref_frame[0] || refs[1] != NONE {
         return;
     }
-    let cand_sz = ctx.frame.mi_sizes[r * ctx.frame.stride + c];
+    let cand_sz = ctx.frame.mi_size(r * ctx.frame.stride + c);
     let cand_w4 = tables_defs::NUM_4X4_BLOCKS_WIDE[cand_sz];
     let cand_h4 = tables_defs::NUM_4X4_BLOCKS_HIGH[cand_sz];
     let cand_row = r & !(cand_h4 - 1);
