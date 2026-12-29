@@ -14,7 +14,7 @@
 
 use alloc::vec::Vec;
 
-use super::decode::{self, DecodeError, Dst, Inst, Op, Src, Unit, VCC_HI, VCC_LO};
+use super::decode::{self, DecodeError, EXEC_LO, Inst, Op, Src, Unit, VCC_HI, VCC_LO};
 use super::effects::{VGPR_BASE, collect_reads_writes};
 use super::encode::{SALU_CYCLE_1, TRANS32_DEP_1, VALU_DEP_1};
 use crate::WaveSize;
@@ -26,6 +26,7 @@ const TRANS_GONE: u8 = 4;
 
 const VGPR0: u16 = VGPR_BASE;
 const SCC: u16 = VGPR0 + 256;
+const EXEC: u16 = EXEC_LO as u16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Wait {
@@ -224,32 +225,11 @@ impl Pending {
         self.0.retain(|e| !regs.contains(&e.0));
     }
 
-    fn needed_by(&self, i: &Inst, wave: WaveSize) -> Wait {
-        let (_, source) = i.op.dwords_in(wave);
+    fn needed_by(&self, i: &Inst, reads: &[u16]) -> Wait {
         let mut need = Wait::NONE;
-        for (k, &s) in i.src.iter().enumerate() {
-            let Some(first) = src_reg(s) else { continue };
-            let mut read = Wait::NONE;
-            for w in (first..first + u16::from(source[k])).filter_map(|reg| self.of(reg)) {
-                read.join(w);
-            }
-            if !(i.op == Op::VCndmaskB32 && k == 2 && read.forwarded) {
-                need.join(read);
-            }
-        }
-        if i.op == Op::VSwapB32
-            && let Dst::Vgpr(r) = i.dst
-            && let Some(w) = self.of(VGPR0 + u16::from(r))
-        {
-            need.join(w);
-        }
-        if let Some(y) = i.dual {
-            for &s in &y.src {
-                if let Some(reg) = src_reg(s)
-                    && let Some(w) = self.of(reg)
-                {
-                    need.join(w);
-                }
+        for w in reads.iter().filter_map(|&reg| self.of(reg)) {
+            if !(i.op == Op::VCndmaskB32 && w.forwarded) {
+                need.join(w);
             }
         }
         need
@@ -269,45 +249,20 @@ impl Pending {
         });
     }
 
-    fn written_by(&mut self, i: &Inst, alu: Alu, wave: WaveSize) {
-        let (result, _) = i.op.dwords_in(wave);
-        let kind = alu.kind;
+    fn written_by(&mut self, i: &Inst, alu: Alu, writes: &[u16]) {
         let mut w = Wait {
             forwarded: false,
             ..Wait::NONE
         };
-        match kind {
+        match alu.kind {
             Kind::Trans => (w.trans_ago, w.trans_cycles) = (0, alu.latency),
             Kind::Valu => (w.valu_ago, w.valu_cycles) = (0, alu.latency),
             Kind::Salu => w.salu_cycles = alu.latency,
         }
-        if let Dst::Vgpr(r) = i.dst {
-            for k in 0..u16::from(result) {
-                self.wrote(VGPR0 + u16::from(r) + k, w);
-            }
-        }
-        if let Some(y) = i.dual {
-            self.wrote(VGPR0 + u16::from(y.dst), w);
-        }
-        if i.op == Op::VSwapB32
-            && let Src::Vgpr(r) = i.src[0]
-        {
-            self.wrote(VGPR0 + u16::from(r), w);
-        }
-        let mask = Wait {
-            forwarded: kind != Kind::Salu
-                && !matches!(i.op, Op::VReadfirstlaneB32 | Op::VReadlaneB32),
-            ..w
-        };
-        let lanes = wave.mask_dwords();
-        for (d, dwords) in [(i.dst, i.op.dwords().0), (i.sdst, lanes)] {
-            let Dst::Sgpr(r) = d else { continue };
-            for k in 0..u16::from(dwords) {
-                self.wrote(u16::from(r) + k, mask);
-            }
-        }
-        if kind == Kind::Salu {
-            self.wrote(SCC, w);
+        let read_lane = matches!(i.op, Op::VReadfirstlaneB32 | Op::VReadlaneB32);
+        for &reg in writes {
+            let forwarded = reg < VGPR0 && alu.kind != Kind::Salu && !read_lane;
+            self.wrote(reg, Wait { forwarded, ..w });
         }
     }
 
@@ -337,15 +292,6 @@ impl Pending {
     }
 }
 
-fn src_reg(s: Src) -> Option<u16> {
-    match s {
-        Src::Sgpr(r) => Some(u16::from(r)),
-        Src::Vgpr(r) => Some(VGPR0 + u16::from(r)),
-        Src::Scc => Some(SCC),
-        Src::Inline(_) | Src::Lit(_) => None,
-    }
-}
-
 /// Each place in `code` an `s_delay_alu` belongs before, in order, with its fields.
 pub(super) fn plan(code: &[u32], wave: WaveSize) -> Result<Vec<(usize, u16)>, DecodeError> {
     let mut out = Vec::new();
@@ -356,19 +302,23 @@ pub(super) fn plan(code: &[u32], wave: WaveSize) -> Result<Vec<(usize, u16)>, De
         if i.op == Op::SWaitAlu {
             pending.front_end_wait(i.imm);
         }
+        collect_reads_writes(&i, wave, &mut reads, &mut writes);
         match cost(&i) {
             Ok(alu) => {
-                let need = pending.needed_by(&i, wave);
+                let exec = |reg: u16| reg == EXEC || reg == EXEC + 1;
+                reads.retain(|&reg| alu.kind == Kind::Salu || !exec(reg));
+                reads.extend(i.src.contains(&Src::Scc).then_some(SCC));
+                writes.extend((alu.kind == Kind::Salu).then_some(SCC));
+                let need = pending.needed_by(&i, &reads);
                 if !need.none() {
                     out.push((pc, need.imm()));
                     pending.waited_for(need);
                 }
-                pending.written_by(&i, alu, wave);
+                pending.written_by(&i, alu, &writes);
                 let trans = alu.kind == Kind::Trans;
                 pending.pass(alu.kind != Kind::Salu, trans, alu.issue);
             }
             Err(issue) => {
-                collect_reads_writes(&i, wave, &mut reads, &mut writes);
                 pending.overwritten(&writes);
                 pending.pass(false, false, issue);
             }
@@ -383,6 +333,7 @@ pub(super) fn plan(code: &[u32], wave: WaveSize) -> Result<Vec<(usize, u16)>, De
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gfx12::decode::Dst;
     use crate::gfx12::encode::{Asm, sopp};
     use crate::gfx12::inst::{Cpol, Mem, Src as S};
 
