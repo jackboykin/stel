@@ -807,10 +807,11 @@ pub(super) struct Located {
 
 /// The locations variable `gid` of type `ty` takes, in the order of its
 /// scalars (the interface's location assignment): a scalar or a vector
-/// takes one, a matrix one for each column, an array its elements' in
-/// order, and a structure its members', each from the location it is
-/// decorated with, or else from the one after the member before it. None
-/// for a variable that names no location, as a block of built-ins.
+/// takes one, or two for more than two doubles, a matrix those of each
+/// column, an array its elements' in order, and a structure its members',
+/// each from the location it is decorated with, or else from the one after
+/// the member before it. None for a variable that names no location, as a
+/// block of built-ins.
 pub(super) fn located(
     spv: &SpvModule,
     stage: &str,
@@ -854,7 +855,9 @@ pub(super) fn located(
                 Some(&SpvType::Matrix { column, count }) => many(self, column, count),
                 _ => {
                     let stage = self.stage;
-                    share.comps = spv.components(ty)?;
+                    let comps = spv.components(ty)?;
+                    share.comps = comps.min(4);
+                    share.whole &= comps <= 4;
                     share.first = self.out.last().map_or(0, |l| l.first + l.comps);
                     let at = self.next.ok_or_else(|| {
                         CompileError::new(format!(
@@ -862,7 +865,7 @@ pub(super) fn located(
                             share.gid
                         ))
                     })?;
-                    if at >= 32 {
+                    if at + u32::from(comps > 4) >= 32 {
                         return Err(CompileError::new(format!(
                             "{stage} location {at} exceeds max 32"
                         )));
@@ -876,6 +879,13 @@ pub(super) fn located(
                     share.location = at as u8;
                     self.next = Some(at + 1);
                     self.out.push(share);
+                    if comps > 4 {
+                        share.first += 4;
+                        share.comps = comps - 4;
+                        share.location += 1;
+                        self.next = Some(at + 2);
+                        self.out.push(share);
+                    }
                     Ok(())
                 }
             }
@@ -973,7 +983,9 @@ layout(location = 6) in vec3 one;
 layout(location = 3) out S s;
 layout(location = 1) flat out ivec2 id;
 layout(location = 9) out Block { vec2 a; float b; layout(location = 12) vec4 c; } block;
+layout(location = 14) flat out dvec3 wide;
 void main() {
+    wide = dvec3(at[0], 1);
     gl_Position = model * vec4(at[0] + at[1], one.xy);
     s.m = mat2(model);
     s.v[gl_VertexIndex & 1] = one;
@@ -1027,6 +1039,7 @@ void main() {
                 vec![[1, 0, 2]],
                 vec![[3, 0, 2], [4, 2, 2], [5, 4, 3], [6, 7, 3], [7, 10, 1]],
                 vec![[9, 0, 2], [10, 2, 1], [12, 3, 4]],
+                vec![[14, 0, 4], [15, 4, 2]],
             ]
         );
     }
@@ -1037,7 +1050,7 @@ void main() {
         let spv = compile_glsl_stage("vert", VERT);
         let vs = compile_vertex(&spv, "main", &Spec::default(), &layout).unwrap();
         assert_eq!(vs.inputs, 0x7f);
-        assert_eq!(vs.outputs, [1, 3, 4, 5, 6, 7, 9, 10, 12]);
+        assert_eq!(vs.outputs, [1, 3, 4, 5, 6, 7, 9, 10, 12, 14, 15]);
     }
 
     #[test]
