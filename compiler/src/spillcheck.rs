@@ -1,21 +1,11 @@
-//! Spilling moves values and makes none. This holds it to that: the program
-//! after spilling is the program before, with every read given the dwords it
-//! was given before, whether left alone, out of a lane of a row, out of
-//! scratch, or made again from a recipe.
-//!
-//! A dword is named by where it began: a value of the program before, a
-//! constant, a load of memory nothing writes, an attribute. Rows are the
-//! wave's and follow its branches; scratch is each lane's and follows the
-//! lanes (`regalloc::Flow`).
-//!
-//! Not judged here: that a lane stored to scratch is on when it is read back.
+//! Does not check that a lane stored to scratch is on when it is read back.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use crate::dom;
-use crate::ir::{Access, Addr, Bank, BlockId, Function, Inst, Lane, Op, Part, Phi, Term, Val};
+use crate::ir::{Access, Addr, BlockId, Function, Inst, Lane, Op, Part, Phi, Term, Val};
 use crate::record::CompileError;
 
 type Atom = u32;
@@ -119,8 +109,6 @@ fn refused(what: impl core::fmt::Display) -> CompileError {
     CompileError::new(format!("spillcheck: {what}"))
 }
 
-/// What slots hold. A way in that never wrote a slot brings no lane that
-/// reads it, so the slot is what the other ways left.
 #[derive(Clone, PartialEq)]
 struct Held<K> {
     known: BTreeMap<K, Cell>,
@@ -140,8 +128,7 @@ impl<K: Ord + Copy> Held<K> {
             if known.contains_key(&k) {
                 continue;
             }
-            let written = |w: &&&Self| w.unwalked || w.known.contains_key(&k);
-            let mut cells = ways.iter().filter(written).map(|w| w.get(k));
+            let mut cells = ways.iter().map(|w| w.get(k));
             let first = cells.next().unwrap_or_default();
             let both = |a: Cell, b: Cell| match (a.contains(&ANY), b.contains(&ANY)) {
                 (true, _) => b,
@@ -171,6 +158,7 @@ struct Check<'a> {
     /// One name for each dword of each value of the program before.
     was: Vec<Vec<Atom>>,
     preds: Vec<Vec<usize>>,
+    lane_preds: Vec<Vec<usize>>,
 }
 
 impl<'a> Check<'a> {
@@ -193,36 +181,12 @@ impl<'a> Check<'a> {
             && of.offset >= self.before.scratch_bytes as i32
     }
 
-    /// The blocks whose lanes arrive at `b` with what they stored.
-    fn lane_ways(&self, b: usize) -> Vec<usize> {
-        let vector = |v: Val| self.before.info(v).bank == Bank::Vgpr;
-        let phis = self.before.blocks.get(b).map_or(&[][..], |blk| &blk.phis);
-        let mut named: Vec<usize> = (phis.iter().filter(|p| vector(p.dst)))
-            .flat_map(|p| p.incoming.iter().map(|&(from, _)| from.0))
-            .collect();
-        if named.is_empty() {
-            return self.preds[b].clone();
-        }
-        named.sort_unstable();
-        named.dedup();
-        let split = |from: usize| {
-            self.preds[b]
-                .iter()
-                .copied()
-                .find(|&q| self.origin(q) == from)
-        };
-        named
-            .into_iter()
-            .map(|from| split(from).unwrap_or(from))
-            .collect()
-    }
-
     fn entry(&self, b: usize, out: &[Option<Slots>]) -> Slots {
-        let seen = |ways: Vec<usize>| -> Vec<(usize, &Slots)> {
-            let left = |q: usize| Some((q, out[q].as_ref()?));
-            ways.into_iter().filter_map(left).collect()
+        let seen = |ways: &[usize]| -> Vec<(usize, &Slots)> {
+            let left = |&q: &usize| Some((q, out[q].as_ref()?));
+            ways.iter().filter_map(left).collect()
         };
-        let (wave, lanes) = (seen(self.preds[b].clone()), seen(self.lane_ways(b)));
+        let (wave, lanes) = (seen(&self.preds[b]), seen(&self.lane_preds[b]));
         let rows: Vec<_> = wave.iter().map(|w| &w.1.rows).collect();
         let scratch: Vec<_> = lanes.iter().map(|w| &w.1.scratch).collect();
         let mut slots = Slots {
@@ -587,12 +551,14 @@ pub(crate) fn check(before: &Function, after: &Function) -> Result<(), CompileEr
         }
     }
     let (_, preds) = dom::edges(after);
+    let (_, lane_preds) = dom::lane_edges(after);
     let mut check = Check {
         before,
         after,
         atoms,
         was: was.into_iter().flatten().collect(),
         preds,
+        lane_preds,
     };
     let blocks = after.blocks.len();
     if blocks < before.blocks.len() {
