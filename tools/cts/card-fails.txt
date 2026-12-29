@@ -91,11 +91,7 @@ dEQP-VK.glsl.texture_functions.query.texturesize.usampler1darray_compute
 dEQP-VK.glsl.texture_functions.query.texturesize.usampler1darray_fragment
 dEQP-VK.glsl.texture_functions.query.texturesize.usampler1darray_vertex
 dEQP-VK.glsl.texture_functions.query.texturesizems.*
-dEQP-VK.graphicsfuzz.cov-matching-if-always-true-inside-loop
 dEQP-VK.graphicsfuzz.spv-stable-maze-flatten-copy-composite
-dEQP-VK.graphicsfuzz.two-loops-mat-add
-dEQP-VK.graphicsfuzz.uninit-element-cast-in-loop
-dEQP-VK.graphicsfuzz.uv-value-comparison-as-boolean
 dEQP-VK.image.atomic_operations.add.buffer.*
 dEQP-VK.image.atomic_operations.and.buffer.*
 dEQP-VK.image.atomic_operations.compare_exchange.buffer.*
@@ -1974,8 +1970,6 @@ dEQP-VK.robustness.robustness2.bind.template.rgba32ui.unroll.volatile.storage_bu
 dEQP-VK.robustness.robustness2.bind.template.rgba32ui.unroll.volatile.storage_buffer_dynamic.*
 dEQP-VK.robustness.robustness2.bind.template.rgba32ui.unroll.volatile.storage_image.fmt_qual.null_descriptor.samples_1.1d_array.*
 dEQP-VK.spirv_assembly.instruction.graphics.float32.*
-dEQP-VK.spirv_assembly.instruction.graphics.loop.switch_continue_frag
-dEQP-VK.spirv_assembly.instruction.graphics.loop.switch_continue_vert
 dEQP-VK.spirv_assembly.instruction.graphics.opline.*
 dEQP-VK.spirv_assembly.instruction.graphics.opnoline.*
 dEQP-VK.spirv_assembly.instruction.graphics.opquantize.spec_const_denorm_frag
