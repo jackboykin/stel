@@ -1047,10 +1047,16 @@ impl Set {
     }
 
     pub(crate) fn ones(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0.iter().enumerate().flat_map(|(i, &w)| {
-            let rest = |&w: &u64| Some(w & (w - 1)).filter(|&w| w != 0);
-            core::iter::successors(Some(w).filter(|&w| w != 0), rest)
-                .map(move |w| i * 64 + w.trailing_zeros() as usize)
+        let mut words = self.0.iter();
+        let (mut left, mut end) = (0u64, 0);
+        core::iter::from_fn(move || {
+            while left == 0 {
+                left = *words.next()?;
+                end += 64;
+            }
+            let at = left.trailing_zeros() as usize;
+            left &= left - 1;
+            Some(end - 64 + at)
         })
     }
 }
