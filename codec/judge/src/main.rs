@@ -37,10 +37,22 @@ impl Case {
     fn memory(&self) -> u64 {
         let size = |file: &Path| fs::metadata(file).map_or(0, |file| file.len());
         match self.suite {
-            Suite::Vectors | Suite::Argon { .. } => 320 * size(&self.stream),
+            Suite::Vectors | Suite::Argon { .. } => (320 * size(&self.stream)).min(3 << 29),
             Suite::H264 => size(&self.stream) + size(&self.sums),
         }
     }
+}
+
+/// `scripts/held.sh` allows half of the machine. A quarter of that is left for
+/// memory the allocator does not give back.
+fn room() -> Result<u64, String> {
+    let info = read(Path::new("/proc/meminfo"))?;
+    let info = String::from_utf8_lossy(&info);
+    let total = info
+        .split_whitespace()
+        .nth(1)
+        .and_then(|kib| kib.parse::<u64>().ok());
+    Ok(total.ok_or("/proc/meminfo has no MemTotal")? * 1024 / 8 * 3)
 }
 
 enum Outcome {
@@ -174,9 +186,7 @@ fn judge(
     let listed: Vec<&str> = listed.lines().collect();
     let cases = cases(suite, directory)?;
 
-    // Streams are judged apart from one another, so every processor takes the
-    // next, while those in flight take no more memory than this.
-    const IN_FLIGHT: u64 = 5 << 30;
+    let room = room()?;
     let next = AtomicUsize::new(0);
     let in_flight = (Mutex::new(0), Condvar::new());
     let outcomes = Mutex::new(BTreeMap::new());
@@ -188,7 +198,7 @@ fn judge(
                     let Ok(mut held) = in_flight.0.lock() else {
                         return;
                     };
-                    while *held > 0 && *held + size > IN_FLIGHT {
+                    while *held > 0 && *held + size > room {
                         let Ok(woken) = in_flight.1.wait(held) else {
                             return;
                         };
