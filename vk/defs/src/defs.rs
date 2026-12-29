@@ -136,6 +136,8 @@ pub const VK_KHR_VIDEO_DECODE_AV1_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_video_decode_av1";
 pub const VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_SPEC_VERSION: u32 = 1;
 pub const VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_vertex_attribute_divisor";
+pub const VK_KHR_LOAD_STORE_OP_NONE_SPEC_VERSION: u32 = 1;
+pub const VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME: &core::ffi::CStr = c"VK_KHR_load_store_op_none";
 pub const VK_EXT_SHADER_FLOAT8_SPEC_VERSION: u32 = 1;
 pub const VK_EXT_SHADER_FLOAT8_EXTENSION_NAME: &core::ffi::CStr = c"VK_EXT_shader_float8";
 pub const VK_KHR_ROBUSTNESS_2_SPEC_VERSION: u32 = 1;
@@ -3646,6 +3648,7 @@ pub const VK_DYNAMIC_STATE_STENCIL_OP: VkDynamicState = 1000267011;
 pub const VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE: VkDynamicState = 1000377001;
 pub const VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE: VkDynamicState = 1000377002;
 pub const VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE: VkDynamicState = 1000377004;
+pub const VK_ATTACHMENT_LOAD_OP_NONE: VkAttachmentLoadOp = 1000400000;
 pub const VK_ERROR_SURFACE_LOST_KHR: VkResult = -1000000000;
 pub const VK_ERROR_OUT_OF_DATE_KHR: VkResult = -1000001004;
 pub const VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR: VkStructureType = 1000023000;
@@ -4189,6 +4192,7 @@ pub const EXTENSION_DEPENDS: &[(&str, &str)] = &[
     ("VK_KHR_cooperative_matrix", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_video_decode_av1", "VK_KHR_video_decode_queue"),
     ("VK_KHR_vertex_attribute_divisor", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
+    ("VK_KHR_load_store_op_none", ""),
     ("VK_EXT_shader_float8", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
     ("VK_KHR_robustness2", "VK_KHR_get_physical_device_properties2,VK_VERSION_1_1"),
 ];

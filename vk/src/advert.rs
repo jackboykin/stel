@@ -53,7 +53,8 @@ use super::vk_defs::{
     VK_KHR_GET_MEMORY_REQUIREMENTS_2_SPEC_VERSION,
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_SPEC_VERSION, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
-    VK_KHR_IMAGE_FORMAT_LIST_SPEC_VERSION, VK_KHR_MAINTENANCE_1_EXTENSION_NAME,
+    VK_KHR_IMAGE_FORMAT_LIST_SPEC_VERSION, VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME,
+    VK_KHR_LOAD_STORE_OP_NONE_SPEC_VERSION, VK_KHR_MAINTENANCE_1_EXTENSION_NAME,
     VK_KHR_MAINTENANCE_1_SPEC_VERSION, VK_KHR_MAINTENANCE_2_EXTENSION_NAME,
     VK_KHR_MAINTENANCE_2_SPEC_VERSION, VK_KHR_MAINTENANCE_3_EXTENSION_NAME,
     VK_KHR_MAINTENANCE_3_SPEC_VERSION, VK_KHR_MAINTENANCE_5_EXTENSION_NAME,
@@ -289,6 +290,11 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         Proven,
     ),
     ext(
+        VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME,
+        VK_KHR_LOAD_STORE_OP_NONE_SPEC_VERSION,
+        Proven,
+    ),
+    ext(
         VK_KHR_MAINTENANCE_5_EXTENSION_NAME,
         VK_KHR_MAINTENANCE_5_SPEC_VERSION,
         Proven,
@@ -343,12 +349,10 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
         VK_KHR_IMAGE_FORMAT_LIST_SPEC_VERSION,
         Proven,
     ),
-    // Every case of `robustness.robustness2` skips: neither
-    // `robustBufferAccess2` nor `robustImageAccess2` is offered.
     ext(
         VK_KHR_ROBUSTNESS_2_EXTENSION_NAME,
         VK_KHR_ROBUSTNESS_2_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME,
@@ -406,7 +410,7 @@ pub(crate) const DEVICE_EXTENSIONS: &[Extension] = &[
     ext(
         VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
         VK_EXT_ROBUSTNESS_2_SPEC_VERSION,
-        Unproven,
+        Proven,
     ),
     ext(
         VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
@@ -537,8 +541,11 @@ const FEATURES: &[(Feature, Status)] = &[
     // descriptor that bounds it: past the bound the card reads zeros and
     // drops the store.
     (Feature::robustBufferAccess, Proven),
+    (Feature::robustBufferAccess2, Proven),
     (Feature::fullDrawIndexUint32, Proven),
     (Feature::imageCubeArray, Proven),
+    (Feature::samplerAnisotropy, Proven),
+    (Feature::samplerMirrorClampToEdge, Proven),
     (Feature::multiDrawIndirect, Proven),
     (Feature::drawIndirectFirstInstance, Proven),
     (Feature::independentBlend, Proven),
@@ -592,7 +599,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::depthClipEnable, Proven),
     // Null descriptors and null index buffers are zeros, which read as no
     // memory.
-    (Feature::nullDescriptor, Unproven),
+    (Feature::nullDescriptor, Proven),
     (Feature::multiview, MULTIVIEW),
     (Feature::multiviewGeometryShader, GEOMETRY),
     (Feature::transformFeedback, XFB),
@@ -616,6 +623,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::pipelineCreationCacheControl, Proven),
     (Feature::synchronization2, Proven),
     (Feature::robustImageAccess, Proven),
+    (Feature::robustImageAccess2, Proven),
     (Feature::subgroupSizeControl, Proven),
     (Feature::computeFullSubgroups, Proven),
     (Feature::maintenance4, Proven),
@@ -811,13 +819,11 @@ mod tests {
             "vkCmdSetLineStipple",
             "vkCmdSetRenderingAttachmentLocations",
             "vkCmdSetRenderingInputAttachmentIndices",
-            "samplerAnisotropy",
             "shaderStorageImageExtendedFormats",
             "largePoints",
             "samplerYcbcrConversion",
             "variablePointers",
             "variablePointersStorageBuffer",
-            "samplerMirrorClampToEdge",
             "globalPriorityQuery",
             "shaderSubgroupRotate",
             "shaderSubgroupRotateClustered",
