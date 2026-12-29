@@ -490,6 +490,7 @@ pub enum Op {
         op: BufAtomic,
         rsrc: Val,
         voff: Option<Val>,
+        indexed: bool,
         data: Val,
         offset: u32,
     },

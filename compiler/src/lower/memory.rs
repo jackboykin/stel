@@ -945,6 +945,7 @@ impl LowerCtx<'_> {
                     op,
                     rsrc,
                     voff,
+                    indexed: false,
                     data,
                     offset,
                 };
@@ -990,7 +991,7 @@ impl LowerCtx<'_> {
         Ok(())
     }
 
-    fn held_before(&mut self, blk: BlockId, op: BufAtomic, atomic: Op) -> Val {
+    pub(super) fn held_before(&mut self, blk: BlockId, op: BufAtomic, atomic: Op) -> Val {
         let held = ValInfo::vgpr(op.dwords());
         let held = self.without_helpers(blk, |this| this.func.emit(blk, held, atomic));
         match op {

@@ -1289,14 +1289,16 @@ impl<'a> Emitter<'a> {
                 op,
                 rsrc,
                 voff,
+                indexed,
                 data,
                 offset,
             } => {
                 let mut mem = self.place(Addr::Buffer { rsrc, voff }, offset as i32)?;
+                (mem.idxen, mem.offen) = (indexed, mem.offen && !indexed);
                 let from = self.vgpr(data)?;
                 let w = op.dwords();
                 let (vdata, cpol) = self.exchanged(dst, from)?;
-                if mem.offen && dst.is_some() && (vdata..vdata + w).contains(&mem.vaddr) {
+                if voff.is_some() && dst.is_some() && (vdata..vdata + w).contains(&mem.vaddr) {
                     let sv = self.scratch_vgpr();
                     self.emit_v_mov(sv, Src::Vgpr(mem.vaddr));
                     mem.vaddr = sv;
