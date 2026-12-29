@@ -111,7 +111,49 @@ fn ok(r: VkResult, what: &str) -> Result<(), String> {
     }
 }
 
-struct Commands {
+macro_rules! commands {
+    ($table:ident: $($field:ident: $command:ident,)*) => {
+        #[derive(Clone, Copy)]
+        struct $table {
+            $($field: $command,)*
+        }
+
+        impl $table {
+            /// # Safety
+            /// `get` finds the commands of a live instance or device.
+            unsafe fn of(get: impl Fn(&CStr) -> *const c_void) -> Result<$table, String> {
+                Ok($table {
+                    $($field: {
+                        let name = concat!(stringify!($command), "\0").strip_prefix("PFN_");
+                        let name = CStr::from_bytes_with_nul(name.unwrap_or("\0").as_bytes());
+                        let name = name.map_err(|e| e.to_string())?;
+                        // SAFETY: the field's type is the named command's.
+                        unsafe { entry(get(name), name)? }
+                    },)*
+                })
+            }
+        }
+    };
+}
+
+commands! {
+    Instance:
+    destroy: PFN_vkDestroyInstance,
+    physical_devices: PFN_vkEnumeratePhysicalDevices,
+    queue_families: PFN_vkGetPhysicalDeviceQueueFamilyProperties,
+    memory: PFN_vkGetPhysicalDeviceMemoryProperties,
+    extensions: PFN_vkEnumerateDeviceExtensionProperties,
+    properties: PFN_vkGetPhysicalDeviceProperties,
+    features: PFN_vkGetPhysicalDeviceFeatures2,
+    format_properties: PFN_vkGetPhysicalDeviceFormatProperties,
+    format_properties2: PFN_vkGetPhysicalDeviceFormatProperties2,
+    image_format_properties: PFN_vkGetPhysicalDeviceImageFormatProperties,
+    create_device: PFN_vkCreateDevice,
+    get_device: PFN_vkGetDeviceProcAddr,
+}
+
+commands! {
+    Commands:
     destroy_device: PFN_vkDestroyDevice,
     wait_idle: PFN_vkDeviceWaitIdle,
     create_buffer: PFN_vkCreateBuffer,
@@ -203,8 +245,8 @@ pub(crate) struct Limits {
 
 const IMAGE_USAGE: u32 = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
-#[derive(Clone, Copy)]
-struct Timelines {
+commands! {
+    Timelines:
     wait: PFN_vkWaitSemaphores,
     signal: PFN_vkSignalSemaphore,
     value: PFN_vkGetSemaphoreCounterValue,
@@ -223,9 +265,8 @@ const VIDEO: [&CStr; 3] = [
     VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME,
 ];
 
-#[derive(Clone, Copy)]
-struct Sharing {
-    format_properties: PFN_vkGetPhysicalDeviceFormatProperties2,
+commands! {
+    Sharing:
     modifier: PFN_vkGetImageDrmFormatModifierPropertiesEXT,
 }
 
@@ -260,14 +301,11 @@ struct PhysicalPick {
 
 struct CreatedDevice {
     device: VkDevice,
-    get_device: PFN_vkGetDeviceProcAddr,
     features: DeviceFeatures,
 }
 
 pub(crate) struct Gpu {
-    destroy_instance: PFN_vkDestroyInstance,
-    format_properties: PFN_vkGetPhysicalDeviceFormatProperties,
-    image_format_properties: PFN_vkGetPhysicalDeviceImageFormatProperties,
+    i: Instance,
     phys: VkPhysicalDevice,
     instance: VkInstance,
     device: VkDevice,
@@ -343,59 +381,24 @@ impl Gpu {
                 "vkCreateInstance",
             )?;
             let of = |name: &CStr| gipa(instance, name.as_ptr());
-            let destroy_instance: PFN_vkDestroyInstance =
-                entry(of(c"vkDestroyInstance"), c"vkDestroyInstance")?;
-            let made = Self::on(instance, &of).inspect_err(|_| destroy_instance(instance, null()));
+            let i = Instance::of(of)?;
+            let made = Self::on(instance, &i).inspect_err(|_| (i.destroy)(instance, null()));
             let PhysicalPick {
                 phys,
                 family,
                 decodes,
                 host_memory,
             } = made?;
-            let made = Self::device(phys, family, decodes, &of);
+            let made = Self::device(phys, family, decodes, &i);
             let CreatedDevice {
                 device,
-                get_device,
                 features: feat,
-            } = made.inspect_err(|_| destroy_instance(instance, null()))?;
-            let timelines = if feat.timelines {
-                let of = |name: &CStr| get_device(device, name.as_ptr());
-                Some(Timelines {
-                    wait: entry(of(c"vkWaitSemaphores"), c"vkWaitSemaphores")?,
-                    signal: entry(of(c"vkSignalSemaphore"), c"vkSignalSemaphore")?,
-                    value: entry(
-                        of(c"vkGetSemaphoreCounterValue"),
-                        c"vkGetSemaphoreCounterValue",
-                    )?,
-                })
-            } else {
-                None
-            };
-            let sharing = if feat.sharing {
-                let of_device = |name: &CStr| get_device(device, name.as_ptr());
-                Some(Sharing {
-                    format_properties: entry(
-                        of(c"vkGetPhysicalDeviceFormatProperties2"),
-                        c"vkGetPhysicalDeviceFormatProperties2",
-                    )?,
-                    modifier: entry(
-                        of_device(c"vkGetImageDrmFormatModifierPropertiesEXT"),
-                        c"vkGetImageDrmFormatModifierPropertiesEXT",
-                    )?,
-                })
-            } else {
-                None
-            };
+            } = made.inspect_err(|_| (i.destroy)(instance, null()))?;
+            let of_device = |name: &CStr| (i.get_device)(device, name.as_ptr());
+            let timelines = feat.timelines.then(|| Timelines::of(of_device));
+            let sharing = feat.sharing.then(|| Sharing::of(of_device));
             let mut gpu = Gpu {
-                destroy_instance,
-                format_properties: entry(
-                    of(c"vkGetPhysicalDeviceFormatProperties"),
-                    c"vkGetPhysicalDeviceFormatProperties",
-                )?,
-                image_format_properties: entry(
-                    of(c"vkGetPhysicalDeviceImageFormatProperties"),
-                    c"vkGetPhysicalDeviceImageFormatProperties",
-                )?,
+                i,
                 phys,
                 instance,
                 device,
@@ -404,9 +407,9 @@ impl Gpu {
                 cmd: null_mut(),
                 fence: 0,
                 host_memory,
-                d: Commands::of(device, get_device)?,
-                timelines,
-                sharing,
+                d: Commands::of(of_device)?,
+                timelines: timelines.transpose()?,
+                sharing: sharing.transpose()?,
                 decoding: None,
                 buffers: Vec::new(),
                 images: Vec::new(),
@@ -416,39 +419,28 @@ impl Gpu {
             };
             gpu.queue_and_commands(family)?;
             if let Some(family) = feat.decodes {
-                gpu.decoding = Some(video::Decoding::of(&gpu, family, &of, get_device)?);
+                gpu.decoding = Some(video::Decoding::of(&gpu, family, of, of_device)?);
             }
             Ok(gpu)
         }
     }
 
     /// # Safety
-    /// `of` looks up the commands of the live `instance`.
-    unsafe fn on(
-        instance: VkInstance,
-        of: &dyn Fn(&CStr) -> *const c_void,
-    ) -> Result<PhysicalPick, String> {
+    /// `i` is the live `instance`'s.
+    unsafe fn on(instance: VkInstance, i: &Instance) -> Result<PhysicalPick, String> {
         // SAFETY: the calls follow the API, counts before arrays.
         unsafe {
-            let enumerate: PFN_vkEnumeratePhysicalDevices = entry(
-                of(c"vkEnumeratePhysicalDevices"),
-                c"vkEnumeratePhysicalDevices",
-            )?;
             let mut n = 1u32;
             let mut phys = null_mut();
-            let r = enumerate(instance, &mut n, &mut phys);
+            let r = (i.physical_devices)(instance, &mut n, &mut phys);
             if (r != VK_SUCCESS && r != stel_vk_defs::VK_INCOMPLETE) || n == 0 {
                 return Err(format!("no physical device (VkResult {r})"));
             }
-            let families: PFN_vkGetPhysicalDeviceQueueFamilyProperties = entry(
-                of(c"vkGetPhysicalDeviceQueueFamilyProperties"),
-                c"vkGetPhysicalDeviceQueueFamilyProperties",
-            )?;
             let mut count = 0u32;
-            families(phys, &mut count, null_mut());
+            (i.queue_families)(phys, &mut count, null_mut());
             let mut props: Vec<VkQueueFamilyProperties> =
                 vec![stel_vk_defs::zeroed(); count as usize];
-            families(phys, &mut count, props.as_mut_ptr());
+            (i.queue_families)(phys, &mut count, props.as_mut_ptr());
             // A graphics or compute queue transfers, whether it says so or not.
             let any = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
             let family = props
@@ -459,12 +451,8 @@ impl Gpu {
             let decodes =
                 |p: &VkQueueFamilyProperties| p.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR != 0;
             let decodes = props.iter().position(decodes).map(|f| f as u32);
-            let memory: PFN_vkGetPhysicalDeviceMemoryProperties = entry(
-                of(c"vkGetPhysicalDeviceMemoryProperties"),
-                c"vkGetPhysicalDeviceMemoryProperties",
-            )?;
             let mut m: VkPhysicalDeviceMemoryProperties = stel_vk_defs::zeroed();
-            memory(phys, &mut m);
+            (i.memory)(phys, &mut m);
             let want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             let types = &m.memoryTypes[..m.memoryTypeCount as usize];
             let host = types.iter().position(|t| t.propertyFlags & want == want);
@@ -479,22 +467,14 @@ impl Gpu {
     }
 
     /// # Safety
-    /// `of` looks up the commands of the instance `phys` belongs to.
-    unsafe fn offers(
-        phys: VkPhysicalDevice,
-        of: &dyn Fn(&CStr) -> *const c_void,
-        names: &[&CStr],
-    ) -> bool {
+    /// `i` is the instance `phys` belongs to.
+    unsafe fn offers(phys: VkPhysicalDevice, i: &Instance, names: &[&CStr]) -> bool {
         // SAFETY: a two-call enumeration of the live physical device.
         unsafe {
-            let name = c"vkEnumerateDeviceExtensionProperties";
-            let Ok(list) = entry::<PFN_vkEnumerateDeviceExtensionProperties>(of(name), name) else {
-                return false;
-            };
             let mut n = 0u32;
-            list(phys, null(), &mut n, null_mut());
+            (i.extensions)(phys, null(), &mut n, null_mut());
             let mut all: Vec<VkExtensionProperties> = vec![stel_vk_defs::zeroed(); n as usize];
-            list(phys, null(), &mut n, all.as_mut_ptr());
+            (i.extensions)(phys, null(), &mut n, all.as_mut_ptr());
             let named = |e: &VkExtensionProperties| CStr::from_ptr(e.extensionName.as_ptr());
             names
                 .iter()
@@ -503,20 +483,12 @@ impl Gpu {
     }
 
     /// # Safety
-    /// `of` looks up the commands of the instance `phys` belongs to.
-    unsafe fn has_timelines(phys: VkPhysicalDevice, of: &dyn Fn(&CStr) -> *const c_void) -> bool {
+    /// `i` is the instance `phys` belongs to.
+    unsafe fn has_timelines(phys: VkPhysicalDevice, i: &Instance) -> bool {
         // SAFETY: queries of the live physical device into plain structures.
         unsafe {
-            let name = c"vkGetPhysicalDeviceProperties";
-            let Ok(properties) = entry::<PFN_vkGetPhysicalDeviceProperties>(of(name), name) else {
-                return false;
-            };
-            let name = c"vkGetPhysicalDeviceFeatures2";
-            let Ok(features) = entry::<PFN_vkGetPhysicalDeviceFeatures2>(of(name), name) else {
-                return false;
-            };
             let mut p: VkPhysicalDeviceProperties = stel_vk_defs::zeroed();
-            properties(phys, &mut p);
+            (i.properties)(phys, &mut p);
             if p.apiVersion < API_1_2 {
                 return false;
             }
@@ -528,27 +500,24 @@ impl Gpu {
             let mut f: VkPhysicalDeviceFeatures2 = stel_vk_defs::zeroed();
             f.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
             f.pNext = (&raw mut timeline).cast();
-            features(phys, &mut f);
+            (i.features)(phys, &mut f);
             timeline.timelineSemaphore != 0
         }
     }
 
     /// # Safety
-    /// `of` looks up the commands of the instance `phys` belongs to.
+    /// `i` is the instance `phys` belongs to.
     unsafe fn device(
         phys: VkPhysicalDevice,
         family: u32,
         decodes: Option<u32>,
-        of: &dyn Fn(&CStr) -> *const c_void,
+        i: &Instance,
     ) -> Result<CreatedDevice, String> {
         // SAFETY: the calls follow the API.
         unsafe {
-            let create: PFN_vkCreateDevice = entry(of(c"vkCreateDevice"), c"vkCreateDevice")?;
-            let get: PFN_vkGetDeviceProcAddr =
-                entry(of(c"vkGetDeviceProcAddr"), c"vkGetDeviceProcAddr")?;
-            let timelines = Self::has_timelines(phys, of);
-            let sharing = Self::offers(phys, of, &SHARING);
-            let decodes = decodes.filter(|_| Self::offers(phys, of, &VIDEO));
+            let timelines = Self::has_timelines(phys, i);
+            let sharing = Self::offers(phys, i, &SHARING);
+            let decodes = decodes.filter(|_| Self::offers(phys, i, &VIDEO));
             let priority = 1.0f32;
             let families = [Some(family), decodes.filter(|&d| d != family)];
             let queues: Vec<VkDeviceQueueCreateInfo> = families
@@ -593,10 +562,12 @@ impl Gpu {
                 pEnabledFeatures: null(),
             };
             let mut device = null_mut();
-            ok(create(phys, &info, null(), &mut device), "vkCreateDevice")?;
+            ok(
+                (i.create_device)(phys, &info, null(), &mut device),
+                "vkCreateDevice",
+            )?;
             Ok(CreatedDevice {
                 device,
-                get_device: get,
                 features: DeviceFeatures {
                     timelines,
                     sharing,
@@ -920,7 +891,7 @@ impl Gpu {
         // SAFETY: a query of the live physical device into a plain structure.
         unsafe {
             let mut f: VkFormatProperties = stel_vk_defs::zeroed();
-            (self.format_properties)(self.phys, format, &mut f);
+            (self.i.format_properties)(self.phys, format, &mut f);
             f.optimalTilingFeatures
         }
     }
@@ -932,8 +903,8 @@ impl Gpu {
         let r = unsafe {
             f = stel_vk_defs::zeroed();
             p = stel_vk_defs::zeroed();
-            (self.format_properties)(self.phys, d.format, &mut f);
-            (self.image_format_properties)(
+            (self.i.format_properties)(self.phys, d.format, &mut f);
+            (self.i.image_format_properties)(
                 self.phys,
                 d.format,
                 d.kind,
@@ -982,9 +953,9 @@ impl Gpu {
     }
 
     pub(crate) fn modifiers(&self, format: VkFormat) -> Vec<VkDrmFormatModifierPropertiesEXT> {
-        let Some(s) = self.sharing else {
+        if self.sharing.is_none() {
             return Vec::new();
-        };
+        }
         let mut list = VkDrmFormatModifierPropertiesListEXT {
             sType: VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
             pNext: null_mut(),
@@ -998,10 +969,10 @@ impl Gpu {
                 pNext: (&raw mut list).cast(),
                 formatProperties: stel_vk_defs::zeroed(),
             };
-            (s.format_properties)(self.phys, format, &mut f);
+            (self.i.format_properties2)(self.phys, format, &mut f);
             let mut out = vec![stel_vk_defs::zeroed(); list.drmFormatModifierCount as usize];
             list.pDrmFormatModifierProperties = out.as_mut_ptr();
-            (s.format_properties)(self.phys, format, &mut f);
+            (self.i.format_properties2)(self.phys, format, &mut f);
             out.truncate(list.drmFormatModifierCount as usize);
             out
         }
@@ -1548,65 +1519,8 @@ impl Drop for Gpu {
             }
             (d.destroy_pool)(self.device, self.pool, null());
             (d.destroy_device)(self.device, null());
-            (self.destroy_instance)(self.instance, null());
+            (self.i.destroy)(self.instance, null());
         }
-    }
-}
-
-impl Commands {
-    /// # Safety
-    /// `get` is the live `device`'s `vkGetDeviceProcAddr`.
-    unsafe fn of(device: VkDevice, get: PFN_vkGetDeviceProcAddr) -> Result<Commands, String> {
-        macro_rules! look {
-            ($name:literal) => {{
-                let name = $name;
-                // SAFETY: the field's type is the named command's.
-                unsafe { entry(get(device, name.as_ptr()), name)? }
-            }};
-        }
-        Ok(Commands {
-            destroy_device: look!(c"vkDestroyDevice"),
-            wait_idle: look!(c"vkDeviceWaitIdle"),
-            create_buffer: look!(c"vkCreateBuffer"),
-            destroy_buffer: look!(c"vkDestroyBuffer"),
-            requirements: look!(c"vkGetBufferMemoryRequirements"),
-            allocate: look!(c"vkAllocateMemory"),
-            free: look!(c"vkFreeMemory"),
-            bind: look!(c"vkBindBufferMemory"),
-            map: look!(c"vkMapMemory"),
-            get_queue: look!(c"vkGetDeviceQueue"),
-            create_pool: look!(c"vkCreateCommandPool"),
-            destroy_pool: look!(c"vkDestroyCommandPool"),
-            allocate_commands: look!(c"vkAllocateCommandBuffers"),
-            free_commands: look!(c"vkFreeCommandBuffers"),
-            create_fence: look!(c"vkCreateFence"),
-            destroy_fence: look!(c"vkDestroyFence"),
-            reset_fences: look!(c"vkResetFences"),
-            fence_status: look!(c"vkGetFenceStatus"),
-            wait: look!(c"vkWaitForFences"),
-            create_semaphore: look!(c"vkCreateSemaphore"),
-            destroy_semaphore: look!(c"vkDestroySemaphore"),
-            begin: look!(c"vkBeginCommandBuffer"),
-            end: look!(c"vkEndCommandBuffer"),
-            reset: look!(c"vkResetCommandBuffer"),
-            execute_commands: look!(c"vkCmdExecuteCommands"),
-            submit: look!(c"vkQueueSubmit"),
-            copy_buffer: look!(c"vkCmdCopyBuffer"),
-            fill_buffer: look!(c"vkCmdFillBuffer"),
-            update_buffer: look!(c"vkCmdUpdateBuffer"),
-            barrier: look!(c"vkCmdPipelineBarrier"),
-            create_image: look!(c"vkCreateImage"),
-            destroy_image: look!(c"vkDestroyImage"),
-            image_requirements: look!(c"vkGetImageMemoryRequirements"),
-            bind_image: look!(c"vkBindImageMemory"),
-            subresource_layout: look!(c"vkGetImageSubresourceLayout"),
-            to_image: look!(c"vkCmdCopyBufferToImage"),
-            to_buffer: look!(c"vkCmdCopyImageToBuffer"),
-            copy_image: look!(c"vkCmdCopyImage"),
-            blit_image: look!(c"vkCmdBlitImage"),
-            clear_colour: look!(c"vkCmdClearColorImage"),
-            clear_depth: look!(c"vkCmdClearDepthStencilImage"),
-        })
     }
 }
 
@@ -1673,8 +1587,7 @@ pub(crate) mod video {
         PFN_vkCmdControlVideoCodingKHR, PFN_vkCmdDecodeVideoKHR, PFN_vkCmdEndVideoCodingKHR,
         PFN_vkCreateImageView, PFN_vkCreateVideoSessionKHR, PFN_vkCreateVideoSessionParametersKHR,
         PFN_vkDestroyImageView, PFN_vkDestroyVideoSessionKHR,
-        PFN_vkDestroyVideoSessionParametersKHR, PFN_vkGetDeviceProcAddr,
-        PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR,
+        PFN_vkDestroyVideoSessionParametersKHR, PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR,
         PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR,
         PFN_vkGetVideoSessionMemoryRequirementsKHR, StdVideoDecodeH264PictureInfo,
         StdVideoDecodeH264ReferenceInfo, StdVideoH264PictureParameterSet, StdVideoH264ScalingLists,
@@ -1726,8 +1639,14 @@ pub(crate) mod video {
 
     use super::{Buffer, Gpu, Image, ImageDesc, Memory, entry, ok};
 
-    #[derive(Clone, Copy)]
-    struct Commands {
+    commands! {
+        Profiles:
+        capabilities: PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR,
+        formats: PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR,
+    }
+
+    commands! {
+        Commands:
         create_view: PFN_vkCreateImageView,
         destroy_view: PFN_vkDestroyImageView,
         create_session: PFN_vkCreateVideoSessionKHR,
@@ -1749,49 +1668,23 @@ pub(crate) mod video {
         queue: VkQueue,
         pub(super) pool: VkCommandPool,
         cmd: VkCommandBuffer,
-        capabilities: PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR,
-        formats: PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR,
+        profiles: Profiles,
         f: Commands,
     }
 
     impl Decoding {
         /// # Safety
-        /// `of` looks up the commands of the gpu's instance, and `get` is the
-        /// `vkGetDeviceProcAddr` of its device, which was made with a queue
-        /// of `family` and the video extensions.
+        /// `of` finds the commands of the gpu's instance, and `get` of its
+        /// device, which was made with a queue of `family` and the video
+        /// extensions.
         pub(super) unsafe fn of(
             gpu: &Gpu,
             family: u32,
-            of: &dyn Fn(&CStr) -> *const c_void,
-            get: PFN_vkGetDeviceProcAddr,
+            of: impl Fn(&CStr) -> *const c_void,
+            get: impl Fn(&CStr) -> *const c_void,
         ) -> Result<Decoding, String> {
-            let name = c"vkGetPhysicalDeviceVideoCapabilitiesKHR";
-            // SAFETY: the type is the named command's.
-            let capabilities = unsafe { entry(of(name), name) }?;
-            let name = c"vkGetPhysicalDeviceVideoFormatPropertiesKHR";
-            // SAFETY: the type is the named command's.
-            let formats = unsafe { entry(of(name), name) }?;
-            macro_rules! look {
-                ($name:literal) => {{
-                    let name: &CStr = $name;
-                    // SAFETY: the field's type is the named command's.
-                    unsafe { entry(get(gpu.device, name.as_ptr()), name)? }
-                }};
-            }
-            let f = Commands {
-                create_view: look!(c"vkCreateImageView"),
-                destroy_view: look!(c"vkDestroyImageView"),
-                create_session: look!(c"vkCreateVideoSessionKHR"),
-                destroy_session: look!(c"vkDestroyVideoSessionKHR"),
-                session_requirements: look!(c"vkGetVideoSessionMemoryRequirementsKHR"),
-                bind_session: look!(c"vkBindVideoSessionMemoryKHR"),
-                create_parameters: look!(c"vkCreateVideoSessionParametersKHR"),
-                destroy_parameters: look!(c"vkDestroyVideoSessionParametersKHR"),
-                begin_coding: look!(c"vkCmdBeginVideoCodingKHR"),
-                control: look!(c"vkCmdControlVideoCodingKHR"),
-                decode: look!(c"vkCmdDecodeVideoKHR"),
-                end_coding: look!(c"vkCmdEndVideoCodingKHR"),
-            };
+            // SAFETY: the lookups are as the caller says.
+            let (profiles, f) = unsafe { (Profiles::of(of)?, Commands::of(get)?) };
             let (queue, pool) = gpu.queue_and_pool(family)?;
             let made = gpu.command_buffer(pool);
             // SAFETY: the pool just made, which nothing else holds.
@@ -1802,8 +1695,7 @@ pub(crate) mod video {
                 queue,
                 pool,
                 cmd,
-                capabilities,
-                formats,
+                profiles,
                 f,
             })
         }
@@ -1953,7 +1845,7 @@ pub(crate) mod video {
                 caps.sType = VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR;
                 caps.pNext = (&raw mut decode).cast();
                 (
-                    (q.capabilities)(gpu.phys, &profile.profile, &mut caps),
+                    (q.profiles.capabilities)(gpu.phys, &profile.profile, &mut caps),
                     caps,
                 )
             };
@@ -2067,11 +1959,17 @@ pub(crate) mod video {
             // plain structures zeroed but for their types.
             unsafe {
                 let mut n = 0;
-                ok((q.formats)(gpu.phys, &info, &mut n, null_mut()), name)?;
+                ok(
+                    (q.profiles.formats)(gpu.phys, &info, &mut n, null_mut()),
+                    name,
+                )?;
                 let mut blank: VkVideoFormatPropertiesKHR = stel_vk_defs::zeroed();
                 blank.sType = VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR;
                 let mut all = vec![blank; n as usize];
-                ok((q.formats)(gpu.phys, &info, &mut n, all.as_mut_ptr()), name)?;
+                ok(
+                    (q.profiles.formats)(gpu.phys, &info, &mut n, all.as_mut_ptr()),
+                    name,
+                )?;
                 all.truncate(n as usize);
                 Ok(all)
             }
