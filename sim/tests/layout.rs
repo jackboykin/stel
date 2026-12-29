@@ -1,43 +1,13 @@
-//! Scalar block layout run end to end: `scalar_layout.comp` reads
-//! vectors that sit at any multiple of four bytes, in a block, an array and
-//! a structure, and writes an array of them twelve bytes apart. stel compiles
-//! it, the simulator runs it, and every lane is checked against the same sum
-//! in Rust. Every value is a small whole number, so the floats are exact.
-//! Rebuild with `glslangValidator -V --target-env vulkan1.0`.
+use std::sync::Arc;
 
-use stel_compiler::{
-    BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, WaveSize, compile_compute,
-};
-use stel_sim::{Buffer, Dispatch, run_compute};
+use stel_compiler::BindingKind::SingleSlot;
 
-const LANES: usize = 64;
+use crate::{LANES, Shader, dispatch, words};
 
 #[test]
 fn vectors_sit_at_any_multiple_of_four_bytes() {
-    let b = |binding| BindingDesc {
-        binding,
-        kind: BindingKind::SingleSlot,
-        count: 1,
-    };
-    let layout = PipelineLayoutDesc {
-        sets: vec![SetLayoutDesc {
-            bindings: vec![b(0), b(1)],
-        }],
-        push_bytes: 0,
-    };
-    let path = format!(
-        "{}/../compiler/tests/shaders/scalar_layout.spv",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let words: Vec<u32> = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
-    let sh = compile_compute(&words, "main", &Default::default(), &layout, WaveSize::W32)
-        .unwrap_or_else(|e| panic!("{e}"));
+    let spv = include_bytes!("../../compiler/tests/shaders/scalar_layout.spv");
+    let sh = Shader::of("scalar_layout", Arc::new(words(spv)), &[SingleSlot; 2], 0);
 
     // The block's 18 floats: word k holds k + 1.
     let block: Vec<f32> = (1..=18u8).map(f32::from).collect();
@@ -47,38 +17,16 @@ fn vectors_sit_at_any_multiple_of_four_bytes() {
     let sa = block[10];
     let sb = &block[11..14];
     let w = &block[14..18];
-    let d = Dispatch {
-        groups: [1, 1, 1],
-        buffers: vec![
-            Buffer {
-                set: 0,
-                binding: 0,
-                element: 0,
-                data: block.iter().flat_map(|x| x.to_le_bytes()).collect(),
-            },
-            Buffer {
-                set: 0,
-                binding: 1,
-                element: 0,
-                data: vec![0xee; LANES * 12],
-            },
-        ],
-        images: vec![],
-        push: vec![],
-        max_steps: 1 << 20,
-    };
-    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("{e:?}"));
-    let got: Vec<f32> = out.buffers[1]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| f32::from_le_bytes(*c))
-        .collect();
+    let held = block.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let out = sh.run(&dispatch(
+        [1; 3],
+        vec![held, vec![0xee; LANES * 12]],
+        vec![],
+    ));
     let last = [f, sa, w[0]];
-    for i in 0..LANES {
-        for c in 0..3 {
-            let want = v[c] * i as f32 + arr[i & 1][c] + sb[c] + w[c + 1] + last[c];
-            assert_eq!(got[i * 3 + c], want, "lane {i} component {c}");
-        }
+    for (k, got) in words(&out.buffers[1]).into_iter().enumerate() {
+        let (i, c) = (k / 3, k % 3);
+        let want = v[c] * i as f32 + arr[i & 1][c] + sb[c] + w[c + 1] + last[c];
+        assert_eq!(f32::from_bits(got), want, "lane {i} component {c}");
     }
 }

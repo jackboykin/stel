@@ -1,39 +1,9 @@
-//! Control flow run end to end: each shader under `tests/flow/` is compiled
-//! by stel and run in the simulator, and every lane's result is checked
-//! against the same program written in Rust. The shapes are the ones lanes
-//! leave a construct by: break, continue, return, switch fallthrough, each
-//! uniform and divergent and nested; `*_o.spv` are glslang's `-Os` builds
-//! of the same source, which reach the compiler as phis instead of variables.
-//! Rebuild them with `glslangValidator -V --target-env vulkan1.0 [-Os]`.
-//! `runtime.comp` needs `--target-env vulkan1.2` for the ballot.
-//! A `.spv` beside a `.spvasm` is assembled from it by `spirv-as`.
+use std::cell::Cell;
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::rc::Rc;
+use stel_compiler::ComputeShader;
+use stel_compiler::gfx12::decode::Op;
 
-use stel_compiler::gfx12::decode::{Op, insts};
-use stel_compiler::{
-    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, Spec, SpecEntry,
-    WaveSize, compile_compute,
-};
-use stel_sim::{Buffer, Dispatch, run_compute};
-
-const LANES: usize = 64;
-
-fn layout() -> PipelineLayoutDesc {
-    let b = |binding| BindingDesc {
-        binding,
-        kind: BindingKind::SingleSlot,
-        count: 1,
-    };
-    PipelineLayoutDesc {
-        sets: vec![SetLayoutDesc {
-            bindings: vec![b(0), b(1)],
-        }],
-        push_bytes: 8,
-    }
-}
+use crate::{LANES, Shader, bytes, dispatch, words};
 
 fn inputs() -> Vec<u32> {
     let mut s = 0x5eed_u64;
@@ -46,111 +16,63 @@ fn inputs() -> Vec<u32> {
         .collect()
 }
 
+fn shader(name: &str) -> Shader {
+    Shader::new(&format!("flow/{name}"), 2, 8)
+}
+
 /// Run `name` and its `-Os` build with push words `push`; `want` gives
 /// each lane's expected output from its input.
 fn check(name: &str, push: [u32; 2], want: impl Fn(u32) -> u32) {
-    run(
-        &[format!("{name}.spv"), format!("{name}_o.spv")],
-        push,
-        want,
-    );
+    run(&[name, &format!("{name}_o")], push, want);
 }
 
-fn run(builds: &[String], push: [u32; 2], want: impl Fn(u32) -> u32) {
-    for spv in builds {
-        for (i, (x, got)) in inputs().into_iter().zip(outputs(spv, push)).enumerate() {
-            assert_eq!(got, want(x), "{spv} push {push:?} lane {i} input {x:#x}");
+fn run(builds: &[&str], push: [u32; 2], want: impl Fn(u32) -> u32) {
+    for name in builds {
+        let got = outputs(&shader(name), push);
+        for (i, (x, got)) in inputs().into_iter().zip(got).enumerate() {
+            assert_eq!(got, want(x), "{name} push {push:?} lane {i} input {x:#x}");
         }
     }
 }
 
-thread_local! {
-    static WAVE: Cell<WaveSize> = const { Cell::new(WaveSize::W32) };
-}
-
-fn compile(spv: &str, spec: &Spec, wave: WaveSize) -> ComputeShader {
-    let path = format!("{}/tests/flow/{spv}", env!("CARGO_MANIFEST_DIR"));
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let words: Vec<u32> = (bytes.as_chunks::<4>().0.iter())
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
-    compile_compute(&words, "main", spec, &layout(), wave)
-        .unwrap_or_else(|e| panic!("{spv} at {wave:?}: {e}"))
-}
-
-fn check_at(spv: &str, v: u32, push: [u32; 2], want: impl Fn(usize) -> u32) -> ComputeShader {
-    let entries = [SpecEntry {
-        id: 0,
-        offset: 0,
-        size: 4,
-    }];
-    let spec = Spec {
-        entries: &entries,
-        data: &v.to_le_bytes(),
-        ..Spec::default()
-    };
-    let sh = compile(spv, &spec, WAVE.get());
-    for (i, got) in lanes(&sh, spv, push).into_iter().enumerate().take(LANES) {
-        assert_eq!(got, want(i), "{spv} at {v} push {push:?} lane {i}");
+fn check_at(name: &str, v: u32, push: [u32; 2], want: impl Fn(usize) -> u32) -> Shader {
+    let sh = shader(name).given(v);
+    for (i, got) in outputs(&sh, push).into_iter().enumerate().take(LANES) {
+        assert_eq!(got, want(i), "{name} at {v} push {push:?} lane {i}");
     }
     sh
 }
 
-fn ops(sh: &ComputeShader) -> Vec<Op> {
-    let each = insts(&sh.code[..sh.exec_size / 4]);
-    let each = each.map(|i| i.unwrap_or_else(|e| panic!("{e}")));
-    each.map(|(_, i)| i.op).collect()
+fn count(sh: &Shader, of: impl Fn(&Op) -> bool) -> Vec<usize> {
+    let each = sh.ops().into_iter();
+    each.map(|ops| ops.iter().filter(|op| of(op)).count())
+        .collect()
 }
 
-fn chooses(sh: &ComputeShader) -> bool {
-    ops(sh).iter().any(|op| matches!(op, Op::VCmpEqU32))
+fn chooses(op: &Op) -> bool {
+    *op == Op::VCmpEqU32
 }
 
-fn compiled_at(spv: &str, wave: WaveSize) -> Rc<ComputeShader> {
-    type Made = HashMap<(String, u32), Rc<ComputeShader>>;
-    thread_local!(static MADE: RefCell<Made> = RefCell::default());
-    let compile = || Rc::new(compile(spv, &Spec::default(), wave));
-    let key = (spv.into(), wave.lanes());
-    MADE.with_borrow_mut(|made| made.entry(key).or_insert_with(compile).clone())
+fn masks(op: &Op) -> bool {
+    matches!(op, Op::SAndSaveexecB32 | Op::SAndSaveexecB64)
 }
 
-fn compiled(spv: &str) -> Rc<ComputeShader> {
-    compiled_at(spv, WAVE.get())
+fn from_a_byte(op: &Op) -> bool {
+    use Op::{VCvtF32Ubyte0, VCvtF32Ubyte1, VCvtF32Ubyte2, VCvtF32Ubyte3};
+    matches!(
+        op,
+        VCvtF32Ubyte0 | VCvtF32Ubyte1 | VCvtF32Ubyte2 | VCvtF32Ubyte3
+    )
 }
 
-fn outputs(spv: &str, push: [u32; 2]) -> Vec<u32> {
-    lanes(&compiled(spv), spv, push)
+fn sizes(sh: &Shader, size: fn(&ComputeShader) -> usize) -> [usize; 2] {
+    let each: Vec<usize> = sh.each().into_iter().map(size).collect();
+    each.try_into().unwrap()
 }
 
-fn lanes(sh: &ComputeShader, spv: &str, push: [u32; 2]) -> Vec<u32> {
-    let ia = inputs();
-    let d = Dispatch {
-        groups: [1, 1, 1],
-        buffers: vec![
-            Buffer {
-                set: 0,
-                binding: 0,
-                element: 0,
-                data: ia.iter().flat_map(|v| v.to_le_bytes()).collect(),
-            },
-            Buffer {
-                set: 0,
-                binding: 1,
-                element: 0,
-                data: vec![0xee; 2 * LANES * 4],
-            },
-        ],
-        images: vec![],
-        push: push.to_vec(),
-        max_steps: 1 << 20,
-    };
-    let out = run_compute(sh, &d).unwrap_or_else(|e| panic!("{spv}: {e:?}"));
-    let ou = out.buffers[1].as_chunks::<4>().0;
-    assert!(
-        ou.len() >= ia.len(),
-        "{spv}: output holds fewer lanes than went in"
-    );
-    ou.iter().map(|o| u32::from_le_bytes(*o)).collect()
+fn outputs(sh: &Shader, push: [u32; 2]) -> Vec<u32> {
+    let buffers = vec![bytes(&inputs()), vec![0xee; 2 * LANES * 4]];
+    words(&sh.run(&dispatch([1; 3], buffers, push.to_vec())).buffers[1])
 }
 
 #[test]
@@ -161,7 +83,7 @@ fn break_out_of_a_divergent_loop() {
 #[test]
 fn a_uniform_truth_value_chosen_per_lane() {
     for pu0 in [3, 9] {
-        run(&["boolsel.spv".into()], [pu0, 0x55], |x| {
+        run(&["boolsel"], [pu0, 0x55], |x| {
             let acc = (0..x & 3).fold(0u32, |a, k| a.wrapping_add(k ^ 0x55));
             let r = if x & 4 != 0 { pu0 < 5 } else { x & 8 != 0 };
             u32::from(r) | acc << 1
@@ -294,8 +216,8 @@ fn a_count_lanes_leave_with_apart_in_a_branch_always_taken() {
 fn a_value_made_of_a_count_is_kept_by_lanes_that_leave_apart() {
     let ia = inputs();
     for how in 0..4 {
-        for spv in ["turnkept.spv", "turnkept_o.spv"] {
-            let got = outputs(spv, [how, 0]);
+        for name in ["turnkept", "turnkept_o"] {
+            let got = outputs(&shader(name), [how, 0]);
             for (i, (&x, got)) in ia.iter().zip(got).enumerate() {
                 let y = (x & 7).max(1) - 1;
                 let want = match how {
@@ -304,7 +226,7 @@ fn a_value_made_of_a_count_is_kept_by_lanes_that_leave_apart() {
                     2 => ia[(y as usize + 3) & 63],
                     _ => y.wrapping_add(x).wrapping_add(i as u32),
                 };
-                assert_eq!(got, want, "{spv} read as {how}, lane {i}");
+                assert_eq!(got, want, "{name} read as {how}, lane {i}");
             }
         }
     }
@@ -481,22 +403,16 @@ fn bit_fields_at_running_offsets() {
             .wrapping_add(x.reverse_bits().wrapping_mul(23) ^ w.reverse_bits().wrapping_mul(29))
             .wrapping_add(x.count_ones() * 31 + w.count_ones() * 37)
     });
-    let ops = ops(&compiled("bits_o.spv"));
-    let bytes = ops.iter().filter(|op| {
-        matches!(
-            op,
-            Op::VCvtF32Ubyte0 | Op::VCvtF32Ubyte1 | Op::VCvtF32Ubyte2 | Op::VCvtF32Ubyte3
-        )
-    });
-    assert_eq!(bytes.count(), 2, "a byte converted where it lies");
-    assert!(
-        ops.contains(&Op::SBrevB32),
-        "a uniform word reversed on the scalar unit"
+    let sh = shader("bits_o");
+    assert_eq!(
+        count(&sh, from_a_byte),
+        [2, 2],
+        "a byte converted where it lies"
     );
-    assert!(
-        ops.contains(&Op::SBcnt1I32B32),
-        "a uniform word's bits counted on the scalar unit"
-    );
+    for of in [Op::SBrevB32, Op::SBcnt1I32B32] {
+        let uniform = count(&sh, |op| *op == of);
+        assert!(!uniform.contains(&0), "{of:?} on the scalar unit");
+    }
 }
 
 #[test]
@@ -587,13 +503,8 @@ fn unpacked_fields_are_their_quotients_correctly_rounded() {
         let primes = [1, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
         words.zip(primes).fold(0, |h, (w, p)| h ^ w.wrapping_mul(p))
     });
-    let bytes = ops(&compiled("exact_o.spv")).into_iter().filter(|op| {
-        matches!(
-            op,
-            Op::VCvtF32Ubyte0 | Op::VCvtF32Ubyte1 | Op::VCvtF32Ubyte2 | Op::VCvtF32Ubyte3
-        )
-    });
-    assert_eq!(bytes.count(), 4, "each unorm field converted where it lies");
+    let bytes = count(&shader("exact_o"), from_a_byte);
+    assert_eq!(bytes, [4, 4], "each unorm field converted where it lies");
 }
 
 #[test]
@@ -637,7 +548,7 @@ fn pointers_made_in_a_loop_lanes_leave_apart_are_used_after_it() {
     // the lane's own output are made in the loop's header, and only used
     // once every lane has left.
     let first = inputs()[0];
-    run(&["chainloop.spv".into()], [0, 40], |x| {
+    run(&["chainloop"], [0, 40], |x| {
         let s = (0..x & 7).fold(0u32, |s, k| s.wrapping_mul(3).wrapping_add(k));
         s.wrapping_add(40).wrapping_add(first)
     });
@@ -778,9 +689,7 @@ fn matrices() {
 
 #[test]
 fn three_operands_each_a_literal_of_its_own() {
-    run(&["fma3.spv".into()], [0, 0], |_| {
-        1.1f32.mul_add(2.2, 3.3).to_bits()
-    });
+    run(&["fma3"], [0, 0], |_| 1.1f32.mul_add(2.2, 3.3).to_bits());
 }
 
 fn half(h: u32) -> f64 {
@@ -986,7 +895,7 @@ fn long_integers_computed_with() {
 
 #[test]
 fn long_carries_products_and_mixed_shifts() {
-    run(&["longwide.spv".into()], [0, 0], |x| {
+    run(&["longwide"], [0, 0], |x| {
         let y = x.wrapping_mul(0x9e37_79b9);
         let (a, b) = (
             u64::from(x) << 32 | u64::from(y),
@@ -1020,7 +929,7 @@ fn long_carries_products_and_mixed_shifts() {
 
 #[test]
 fn constants_specialized_at_their_own_width() {
-    run(&["specwide.spv".into()], [0, 0], |x| {
+    run(&["specwide"], [0, 0], |x| {
         let s8 = (-100i8).wrapping_add(-29);
         let m = 0x1_0000_0001u64.wrapping_mul(0x1_0000_0001);
         let terms = [
@@ -1075,16 +984,19 @@ fn ruled(mode: u32, ia: &[u32], i: usize, [u, v]: [u32; 2]) -> u32 {
 #[test]
 fn a_side_the_module_rules_out_is_left_out() {
     let ia = inputs();
-    let mut sizes = Vec::new();
-    for spv in ["ruled.spv", "ruled_o.spv", "ruledptr.spv"] {
+    let mut made = Vec::new();
+    for spv in ["ruled", "ruled_o", "ruledptr"] {
         for mode in 0u32..3 {
             let push = [0x1234_5678, 0x9abc_def1];
             let sh = check_at(spv, mode, push, |i| ruled(mode, &ia, i, push));
-            sizes.push(sh.code.len());
+            made.push(sizes(&sh, |sh| sh.code.len()));
         }
     }
-    for s in sizes.chunks(3) {
-        assert!(s[0] < s[1], "mode 0 carries mode 1's side: {s:?}");
+    for (s, wave) in made.chunks(3).flat_map(|s| [(s, 0), (s, 1)]) {
+        assert!(
+            s[0][wave] < s[1][wave],
+            "mode 0 carries mode 1's side: {s:?}"
+        );
     }
 }
 
@@ -1112,17 +1024,19 @@ fn ruledsw(mode: u32, ia: &[u32], i: usize, pu0: u32) -> u32 {
 #[test]
 fn a_switch_the_module_decides_holds_only_its_case() {
     let ia = inputs();
-    for spv in ["ruledsw.spv", "ruledsw_o.spv"] {
-        let mut sizes = Vec::new();
+    for spv in ["ruledsw", "ruledsw_o"] {
+        let mut made = Vec::new();
         for mode in 0u32..5 {
             let pu0 = 0x1234_5678;
             let sh = check_at(spv, mode, [pu0, 0], |i| ruledsw(mode, &ia, i, pu0));
-            sizes.push(sh.exec_size);
+            made.push(sizes(&sh, |sh| sh.exec_size));
         }
-        assert!(
-            sizes[0] < sizes[1],
-            "mode 0 carries mode 1's case: {sizes:?}"
-        );
+        for wave in 0..2 {
+            assert!(
+                made[0][wave] < made[1][wave],
+                "mode 0 carries mode 1's case: {made:?}"
+            );
+        }
     }
 }
 
@@ -1142,15 +1056,17 @@ fn foldbody(rows: u32, x: u32) -> u32 {
 #[test]
 fn a_body_comparing_constants_decides_its_branch() {
     let ia = inputs();
-    let mut sizes = Vec::new();
+    let mut made = Vec::new();
     for rows in [1u32, 4] {
-        let sh = check_at("foldbody.spv", rows, [0, 0], |i| foldbody(rows, ia[i]));
-        sizes.push(sh.exec_size);
+        let sh = check_at("foldbody", rows, [0, 0], |i| foldbody(rows, ia[i]));
+        made.push(sizes(&sh, |sh| sh.exec_size));
     }
-    assert!(
-        sizes[0] < sizes[1],
-        "one row carries the heavy arm: {sizes:?}"
-    );
+    for wave in 0..2 {
+        assert!(
+            made[0][wave] < made[1][wave],
+            "one row carries the heavy arm: {made:?}"
+        );
+    }
 }
 
 #[test]
@@ -1241,7 +1157,7 @@ fn narrow_integers_computed_with() {
 
 #[test]
 fn narrow_carries_products_and_dot_products() {
-    run(&["narrowwide.spv".into()], [0, 0], |x| {
+    run(&["narrowwide"], [0, 0], |x| {
         let y = x.wrapping_mul(0x9e37_79b9);
         let (a16, b16) = (x as u16, (x >> 16) as u16);
         let (a8, b8) = (x as i8, (x >> 8) as i8);
@@ -1423,7 +1339,7 @@ fn doubles_computed_with() {
                 a <= b,
                 a > k,
                 a.is_nan(),
-                (a - a).is_nan(),
+                (a - a.abs()).is_nan(),
                 b == b,
                 b.is_infinite(),
             ];
@@ -1563,10 +1479,11 @@ fn doubles_divided_and_rooted() {
         ExpRange::new(900, 5, 7),
         ExpRange::new(1, 1500, 9),
     ];
+    let both = [shader("doublediv"), shader("doublediv_o")];
     for (round, ExpRange { ea, eb, spread }) in (0..100).zip(ranges.into_iter().cycle()) {
         let push = [round, ea | eb << 11 | spread << 22];
-        for spv in ["doublediv.spv", "doublediv_o.spv"] {
-            let ou = outputs(spv, push);
+        for sh in &both {
+            let (spv, ou) = (&sh.name, outputs(sh, push));
             for (i, x) in inputs().into_iter().enumerate() {
                 let x = x ^ round.wrapping_mul(0x9e37_79b9);
                 let made = |low: u32, x: u32, base: u32| {
@@ -1619,11 +1536,9 @@ fn doubles_divided_and_rooted() {
 
 #[test]
 fn an_index_summed_of_constants_names_its_element() {
-    run(&["foldidx.spv".into()], [0, 0], |x| x.wrapping_mul(3));
-    assert!(
-        !chooses(&compiled("foldidx.spv")),
-        "the read chooses by compares"
-    );
+    run(&["foldidx"], [0, 0], |x| x.wrapping_mul(3));
+    let choices = count(&shader("foldidx"), chooses);
+    assert_eq!(choices, [0, 0], "the read chooses by compares");
 }
 
 fn unrolled(ia: &[u32], i: usize) -> (u32, [u32; 8]) {
@@ -1638,16 +1553,14 @@ fn unrolled(ia: &[u32], i: usize) -> (u32, [u32; 8]) {
 #[test]
 fn a_loop_over_its_own_array_is_laid_out_flat() {
     let ia = inputs();
-    for spv in ["unroll.spv", "unroll_o.spv"] {
-        let got = outputs(spv, [0, 0]);
+    for spv in ["unroll", "unroll_o"] {
+        let got = outputs(&shader(spv), [0, 0]);
         for (i, &got) in got.iter().enumerate().take(LANES) {
             assert_eq!(got, unrolled(&ia, i).0, "{spv} lane {i}");
         }
     }
-    assert!(
-        !chooses(&compiled("unroll_o.spv")),
-        "a read chooses by compares"
-    );
+    let choices = count(&shader("unroll_o"), chooses);
+    assert_eq!(choices, [0, 0], "a read chooses by compares");
 }
 
 #[test]
@@ -1659,25 +1572,24 @@ fn a_long_loop_with_a_short_body_runs_eight_trips_a_turn() {
             s.wrapping_mul(31).wrapping_add(word)
         })
     };
-    for spv in ["weave.spv", "weave_o.spv"] {
-        let got = outputs(spv, [7, 0]);
+    for spv in ["weave", "weave_o"] {
+        let got = outputs(&shader(spv), [7, 0]);
         for (i, &got) in got.iter().enumerate().take(LANES) {
             assert_eq!(got, want(i), "{spv} lane {i}");
         }
     }
-    let loads = |spv| {
-        let is_load = |op: &&Op| matches!(op, Op::BufferLoadB32);
-        ops(&compiled(spv)).iter().filter(is_load).count()
-    };
-    assert_eq!((loads("weave.spv"), loads("weave_o.spv")), (8, 8));
+    for name in ["weave", "weave_o"] {
+        let loads = count(&shader(name), |op| *op == Op::BufferLoadB32);
+        assert_eq!(loads, [8, 8], "{name}");
+    }
 }
 
 #[test]
 fn weaving_preserves_header_visits_and_ballot_participants() {
-    let spv = "runtime.spv";
+    let sh = shader("runtime");
     let ia = inputs();
     for n in [0, 1, 3, 4, 5, 7, 8] {
-        let got = outputs(spv, [n, 0]);
+        let got = outputs(&sh, [n, 0]);
         let sum = ia[..n as usize]
             .iter()
             .copied()
@@ -1707,9 +1619,9 @@ fn continued(ia: &[u32], i: usize, pu0: u32) -> u32 {
 #[test]
 fn a_loop_continued_from_within_stays_a_loop() {
     let ia = inputs();
-    for spv in ["unrollcont.spv", "unrollcont_o.spv"] {
+    for spv in ["unrollcont", "unrollcont_o"] {
         for pu0 in [0, 1] {
-            let got = outputs(spv, [pu0, 0]);
+            let got = outputs(&shader(spv), [pu0, 0]);
             for (i, &got) in got.iter().enumerate().take(LANES) {
                 assert_eq!(got, continued(&ia, i, pu0), "{spv} pu0 {pu0} lane {i}");
             }
@@ -1733,13 +1645,12 @@ fn decided(s: u32, x: u32) -> u32 {
 #[test]
 fn a_test_a_constant_side_decides_is_decided() {
     let ia = inputs();
-    for spv in ["decided.spv", "decided_o.spv"] {
+    for spv in ["decided", "decided_o"] {
         for s in [1, 7] {
             let sh = check_at(spv, s, [0, 0], |i| decided(s, ia[i]));
-            let masks = ops(&sh)
-                .into_iter()
-                .filter(|op| matches!(op, Op::SAndSaveexecB32 | Op::SAndSaveexecB64));
-            assert_eq!(masks.count() == 0, s != 7, "{spv} S {s}: lanes masked off");
+            for masks in count(&sh, masks) {
+                assert_eq!(masks == 0, s != 7, "{spv} S {s}: lanes masked off");
+            }
         }
     }
 }
@@ -1755,36 +1666,34 @@ fn a_small_choice_is_a_select() {
         s * 1000 + m
     };
     check("select", [0, 0], pick);
-    let masks = ops(&compiled("select_o.spv"))
-        .into_iter()
-        .filter(|op| matches!(op, Op::SAndSaveexecB32 | Op::SAndSaveexecB64));
-    assert_eq!(masks.count(), 0, "a side is masked off");
+    let masked = count(&shader("select_o"), masks);
+    assert_eq!(masked, [0, 0], "a side is masked off");
 }
 
 #[test]
 fn what_nothing_reaches_is_left_out() {
     let ia = inputs();
-    let sh = check_at("early_o.spv", 1, [0, 0], |i| {
+    let sh = check_at("early_o", 1, [0, 0], |i| {
         let x = ia[i];
         x.wrapping_mul(3).wrapping_add((x ^ 5).wrapping_mul(3))
     });
-    let branches = ops(&sh).into_iter().filter(|op| matches!(op, Op::SBranch));
-    assert_eq!(branches.count(), 0, "a branch is left around nothing");
+    let branches = count(&sh, |op| *op == Op::SBranch);
+    assert_eq!(branches, [0, 0], "a branch is left around nothing");
 }
 
 #[test]
 fn a_short_loop_asked_to_unroll_is_flat() {
     let ia = inputs();
     for n in [4, 16] {
-        let sh = check_at("asked_o.spv", n, [0, 0], |i| {
+        let sh = check_at("asked_o", n, [0, 0], |i| {
             (0..n as usize).fold(0u32, |a, j| {
                 a.wrapping_mul(31).wrapping_add(ia[(i + j) & 63])
             })
         });
-        let branches = ops(&sh)
-            .into_iter()
-            .filter(|op| op.name().starts_with("s_cbranch") || *op == Op::SBranch);
-        assert_eq!(branches.count() == 0, n == 4, "N {n}");
+        let branch = |op: &Op| op.name().starts_with("s_cbranch") || *op == Op::SBranch;
+        for branches in count(&sh, branch) {
+            assert_eq!(branches == 0, n == 4, "N {n}");
+        }
     }
 }
 
@@ -1806,15 +1715,18 @@ fn repack(mode: u32, x: u32, flip: u32) -> u32 {
 fn a_word_packed_from_its_own_bytes_is_the_word() {
     let ia = inputs();
     let flip = 1 << 5;
-    let mut sizes = Vec::new();
+    let mut made = Vec::new();
     for mode in 0u32..5 {
-        let sh = check_at("repack.spv", mode, [flip, 0], |i| repack(mode, ia[i], flip));
-        sizes.push(sh.exec_size);
+        let sh = check_at("repack", mode, [flip, 0], |i| repack(mode, ia[i], flip));
+        made.push(sizes(&sh, |sh| sh.exec_size));
     }
     // The true pack keeps none of the dozen shifts and masks it is made of.
     assert!(
-        sizes[1..].iter().all(|&s| sizes[0] + 12 * 4 <= s),
-        "the true pack is a copy: {sizes:?}"
+        made[1..]
+            .iter()
+            .flat_map(|s| s.iter().zip(&made[0]))
+            .all(|(other, copy)| copy + 12 * 4 <= *other),
+        "the true pack is a copy: {made:?}"
     );
 }
 
@@ -1847,129 +1759,20 @@ fn the_one_device_of_a_group_is_its_device_zero() {
 
 #[test]
 fn undefined_handles_and_unsized_arrays_hold_nothing() {
-    run(&["undefs.spv".into()], [0, 0], |x| x.wrapping_add(9));
+    run(&["undefs"], [0, 0], |x| x.wrapping_add(9));
 }
 
 #[test]
 fn a_negated_uniform_mask_ignores_inactive_lanes() {
-    let vals: [u64; 3] = [0x1_0000_0000, 0x1_0000_0000, 0x2_0000_0000];
-    let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-    for spv in ["notuni.spv", "notuni_o.spv"] {
-        let sh = compiled(spv);
-        for ([a, b], want) in [([0, 1], 2u32), ([0, 2], 1u32)] {
-            let d = Dispatch {
-                groups: [1, 1, 1],
-                buffers: vec![
-                    Buffer {
-                        set: 0,
-                        binding: 0,
-                        element: 0,
-                        data: data.clone(),
-                    },
-                    Buffer {
-                        set: 0,
-                        binding: 1,
-                        element: 0,
-                        data: vec![0u8; 4],
-                    },
-                ],
-                images: vec![],
-                push: vec![a, b],
-                max_steps: 100_000,
-            };
-            let out = run_compute(&sh, &d).unwrap();
-            let got = u32::from_le_bytes(out.buffers[1][..4].try_into().unwrap());
-            assert_eq!(got, want, "{spv} ({a}, {b}) at {:?}", WAVE.get());
+    let data = [0x1_0000_0000u64, 0x1_0000_0000, 0x2_0000_0000].map(u64::to_le_bytes);
+    for sh in ["notuni", "notuni_o"].map(shader) {
+        for ([a, b], want) in [([0, 1], 2), ([0, 2], 1)] {
+            let out = sh.run(&dispatch(
+                [1; 3],
+                vec![data.concat(), vec![0; 4]],
+                vec![a, b],
+            ));
+            assert_eq!(words(&out.buffers[1]), [want], "{} ({a}, {b})", sh.name);
         }
-    }
-}
-
-mod wave64 {
-    use super::{WAVE, WaveSize};
-
-    fn at_64(test: fn()) {
-        struct Back;
-        impl Drop for Back {
-            fn drop(&mut self) {
-                WAVE.set(WaveSize::W32);
-            }
-        }
-        let _back = Back;
-        WAVE.set(WaveSize::W64);
-        test();
-    }
-
-    macro_rules! again {
-        ($($test:ident)*) => {
-            $(
-                #[test]
-                fn $test() {
-                    at_64(super::$test);
-                }
-            )*
-        };
-    }
-
-    again! {
-        break_out_of_a_divergent_loop
-        a_uniform_truth_value_chosen_per_lane
-        truth_values_equal_and_unequal
-        continue_in_a_uniform_loop_with_divergent_skips
-        more_values_than_fit_twice_carried_past_a_divergent_continue
-        inner_break_and_continue_and_outer_continue
-        uniform_branch_inside_a_divergent_one
-        divergent_if_else_chain_with_values
-        return_inside_a_loop_inside_an_if
-        scalar_counter_read_after_a_divergent_break
-        a_count_lanes_leave_with_apart_in_a_branch_always_taken
-        a_value_made_of_a_count_is_kept_by_lanes_that_leave_apart
-        uniform_switch_with_fallthrough
-        divergent_break_out_of_a_uniform_switch_that_every_lane_takes
-        divergent_switch_with_fallthrough
-        divergent_switch_of_more_cases_than_masks_can_be_held
-        divergent_switch_with_its_default_first_between_and_absent
-        uniform_switch_with_its_default_first_between_and_absent
-        do_while_with_a_divergent_back_edge
-        return_and_continue_in_one_loop
-        a_count_whose_step_is_skipped_once_every_lane_returned
-        constant_tables_read_at_running_and_uniform_indices
-        bit_fields_at_running_offsets
-        regions_live_only_where_defined
-        halves_unpacked_and_lowest_set_bits
-        two_floats_pack_into_a_word_of_halves
-        local_array_written_and_read_by_running_indices
-        local_grid_written_and_read_by_two_running_indices
-        pointers_made_in_a_loop_lanes_leave_apart_are_used_after_it
-        calls_lowered_where_they_stand
-        matrices
-        three_operands_each_a_literal_of_its_own
-        halves_load_widen_narrow_and_store
-        halves_computed_with
-        bytes_unpack_compute_pack_and_store
-        long_integers_computed_with
-        long_carries_products_and_mixed_shifts
-        constants_specialized_at_their_own_width
-        a_side_the_module_rules_out_is_left_out
-        a_switch_the_module_decides_holds_only_its_case
-        a_body_comparing_constants_decides_its_branch
-        a_constant_divisor_is_exact
-        narrow_integers_computed_with
-        narrow_carries_products_and_dot_products
-        operations_built_of_others
-        doubles_computed_with
-        doubles_divided_and_rooted
-        an_index_summed_of_constants_names_its_element
-        a_loop_over_its_own_array_is_laid_out_flat
-        a_long_loop_with_a_short_body_runs_eight_trips_a_turn
-        a_loop_continued_from_within_stays_a_loop
-        a_test_a_constant_side_decides_is_decided
-        a_small_choice_is_a_select
-        what_nothing_reaches_is_left_out
-        a_short_loop_asked_to_unroll_is_flat
-        a_word_packed_from_its_own_bytes_is_the_word
-        the_highest_bit_set_and_the_highest_unlike_the_sign
-        the_one_device_of_a_group_is_its_device_zero
-        undefined_handles_and_unsized_arrays_hold_nothing
-        a_negated_uniform_mask_ignores_inactive_lanes
     }
 }

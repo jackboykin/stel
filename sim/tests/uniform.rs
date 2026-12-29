@@ -1,15 +1,12 @@
-//! Rebuild `uniform/*.spv` with `glslangValidator -V --target-env vulkan1.1`,
-//! and `*_o.spv` with `-Os`, which reach the compiler as phis.
-
-mod common;
-
 use stel_compiler::WaveSize;
-use stel_compiler::gfx12::decode::{Op, insts};
+use stel_compiler::gfx12::decode::Op;
+
+use crate::Shader;
 
 const LANES: u32 = 64;
 
 fn run_at(name: &str, lanes: u32, wave: WaveSize) -> Vec<u32> {
-    common::run(&format!("uniform/{name}"), [1, 1, 1], lanes as usize, wave)
+    crate::run(&format!("uniform/{name}"), [1, 1, 1], lanes as usize, wave)
 }
 
 fn run(name: &str, lanes: u32) -> Vec<u32> {
@@ -20,12 +17,13 @@ fn run(name: &str, lanes: u32) -> Vec<u32> {
 
 fn masks(name: &str) -> bool {
     WaveSize::BOTH.into_iter().any(|wave| {
-        let sh = common::compiled(&format!("uniform/{name}"), wave);
-        let each = insts(&sh.code[..sh.exec_size / 4]);
-        let mut each = each.map(|i| i.unwrap_or_else(|e| panic!("{e}")).1.op);
-        each.any(|op| {
+        let ops = Shader::new(&format!("uniform/{name}"), 1, 0)
+            .at(wave)
+            .ops()
+            .concat();
+        ops.iter().any(|op| {
             let saved = matches!(op, Op::SAndSaveexecB32 | Op::SAndSaveexecB64);
-            saved || op == Op::SCbranchExecz
+            saved || *op == Op::SCbranchExecz
         })
     })
 }

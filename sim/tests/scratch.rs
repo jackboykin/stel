@@ -1,67 +1,24 @@
-use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use stel_compiler::BindingKind::SingleSlot;
 
-use stel_compiler::{
-    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, Spec, WaveSize,
-    compile_compute,
-};
-use stel_sim::{Buffer, Dispatch, run_compute};
+use crate::{Shader, dispatch, words};
 
-fn compile_glsl(glsl: &str, wave: WaveSize) -> ComputeShader {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("stel_sim_scratch_{}_{id}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir {dir:?}: {e}"));
-    let (src, spv) = (dir.join("s.comp"), dir.join("s.spv"));
-    std::fs::write(&src, glsl).unwrap_or_else(|e| panic!("write {src:?}: {e}"));
-    let out = Command::new("glslangValidator")
-        .args(["-V", "--target-env", "vulkan1.2", "-o"])
-        .arg(&spv)
-        .arg(&src)
-        .output()
-        .unwrap_or_else(|e| panic!("glslangValidator: {e}"));
-    assert!(
-        out.status.success(),
-        "glslangValidator failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let bytes = std::fs::read(&spv).unwrap_or_else(|e| panic!("read {spv:?}: {e}"));
-    if let Err(e) = std::fs::remove_dir_all(&dir) {
-        panic!("cleanup {dir:?}: {e}");
+fn spilled(name: &str, glsl: &str, groups: u32, bytes: u32) -> Vec<u32> {
+    let sh = Shader::glsl(name, glsl, &[SingleSlot]);
+    for (made, lanes) in sh.each().iter().zip([32, 64]) {
+        let held = made.scratch_bytes_per_wave;
+        assert!(held >= bytes * lanes, "{name}: {held} bytes of scratch");
     }
-    let words: Vec<u32> = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
-    let layout = PipelineLayoutDesc {
-        sets: vec![SetLayoutDesc {
-            bindings: vec![BindingDesc {
-                binding: 0,
-                kind: BindingKind::SingleSlot,
-                count: 1,
-            }],
-        }],
-        push_bytes: 0,
-    };
-    compile_compute(&words, "main", &Spec::default(), &layout, wave)
-        .unwrap_or_else(|e| panic!("compile for {wave:?} failed: {e}"))
+    let buffer = vec![0; groups as usize * 32 * 4];
+    words(
+        &sh.run(&dispatch([groups, 1, 1], vec![buffer], vec![]))
+            .buffers[0],
+    )
 }
 
 #[test]
 fn large_non_uniform_local_array_runs_in_scratch() {
-    large_array(WaveSize::W32);
-}
-
-#[test]
-fn large_non_uniform_local_array_runs_in_scratch_in_half_a_wave_of_64() {
-    large_array(WaveSize::W64);
-}
-
-fn large_array(wave: WaveSize) {
-    let sh = compile_glsl(
+    let got = spilled(
+        "large_array",
         r#"
         #version 450
         layout(local_size_x = 32) in;
@@ -81,37 +38,9 @@ fn large_array(wave: WaveSize) {
             dst[i] = acc;
         }
         "#,
-        wave,
+        2,
+        64 * 4,
     );
-    let lanes = 64 * 4 * wave.lanes();
-    assert!(
-        sh.scratch_bytes_per_wave >= lanes,
-        "a wave's scratch holds the array for every lane"
-    );
-    let d = Dispatch {
-        groups: [2, 1, 1],
-        buffers: vec![Buffer {
-            set: 0,
-            binding: 0,
-            element: 0,
-            data: vec![0u8; 64 * 4],
-        }],
-        images: vec![],
-        push: vec![],
-        max_steps: 200_000,
-    };
-    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("sim failed: {e:?}"));
-    assert!(
-        out.undefined.is_empty(),
-        "undefined reads: {:?}",
-        out.undefined
-    );
-    let got: Vec<u32> = out.buffers[0]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
     for (i, &g) in got.iter().enumerate() {
         let i = i as u32;
         let mut a = [0u32; 64];
@@ -122,21 +51,12 @@ fn large_array(wave: WaveSize) {
         for k in 0..64u32 {
             acc ^= a[((k * 3 + i) & 63) as usize].wrapping_add(k);
         }
-        assert_eq!(g, acc, "lane {i} of {wave:?}");
+        assert_eq!(g, acc, "lane {i}");
     }
 }
 
 #[test]
 fn vgpr_spilling_preserves_values_across_loops_and_divergence() {
-    spilled_across_loops(WaveSize::W32);
-}
-
-#[test]
-fn vgpr_spilling_preserves_values_across_loops_and_divergence_in_half_a_wave_of_64() {
-    spilled_across_loops(WaveSize::W64);
-}
-
-fn spilled_across_loops(wave: WaveSize) {
     let mut decls = String::new();
     let mut even_updates = String::new();
     let mut then_updates = String::new();
@@ -182,35 +102,7 @@ fn spilled_across_loops(wave: WaveSize) {
         }}
         "#
     );
-    let sh = compile_glsl(&glsl, wave);
-    assert!(
-        sh.scratch_bytes_per_wave > 0,
-        "280 live VGPRs must spill to scratch"
-    );
-    let d = Dispatch {
-        groups: [1, 1, 1],
-        buffers: vec![Buffer {
-            set: 0,
-            binding: 0,
-            element: 0,
-            data: vec![0u8; 32 * 4],
-        }],
-        images: vec![],
-        push: vec![],
-        max_steps: 500_000,
-    };
-    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("sim failed: {e:?}"));
-    assert!(
-        out.undefined.is_empty(),
-        "undefined reads: {:?}",
-        out.undefined
-    );
-    let got: Vec<u32> = out.buffers[0]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
+    let got = spilled("across_loops", &glsl, 1, 1);
     for (i, &g) in got.iter().enumerate() {
         let i = i as u32;
         let mut v = [0u32; N];
@@ -233,21 +125,12 @@ fn spilled_across_loops(wave: WaveSize) {
         for &val in &v {
             acc = acc.wrapping_mul(3) ^ val;
         }
-        assert_eq!(g, acc, "lane {i} of {wave:?}");
+        assert_eq!(g, acc, "lane {i}");
     }
 }
 
 #[test]
 fn vgpr_spilling_survives_a_rotation_inside_a_nested_divergent_loop() {
-    spilled_through_a_rotation(WaveSize::W32);
-}
-
-#[test]
-fn vgpr_spilling_survives_a_rotation_inside_a_nested_divergent_loop_in_half_a_wave_of_64() {
-    spilled_through_a_rotation(WaveSize::W64);
-}
-
-fn spilled_through_a_rotation(wave: WaveSize) {
     const M: usize = 64;
     let mut decls = String::new();
     let mut rot = String::new();
@@ -289,28 +172,8 @@ fn spilled_through_a_rotation(wave: WaveSize) {
         }}
         "#
     );
-    let sh = compile_glsl(&glsl, wave);
-    assert!(sh.scratch_bytes_per_wave > 0, "256 live VGPRs must spill");
-    let d = Dispatch {
-        groups: [1, 1, 1],
-        buffers: vec![Buffer {
-            set: 0,
-            binding: 0,
-            element: 0,
-            data: vec![0u8; 32 * 4],
-        }],
-        images: vec![],
-        push: vec![],
-        max_steps: 5_000_000,
-    };
-    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("sim failed: {e:?}"));
-    assert!(
-        out.undefined.is_empty(),
-        "undefined reads: {:?}",
-        out.undefined
-    );
-    let got = out.buffers[0].as_chunks::<4>().0.iter();
-    for (i, g) in got.map(|c| u32::from_le_bytes(*c)).enumerate() {
+    let got = spilled("through_a_rotation", &glsl, 1, 1);
+    for (i, &g) in got.iter().enumerate() {
         let i = i as u32;
         let mut v: Vec<[u32; 4]> = (0..M as u32)
             .map(|k| [i.wrapping_mul(k % 7 + 1).wrapping_add(k), i + k, k, i ^ k])
@@ -329,6 +192,6 @@ fn spilled_through_a_rotation(wave: WaveSize) {
         let acc = v.iter().fold(0u32, |a, x| {
             a.wrapping_mul(3) ^ x[0] ^ (x[1] << 1) ^ (x[2] << 2) ^ (x[3] << 3)
         });
-        assert_eq!(g, acc, "lane {i} of {wave:?}");
+        assert_eq!(g, acc, "lane {i}");
     }
 }

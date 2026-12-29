@@ -1,74 +1,41 @@
-//! Memory a shader reaches by address, as rustingstrata reaches all of
-//! its buffers. Rebuild `address/*.spv` with
-//! which is `coherent.spv` as shaderc builds it for rustingstrata, under
-//! the Vulkan memory model, with `spirv-as --target-env vulkan1.2`.
+use std::sync::Arc;
 
-use stel_compiler::gfx12::decode::{Op, insts};
+use stel_compiler::gfx12::decode::Op;
 use stel_compiler::lower::lower_compute;
 use stel_compiler::spirv::SpvModule;
-use stel_compiler::{ComputeShader, PipelineLayoutDesc, WaveSize, compile_compute, ir};
-use stel_sim::{Buffer, Dispatch, run_compute};
+use stel_compiler::{PipelineLayoutDesc, WaveSize, ir};
 
-const LANES: usize = 64;
+use crate::{LANES, Shader, bytes, dispatch, module, words};
 
-fn words(bytes: &[u8]) -> Vec<u32> {
-    let words = bytes.as_chunks::<4>().0.iter();
-    words.map(|c| u32::from_le_bytes(*c)).collect()
+fn shader(name: &str) -> Shader {
+    Shader::new(&format!("address/{name}"), 0, 16)
 }
 
-fn layout() -> PipelineLayoutDesc {
-    PipelineLayoutDesc {
+fn lowered(name: &str) -> ir::Function {
+    let words = module(&format!("address/{name}"));
+    let spv = SpvModule::parse(&words, &Default::default(), WaveSize::W32).unwrap();
+    let layout = PipelineLayoutDesc {
         sets: vec![],
         push_bytes: 16,
-    }
-}
-
-fn module(name: &str) -> Vec<u32> {
-    let path = format!("{}/tests/address/{name}.spv", env!("CARGO_MANIFEST_DIR"));
-    words(&std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}")))
-}
-
-fn compiled(name: &str) -> ComputeShader {
-    compile_compute(
-        &module(name),
-        "main",
-        &Default::default(),
-        &layout(),
-        WaveSize::W32,
-    )
-    .unwrap_or_else(|e| panic!("{name}: {e}"))
-}
-
-fn ops(sh: &ComputeShader) -> Vec<Op> {
-    let each = insts(&sh.code[..sh.exec_size / 4]);
-    let each = each.map(|i| i.unwrap_or_else(|e| panic!("{e}")));
-    each.map(|(_, i)| i.op).collect()
-}
-
-/// The words `tests/address/{name}.spv` leaves of `mem`, which it is handed
-/// the address of in its first two push words and `op` in the third.
-fn run(name: &str, mem: &[u32], op: u32) -> Vec<u32> {
-    run_at(name, mem, |at| [at, u64::from(op)])
-}
-
-fn run_at(name: &str, mem: &[u32], push: impl Fn(u64) -> [u64; 2]) -> Vec<u32> {
-    let sh = compiled(name);
-    let mut d = Dispatch {
-        groups: [1, 1, 1],
-        buffers: vec![Buffer {
-            set: 0,
-            binding: 0,
-            element: 0,
-            data: mem.iter().flat_map(|w| w.to_le_bytes()).collect(),
-        }],
-        images: vec![],
-        push: vec![],
-        max_steps: 1 << 20,
     };
+    lower_compute(&spv, "main", &layout, 0).unwrap().func
+}
+
+fn count(name: &str, of: impl Fn(&Op) -> bool) -> Vec<usize> {
+    let each = shader(name).ops().into_iter();
+    each.map(|ops| ops.iter().filter(|op| of(op)).count())
+        .collect()
+}
+
+fn run(name: &str, mem: &[u32], op: u32) -> Vec<u32> {
+    run_at(&shader(name), mem, |at| [at, u64::from(op)])
+}
+
+fn run_at(sh: &Shader, mem: &[u32], push: impl Fn(u64) -> [u64; 2]) -> Vec<u32> {
+    let mut d = dispatch([1; 3], vec![bytes(mem)], vec![]);
     let [at, word] = push(d.addresses()[0]);
     d.push = vec![at as u32, (at >> 32) as u32, word as u32, 0];
-    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-    words(&out.buffers[0])
+    words(&sh.run(&d).buffers[0])
 }
 
 #[test]
@@ -122,7 +89,7 @@ fn atomics_on_memory_reached_by_address() {
 #[test]
 fn an_index_past_a_low_word_carries() {
     let mem: Vec<u32> = (0..128u32).map(|i| i.wrapping_mul(0x9e37_79b1)).collect();
-    let out = run_at("carry", &mem, |at| {
+    let out = run_at(&shader("carry"), &mem, |at| {
         let d = (at & 0xffff_ffff) + 16;
         [at - d, d]
     });
@@ -147,7 +114,7 @@ fn a_sum_of_longs_a_lane_holds_carries() {
     mem.extend((0..LANES as u64).flat_map(|i| dwords(a(i))));
     mem.extend((0..LANES as u64).flat_map(|i| dwords(b(i))));
     mem.extend([0; LANES]);
-    let out = run_at("sum", &mem, |at| {
+    let out = run_at(&shader("sum"), &mem, |at| {
         let d = (at & 0xffff_ffff) + 16;
         [at - d, d]
     });
@@ -158,10 +125,9 @@ fn a_sum_of_longs_a_lane_holds_carries() {
             "lane {i}"
         );
     }
-    let ops = ops(&compiled("sum"));
-    let carried = |op| ops.iter().filter(|&&o| o == op).count();
+    let carried = |op| count("sum", |&o| o == op);
     assert_eq!(carried(Op::VAddCoU32), carried(Op::VAddCoCiU32));
-    assert_ne!(carried(Op::VAddCoCiU32), 0, "{ops:?}");
+    assert_ne!(carried(Op::VAddCoCiU32), [0, 0]);
 }
 
 #[test]
@@ -169,7 +135,7 @@ fn a_pointer_plus_constants_is_the_cards_sum() {
     let mem: Vec<u32> = (0..320u32)
         .map(|i| i.wrapping_mul(0x9e37_79b1) ^ i << 7)
         .collect();
-    let out = run_at("quad", &mem, |at| {
+    let out = run_at(&shader("quad"), &mem, |at| {
         let d = (at & 0xffff_ffff) + 16;
         [at - d, d]
     });
@@ -181,55 +147,61 @@ fn a_pointer_plus_constants_is_the_cards_sum() {
             .wrapping_add(mix(&backwards, [1, 11, 13, 17]));
         assert_eq!(out[256 + i], want, "lane {i}");
     }
-    let carries: Vec<Op> = (ops(&compiled("quad")).into_iter())
-        .filter(|op| matches!(op, Op::VCmpLtU32 | Op::SCmpLtU32))
-        .collect();
-    assert!(carries.is_empty(), "{carries:?}");
+    let carries = count("quad", |op| matches!(op, Op::VCmpLtU32 | Op::SCmpLtU32));
+    assert_eq!(carries, [0, 0]);
 }
 
 #[test]
 fn four_words_in_a_row_are_one_load() {
-    let ops = ops(&compiled("quad"));
-    let loads: Vec<&Op> = ops
-        .iter()
-        .filter(|op| op.name().starts_with("global_load"))
-        .collect();
-    assert_eq!(loads, [&Op::GlobalLoadB128; 2], "{loads:?}");
+    assert_eq!(
+        count("quad", |op| op.name().starts_with("global_load")),
+        [2, 2]
+    );
+    assert_eq!(count("quad", |op| *op == Op::GlobalLoadB128), [2, 2]);
 }
 
-/// A matrix in rows, each row a stride of 16 bytes, as its member says.
+fn copied(spv: &[u32]) -> Vec<u32> {
+    let mut at = 5;
+    let mut types = std::collections::HashMap::new();
+    loop {
+        let inst = &spv[at..][..(spv[at] >> 16) as usize];
+        match (inst[0] & 0xffff, inst) {
+            (65, &[_, ty, id, ..]) => drop(types.insert(id, ty)),
+            (61, &[_, _, _, from, 2, 16]) => {
+                let id = spv[3];
+                let mut out = [&spv[..at], &[4 << 16 | 83, types[&from], id, from]].concat();
+                out.extend(&spv[at..]);
+                out[3] = id + 1;
+                out[at + 4 + 3] = id;
+                return out;
+            }
+            _ => {}
+        }
+        at += inst.len();
+    }
+}
+
 #[test]
 fn a_matrix_by_address_is_laid_as_its_member_says() {
     let mem: Vec<u32> = (0..320u32)
         .map(|i| i.wrapping_mul(0x9e37_79b1) >> 9)
         .collect();
-    let out = run_at("laid", &mem, |at| [at, 0]);
-    for i in 0..LANES {
-        let (column, row) = (i & 1, (i >> 1) % 3);
-        let want = mem[row * 4 + column].wrapping_add(mem[12]);
-        assert_eq!(out[256 + i], want, "lane {i}");
-    }
-}
-
-/// The same, its address copied on the way to the load (`laid.spv` with an
-/// `OpCopyObject` put in by hand): what an address passed goes where it goes.
-#[test]
-fn a_copied_address_is_laid_as_its_member_says() {
-    let mem: Vec<u32> = (0..320u32)
-        .map(|i| i.wrapping_mul(0x9e37_79b1) >> 9)
-        .collect();
-    let out = run_at("laid_copied", &mem, |at| [at, 0]);
-    for i in 0..LANES {
-        let (column, row) = (i & 1, (i >> 1) % 3);
-        let want = mem[row * 4 + column].wrapping_add(mem[12]);
-        assert_eq!(out[256 + i], want, "lane {i}");
+    let passed = copied(&module("address/laid"));
+    let passed = Shader::of("laid_copied", Arc::new(passed), &[], 16);
+    for sh in [shader("laid"), passed] {
+        let out = run_at(&sh, &mem, |at| [at, 0]);
+        for i in 0..LANES {
+            let (column, row) = (i & 1, (i >> 1) % 3);
+            let want = mem[row * 4 + column].wrapping_add(mem[12]);
+            assert_eq!(out[256 + i], want, "{} lane {i}", sh.name);
+        }
     }
 }
 
 #[test]
 fn a_word_written_is_read_after() {
     let mem: Vec<u32> = (0..320u32).map(|i| i.wrapping_mul(0x9e37_79b1)).collect();
-    let out = run_at("stored", &mem, |at| [at, 0]);
+    let out = run_at(&shader("stored"), &mem, |at| [at, 0]);
     for i in 0..LANES {
         let a = mem[2 * i];
         assert_eq!(
@@ -244,14 +216,13 @@ fn a_word_written_is_read_after() {
 fn a_bound_every_lane_reads_at_one_address_is_one_bound() {
     let mut mem: Vec<u32> = (0..128u32).map(|i| i.wrapping_mul(0x9e37_79b1)).collect();
     mem[0] = 5;
-    let out = run_at("bound", &mem, |at| [at, 0]);
+    let out = run_at(&shader("bound"), &mem, |at| [at, 0]);
     for i in 0..LANES {
         let want = (1..6).fold(i as u32, |acc, k| acc.wrapping_mul(31).wrapping_add(mem[k]));
         assert_eq!(out[64 + i], want, "lane {i}");
     }
-    let spv = SpvModule::parse(&module("bound"), &Default::default(), WaveSize::W32).unwrap();
-    let lowered = lower_compute(&spv, "main", &layout(), 0).unwrap();
-    let mut terms = lowered.func.blocks.iter().map(|b| &b.term);
+    let func = lowered("bound");
+    let mut terms = func.blocks.iter().map(|b| &b.term);
     assert!(terms.all(|t| !matches!(t, ir::Term::CondBranchExecZ { .. })));
 }
 
@@ -261,7 +232,7 @@ fn hoisted_loads_fit_in_a_lane() {
         .map(|i| i.wrapping_mul(0x9e37_79b1) ^ i >> 3)
         .collect();
     for name in ["flight", "flight_o"] {
-        let out = run_at(name, &mem, |at| [at, 0]);
+        let out = run_at(&shader(name), &mem, |at| [at, 0]);
         for i in 0..LANES {
             let quad = |k: usize| &mem[4 * (k * 64 + i)..4 * (k * 64 + i) + 4];
             let mixed = |acc: u32, q: &[u32]| {
@@ -277,9 +248,8 @@ fn hoisted_loads_fit_in_a_lane() {
 #[test]
 fn a_coherent_block_by_address_is_reached_coherently() {
     for name in ["coherent", "coherent_vulkan"] {
-        let spv = SpvModule::parse(&module(name), &Default::default(), WaveSize::W32).unwrap();
-        let lowered = lower_compute(&spv, "main", &layout(), 0).unwrap();
-        let insts = lowered.func.blocks.iter().flat_map(|b| &b.insts);
+        let func = lowered(name);
+        let insts = func.blocks.iter().flat_map(|b| &b.insts);
         let global = |a: ir::Access| matches!(a.at, ir::Addr::Global { .. });
         let mut reached: Vec<(&str, bool)> = insts
             .filter_map(|inst| match inst.op {

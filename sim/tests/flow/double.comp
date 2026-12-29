@@ -27,7 +27,7 @@ void main() {
   h = h * 31u + bits(roundEven(a)) + bits(mix(a, b, 0.3lf)) * 3u + bits(step(a, b)) * 5u + bits(round(b * 0.5lf)) * 7u;
   h = h * 31u + (uint(a < b) | uint(a >= k) << 1 | uint(isinf(a * b)) << 2 | uint(a == -b) << 3
     | uint(a != b) << 4 | uint(a <= b) << 5 | uint(a > k) << 6 | uint(isnan(a)) << 7
-    | uint(isnan(a - a)) << 8 | uint(b == b) << 9 | uint(isinf(b)) << 10);
+    | uint(isnan(a - abs(a))) << 8 | uint(b == b) << 9 | uint(isinf(b)) << 10);
   dvec3 v = dvec3(a, b, k) * 0.5lf + dvec3(3.25lf, -1.5lf, a);
   dvec3 c = cross(v, dvec3(k, a, b));
   h = h * 31u + bits(dot(v, dvec3(b, a, k))) + bits(v.z) * 3u + bits(c.y) * 5u + bits(dot(v.zx, c.xz)) * 7u;

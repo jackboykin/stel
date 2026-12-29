@@ -1,94 +1,33 @@
-use stel_compiler::{
-    BindingDesc, BindingKind, PipelineLayoutDesc, SetLayoutDesc, WaveSize, compile_compute,
-};
-use stel_core::gc::v12_0_rsrc::{ImageView, border_swizzle};
-use stel_core::gc::v12_0_surface::Tiling;
 use stel_core::gc::{v12_0_regs as r, v12_0_rsrc_defs as d};
-use stel_sim::{Buffer, Dispatch, Image, Output, run_compute};
+use stel_sim::Output;
+
+use crate::{Shader, bytes, dispatch, image, words};
 
 const LANES: u32 = 64;
 const HELD: u32 = 10;
-const SWIZZLE: [u8; 4] = [0, 4, 4, 5];
-
-fn bytes(words: &[u32]) -> Vec<u8> {
-    words.iter().flat_map(|w| w.to_le_bytes()).collect()
-}
-
-fn words(bytes: &[u8]) -> Vec<u32> {
-    let words = bytes.as_chunks::<4>().0.iter();
-    words.map(|c| u32::from_le_bytes(*c)).collect()
-}
-
-fn image(binding: u32, format: u32, height: u32, texels: &[u32]) -> Image {
-    let view = ImageView {
-        va: 0,
-        tiling: Tiling::Swizzle64K2d,
-        format,
-        swizzle: SWIZZLE,
-        border_swizzle: border_swizzle(SWIZZLE),
-        dim: r::SQ_RSRC_IMG_2D,
-        width: 8,
-        height,
-        samples: 1,
-        levels: 1,
-        base_level: 0,
-        last_level: 0,
-        base_layer: 0,
-        last_layer: 0,
-        uav3d: false,
-        no_edge_clamp: false,
-        pitch: None,
-    };
-    Image {
-        set: 0,
-        binding,
-        element: 0,
-        view,
-        sampler: None,
-        texels: bytes(texels),
-    }
-}
 
 fn run(file: &str, uints: &[u32], ints: &[u32]) -> Output {
-    let binding = |binding| BindingDesc {
-        binding,
-        kind: BindingKind::SingleSlot,
-        count: 1,
+    let texels = |binding, format, height, texels| {
+        let format = (format, [0, 4, 4, 5]);
+        image(
+            binding,
+            format,
+            r::SQ_RSRC_IMG_2D,
+            [8, height, 1],
+            bytes(texels),
+        )
     };
-    let layout = PipelineLayoutDesc {
-        sets: vec![SetLayoutDesc {
-            bindings: vec![binding(0), binding(1), binding(2)],
-        }],
-        push_bytes: 0,
-    };
-    let path = format!("{}/tests/texel/{file}.spv", env!("CARGO_MANIFEST_DIR"));
-    let spv = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let sh = compile_compute(
-        &words(&spv),
-        "main",
-        &Default::default(),
-        &layout,
-        WaveSize::W32,
-    )
-    .unwrap_or_else(|e| panic!("{file}: {e}"));
-    let d = Dispatch {
-        groups: [1, 1, 1],
-        buffers: vec![Buffer {
-            set: 0,
-            binding: 2,
-            element: 0,
-            data: vec![0xee; (LANES * HELD * 4) as usize],
-        }],
-        images: vec![
-            image(0, d::GFX11_FORMAT_32_UINT, 9, uints),
-            image(1, d::GFX11_FORMAT_32_SINT, 8, ints),
-        ],
-        push: vec![],
-        max_steps: 1 << 16,
-    };
-    let out = run_compute(&sh, &d).unwrap_or_else(|e| panic!("{file}: {e}"));
-    assert!(out.undefined.is_empty(), "{file}: {:?}", out.undefined);
-    out
+    let mut d = dispatch(
+        [1; 3],
+        vec![vec![0xee; (LANES * HELD * 4) as usize]],
+        vec![],
+    );
+    d.buffers[0].binding = 2;
+    d.images = vec![
+        texels(0, d::GFX11_FORMAT_32_UINT, 9, uints),
+        texels(1, d::GFX11_FORMAT_32_SINT, 8, ints),
+    ];
+    Shader::new(&format!("texel/{file}"), 3, 0).run(&d)
 }
 
 fn pattern(n: u32, seed: u32) -> Vec<u32> {

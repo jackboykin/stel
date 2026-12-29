@@ -3,10 +3,16 @@ name = "stel-sim"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [dependencies]
 stel-compiler = { path = "../compiler" }
 stel-core = { path = "../core" }
+
+# One program, so the shaders it builds are built once.
+[[test]]
+name = "shaders"
+path = "tests/shaders.rs"
 
 [lints]
 workspace = true

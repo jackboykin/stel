@@ -1,13 +1,9 @@
-//! Rebuild `shared/*.spv` with `glslangValidator -V --target-env vulkan1.0`.
-
 use stel_compiler::WaveSize;
-
-mod common;
 
 const LANES: u32 = 64;
 
 fn run(name: &str) -> Vec<u32> {
-    let run = |wave| common::run(&format!("shared/{name}"), [1, 1, 1], LANES as usize, wave);
+    let run = |wave| crate::run(&format!("shared/{name}"), [1, 1, 1], LANES as usize, wave);
     let [narrow, wide] = WaveSize::BOTH.map(run);
     assert_eq!(narrow, wide, "{name}: 32 lanes against 64");
     narrow

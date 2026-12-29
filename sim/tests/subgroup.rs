@@ -1,14 +1,10 @@
-//! Rebuild `subgroup/*.spv` with `glslangValidator -V --target-env vulkan1.1`.
-
 use stel_compiler::WaveSize;
-
-mod common;
 
 const LANES: u32 = 64;
 
 fn run_lanes(name: &str, lanes: u32, per: usize, wave: WaveSize) -> Vec<Vec<u32>> {
     let slots = lanes as usize * per;
-    let words = common::run(&format!("subgroup/{name}"), [1, 1, 1], slots, wave);
+    let words = crate::run(&format!("subgroup/{name}"), [1, 1, 1], slots, wave);
     words.chunks(per).map(<[u32]>::to_vec).collect()
 }
 

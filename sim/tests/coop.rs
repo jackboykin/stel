@@ -1,16 +1,12 @@
-//! Rebuild `coop/*.spv` with `glslangValidator -V --target-env vulkan1.3`;
-//! a `.spv` beside a `.spvasm` with `spirv-as`. Every element is a small
-//! whole number, so any summation order gives the same result.
-
 use stel_compiler::WaveSize;
-use stel_compiler::gfx12::decode::{Op, insts};
+use stel_compiler::gfx12::decode::Op;
 
-mod common;
+use crate::Shader;
 
 type Matrix = [[f32; 16]; 16];
 
 fn run(name: &str, slots: usize, wave: WaveSize) -> Vec<f32> {
-    let words = common::run(&format!("coop/{name}"), [1, 1, 1], slots, wave);
+    let words = crate::run(&format!("coop/{name}"), [1, 1, 1], slots, wave);
     words.into_iter().map(f32::from_bits).collect()
 }
 
@@ -157,10 +153,10 @@ fn a_loop_over_a_matrixs_length_is_flat() {
                 h.i
             );
         }
-        let sh = common::compiled("coop/scaled", wave);
-        let each = insts(&sh.code[..sh.exec_size / 4]).map(|i| i.unwrap_or_else(|e| panic!("{e}")));
+        let ops = Shader::new("coop/scaled", 1, 0).at(wave).ops().concat();
+        let branches = ops.iter();
         let branches =
-            each.filter(|(_, i)| i.op.name().starts_with("s_cbranch") || i.op == Op::SBranch);
+            branches.filter(|op| op.name().starts_with("s_cbranch") || **op == Op::SBranch);
         assert_eq!(branches.count(), 0, "{wave:?}: a trip is branched to");
     }
 }
@@ -178,7 +174,7 @@ fn signed_bytes_by_unsigned_bytes_multiply_onto_ints() {
         })
     });
     for wave in WaveSize::BOTH {
-        let got = common::run("coop/bytes", [1, 1, 1], 256, wave);
+        let got = crate::run("coop/bytes", [1, 1, 1], 256, wave);
         for (r, c) in (0..16).flat_map(|r| (0..16).map(move |c| (r, c))) {
             assert_eq!(
                 got[r * 16 + c] as i32,
@@ -192,7 +188,7 @@ fn signed_bytes_by_unsigned_bytes_multiply_onto_ints() {
 #[test]
 fn a_matrix_of_bytes_is_stored_as_it_was_loaded() {
     let stored = |wave| {
-        let words = common::run("coop/store8", [1, 1, 1], 128, wave);
+        let words = crate::run("coop/store8", [1, 1, 1], 128, wave);
         let bytes = words.iter().flat_map(|w| w.to_le_bytes());
         (wave, bytes.map(|b| b as i8).collect::<Vec<i8>>())
     };
@@ -219,7 +215,7 @@ fn matrices_of_one_byte_each_multiply_onto_ints() {
     // The fills read 0xee bytes: 0xee & 0xfa unsigned, by -7, onto 0xee & 5.
     let want = 16 * 0xea * -7 + 4;
     for wave in WaveSize::BOTH {
-        let got = common::run("coop/filled8", [1, 1, 1], 256, wave);
+        let got = crate::run("coop/filled8", [1, 1, 1], 256, wave);
         for (e, &w) in got.iter().enumerate() {
             assert_eq!(w as i32, want, "{wave:?} element {e}");
         }

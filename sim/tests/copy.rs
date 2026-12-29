@@ -1,16 +1,11 @@
-//! each set and push block is built as `vk/src/internal.rs` builds it, and
-//! every texel and byte afterwards is checked against what the Vulkan spec
-//! says the command leaves (copies chapter: buffer and image addressing,
-//! `vkCmdCopyImage`, `vkCmdBlitImage`; textures chapter for filtering).
+use std::sync::Arc;
 
-use stel_compiler::{
-    BindingDesc, BindingKind, ComputeShader, PipelineLayoutDesc, SetLayoutDesc, WaveSize,
-    compile_compute,
-};
-use stel_core::gc::v12_0_rsrc::{ImageView, Sampler, Swizzle, border_swizzle};
-use stel_core::gc::v12_0_surface::Tiling;
+use stel_compiler::BindingKind::{CombinedImageSampler, SingleSlot};
+use stel_core::gc::v12_0_rsrc::{Sampler, Swizzle};
 use stel_core::gc::{v12_0_regs as r, v12_0_rsrc_defs as d};
-use stel_sim::{Buffer, Dispatch, Image, Output, run_compute};
+use stel_sim::{Buffer, Image, Output};
+
+use crate::{Shader, dispatch as plain, image, words};
 
 #[derive(Clone, Copy)]
 struct Format {
@@ -100,94 +95,26 @@ impl Img {
     }
 
     fn bind_as(&self, binding: u32, dim: u32, sampler: Option<Sampler>) -> Image {
-        let view = ImageView {
-            va: 0,
-            tiling: Tiling::Swizzle64K2d,
-            format: self.f.img,
-            swizzle: self.f.swizzle,
-            border_swizzle: border_swizzle(self.f.swizzle),
-            dim,
-            width: self.w,
-            height: self.h,
-            samples: 1,
-            levels: 1,
-            base_level: 0,
-            last_level: 0,
-            base_layer: 0,
-            last_layer: self.layers - 1,
-            uav3d: dim == r::SQ_RSRC_IMG_3D,
-            no_edge_clamp: false,
-            pitch: None,
-        };
+        let (format, extent) = ((self.f.img, self.f.swizzle), [self.w, self.h, self.layers]);
         Image {
-            set: 0,
-            binding,
-            element: 0,
-            view,
             sampler,
-            texels: self.texels.clone(),
+            ..image(binding, format, dim, extent, self.texels.clone())
         }
     }
 }
 
-fn shader(name: &str) -> ComputeShader {
+fn shader(name: &str) -> Shader {
     let path = format!("{}/../vk/shaders/{name}.spv", env!("CARGO_MANIFEST_DIR"));
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let words: Vec<u32> = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
-    let binding = |binding, kind| BindingDesc {
-        binding,
-        kind,
-        count: 1,
+    let spv = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (kinds, push_bytes) = match name {
+        "blit" => (&[CombinedImageSampler, SingleSlot][..], 60),
+        "fill" => (&[SingleSlot][..], 28),
+        "copy_itob_words" => (&[SingleSlot; 2][..], 44),
+        "resolve_float" => (&[SingleSlot; 2][..], 40),
+        "resolve_raw" | "copy_itoi" => (&[SingleSlot; 2][..], 32),
+        _ => (&[SingleSlot; 2][..], 36),
     };
-    let (bindings, push_bytes) = match name {
-        "blit" => (
-            vec![
-                binding(0, BindingKind::CombinedImageSampler),
-                binding(1, BindingKind::SingleSlot),
-            ],
-            60,
-        ),
-        "fill" => (vec![binding(0, BindingKind::SingleSlot)], 28),
-        "copy_itob_words" => (
-            vec![
-                binding(0, BindingKind::SingleSlot),
-                binding(1, BindingKind::SingleSlot),
-            ],
-            44,
-        ),
-        "resolve_float" => (
-            vec![
-                binding(0, BindingKind::SingleSlot),
-                binding(1, BindingKind::SingleSlot),
-            ],
-            40,
-        ),
-        "resolve_raw" => (
-            vec![
-                binding(0, BindingKind::SingleSlot),
-                binding(1, BindingKind::SingleSlot),
-            ],
-            32,
-        ),
-        _ => (
-            vec![
-                binding(0, BindingKind::SingleSlot),
-                binding(1, BindingKind::SingleSlot),
-            ],
-            if name == "copy_itoi" { 32 } else { 36 },
-        ),
-    };
-    let layout = PipelineLayoutDesc {
-        sets: vec![SetLayoutDesc { bindings }],
-        push_bytes,
-    };
-    compile_compute(&words, "main", &Default::default(), &layout, WaveSize::W32)
-        .unwrap_or_else(|e| panic!("{name}: {e}"))
+    Shader::of(name, Arc::new(words(&spv)), kinds, push_bytes)
 }
 
 fn dispatch(
@@ -197,16 +124,10 @@ fn dispatch(
     buffers: Vec<Buffer>,
     images: Vec<Image>,
 ) -> Output {
-    let d = Dispatch {
-        groups: [extent[0].div_ceil(8), extent[1].div_ceil(8), extent[2]],
-        buffers,
-        images,
-        push,
-        max_steps: 1 << 16,
-    };
-    let out = run_compute(&shader(name), &d).unwrap_or_else(|e| panic!("{name}: {e}"));
-    assert!(out.undefined.is_empty(), "{name}: {:?}", out.undefined);
-    out
+    let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8), extent[2]];
+    let mut d = plain(groups, vec![], push);
+    (d.buffers, d.images) = (buffers, images);
+    shader(name).run(&d)
 }
 
 /// A `VkBufferImageCopy`: buffer offset, `bufferRowLength`,
@@ -691,44 +612,22 @@ fn resolve_averages_samples_and_raw_keeps_sample_zero() {
             }
         }
     }
-    let ms_view = |f: Format| Image {
-        set: 0,
-        binding: 0,
-        element: 0,
-        view: ImageView {
-            va: 0,
-            tiling: Tiling::Swizzle64K2d,
-            format: f.img,
-            swizzle: f.swizzle,
-            border_swizzle: border_swizzle(f.swizzle),
-            dim: r::SQ_RSRC_IMG_2D_MSAA_ARRAY,
-            width: w,
-            height: h,
-            samples,
-            levels: 1,
-            base_level: 0,
-            last_level: 0,
-            base_layer: 0,
-            last_layer: layers - 1,
-            uav3d: false,
-            no_edge_clamp: false,
-            pitch: None,
-        },
-        sampler: None,
-        texels: ms_bytes.clone(),
+    let ms_view = |f: Format| {
+        let dim = r::SQ_RSRC_IMG_2D_MSAA_ARRAY;
+        let texels = ms_bytes.clone();
+        let mut image = image(0, (f.img, f.swizzle), dim, [w, h, layers], texels);
+        image.view.samples = samples;
+        image
     };
     let dst_float = Img::new(RGBA8_UNORM, w, h, layers, 1);
-    let out = run_compute(
-        &shader("resolve_float"),
-        &Dispatch {
-            groups: [w.div_ceil(8), h.div_ceil(8), layers],
-            push: vec![0, 0, 0, 0, w, h, 0, 0, samples, 0],
-            buffers: Vec::new(),
-            images: vec![ms_view(RGBA8_UNORM), dst_float.bind(1, None)],
-            max_steps: 100_000,
-        },
-    )
-    .unwrap();
+    let images = vec![ms_view(RGBA8_UNORM), dst_float.bind(1, None)];
+    let out = dispatch(
+        "resolve_float",
+        vec![0, 0, 0, 0, w, h, 0, 0, samples, 0],
+        [w, h, layers],
+        vec![],
+        images,
+    );
     let got = &out.images[1];
     for Coord { x, y, layer: l } in dst_float.each() {
         let mut sum = [0u32; 4];
@@ -753,17 +652,14 @@ fn resolve_averages_samples_and_raw_keeps_sample_zero() {
 
     let r32 = raw(4);
     let dst_raw = Img::new(r32, w, h, layers, 2);
-    let out = run_compute(
-        &shader("resolve_raw"),
-        &Dispatch {
-            groups: [w.div_ceil(8), h.div_ceil(8), layers],
-            push: vec![0, 0, 0, 0, w, h, 0, 0],
-            buffers: Vec::new(),
-            images: vec![ms_view(r32), dst_raw.bind(1, None)],
-            max_steps: 100_000,
-        },
-    )
-    .unwrap();
+    let images = vec![ms_view(r32), dst_raw.bind(1, None)];
+    let out = dispatch(
+        "resolve_raw",
+        vec![0, 0, 0, 0, w, h, 0, 0],
+        [w, h, layers],
+        vec![],
+        images,
+    );
     let got = &out.images[1];
     for Coord { x, y, layer: l } in dst_raw.each() {
         let s0 = (((l * h + y) * w + x) * samples) as usize * 4;
@@ -774,8 +670,6 @@ fn resolve_averages_samples_and_raw_keeps_sample_zero() {
 
 #[test]
 fn cube_array_samples_sizes_and_stores() {
-    use std::process::Command;
-
     let src = r#"
         #version 450
         layout(local_size_x = 1) in;
@@ -815,53 +709,8 @@ fn cube_array_samples_sizes_and_stores() {
             imageStore(scubes, ivec3(1, 2, 7), vec4(123.0/255.0, 45.0/255.0, 67.0/255.0, 1.0));
         }
     "#;
-    let tmp = std::env::temp_dir();
-    let glsl = tmp.join(format!("stel_cube_arr_{}.comp", std::process::id()));
-    let spv_path = tmp.join(format!("stel_cube_arr_{}.spv", std::process::id()));
-    std::fs::write(&glsl, src).unwrap();
-    let st = Command::new("glslangValidator")
-        .args(["-V", "--target-env", "vulkan1.2", "-o"])
-        .arg(&spv_path)
-        .arg(&glsl)
-        .output()
-        .unwrap();
-    assert!(
-        st.status.success(),
-        "{}",
-        String::from_utf8_lossy(&st.stderr)
-    );
-    let spv_bytes = std::fs::read(&spv_path).unwrap();
-    std::fs::remove_file(&glsl).unwrap();
-    std::fs::remove_file(&spv_path).unwrap();
-    let spv: Vec<u32> = spv_bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
-    let layout = PipelineLayoutDesc {
-        sets: vec![SetLayoutDesc {
-            bindings: vec![
-                BindingDesc {
-                    binding: 0,
-                    kind: BindingKind::CombinedImageSampler,
-                    count: 1,
-                },
-                BindingDesc {
-                    binding: 1,
-                    kind: BindingKind::SingleSlot,
-                    count: 1,
-                },
-                BindingDesc {
-                    binding: 2,
-                    kind: BindingKind::SingleSlot,
-                    count: 1,
-                },
-            ],
-        }],
-        push_bytes: 0,
-    };
-    let sh = compile_compute(&spv, "main", &Default::default(), &layout, WaveSize::W32).unwrap();
+    let kinds = [CombinedImageSampler, SingleSlot, SingleSlot];
+    let sh = Shader::glsl("cube_array", src, &kinds);
 
     let w = 4u32;
     let h = 4u32;
@@ -885,48 +734,14 @@ fn cube_array_samples_sizes_and_stores() {
         layers,
         texels,
     };
-    let samp = Sampler {
-        clamp: [r::SQ_TEX_CLAMP_LAST_TEXEL; 3],
-        max_aniso_ratio: 0,
-        depth_compare: r::SQ_TEX_DEPTH_COMPARE_NEVER,
-        unnormalized: false,
-        cube_wrap: true,
-        trunc_coord: true,
-        filter_mode: r::SQ_IMG_FILTER_MODE_BLEND,
-        mag_filter: r::SQ_TEX_XY_FILTER_POINT,
-        min_filter: r::SQ_TEX_XY_FILTER_POINT,
-        mip_filter: r::SQ_TEX_MIP_FILTER_POINT,
-        min_lod: 0,
-        max_lod: 0,
-        lod_bias: 0,
-        border_color_type: r::SQ_TEX_BORDER_COLOR_TRANS_BLACK,
-        border_color_ptr: 0,
-    };
-    let out = run_compute(
-        &sh,
-        &Dispatch {
-            groups: [1, 1, 1],
-            push: Vec::new(),
-            buffers: vec![Buffer {
-                set: 0,
-                binding: 2,
-                element: 0,
-                data: vec![0u8; 72 * 4],
-            }],
-            images: vec![
-                img.bind_as(0, r::SQ_RSRC_IMG_CUBE, Some(samp)),
-                img.bind_as(1, r::SQ_RSRC_IMG_2D_ARRAY, None),
-            ],
-            max_steps: 100_000,
-        },
-    )
-    .unwrap();
-    let res: Vec<u32> = out.buffers[0]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect();
+    let mut d = plain([1; 3], vec![vec![0; 72 * 4]], vec![]);
+    d.buffers[0].binding = 2;
+    d.images = vec![
+        img.bind_as(0, r::SQ_RSRC_IMG_CUBE, Some(blit_sampler(false))),
+        img.bind_as(1, r::SQ_RSRC_IMG_2D_ARRAY, None),
+    ];
+    let out = sh.run(&d);
+    let res = words(&out.buffers[0]);
     assert_eq!(&res[0..7], &[4, 4, 2, 1, 4, 4, 2]);
     for l in 0..12 {
         assert_eq!(
