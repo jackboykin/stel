@@ -41,7 +41,7 @@ pub(super) fn upscale(
     sequence: &SequenceHeader,
     header: &CodedFrameHeader,
     mi_cols: usize,
-    input: FrameBuf,
+    mut input: FrameBuf,
 ) -> Result<FrameBuf, Error> {
     if header.superres_denom == SUPERRES_NUM {
         return Ok(input);
@@ -71,11 +71,11 @@ pub(super) fn upscale(
 
         let max_x = ((mi_cols >> sub_x) * MI_SIZE) as isize - 1;
         let in_stride = input.strides[plane];
-        let src = &input.planes[plane];
+        let src = core::mem::take(&mut input.planes[plane]);
         let out_w = up_w as usize;
         let mut dst = vec![0u16; out_w * plane_h];
         upscale_plane(
-            src,
+            &src,
             in_stride,
             &mut dst,
             (out_w, plane_h),
@@ -153,20 +153,14 @@ pub(super) fn loop_restoration(
     header: &CodedFrameHeader,
     state: &FrameDecodeState,
     upscaled_curr: &FrameBuf,
-    upscaled_cdef: FrameBuf,
+    mut upscaled_cdef: FrameBuf,
 ) -> FrameBuf {
-    if !header.uses_lr {
-        return upscaled_cdef;
-    }
     let num_planes = sequence.num_planes as usize;
-    let mut out = FrameBuf {
-        planes: upscaled_cdef.planes.clone(),
-        strides: upscaled_cdef.strides,
-    };
     for plane in 0..num_planes {
         if header.frame_restoration_type[plane] == RESTORE_NONE {
             continue;
         }
+        let mut out = upscaled_cdef.planes[plane].clone();
         restore_plane(
             sequence,
             header,
@@ -174,10 +168,11 @@ pub(super) fn loop_restoration(
             plane,
             upscaled_curr,
             &upscaled_cdef,
-            &mut out.planes[plane],
+            &mut out,
         );
+        upscaled_cdef.planes[plane] = out;
     }
-    out
+    upscaled_cdef
 }
 
 /// 7.17.1: applies loop restoration per stripe and restoration unit.

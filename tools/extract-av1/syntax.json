@@ -17,7 +17,7 @@
     "RefRenderWidth": "frame.render_width",
     "RefRenderHeight": "frame.render_height",
     "RefFrameType": "frame.frame_type",
-    "RefOrderHint": "frame.order_hint"
+    "RefOrderHint": "order_hint"
   },
   "constants": ["ALTREF2_FRAME", "BILINEAR", "EIGHTTAP", "MAX_LOOP_FILTER", "RESTORE_SGRPROJ", "RESTORE_WIENER", "SEG_LVL_ALT_Q", "SEG_LVL_GLOBALMV", "SEG_LVL_SKIP"],
   "arrays": {

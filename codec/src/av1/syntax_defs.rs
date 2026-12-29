@@ -977,7 +977,7 @@ impl Syntax<'_, '_> {
         if (self.frame.frame_type == KEY_FRAME) && self.frame.show_frame {
             for i in 0..NUM_REF_FRAMES {
                 self.refs.slots[i as usize].valid = false;
-                self.refs.slots[i as usize].frame.order_hint = 0;
+                self.refs.slots[i as usize].order_hint = 0;
             }
             for i in 0..REFS_PER_FRAME {
                 self.frame.order_hints[(LAST_FRAME + i) as usize] = 0;
@@ -1059,9 +1059,7 @@ impl Syntax<'_, '_> {
             for i in 0..NUM_REF_FRAMES {
                 self.frame.ref_order_hint[i as usize] =
                     self.bits.f(self.sequence.order_hint_bits as u32)? as i32;
-                if self.frame.ref_order_hint[i as usize]
-                    != self.refs.slots[i as usize].frame.order_hint
-                {
+                if self.frame.ref_order_hint[i as usize] != self.refs.slots[i as usize].order_hint {
                     self.refs.slots[i as usize].valid = false;
                 }
             }
@@ -1119,9 +1117,8 @@ impl Syntax<'_, '_> {
             }
             for i in 0..REFS_PER_FRAME {
                 let ref_frame = LAST_FRAME + i;
-                let hint = self.refs.slots[self.frame.ref_frame_idx[i as usize] as usize]
-                    .frame
-                    .order_hint;
+                let hint =
+                    self.refs.slots[self.frame.ref_frame_idx[i as usize] as usize].order_hint;
                 self.frame.order_hints[ref_frame as usize] = hint;
                 self.frame.ref_frame_sign_bias[ref_frame as usize] =
                     (!(!self.sequence.enable_order_hint))
@@ -1782,9 +1779,8 @@ impl Syntax<'_, '_> {
             let mut forward_hint = 0;
             let mut backward_hint = 0;
             for i in 0..REFS_PER_FRAME {
-                let ref_hint = self.refs.slots[self.frame.ref_frame_idx[i as usize] as usize]
-                    .frame
-                    .order_hint;
+                let ref_hint =
+                    self.refs.slots[self.frame.ref_frame_idx[i as usize] as usize].order_hint;
                 if self.get_relative_dist(ref_hint, self.frame.order_hint)? < 0 {
                     if (forward_idx < 0) || (self.get_relative_dist(ref_hint, forward_hint)? > 0) {
                         forward_idx = i;
@@ -1808,9 +1804,8 @@ impl Syntax<'_, '_> {
                 let mut second_forward_idx = -1;
                 let mut second_forward_hint = 0;
                 for i in 0..REFS_PER_FRAME {
-                    let ref_hint = self.refs.slots[self.frame.ref_frame_idx[i as usize] as usize]
-                        .frame
-                        .order_hint;
+                    let ref_hint =
+                        self.refs.slots[self.frame.ref_frame_idx[i as usize] as usize].order_hint;
                     if (self.get_relative_dist(ref_hint, forward_hint)? < 0)
                         && ((second_forward_idx < 0)
                             || (self.get_relative_dist(ref_hint, second_forward_hint)? > 0))

@@ -52,6 +52,7 @@ pub struct Decoder {
     frame_header_bits: usize,
     frame_state: Option<FrameDecodeState>,
     tile_num: usize,
+    pending: Vec<(i32, Picture)>,
     tap: Option<judge::Tap>,
 }
 
@@ -69,6 +70,7 @@ impl Decoder {
             frame_header_bits: 0,
             frame_state: None,
             tile_num: 0,
+            pending: Vec::new(),
             tap: None,
         }
     }
@@ -84,39 +86,35 @@ impl Decoder {
         sequence.map_or(0, |s| s.chosen_operating_point_idc)
     }
 
-    /// Decodes one temporal unit of the length delimited format: what
-    /// follows `temporal_unit_size` in `temporal_unit( sz )` of Annex B.
-    /// Gives the pictures it outputs, in order.
-    pub fn annexb_temporal_unit(&mut self, data: &[u8]) -> Result<Vec<Picture>, Error> {
-        let mut pending = Vec::new();
-        let mut out = Vec::new();
-        self.temporal_unit(data, &mut pending, &mut out)?;
-        self.flush_temporal_unit(&mut pending, &mut out);
-        Ok(out)
+    pub fn annexb_temporal_unit(
+        &mut self,
+        data: &[u8],
+        give: &mut dyn FnMut(Picture),
+    ) -> Result<(), Error> {
+        self.temporal_unit(data, give)?;
+        self.end_temporal_unit(give);
+        Ok(())
     }
 
     /// Decodes whole temporal units in the low overhead format (5.2), one
     /// after another, and gives the pictures they output, in order.
-    pub fn units(&mut self, mut data: &[u8]) -> Result<Vec<Picture>, Error> {
-        let mut pending = Vec::new();
-        let mut out = Vec::new();
+    pub fn units(&mut self, mut data: &[u8], give: &mut dyn FnMut(Picture)) -> Result<(), Error> {
         while !data.is_empty() {
-            let taken = self.open_bitstream_unit(data, &mut pending, &mut out)?;
+            let taken = self.open_bitstream_unit(data, give)?;
             data = &data[taken..];
         }
-        self.flush_temporal_unit(&mut pending, &mut out);
-        Ok(out)
+        self.end_temporal_unit(give);
+        Ok(())
     }
 
-    fn flush_temporal_unit(&self, pending: &mut Vec<(i32, Picture)>, out: &mut Vec<Picture>) {
-        let highest = pending.iter().map(|(layer, _)| *layer).max();
+    fn end_temporal_unit(&mut self, give: &mut dyn FnMut(Picture)) {
+        let highest = self.pending.iter().map(|(layer, _)| *layer).max();
         let all = self.layers == Layers::All || self.operating_point_idc() == 0;
-        let given = pending.drain(..);
-        out.extend(
-            given
-                .filter(|(layer, _)| all || Some(*layer) == highest)
-                .map(|(_, picture)| picture),
-        );
+        for (layer, picture) in self.pending.drain(..) {
+            if all || Some(layer) == highest {
+                give(picture);
+            }
+        }
     }
 }
 
@@ -132,7 +130,7 @@ mod tests {
         let size_16x16 = [
             0x12, 0x00, 0x0a, 0x0a, 0, 0, 0, 0x01, 0x9f, 0xfb, 0xff, 0xf3, 0x00, 0x80,
         ];
-        assert!(decoder.units(&size_16x16).is_ok());
+        assert!(decoder.units(&size_16x16, &mut |_| ()).is_ok());
         let sequence = decoder.sequence().unwrap();
         assert_eq!(
             (
@@ -147,7 +145,7 @@ mod tests {
         let b10_film_grain = [
             0x0a, 0x0b, 0, 0, 0, 0x04, 0x45, 0x7e, 0x3e, 0x7d, 0xfc, 0xe0, 0x60,
         ];
-        assert!(decoder.units(&b10_film_grain).is_ok());
+        assert!(decoder.units(&b10_film_grain, &mut |_| ()).is_ok());
         let sequence = decoder.sequence().unwrap();
         assert_eq!(
             (

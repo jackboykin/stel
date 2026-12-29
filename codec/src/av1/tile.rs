@@ -1,6 +1,7 @@
 //! 5.11: tile syntax and per-frame decoding state, with 8.3.2 CDF selection.
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -20,7 +21,7 @@ use super::motion::{
     BlockContext, INTRA_FRAME, MvStack, NONE, WarpSamples, find_mv_stack, find_warp_samples,
     has_overlappable_candidates, is_mv_valid, motion_field_estimation,
 };
-use super::restoration::count_units_in_frame;
+use super::restoration::{FrameBuf, count_units_in_frame};
 use super::scan::get_scan;
 use super::symbol::{CdfState, SymbolDecoder};
 use super::syntax_defs::{
@@ -196,10 +197,11 @@ impl FrameDecodeState {
             CdfState::init_default(header.base_q_idx)
         } else {
             let prev_idx = header.ref_frame_idx[header.primary_ref_frame as usize];
-            let mut cdfs = refs.slots[prev_idx as usize]
-                .saved_cdfs
-                .clone()
-                .unwrap_or_else(|| CdfState::init_default(header.base_q_idx));
+            let saved = refs.slots[prev_idx as usize].saved_cdfs.as_deref();
+            let mut cdfs = saved.map_or_else(
+                || CdfState::init_default(header.base_q_idx),
+                |saved| Box::new(saved.clone()),
+            );
             cdfs.reset_counts();
             cdfs
         };
@@ -330,36 +332,31 @@ impl FrameDecodeState {
         }
         out
     }
+}
 
-    /// 7.18.2: crops a decoded plane buffer into output planes.
-    pub(super) fn extract_planes(
-        &self,
-        sequence: &SequenceHeader,
-        header: &CodedFrameHeader,
-        frame: &[Vec<u16>; 3],
-        strides: &[usize; 3],
-    ) -> Vec<Plane> {
-        let num_planes = sequence.num_planes as usize;
-        let mut planes = Vec::with_capacity(num_planes);
-        for plane in 0..num_planes {
-            let sub_x = usize::from(plane > 0 && sequence.subsampling_x);
-            let sub_y = usize::from(plane > 0 && sequence.subsampling_y);
-            let w = (header.upscaled_width as usize + sub_x) >> sub_x;
-            let h = (header.frame_height as usize + sub_y) >> sub_y;
-            let stride = strides[plane];
-            let src = &frame[plane];
-            let mut samples = Vec::with_capacity(w * h);
-            for y in 0..h {
-                samples.extend_from_slice(&src[y * stride..y * stride + w]);
-            }
-            planes.push(Plane {
-                width: w,
-                height: h,
-                samples,
-            });
+pub(super) fn output_planes(
+    sequence: &SequenceHeader,
+    header: &CodedFrameHeader,
+    frame: FrameBuf,
+) -> Vec<Arc<Plane>> {
+    let planes = frame.planes.into_iter().zip(frame.strides).enumerate();
+    let cropped = planes.map(|(plane, (mut samples, stride))| {
+        let sub_x = u32::from(plane > 0 && sequence.subsampling_x);
+        let sub_y = u32::from(plane > 0 && sequence.subsampling_y);
+        let width = round2(header.upscaled_width as usize, sub_x);
+        let height = round2(header.frame_height as usize, sub_y);
+        for y in 1..height {
+            samples.copy_within(y * stride..y * stride + width, y * width);
         }
-        planes
-    }
+        samples.truncate(width * height);
+        samples.shrink_to_fit();
+        Arc::new(Plane {
+            width,
+            height,
+            samples,
+        })
+    });
+    cropped.take(sequence.num_planes as usize).collect()
 }
 
 /// 5.11.2, 8.2.2, 8.2.4: decodes one tile.

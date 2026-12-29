@@ -14,10 +14,14 @@ const MI_SIZE_LOG2: usize = 2;
 pub(super) fn cdef(
     sequence: &SequenceHeader,
     header: &CodedFrameHeader,
-    state: &FrameDecodeState,
+    state: &mut FrameDecodeState,
 ) -> [Vec<u16>; 3] {
+    let off = header.coded_lossless || header.allow_intrabc || !sequence.enable_cdef;
+    if off && !header.uses_lr {
+        return core::mem::take(&mut state.curr_frame);
+    }
     let mut cdef_frame = state.curr_frame.clone();
-    if header.coded_lossless || header.allow_intrabc || !sequence.enable_cdef {
+    if off {
         return cdef_frame;
     }
     let step4 = 2usize;
@@ -35,6 +39,9 @@ pub(super) fn cdef(
             c += step4;
         }
         r += step4;
+    }
+    if !header.uses_lr {
+        state.curr_frame = Default::default();
     }
     cdef_frame
 }

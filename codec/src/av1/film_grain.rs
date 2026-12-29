@@ -1,5 +1,6 @@
 //! 7.18.3: film grain synthesis process.
 
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -40,7 +41,7 @@ fn get_random_number(reg: &mut u16, bits: u32) -> usize {
 pub(super) fn apply_film_grain(
     sequence: &SequenceHeader,
     params: &FilmGrainParams,
-    planes: &mut [Plane],
+    planes: &mut [Arc<Plane>],
 ) {
     if !params.apply_grain {
         return;
@@ -223,7 +224,7 @@ fn add_noise(
     params: &FilmGrainParams,
     tables: &GrainTables,
     bounds: (i32, i32),
-    planes: &mut [Plane],
+    planes: &mut [Arc<Plane>],
 ) {
     let w = planes[0].width;
     let h = planes[0].height;
@@ -413,7 +414,7 @@ fn blend_noise(
     luts: &[[i32; 256]; 3],
     noise_image: &[Vec<i32>; 3],
     w: usize,
-    planes: &mut [Plane],
+    planes: &mut [Arc<Plane>],
 ) {
     let bit_depth = sequence.bit_depth;
     let bd_shift = (bit_depth - 8) as u32;
@@ -433,8 +434,9 @@ fn blend_noise(
         let (before, target) = planes.split_at_mut(plane);
         let sub_x = usize::from(sequence.subsampling_x);
         let sub_y = usize::from(sequence.subsampling_y);
-        let width = target[0].width;
-        let rows = target[0].samples.chunks_mut(width);
+        let target = Arc::make_mut(&mut target[0]);
+        let width = target.width;
+        let rows = target.samples.chunks_mut(width);
         for (y, (row, noise)) in rows.zip(noise_image[plane].chunks(width)).enumerate() {
             for (x, (sample, noise)) in row.iter_mut().zip(noise).enumerate() {
                 let orig = i32::from(*sample);

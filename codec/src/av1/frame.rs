@@ -1,8 +1,10 @@
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::super::bits::Bits;
 use super::super::{Error, Plane};
+use super::symbol::CdfState;
 use super::syntax_defs::{
     ALTREF_FRAME, ALTREF2_FRAME, BWDREF_FRAME, CodedFrameHeader, FilmGrainParams, GOLDEN_FRAME,
     INTRA_ONLY_FRAME, KEY_FRAME, LAST_FRAME, LAST2_FRAME, LAST3_FRAME, MC_IDENTITY, NUM_REF_FRAMES,
@@ -35,13 +37,13 @@ pub(super) struct RefSlot {
     pub(super) shown_as_key: bool,
     pub(super) subsampling: (bool, bool),
     pub(super) bit_depth: i32,
-    pub(super) frame: Box<CodedFrameHeader>,
-    pub(super) saved_cdfs: Option<Box<super::symbol::CdfState>>,
-    pub(super) motion: RefMotionState,
-    pub(super) planes: Vec<Plane>,
+    pub(super) order_hint: i32,
+    pub(super) frame: Arc<CodedFrameHeader>,
+    pub(super) saved_cdfs: Option<Arc<CdfState>>,
+    pub(super) motion: Arc<RefMotionState>,
+    pub(super) planes: Vec<Arc<Plane>>,
 }
 
-#[derive(Clone)]
 pub(super) struct RefMotionState {
     pub(super) mf_ref_frames: Vec<i8>,
     pub(super) mf_mvs: Vec<[i16; 2]>,
@@ -56,13 +58,14 @@ impl Default for ReferenceStore {
                 shown_as_key: false,
                 subsampling: (false, false),
                 bit_depth: 8,
-                frame: Box::new(CodedFrameHeader::ZERO),
+                order_hint: 0,
+                frame: Arc::new(CodedFrameHeader::ZERO),
                 saved_cdfs: None,
-                motion: RefMotionState {
+                motion: Arc::new(RefMotionState {
                     mf_ref_frames: Vec::new(),
                     mf_mvs: Vec::new(),
                     segment_ids: Vec::new(),
-                },
+                }),
                 planes: Vec::new(),
             }),
             has_prev_frame_id: false,
@@ -76,22 +79,24 @@ impl ReferenceStore {
         &mut self,
         sequence: &SequenceHeader,
         frame: &CodedFrameHeader,
-        cdfs: &super::symbol::CdfState,
-        motion: &RefMotionState,
-        planes: &[Plane],
+        cdfs: Box<CdfState>,
+        motion: RefMotionState,
+        planes: &[Arc<Plane>],
     ) {
+        let saved = RefSlot {
+            valid: true,
+            shown_as_key: false,
+            subsampling: (sequence.subsampling_x, sequence.subsampling_y),
+            bit_depth: sequence.bit_depth,
+            order_hint: frame.order_hint,
+            frame: Arc::new(frame.clone()),
+            saved_cdfs: Some(Arc::from(cdfs)),
+            motion: Arc::new(motion),
+            planes: planes.to_vec(),
+        };
         for (i, slot) in self.slots.iter_mut().enumerate() {
             if (frame.refresh_frame_flags >> i) & 1 != 0 {
-                *slot = RefSlot {
-                    valid: true,
-                    shown_as_key: false,
-                    subsampling: (sequence.subsampling_x, sequence.subsampling_y),
-                    bit_depth: sequence.bit_depth,
-                    frame: Box::new(frame.clone()),
-                    saved_cdfs: Some(Box::new(cdfs.clone())),
-                    motion: motion.clone(),
-                    planes: planes.to_vec(),
-                };
+                *slot = saved.clone();
             }
         }
     }
@@ -103,6 +108,7 @@ impl ReferenceStore {
             show_existing_frame: true,
             frame_to_show_map_idx: shown,
             refresh_frame_flags: frame.refresh_frame_flags,
+            order_hint: loaded.order_hint,
             ..(*loaded.frame).clone()
         };
         self.slots.fill(loaded);
@@ -407,7 +413,7 @@ impl Syntax<'_, '_> {
         let (last, gold) = (self.frame.last_frame_idx, self.frame.gold_frame_idx);
         let current = 1 << (self.sequence.order_hint_bits - 1);
         let hints: [i32; SLOTS] = core::array::from_fn(|i| {
-            let hint = self.refs.slots[i].frame.order_hint;
+            let hint = self.refs.slots[i].order_hint;
             current + self.sequence.relative_dist(hint, self.frame.order_hint)
         });
         rule(

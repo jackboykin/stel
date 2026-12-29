@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::{env, fs, panic, thread};
 
 use md5::Md5;
@@ -291,8 +291,8 @@ fn case_outcome(case: &Case) -> Result<Outcome, String> {
 }
 
 /// What the decoder gave for one call, or the outcome that ends the stream.
-fn decoded(pictures: Result<Vec<Picture>, Error>, at: usize) -> Result<Vec<Picture>, Outcome> {
-    pictures.map_err(|error| match error {
+fn decoded<T>(given: Result<T, Error>, at: usize) -> Result<T, Outcome> {
+    given.map_err(|error| match error {
         Error::Refused(what) => Outcome::Refused(what),
         Error::Invalid(what) => Outcome::Wrong(format!("unit {at}: {what}")),
     })
@@ -391,11 +391,11 @@ fn h264_syntax(stream: &[u8]) -> (Vec<Leaves>, Result<(), Error>) {
 fn h264_differs(mut picture: Picture, expected: &[u8], row: Option<usize>) -> Option<String> {
     if let [luma] = &picture.planes[..] {
         let (width, height) = (luma.width / 2, luma.height / 2);
-        let chroma = stel_codec::Plane {
+        let chroma = Arc::new(stel_codec::Plane {
             width,
             height,
             samples: vec![1 << (picture.depth - 1); width * height],
-        };
+        });
         picture.planes.extend([chroma.clone(), chroma]);
     }
     let sample_bytes = if picture.depth == 8 { 1 } else { 2 };
@@ -520,10 +520,11 @@ fn vectors_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
     let mut decoder = av1::Decoder::new(0, av1::Layers::Highest);
     let mut given = 0;
     for (unit, data) in ivf::frames(stream)?.into_iter().enumerate() {
-        let pictures = match decoded(decoder.units(data), unit) {
-            Ok(pictures) => pictures,
-            Err(outcome) => return Ok(outcome),
-        };
+        let mut pictures = Vec::new();
+        let ended = decoder.units(data, &mut |picture| pictures.push(picture));
+        if let Err(outcome) = decoded(ended, unit) {
+            return Ok(outcome);
+        }
         for picture in pictures {
             given += 1;
             let Some(line) = expected.next() else {
@@ -574,7 +575,11 @@ fn argon_outcome(stream: &[u8], sums: &str, annexb: bool) -> Result<Outcome, Str
     let mut rest = stream;
     let mut unit = 0;
     while !rest.is_empty() {
-        let pictures = if annexb {
+        let mut give = |picture: Picture| {
+            given += 1;
+            sign(&mut md5, &picture);
+        };
+        let ended = if annexb {
             // Annex B: each temporal unit follows its size, 7 bits to a byte, low bits first.
             let length = rest
                 .iter()
@@ -589,21 +594,15 @@ fn argon_outcome(stream: &[u8], sums: &str, annexb: bool) -> Result<Outcome, Str
                 .get(length..length + size)
                 .ok_or("a temporal unit is cut short")?;
             rest = &rest[length + size..];
-            decoder.annexb_temporal_unit(data)
+            decoder.annexb_temporal_unit(data, &mut give)
         } else {
             let (data, after) =
                 rest.split_at(temporal_unit_bytes(rest).ok_or("a unit is cut short")?);
             rest = after;
-            decoder.units(data)
+            decoder.units(data, &mut give)
         };
-        match decoded(pictures, unit) {
-            Ok(pictures) => {
-                for picture in pictures {
-                    given += 1;
-                    sign(&mut md5, &picture);
-                }
-            }
-            Err(outcome) => return Ok(outcome),
+        if let Err(outcome) = decoded(ended, unit) {
+            return Ok(outcome);
         }
         unit += 1;
     }
@@ -650,6 +649,7 @@ fn bytes(picture: &Picture) -> Vec<u8> {
         planes.flat_map(|plane| plane.samples.iter().copied()),
     )
 }
+
 fn sign(md5: &mut Md5, picture: &Picture) {
     for part in picture.planes.iter().flat_map(|p| p.samples.chunks(4096)) {
         md5.update(&samples(picture.depth, part.iter().copied()));

@@ -65,9 +65,8 @@ impl Tap {
 
 pub fn sequence(mut stream: &[u8]) -> Result<Option<SequenceHeader>, Error> {
     let mut decoder = Decoder::new(0, Layers::Highest);
-    let (mut pending, mut out) = (Vec::new(), Vec::new());
     while !stream.is_empty() && decoder.sequence.is_none() {
-        let taken = decoder.open_bitstream_unit(stream, &mut pending, &mut out)?;
+        let taken = decoder.open_bitstream_unit(stream, &mut |_| ())?;
         stream = &stream[taken..];
     }
     Ok(decoder.sequence)
@@ -80,13 +79,13 @@ pub fn judge<O: Other>(other: &mut O, mut stream: &[u8]) -> Result<Judged, O::Er
     let mut slots = [None::<usize>; NUM_REF_FRAMES];
     let mut shown = Vec::new();
     let mut judged = Judged::default();
-    let (mut pending, mut out) = (Vec::new(), Vec::new());
+    let mut out = Vec::new();
     loop {
         let ended = stream.is_empty();
         if ended {
-            decoder.flush_temporal_unit(&mut pending, &mut out);
+            decoder.end_temporal_unit(&mut |picture| out.push(picture));
         } else {
-            let taken = decoder.open_bitstream_unit(stream, &mut pending, &mut out);
+            let taken = decoder.open_bitstream_unit(stream, &mut |picture| out.push(picture));
             stream = &stream[taken.map_err(cpu)?..];
         }
         let units = decoder.tap.as_mut().map(|t| core::mem::take(&mut t.units));

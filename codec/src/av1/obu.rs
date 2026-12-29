@@ -95,8 +95,7 @@ impl Decoder {
     pub(super) fn temporal_unit(
         &mut self,
         mut data: &[u8],
-        pictures: &mut Vec<(i32, Picture)>,
-        flushed: &mut Vec<Picture>,
+        give: &mut dyn FnMut(Picture),
     ) -> Result<(), Error> {
         let mut first_unit = true;
         while !data.is_empty() {
@@ -109,7 +108,7 @@ impl Decoder {
             let frame_data = data.get(leb_bytes..end).ok_or(Error::Invalid(
                 "B.2: frame_unit_size runs past temporal_unit",
             ))?;
-            self.frame_unit(frame_data, first_unit, pictures, flushed)?;
+            self.frame_unit(frame_data, first_unit, give)?;
             first_unit &= frame_data.is_empty();
             data = &data[end..];
         }
@@ -126,8 +125,7 @@ impl Decoder {
         &mut self,
         mut data: &[u8],
         first_unit: bool,
-        pictures: &mut Vec<(i32, Picture)>,
-        flushed: &mut Vec<Picture>,
+        give: &mut dyn FnMut(Picture),
     ) -> Result<(), Error> {
         let mut seen_frame = false;
         let mut first_obu = true;
@@ -149,8 +147,7 @@ impl Decoder {
                     first_obu,
                     seen_frame: &mut seen_frame,
                 },
-                pictures,
-                flushed,
+                give,
             )?;
             first_obu = false;
             data = &data[end..];
@@ -165,10 +162,9 @@ impl Decoder {
     pub(super) fn open_bitstream_unit(
         &mut self,
         data: &[u8],
-        pictures: &mut Vec<(i32, Picture)>,
-        flushed: &mut Vec<Picture>,
+        give: &mut dyn FnMut(Picture),
     ) -> Result<usize, Error> {
-        self.open_bitstream_unit_with_mode(data, UnitMode::LowOverhead, pictures, flushed)
+        self.open_bitstream_unit_with_mode(data, UnitMode::LowOverhead, give)
     }
 
     /// 5.3.1
@@ -176,8 +172,7 @@ impl Decoder {
         &mut self,
         data: &[u8],
         mode: UnitMode<'_>,
-        pictures: &mut Vec<(i32, Picture)>,
-        flushed: &mut Vec<Picture>,
+        give: &mut dyn FnMut(Picture),
     ) -> Result<usize, Error> {
         let mut bits = Bits::new(data);
         let header = obu_header(&mut bits)?;
@@ -236,8 +231,8 @@ impl Decoder {
             }
         }
 
-        if obu_type == OBU_TEMPORAL_DELIMITER && !pictures.is_empty() {
-            self.flush_temporal_unit(pictures, flushed);
+        if obu_type == OBU_TEMPORAL_DELIMITER {
+            self.end_temporal_unit(give);
         }
 
         if obu_type != OBU_SEQUENCE_HEADER
@@ -286,13 +281,7 @@ impl Decoder {
                         "6.8.1: OBU_FRAME_HEADER while SeenFrameHeader is 1",
                     ));
                 }
-                self.frame_header_obu(
-                    &mut bits,
-                    payload,
-                    (temporal_id, spatial_id),
-                    false,
-                    pictures,
-                )?;
+                self.frame_header_obu(&mut bits, payload, (temporal_id, spatial_id), false)?;
             }
             OBU_REDUNDANT_FRAME_HEADER => {
                 if !self.seen_frame_header {
@@ -303,7 +292,7 @@ impl Decoder {
                 self.frame_header_copy(&mut bits)?;
             }
             OBU_TILE_GROUP => {
-                self.tile_group_obu(&mut bits, obu_size, spatial_id, false, pictures)?;
+                self.tile_group_obu(&mut bits, obu_size, spatial_id, false)?;
                 check_trailing = false;
             }
             OBU_METADATA => {
@@ -317,13 +306,7 @@ impl Decoder {
                         "6.8.1: OBU_FRAME while SeenFrameHeader is 1",
                     ));
                 }
-                self.frame_obu(
-                    &mut bits,
-                    payload,
-                    obu_size,
-                    (temporal_id, spatial_id),
-                    pictures,
-                )?;
+                self.frame_obu(&mut bits, payload, obu_size, (temporal_id, spatial_id))?;
                 check_trailing = false;
             }
             OBU_TILE_LIST => return Err(Error::Refused("5.12: tile_list_obu")),
@@ -347,7 +330,6 @@ impl Decoder {
         payload: &[u8],
         layer: (i32, i32),
         is_obu_frame: bool,
-        pictures: &mut Vec<(i32, Picture)>,
     ) -> Result<(), Error> {
         let sequence = self
             .sequence
@@ -379,7 +361,7 @@ impl Decoder {
             }
             let mut planes = slot.planes.clone();
             super::film_grain::apply_film_grain(sequence, &self.frame.film_grain, &mut planes);
-            pictures.push((
+            self.pending.push((
                 layer.1,
                 Picture {
                     depth: slot.bit_depth as u8,
@@ -435,16 +417,15 @@ impl Decoder {
         payload: &[u8],
         sz: usize,
         layer: (i32, i32),
-        pictures: &mut Vec<(i32, Picture)>,
     ) -> Result<(), Error> {
         let start_bit_pos = bits.position();
-        self.frame_header_obu(bits, payload, layer, true, pictures)?;
+        self.frame_header_obu(bits, payload, layer, true)?;
         bits.byte_alignment()?;
         let header_bytes = (bits.position() - start_bit_pos) / 8;
         let remaining = sz
             .checked_sub(header_bytes)
             .ok_or(Error::Invalid("5.10: frame header runs past OBU"))?;
-        self.tile_group_obu(bits, remaining, layer.1, true, pictures)
+        self.tile_group_obu(bits, remaining, layer.1, true)
     }
 
     /// 5.11.1
@@ -454,7 +435,6 @@ impl Decoder {
         mut sz: usize,
         spatial_id: i32,
         is_obu_frame: bool,
-        pictures: &mut Vec<(i32, Picture)>,
     ) -> Result<(), Error> {
         if !self.seen_frame_header {
             return Err(Error::Invalid("6.10.1: tile group without frame header"));
@@ -525,15 +505,17 @@ impl Decoder {
             )?;
         }
         self.tile_num = tg_end + 1;
-        if tg_end == num_tiles - 1 {
+        if tg_end == num_tiles - 1
+            && let Some(mut state) = self.frame_state.take()
+        {
             if !header.disable_frame_end_update_cdf {
                 state.frame_end_update_cdf();
             }
             self.seen_frame_header = false;
             if header.loop_filter_level[0] != 0 || header.loop_filter_level[1] != 0 {
-                super::loop_filter::loop_filter(sequence, header, state);
+                super::loop_filter::loop_filter(sequence, header, &mut state);
             }
-            let cdef_frame = super::cdef::cdef(sequence, header, state);
+            let cdef_frame = super::cdef::cdef(sequence, header, &mut state);
             let upscaled_cdef = super::restoration::upscale(
                 sequence,
                 header,
@@ -556,7 +538,7 @@ impl Decoder {
                 super::restoration::loop_restoration(
                     sequence,
                     header,
-                    state,
+                    &state,
                     &upscaled_curr,
                     upscaled_cdef,
                 )
@@ -564,23 +546,22 @@ impl Decoder {
                 upscaled_cdef
             };
             let (mf_ref_frames, mf_mvs) =
-                super::motion::motion_field_mv_storage(sequence, header, state);
+                super::motion::motion_field_mv_storage(sequence, header, &state);
             let segment_ids = state.extract_segment_ids(header);
             let motion_state = super::frame::RefMotionState {
                 mf_ref_frames,
                 mf_mvs,
                 segment_ids,
             };
-            let mut planes =
-                state.extract_planes(sequence, header, &lr_frame.planes, &lr_frame.strides);
+            let mut planes = super::tile::output_planes(sequence, header, lr_frame);
             self.refs
-                .update_coded(sequence, header, &state.frame_cdfs, &motion_state, &planes);
+                .update_coded(sequence, header, state.frame_cdfs, motion_state, &planes);
             if let Some(tap) = &mut self.tap {
                 tap.frame(header);
             }
             if header.show_frame {
                 super::film_grain::apply_film_grain(sequence, &header.film_grain, &mut planes);
-                pictures.push((
+                self.pending.push((
                     spatial_id,
                     Picture {
                         depth: sequence.bit_depth as u8,

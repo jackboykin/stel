@@ -1,5 +1,6 @@
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::{Picture, Plane};
@@ -27,11 +28,11 @@ impl Nv12 {
                 .flat_map(|y| (left..left + width).map(move |x| (x, y)))
                 .map(|(x, y)| sample(x, y).into())
                 .collect();
-            Plane {
+            Arc::new(Plane {
                 width,
                 height: samples.len() / width.max(1),
                 samples,
-            }
+            })
         };
         let b = &self.bytes;
         let ((luma, luma_pitch), (chroma, chroma_pitch)) = (self.luma, self.chroma);

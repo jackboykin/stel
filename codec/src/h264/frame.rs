@@ -1,3 +1,4 @@
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -198,11 +199,11 @@ impl Frame {
                 .flat_map(|row| &plane.samples[row * plane.width + left..][..width])
                 .copied()
                 .collect();
-            Plane {
+            Arc::new(Plane {
                 width,
                 height: samples.len() / width.max(1),
                 samples,
-            }
+            })
         });
         Picture {
             depth: self.format.bit_depth[0].max(self.format.bit_depth[1]),
