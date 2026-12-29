@@ -3,6 +3,7 @@
 //! either. Undefined behaviour is not detected.
 
 mod alu;
+pub mod program;
 
 use std::collections::HashMap;
 
@@ -34,7 +35,7 @@ struct Inst {
     args: Vec<u32>,
 }
 
-pub struct Module {
+struct Module {
     insts: Vec<Inst>,
     typed: Vec<u32>,
     types: HashMap<u32, Type>,
@@ -75,15 +76,45 @@ fn join(words: &[u32]) -> u64 {
     words.iter().rev().fold(0, |v, &w| v << 32 | u64::from(w))
 }
 
-pub struct Dispatch {
+pub struct Case {
+    pub spv: Vec<u32>,
+    pub given: Option<u32>,
     pub groups: [u32; 3],
     pub push: Vec<u32>,
     pub buffers: Vec<Vec<u8>>,
-    pub steps: u64,
+}
+
+const STEPS: u64 = 1 << 20;
+
+pub struct Answer(Vec<Vec<u8>>);
+
+impl Case {
+    pub fn answer(&self) -> Answer {
+        Answer(Module::new(&self.spv, self.given).run(self))
+    }
+}
+
+impl Answer {
+    pub fn wrong(&self, left: &[Vec<u8>]) -> Option<String> {
+        let words = |b: &[u8]| -> Vec<u32> {
+            let words = b.as_chunks::<4>().0.iter();
+            words.map(|w| u32::from_le_bytes(*w)).collect()
+        };
+        let mut both = self.0.iter().zip(left).enumerate();
+        both.find_map(|(binding, (want, got))| {
+            let (want, got) = (words(want), words(got));
+            let at = got.iter().zip(&want).position(|(g, w)| g != w)?;
+            let n = got.iter().zip(&want).filter(|(g, w)| g != w).count();
+            let (g, w) = (got[at], want[at]);
+            Some(format!(
+                "{n} words wrong, the first {at} of buffer {binding}: {g:#x}, not {w:#x}"
+            ))
+        })
+    }
 }
 
 impl Module {
-    pub fn new(words: &[u32], spec: &[(u32, u64)]) -> Module {
+    fn new(words: &[u32], given: Option<u32>) -> Module {
         assert_eq!(words[0], 0x0723_0203, "not a SPIR-V module");
         let mut m = Module {
             insts: Vec::new(),
@@ -104,18 +135,17 @@ impl Module {
             let ty = if ty { args.next().unwrap_or(0) } else { 0 };
             let id = if id { args.next().unwrap_or(0) } else { 0 };
             let args = args.collect();
-            m.declare(&Inst { op, ty, id, args }, spec, inst);
+            m.declare(&Inst { op, ty, id, args }, given, inst);
             rest = after;
         }
         m
     }
 
-    fn declare(&mut self, i: &Inst, spec: &[(u32, u64)], inst: &[u32]) {
+    fn declare(&mut self, i: &Inst, given: Option<u32>, inst: &[u32]) {
         let (a, id) = (&i.args, i.id);
         self.typed[id as usize] = i.ty;
-        let spec_id = self.decoration(id, WHOLE, SPEC_ID);
-        let given = || spec.iter().find(|(s, _)| Some(*s) == spec_id);
-        let given = given().map(|&(_, v)| vec![v]);
+        let given = given.filter(|_| self.decoration(id, WHOLE, SPEC_ID) == Some(0));
+        let given = given.map(|v| vec![v.into()]);
         let ty = match i.op {
             15 if a[0] == 5 => {
                 self.main = a[1];
@@ -312,7 +342,7 @@ impl Module {
         }
     }
 
-    pub fn run(&self, d: &Dispatch) -> Vec<Vec<u8>> {
+    fn run(&self, d: &Case) -> Vec<Vec<u8>> {
         let mut buffers = d.buffers.clone();
         for z in 0..d.groups[2] {
             for y in 0..d.groups[1] {
@@ -324,7 +354,7 @@ impl Module {
         buffers
     }
 
-    fn group(&self, d: &Dispatch, group: [u32; 3], buffers: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    fn group(&self, d: &Case, group: [u32; 3], buffers: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         let bindings = buffers.len();
         let mut shared = buffers;
         shared.push(d.push.iter().flat_map(|w| w.to_le_bytes()).collect());
@@ -335,7 +365,6 @@ impl Module {
                 let global = std::array::from_fn(|k| group[k] * self.local[k] + local[k]);
                 Lane::new(
                     self,
-                    d,
                     bindings,
                     &mut shared,
                     [d.groups, group, local, global],
@@ -392,7 +421,6 @@ struct Lane<'a> {
 impl<'a> Lane<'a> {
     fn new(
         module: &'a Module,
-        d: &Dispatch,
         bindings: usize,
         shared: &mut Vec<Vec<u8>>,
         [groups, group, local, global]: [[u32; 3]; 4],
@@ -405,7 +433,7 @@ impl<'a> Lane<'a> {
             pc: module.at[&module.main] + 1,
             block: 0,
             calls: Vec::new(),
-            steps: d.steps,
+            steps: STEPS,
             done: false,
         };
         for (id, value) in lane.values.iter_mut().enumerate() {

@@ -6,6 +6,7 @@ mod copy;
 mod flow;
 mod launch;
 mod layout;
+mod programs;
 mod push;
 mod scratch;
 mod shared;
@@ -25,6 +26,7 @@ use stel_compiler::{
 use stel_core::gc::v12_0_regs as r;
 use stel_core::gc::v12_0_rsrc::{ImageView, Swizzle, border_swizzle};
 use stel_core::gc::v12_0_surface::Tiling;
+use stel_interp::Case;
 use stel_sim::{Buffer, Dispatch, Image, Output, run_compute};
 
 pub(crate) const LANES: usize = 64;
@@ -144,9 +146,9 @@ const UNWRITTEN: [&str; 2] = ["coop/halves", "subgroup/rows"];
 
 pub(crate) struct Shader {
     pub(crate) name: String,
-    pub(crate) spv: Arc<Vec<u32>>,
+    spv: Arc<Vec<u32>>,
     layout: PipelineLayoutDesc,
-    pub(crate) given: Option<u32>,
+    given: Option<u32>,
     waves: Vec<WaveSize>,
     made: [[OnceLock<ComputeShader>; 3]; 2],
 }
@@ -250,24 +252,55 @@ impl Shader {
     }
 
     pub(crate) fn run(&self, d: &Dispatch) -> Output {
+        self.held(d, |_| None)
+    }
+
+    fn held(&self, d: &Dispatch, wrong: impl Fn(&Output) -> Option<String>) -> Output {
         let mut first: Option<Output> = None;
         for &wave in &self.waves {
             for (budget, regs) in self.budgets(wave).iter().enumerate() {
-                let label = || format!("{} {wave:?} {regs:?} push {:x?}", self.name, d.push);
+                let label = || {
+                    format!(
+                        "{} given {:x?} push {:x?} {wave:?} {regs:?}",
+                        self.name, self.given, d.push
+                    )
+                };
                 let out = run_compute(self.compiled(wave, budget), d);
                 let out = out.unwrap_or_else(|e| panic!("{}: {e}", label()));
                 let read = out.undefined.is_empty() || UNWRITTEN.contains(&self.name.as_str());
                 assert!(read, "{}: unwritten at {:?}", label(), out.undefined);
+                if let Some(why) = wrong(&out) {
+                    panic!("{}: {why}", label());
+                }
                 let Some(first) = &first else {
                     first = Some(out);
                     continue;
                 };
-                assert!(out.buffers == first.buffers, "{}: another answer", label());
-                assert!(out.images == first.images, "{}: another image", label());
+                assert!(
+                    out.buffers == first.buffers,
+                    "{}: not the first answer",
+                    label()
+                );
+                assert!(
+                    out.images == first.images,
+                    "{}: not the first image",
+                    label()
+                );
             }
         }
         first.unwrap()
     }
+}
+
+pub(crate) fn right(name: &str, case: &Case) -> Shader {
+    let kinds = vec![BindingKind::SingleSlot; case.buffers.len()];
+    let push_bytes = size_of_val(&case.push[..]) as u32;
+    let mut sh = Shader::of(name, Arc::new(case.spv.clone()), &kinds, push_bytes);
+    sh.given = case.given;
+    let d = dispatch(case.groups, case.buffers.clone(), case.push.clone());
+    let answer = case.answer();
+    sh.held(&d, |left| answer.wrong(&left.buffers));
+    sh
 }
 
 pub(crate) fn run(name: &str, groups: [u32; 3], slots: usize, wave: WaveSize) -> Vec<u32> {

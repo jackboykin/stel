@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer IA { uint ia[]; };
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  ou[i] = 7u;
+  switch (i) {
+    case 0:
+      for (uint k = 0; k < 31u; k++) return;
+  }
+  ou[i] = ia[i];
+}

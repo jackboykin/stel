@@ -1,6 +1,6 @@
 use stel_compiler::ComputeShader;
 use stel_compiler::gfx12::decode::Op;
-use stel_interp::Module;
+use stel_interp::Case;
 
 use crate::{LANES, Shader, bytes, dispatch, words};
 
@@ -34,24 +34,15 @@ fn builds(name: &str) -> Vec<Shader> {
     [shader(name)].into_iter().chain(small).collect()
 }
 
-fn right(sh: Shader, push: [u32; 2]) -> Shader {
-    let given: Vec<(u32, u64)> = sh.given.iter().map(|&v| (0, v.into())).collect();
-    let d = stel_interp::Dispatch {
+fn right(sh: &Shader, given: Option<u32>, push: [u32; 2]) -> Shader {
+    let case = Case {
+        spv: sh.spv.to_vec(),
+        given,
         groups: [1; 3],
         push: push.to_vec(),
         buffers: buffers(),
-        steps: 1 << 20,
     };
-    let want = words(&Module::new(&sh.spv, &given).run(&d)[1]);
-    for (k, (got, want)) in outputs(&sh, push).iter().zip(want).enumerate() {
-        let (name, lane) = (&sh.name, k % LANES);
-        let x = inputs()[lane];
-        assert_eq!(
-            *got, want,
-            "{name} {given:?} push {push:x?} lane {lane} input {x:#x}"
-        );
-    }
-    sh
+    crate::right(&sh.name, &case)
 }
 
 macro_rules! judged {
@@ -60,7 +51,9 @@ macro_rules! judged {
             #[test]
             fn $test() {
                 for sh in builds($name) {
-                    $pushes.into_iter().fold(sh, right);
+                    for push in $pushes {
+                        right(&sh, None, push);
+                    }
                 }
             }
         )*
@@ -120,6 +113,10 @@ judged! {
     undefined_handles_and_unsized_arrays_hold_nothing: "undefs" [[0, 0]];
     a_count_lanes_leave_with_apart_in_a_branch_always_taken: "counttaken" [[0, 1], [0, 5]];
     a_value_made_of_a_count_is_kept_by_lanes_that_leave_apart: "turnkept" [[0, 0], [1, 0], [2, 0], [3, 0]];
+    a_lane_number_outlives_a_loop_no_value_leaves: "headless" [[0, 0]];
+    one_lane_returns_from_a_loop_it_alone_entered: "onereturns" [[0, 0]];
+    lanes_leave_a_loop_by_returning_breaking_and_running_out: "leavesapart" [[0, 0]];
+    lanes_go_from_one_case_s_test_to_the_next: "switchlanes" [[0, 0]];
 }
 
 fn count(sh: &Shader, of: impl Fn(&Op) -> bool) -> Vec<usize> {
@@ -191,7 +188,7 @@ fn sizes(
     size: fn(&ComputeShader) -> usize,
 ) -> Vec<Vec<usize>> {
     let of = |build: usize, v| {
-        let sh = right(builds(name).swap_remove(build).given(v), push);
+        let sh = right(&builds(name)[build], Some(v), push);
         sh.each().into_iter().map(size).collect::<Vec<_>>()
     };
     let mut all = Vec::new();
@@ -230,7 +227,7 @@ fn a_test_a_constant_side_decides_is_decided() {
         .into_iter()
         .flat_map(|s| builds("decided").into_iter().map(move |b| (b, s)))
     {
-        let masked = count(&right(sh.given(s), [0, 0]), masks);
+        let masked = count(&right(&sh, Some(s), [0, 0]), masks);
         assert!(
             masked.iter().all(|&n| (n == 0) == (s != 7)),
             "S {s}: {masked:?}"
@@ -242,7 +239,7 @@ fn a_test_a_constant_side_decides_is_decided() {
 fn what_nothing_reaches_is_left_out() {
     builds("early")
         .into_iter()
-        .for_each(|sh| drop(right(sh.given(1), [0, 0])));
+        .for_each(|sh| drop(right(&sh, Some(1), [0, 0])));
     let branches = count(&shader("early_o").given(1), |op| *op == Op::SBranch);
     assert_eq!(branches, [0, 0], "a branch is left around nothing");
 }
@@ -252,7 +249,7 @@ fn a_short_loop_asked_to_unroll_is_flat() {
     for n in [4, 16] {
         builds("asked")
             .into_iter()
-            .for_each(|sh| drop(right(sh.given(n), [0, 0])));
+            .for_each(|sh| drop(right(&sh, Some(n), [0, 0])));
         let branch = |op: &Op| op.name().starts_with("s_cbranch") || *op == Op::SBranch;
         let branches = count(&shader("asked_o").given(n), branch);
         assert!(

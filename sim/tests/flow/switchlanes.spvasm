@@ -1,0 +1,112 @@
+; Lanes that leave a loop from one case of a switch, while the rest go on
+; from test to test, past a value one of them alone still wants.
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %in DescriptorSet 0
+               OpDecorate %in Binding 0
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %step SpecId 0
+       %void = OpTypeVoid
+       %bool = OpTypeBool
+       %uint = OpTypeInt 32 0
+         %u0 = OpConstant %uint 0
+         %u2 = OpConstant %uint 2
+         %u7 = OpConstant %uint 7
+         %u8 = OpConstant %uint 8
+       %step = OpSpecConstant %uint 3
+      %eight = OpTypeArray %uint %u8
+     %zeros = OpConstantNull %eight
+      %words = OpTypeRuntimeArray %uint
+      %block = OpTypeStruct %words
+     %blocks = OpTypePointer StorageBuffer %block
+         %in = OpVariable %blocks StorageBuffer
+       %word = OpTypePointer StorageBuffer %uint
+     %eights = OpTypePointer Function %eight
+      %local = OpTypePointer Function %uint
+      %uint3 = OpTypeVector %uint 3
+      %input = OpTypePointer Input %uint3
+        %gid = OpVariable %input Input
+         %fn = OpTypeFunction %void
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+       %held = OpVariable %eights Function %zeros
+        %ids = OpLoad %uint3 %gid
+       %lane = OpCompositeExtract %uint %ids 0
+       %from = OpAccessChain %word %in %u0 %lane
+      %given = OpLoad %uint %from
+        %low = OpBitwiseAnd %uint %lane %u7
+               OpBranch %outer
+      %outer = OpLabel
+       %kept = OpPhi %uint %u2 %entry %made %outer_next
+          %k = OpPhi %uint %u0 %entry %step %outer_next
+     %k_goes = OpULessThan %bool %k %u2
+               OpLoopMerge %end %outer_next None
+               OpBranchConditional %k_goes %outer_body %end
+ %outer_body = OpLabel
+               OpBranch %inner
+      %inner = OpLabel
+       %made = OpPhi %uint %u2 %outer_body %next_made %inner_next
+          %j = OpPhi %uint %u0 %outer_body %step %inner_next
+     %j_goes = OpULessThan %bool %j %u2
+               OpLoopMerge %inner_end %inner_next None
+               OpBranchConditional %j_goes %inner_body %inner_end
+ %inner_body = OpLabel
+               OpSelectionMerge %chosen None
+               OpSwitch %lane %others 1 %first 2 %second 3 %third
+     %others = OpLabel
+               OpBranch %chosen
+      %first = OpLabel
+       %slot = OpAccessChain %local %held %lane
+       %read = OpLoad %uint %slot
+         %by = OpSMod %uint %lane %low
+       %none = OpIEqual %bool %by %u0
+               OpSelectionMerge %divided None
+               OpBranchConditional %none %divides %passes
+    %divides = OpLabel
+   %quotient = OpUDiv %uint %u0 %given
+               OpBranch %divided
+     %passes = OpLabel
+               OpBranch %divided
+    %divided = OpLabel
+       %part = OpPhi %uint %quotient %divides %read %passes
+               OpBranch %chosen
+     %second = OpLabel
+               OpBranch %inner_end
+      %third = OpLabel
+               OpBranch %chosen
+     %chosen = OpLabel
+     %choice = OpPhi %uint %u0 %others %part %divided %u0 %third
+         %of = OpBitwiseAnd %uint %given %u7
+               OpSelectionMerge %again None
+               OpSwitch %of %most 1 %one
+       %most = OpLabel
+               OpBranch %one
+        %one = OpLabel
+     %fallen = OpPhi %uint %choice %chosen %u2 %most
+               OpBranch %again
+      %again = OpLabel
+               OpSelectionMerge %inner_last None
+               OpSwitch %lane %inner_last 0 %zeroth
+     %zeroth = OpLabel
+         %at = OpAccessChain %local %held %lane
+               OpStore %at %u0
+               OpBranch %inner_last
+ %inner_last = OpLabel
+       %last = OpPhi %uint %fallen %again %kept %zeroth
+               OpBranch %inner_next
+ %inner_next = OpLabel
+  %next_made = OpCopyObject %uint %last
+               OpBranch %inner
+  %inner_end = OpLabel
+               OpBranch %outer_next
+ %outer_next = OpLabel
+               OpBranch %outer
+        %end = OpLabel
+               OpStore %from %kept
+               OpReturn
+               OpFunctionEnd

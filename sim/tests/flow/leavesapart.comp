@@ -1,0 +1,25 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 1) buffer OU { uint ou[]; };
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  uint x = 5u;
+  switch (i) {
+    default:
+      for (uint k = 0; k < 2u; k++) {
+        switch (i & 7u) {
+          case 0: return;
+          case 1: x = 2u; break;
+          case 2: x = 3u;
+          case 3: continue;
+        }
+        break;
+      }
+      ou[i] = x + 1u;
+      return;
+    case 1: break;
+    case 2: break;
+    case 3: break;
+    case 4: break;
+  }
+}
