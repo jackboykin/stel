@@ -281,6 +281,14 @@ impl Vsharp {
     }
 }
 
+/// What a register or memory holds before a shader writes it. Never zero and
+/// never the same twice, so that reading it by mistake shows.
+pub(crate) fn leftover(place: usize, lane: usize) -> u32 {
+    let x = (place as u32) << 6 | lane as u32;
+    let x = (x ^ 0x5eed_1e55).wrapping_mul(0x9e37_79b1);
+    (x ^ x >> 15).wrapping_mul(0x85eb_ca77) | 1
+}
+
 pub(crate) struct Wave {
     size: WaveSize,
     sgpr: [u32; 128],
@@ -323,12 +331,20 @@ impl Wave {
     pub(crate) fn new(size: WaveSize, vgprs: usize, scratch_en: bool) -> Wave {
         Wave {
             size,
-            sgpr: [0; 128],
-            vgpr: vec![0; vgprs * size.lanes() as usize],
+            sgpr: core::array::from_fn(|r| {
+                if r == usize::from(NULL) {
+                    0
+                } else {
+                    leftover(r, 0)
+                }
+            }),
+            vgpr: (0..vgprs)
+                .flat_map(|r| (0..size.lanes()).map(move |lane| leftover(128 + r, lane as usize)))
+                .collect(),
             sdef: 1 << NULL,
             vdef: vec![0; vgprs],
             scratch: vec![Vec::new(); if scratch_en { size.lanes() as usize } else { 0 }],
-            scc: false,
+            scc: true,
             scc_written: true,
             pc: 0,
             steps: 0,
@@ -1337,8 +1353,10 @@ impl Wave {
                     i.op.name()
                 )));
             }
-            if is_store && self.scratch[lane].len() < end {
-                self.scratch[lane].resize(end, 0);
+            if self.scratch[lane].len() < end {
+                let held = self.scratch[lane].len().div_ceil(4);
+                let more = (held..end.div_ceil(4)).flat_map(|at| leftover(at, lane).to_le_bytes());
+                self.scratch[lane].extend(more);
             }
             for k in 0..n {
                 let a = base + 4 * k;
@@ -1347,9 +1365,7 @@ impl Wave {
                     self.scratch[lane][a..a + bytes].copy_from_slice(&x.to_le_bytes()[..bytes]);
                 } else if let Dst::Vgpr(vdst) = i.dst {
                     let mut w = [0u8; 4];
-                    if let Some(src) = self.scratch[lane].get(a..a + bytes) {
-                        w[..bytes].copy_from_slice(src);
-                    }
+                    w[..bytes].copy_from_slice(&self.scratch[lane][a..a + bytes]);
                     self.put_v(usize::from(vdst) + k, lane, u32::from_le_bytes(w))?;
                 }
             }

@@ -444,7 +444,8 @@ pub fn launch(l: &Launch, mem: &mut dyn Space) -> Result<Notes, SimError> {
     let mut notes = Notes::default();
     let ids = |k: usize| l.first[k]..l.end[k];
     for id in ids(2).flat_map(|z| ids(1).flat_map(move |y| ids(0).map(move |x| [x, y, z]))) {
-        let mut lds = vec![0u8; c.lds_bytes];
+        let dwords = (0..c.lds_bytes / 4).map(|at| exec::leftover(at, 0));
+        let mut lds: Vec<u8> = dwords.flat_map(u32::to_le_bytes).collect();
         let mut env = Env::new(&mut *mem, &mut lds, &mut notes.approximate);
         let mut ws = waves(l, &c, id);
         run_group(&mut ws, &mut prog, &mut env, l.max_steps)?;
