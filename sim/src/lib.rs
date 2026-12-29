@@ -11,6 +11,7 @@ pub mod cp;
 mod exec;
 mod image;
 mod math;
+pub mod ngg;
 mod valu;
 
 use alloc::string::String;
@@ -241,25 +242,27 @@ fn user_data(sh: &ComputeShader, d: &Dispatch, l: &mut Layout, sets: &[u64]) -> 
             put(g.saturating_add(k as u8), n);
         }
     }
-    match ud.push {
-        PushLoc::None => {}
-        PushLoc::Inline { sgpr, dwords } => {
-            for k in 0..dwords {
-                put(
-                    sgpr.saturating_add(k),
-                    d.push.get(usize::from(k)).copied().unwrap_or(0),
-                );
-            }
-        }
-        PushLoc::Indirect { sgpr } => {
-            let mut bytes: Vec<u8> = d.push.iter().flat_map(|w| w.to_le_bytes()).collect();
-            bytes.resize(bytes.len().max(PUSH_BYTES), 0);
-            let va = l.map(bytes);
-            put(sgpr, va as u32);
-            put(sgpr.saturating_add(1), (va >> 32) as u32);
-        }
+    if let Some((at, words)) = pushed(ud.push, &d.push, l) {
+        (at..).zip(words).for_each(|(at, w)| put(at, w));
     }
     u
+}
+
+fn pushed(loc: PushLoc, push: &[u32], l: &mut Layout) -> Option<(u8, Vec<u32>)> {
+    match loc {
+        PushLoc::None => None,
+        PushLoc::Inline { sgpr, dwords } => {
+            let mut words = push.to_vec();
+            words.resize(dwords.into(), 0);
+            Some((sgpr, words))
+        }
+        PushLoc::Indirect { sgpr } => {
+            let mut bytes: Vec<u8> = push.iter().flat_map(|w| w.to_le_bytes()).collect();
+            bytes.resize(bytes.len().max(PUSH_BYTES), 0);
+            let va = l.map(bytes);
+            Some((sgpr, vec![va as u32, (va >> 32) as u32]))
+        }
+    }
 }
 
 struct Config {
@@ -437,6 +440,11 @@ pub struct Notes {
     pub undefined: Vec<usize>,
 }
 
+fn unwritten(bytes: usize) -> Vec<u8> {
+    let dwords = (0..bytes / 4).map(|at| exec::leftover(at, 0));
+    dwords.flat_map(u32::to_le_bytes).collect()
+}
+
 pub fn launch(l: &Launch, mem: &mut dyn Space) -> Result<Notes, SimError> {
     let c = config(l)?;
     let fp = valu::Fp::from_float_mode(field(l.rsrc[0], d::COMPUTE_PGM_RSRC1_FLOAT_MODE))?;
@@ -444,8 +452,7 @@ pub fn launch(l: &Launch, mem: &mut dyn Space) -> Result<Notes, SimError> {
     let mut notes = Notes::default();
     let ids = |k: usize| l.first[k]..l.end[k];
     for id in ids(2).flat_map(|z| ids(1).flat_map(move |y| ids(0).map(move |x| [x, y, z]))) {
-        let dwords = (0..c.lds_bytes / 4).map(|at| exec::leftover(at, 0));
-        let mut lds: Vec<u8> = dwords.flat_map(u32::to_le_bytes).collect();
+        let mut lds = unwritten(c.lds_bytes);
         let mut env = Env::new(&mut *mem, &mut lds, &mut notes.approximate);
         let mut ws = waves(l, &c, id);
         run_group(&mut ws, &mut prog, &mut env, l.max_steps)?;

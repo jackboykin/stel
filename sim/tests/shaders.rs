@@ -4,6 +4,7 @@ mod address;
 mod coop;
 mod copy;
 mod flow;
+mod geometry;
 mod launch;
 mod layout;
 mod programs;

@@ -11,8 +11,8 @@ use core::cell::Cell;
 
 use stel_compiler::WaveSize;
 use stel_compiler::gfx12::decode::{
-    self, DIM_2D, DIM_2D_ARRAY, DIM_2D_MSAA, DIM_2D_MSAA_ARRAY, DIM_CUBE, Dst, EXEC_LO, Inst, NULL,
-    Op, Src, Unit, VCC_LO,
+    self, DIM_2D, DIM_2D_ARRAY, DIM_2D_MSAA, DIM_2D_MSAA_ARRAY, DIM_CUBE, Dst, EXEC_LO, Inst, M0,
+    NULL, Op, Src, Unit, VCC_LO,
 };
 
 use crate::SimError;
@@ -289,7 +289,23 @@ pub(crate) fn leftover(place: usize, lane: usize) -> u32 {
     (x ^ x >> 15).wrapping_mul(0x85eb_ca77) | 1
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Sent {
+    Export {
+        lane: usize,
+        target: u8,
+        enabled: u8,
+        done: bool,
+        words: [u32; 4],
+    },
+    Message {
+        which: u16,
+        m0: u32,
+    },
+}
+
 pub(crate) struct Wave {
+    pub sent: Vec<Sent>,
     size: WaveSize,
     sgpr: [u32; 128],
     vgpr: Vec<u32>,
@@ -330,6 +346,7 @@ fn on(mut mask: u64) -> impl Iterator<Item = usize> {
 impl Wave {
     pub(crate) fn new(size: WaveSize, vgprs: usize, scratch_en: bool) -> Wave {
         Wave {
+            sent: Vec::new(),
             size,
             sgpr: core::array::from_fn(|r| {
                 if r == usize::from(NULL) {
@@ -526,7 +543,8 @@ impl Wave {
             Unit::Image => self.image(i, env).map(|_| Flow::Next)?,
             Unit::Global => self.global(i, env.mem).map(|_| Flow::Next)?,
             Unit::Scratch => self.scratch(i).map(|_| Flow::Next)?,
-            Unit::Sopp | Unit::Export | Unit::LdsDir => {
+            Unit::Export => self.export(i).map(|_| Flow::Next)?,
+            Unit::Sopp | Unit::LdsDir => {
                 return Err(SimError::Unsupported(format!(
                     "{} at byte {:#x}",
                     i.op.name(),
@@ -558,6 +576,25 @@ impl Wave {
         d < VCC_LO
     }
 
+    fn export(&mut self, i: &Inst) -> Result<(), SimError> {
+        for lane in on(self.exec()) {
+            let mut words = [0; 4];
+            for (k, word) in words.iter_mut().enumerate() {
+                if i.exp.en >> k & 1 != 0 {
+                    *word = self.v(usize::from(i.exp.vsrc[k]), lane)?;
+                }
+            }
+            self.sent.push(Sent::Export {
+                lane,
+                target: i.exp.target,
+                enabled: i.exp.en,
+                done: i.exp.done,
+                words,
+            });
+        }
+        Ok(())
+    }
+
     fn sopp(&mut self, i: &Inst) -> Result<Flow, SimError> {
         let vcc = || self.mask(Src::Sgpr(VCC_LO));
         let taken = match i.op {
@@ -572,6 +609,11 @@ impl Wave {
             Op::SBarrierWait if i.imm == 0xffff => {
                 self.pc += 1;
                 return Ok(Flow::Wait);
+            }
+            Op::SSendmsg => {
+                let m0 = self.read(Src::Sgpr(M0), 0)?;
+                self.sent.push(Sent::Message { which: i.imm, m0 });
+                false
             }
             Op::SBarrierWait | Op::SCodeEnd => {
                 return Err(SimError::Unsupported(format!(
@@ -1175,6 +1217,7 @@ impl Wave {
                 | Op::BufferStoreB128
                 | Op::BufferStoreB8
                 | Op::BufferStoreB16
+                | Op::BufferStoreFormatXyzw
         );
         let load = matches!(
             i.op,
@@ -1267,7 +1310,8 @@ impl Wave {
     fn global(&mut self, i: &Inst, mem: &mut dyn Space) -> Result<(), SimError> {
         let is_store = i.op.is(decode::STORE);
         let is_atomic = i.op.is(decode::ATOMIC);
-        if is_atomic && i.op.shape().mem != 4 {
+        let ordered = i.op == Op::GlobalAtomicOrderedAddB64;
+        if is_atomic && i.op.shape().mem != 4 && !ordered {
             return Err(SimError::Unsupported(format!(
                 "{} at byte {:#x}",
                 i.op.name(),
@@ -1287,6 +1331,24 @@ impl Wave {
                 u64::from(self.v(va, lane)?) | (u64::from(self.v(va + 1, lane)?) << 32)
             };
             let addr = base.wrapping_add(i64::from(m.offset as i32) as u64);
+            if ordered {
+                // Adds to the pair's value, and steps its id, on that id's turn.
+                let mut pair = [0u8; 8];
+                mem.read(addr, &mut pair)?;
+                let old = u64::from_le_bytes(pair);
+                let src = usize::from(m.data);
+                let (id, more) = (self.v(src, lane)?, self.v(src + 1, lane)?);
+                if old as u32 == id {
+                    let value = ((old >> 32) as u32).wrapping_add(more);
+                    let next = u64::from(value) << 32 | u64::from((id + 1) & 0xfff);
+                    mem.write(addr, &next.to_le_bytes())?;
+                }
+                if let Dst::Vgpr(vdst) = i.dst {
+                    self.put_v(usize::from(vdst), lane, old as u32)?;
+                    self.put_v(usize::from(vdst) + 1, lane, (old >> 32) as u32)?;
+                }
+                continue;
+            }
             if is_atomic {
                 let src = usize::from(m.data);
                 let mut w = [0u8; 4];
