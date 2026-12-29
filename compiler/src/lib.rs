@@ -745,18 +745,19 @@ OpFunctionEnd
     }
 
     fn subgroup_listing(wave: WaveSize) -> String {
-        let shaders: [&[u8]; 6] = [
-            include_bytes!("../../sim/tests/subgroup/arith.spv"),
-            include_bytes!("../../sim/tests/subgroup/ballot.spv"),
-            include_bytes!("../../sim/tests/subgroup/rows.spv"),
-            include_bytes!("../../sim/tests/subgroup/shuffle.spv"),
-            include_bytes!("../../sim/tests/subgroup/tail.spv"),
-            include_bytes!("../../sim/tests/subgroup/wide.spv"),
+        let shaders: [&str; 6] = [
+            include_str!("../../sim/tests/subgroup/arith.comp"),
+            include_str!("../../sim/tests/subgroup/ballot.comp"),
+            include_str!("../../sim/tests/subgroup/rows.comp"),
+            include_str!("../../sim/tests/subgroup/shuffle.comp"),
+            include_str!("../../sim/tests/subgroup/tail.comp"),
+            include_str!("../../sim/tests/subgroup/wide.comp"),
         ];
         let (spec, layout) = (Spec::default(), ssbo_layout(1, 0));
         let mut text = String::new();
         for spv in shaders {
-            let sh = compile_compute(&words(spv), "main", &spec, &layout, wave)
+            let spv = compile_glsl_stage("comp", spv);
+            let sh = compile_compute(&spv, "main", &spec, &layout, wave)
                 .unwrap_or_else(|e| panic!("{wave:?}: {e}"));
             text += &disassemble_at(wave, &sh.code[..sh.exec_size / 4]);
         }
@@ -773,18 +774,18 @@ OpFunctionEnd
     #[test]
     fn a_matrix_product_is_spelt_as_its_wave_holds_a_matrix() {
         struct Product {
-            spv: &'static [u8],
+            source: &'static str,
             name: &'static str,
             packed: u8,
         }
         let products = [
             Product {
-                spv: include_bytes!("../../sim/tests/coop/rows.spv"),
+                source: include_str!("../../sim/tests/coop/rows.comp"),
                 name: "v_wmma_f32_16x16x16_f16",
                 packed: 2,
             },
             Product {
-                spv: include_bytes!("../../sim/tests/coop/bytes.spv"),
+                source: include_str!("../../sim/tests/coop/bytes.comp"),
                 name: "v_wmma_i32_16x16x16_iu8",
                 packed: 4,
             },
@@ -798,8 +799,14 @@ OpFunctionEnd
         let (spec, layout) = (Spec::default(), ssbo_layout(1, 0));
         for (of, wave) in products.iter().flat_map(|p| WaveSize::BOTH.map(|w| (p, w))) {
             let name = of.name;
-            let sh = compile_compute(&words(of.spv), "main", &spec, &layout, wave)
-                .unwrap_or_else(|e| panic!("{name} at {wave:?}: {e}"));
+            let sh = compile_compute(
+                &compile_glsl_stage("comp", of.source),
+                "main",
+                &spec,
+                &layout,
+                wave,
+            )
+            .unwrap_or_else(|e| panic!("{name} at {wave:?}: {e}"));
             let dis = disassemble_at(wave, &sh.code[..sh.exec_size / 4]);
             let (_, operands) = (dis.lines().find_map(|l| l.split_once(name)))
                 .unwrap_or_else(|| panic!("no {name} at {wave:?}:\n{dis}"));
@@ -2437,7 +2444,7 @@ OpFunctionEnd
 
     #[test]
     fn loop_back_edge_resolves_valu_read_sgpr_hazard() {
-        let spv = words(include_bytes!("../../sim/tests/flow/scalarout_o.spv"));
+        let spv = compile_glsl_stage("comp", include_str!("../../sim/tests/flow/scalarout.comp"));
         let sh = compile_compute(
             &spv,
             "main",
