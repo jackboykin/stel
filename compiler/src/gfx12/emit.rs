@@ -101,60 +101,50 @@ fn each_register_operand(op: &Op, mut f: impl FnMut(Val)) {
 pub fn emit_compute(lc: &LoweredCompute, ra: &RegAlloc) -> Result<ComputeShader, CompileError> {
     let func = &lc.func;
     let scratch_bytes_per_wave = func.scratch_bytes_per_wave()?;
-    let EmittedCode {
-        code,
-        exec_size,
-        num_sgprs,
-        num_vgprs,
-    } = emit_raw(func, ra)?;
+    let out = emit_raw(func, ra)?;
     let rsrc = compute_pgm_rsrc(&ComputeRsrcConfig {
         wave: func.wave,
-        num_vgprs,
+        num_vgprs: out.num_vgprs,
         user_sgprs: lc.user_data.count as u32,
         uses_tgid: func.uses_tgid,
         uses_tidig: func.uses_tidig,
         lds_bytes: func.lds_bytes,
         scratch: scratch_bytes_per_wave > 0,
-        exec_size_bytes: exec_size,
+        exec_size_bytes: out.exec_size,
     });
     let resource_limits = compute_resource_limits(func.workgroup, func.wave);
 
     Ok(ComputeShader {
         wave: func.wave,
-        code,
-        exec_size,
+        code: out.code,
+        exec_size: out.exec_size,
         rsrc,
         resource_limits,
         workgroup: func.workgroup,
         user_data: lc.user_data,
         lds_bytes: func.lds_bytes,
         scratch_bytes_per_wave,
-        num_sgprs,
-        num_vgprs,
+        num_sgprs: out.num_sgprs,
+        num_vgprs: out.num_vgprs,
     })
 }
 
 pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, CompileError> {
     let scratch_bytes_per_wave = lv.func.scratch_bytes_per_wave()?;
-    let EmittedCode {
-        code,
-        exec_size,
-        num_sgprs,
-        num_vgprs,
-    } = emit_raw(&lv.func, ra)?;
+    let out = emit_raw(&lv.func, ra)?;
     let user_sgprs = lv.user_data.count as u32;
     let rsrc = gs_pgm_rsrc(
-        num_vgprs,
+        out.num_vgprs,
         user_sgprs,
         lv.uses_instance_id,
         lv.prim_param.is_some(),
         lv.func.lds_bytes,
         scratch_bytes_per_wave > 0,
-        exec_size,
+        out.exec_size,
     );
     Ok(VertexShader {
-        code,
-        exec_size,
+        code: out.code,
+        exec_size: out.exec_size,
         rsrc,
         user_data: lv.user_data,
         inputs: lv.inputs,
@@ -162,28 +152,23 @@ pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, Co
         prim_param: lv.prim_param,
         subgroup_verts: lv.subgroup_verts,
         scratch_bytes_per_wave,
-        num_sgprs,
-        num_vgprs,
+        num_sgprs: out.num_sgprs,
+        num_vgprs: out.num_vgprs,
     })
 }
 
 pub fn emit_pixel(lp: &LoweredPixel, ra: &RegAlloc) -> Result<PixelShader, CompileError> {
     let scratch_bytes_per_wave = lp.func.scratch_bytes_per_wave()?;
-    let EmittedCode {
-        code,
-        exec_size,
-        num_sgprs,
-        num_vgprs,
-    } = emit_raw(&lp.func, ra)?;
+    let out = emit_raw(&lp.func, ra)?;
     let rsrc = ps_pgm_rsrc(
-        num_vgprs,
+        out.num_vgprs,
         lp.user_data.count as u32,
         scratch_bytes_per_wave > 0,
-        exec_size,
+        out.exec_size,
     );
     Ok(PixelShader {
-        code,
-        exec_size,
+        code: out.code,
+        exec_size: out.exec_size,
         rsrc,
         user_data: lp.user_data,
         spi_ps_input_ena: lp.spi_ps_input_ena,
@@ -198,8 +183,8 @@ pub fn emit_pixel(lp: &LoweredPixel, ra: &RegAlloc) -> Result<PixelShader, Compi
         writes_memory: lp.writes_memory,
         per_sample: lp.per_sample,
         scratch_bytes_per_wave,
-        num_sgprs,
-        num_vgprs,
+        num_sgprs: out.num_sgprs,
+        num_vgprs: out.num_vgprs,
     })
 }
 
@@ -213,26 +198,20 @@ struct EmittedCode {
 fn emit_raw(func: &Function, ra: &RegAlloc) -> Result<EmittedCode, CompileError> {
     let mut e = Emitter::new(func, ra);
     e.emit_function()?;
-    let used_scratch_vgpr = e.used_scratch_vgpr;
-    let used_scratch_sgpr = e.used_scratch_sgpr;
     let assembled = |err| CompileError::new(format!("gfx12 assembly failed: {err}"));
     e.asm.settle(func.wave).map_err(assembled)?;
     e.asm.pair_vopd(func.wave).map_err(assembled)?;
     e.asm.delay_alu(func.wave).map_err(assembled)?;
-    let (code, exec_size) = e.asm.finish().map_err(assembled)?;
+    let (code, exec_size) = core::mem::replace(&mut e.asm, Asm::new())
+        .finish()
+        .map_err(assembled)?;
 
-    let num_vgprs = if used_scratch_vgpr {
-        ra.num_vgprs.max(ra.scratch_vgpr as u32 + 1)
-    } else {
-        ra.num_vgprs
-    }
-    .max(1);
-    let num_sgprs = if used_scratch_sgpr {
-        ra.num_sgprs.max(ra.scratch_sgpr as u32 + 1)
-    } else {
-        ra.num_sgprs
-    }
-    .max(1);
+    let with = |own: u32, used: bool, scratch: u8| {
+        let scratch = if used { u32::from(scratch) + 1 } else { 1 };
+        own.max(scratch)
+    };
+    let num_vgprs = with(ra.num_vgprs, e.used_scratch_vgpr, ra.scratch_vgpr);
+    let num_sgprs = with(ra.num_sgprs, e.used_scratch_sgpr, ra.scratch_sgpr);
     if num_vgprs > u32::from(MAX_VGPRS) {
         return Err(CompileError::new(format!(
             "gfx12 emit: VGPR count {num_vgprs} exceeds hardware limit {MAX_VGPRS}"
@@ -493,7 +472,7 @@ impl<'a> Emitter<'a> {
         } else if commutative && let Some(va) = a.vgpr_index() {
             self.asm.vop2(vop2_op, vdst, b, va);
         } else {
-            self.emit_vop3(vop2_op, vdst, a, b, Src::imm_u32(0), Vop3Mods::default());
+            self.emit_vop3(vop2_op, vdst, a, b, Src::imm_u32(0));
         }
     }
 
@@ -503,9 +482,10 @@ impl<'a> Emitter<'a> {
     /// that one goes to the scratch sgpr, which the bus then has room for.
     /// The third operand may be a lane mask (`v_cndmask_b32`), which must stay
     /// scalar, so it takes its place on the bus first.
-    fn emit_vop3(&mut self, vop3_op: d::Op, dst: u8, a: Src, b: Src, c: Src, mods: Vop3Mods) {
+    fn emit_vop3(&mut self, op: d::Op, dst: u8, a: Src, b: Src, c: Src) {
         let [a, b, c] = self.valu_sources([a, b, c]);
-        self.asm.vop3(vop3_op, Dst::Vgpr(dst), [a, b, c], mods);
+        self.asm
+            .vop3(op, Dst::Vgpr(dst), [a, b, c], Vop3Mods::default());
     }
 
     fn valu_sources(&mut self, [mut a, mut b, mut c]: [Src; 3]) -> [Src; 3] {
@@ -574,6 +554,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_function(&mut self) -> Result<(), CompileError> {
+        let ra = self.ra;
         let order = layout(self.func);
         for (at, &bi) in order.iter().enumerate() {
             self.asm.bind(self.labels[bi]);
@@ -581,12 +562,9 @@ impl<'a> Emitter<'a> {
             let cur = BlockId(bi);
             self.cur_locs = self.ra.block_entry(cur);
             for (ii, inst) in blk.insts.iter().enumerate() {
-                if let Some(reloc) = self.ra.inst_relocs.get(&(cur, ii)) {
-                    let copies = reloc.copies.clone();
-                    self.emit_copy_list(&copies)?;
-                    for &(v, l) in &reloc.moves {
-                        self.cur_locs.insert(v, l);
-                    }
+                if let Some(reloc) = ra.inst_relocs.get(&(cur, ii)) {
+                    self.emit_copy_list(&reloc.copies)?;
+                    self.cur_locs.extend(reloc.moves.iter().copied());
                 }
                 self.emit_inst(inst.dst, &inst.op)?;
             }
@@ -640,29 +618,20 @@ impl<'a> Emitter<'a> {
         a: (d::Op, BlockId),
         b: (d::Op, BlockId),
     ) -> Result<(), CompileError> {
-        let copies_a = self.ra.edge_copies.get(&(cur, a.1)).cloned();
-        let copies_b = self.ra.edge_copies.get(&(cur, b.1)).cloned();
         let (label_a, label_b) = (self.labels[a.1.0], self.labels[b.1.0]);
-        if copies_a.is_none() && copies_b.is_none() {
-            if next == Some(b.1) {
-                self.asm.sopp_branch(a.0, label_a);
-            } else if next == Some(a.1) {
-                self.asm.sopp_branch(b.0, label_b);
-            } else {
-                self.asm.sopp_branch(a.0, label_a);
-                self.asm.sopp_branch(d::Op::SBranch, label_b);
-            }
+        let copies = |to| self.ra.edge_copies.contains_key(&(cur, to));
+        if copies(a.1) || copies(b.1) {
+            let on_b = self.asm.new_label();
+            self.asm.sopp_branch(b.0, on_b);
+            self.emit_edge_copies(cur, a.1)?;
+            self.asm.sopp_branch(d::Op::SBranch, label_a);
+            self.asm.bind(on_b);
+            self.emit_edge_copies(cur, b.1)?;
+        } else if next == Some(a.1) {
+            self.asm.sopp_branch(b.0, label_b);
             return Ok(());
-        }
-        let on_b = self.asm.new_label();
-        self.asm.sopp_branch(b.0, on_b);
-        if let Some(cs) = copies_a {
-            self.emit_copy_list(&cs)?;
-        }
-        self.asm.sopp_branch(d::Op::SBranch, label_a);
-        self.asm.bind(on_b);
-        if let Some(cs) = copies_b {
-            self.emit_copy_list(&cs)?;
+        } else {
+            self.asm.sopp_branch(a.0, label_a);
         }
         if next != Some(b.1) {
             self.asm.sopp_branch(d::Op::SBranch, label_b);
@@ -674,43 +643,29 @@ impl<'a> Emitter<'a> {
     /// edge are exec at the end of `from`, so they go before its terminator.
     fn emit_logical_copies(&mut self, from: BlockId) -> Result<(), CompileError> {
         let succs = self.func.blocks[from.0].term.succs();
-        let mut targets: Vec<BlockId> = self
-            .ra
-            .edge_copies
-            .keys()
-            .filter(|(f, t)| *f == from && !succs.contains(t))
-            .map(|&(_, t)| t)
-            .collect();
-        targets.sort();
-        for t in targets {
-            self.emit_edge_copies(from, t)?;
+        let ways = (from, BlockId(0))..=(from, BlockId(usize::MAX));
+        let ways = self.ra.edge_copies.range(ways).map(|(&(_, to), _)| to);
+        for to in ways.filter(|to| !succs.contains(to)) {
+            self.emit_edge_copies(from, to)?;
         }
         Ok(())
     }
 
     fn emit_edge_copies(&mut self, from: BlockId, to: BlockId) -> Result<(), CompileError> {
-        if let Some(copies) = self.ra.edge_copies.get(&(from, to)).cloned() {
-            self.emit_copy_list(&copies)?;
-        }
-        Ok(())
+        let copies = self.ra.edge_copies.get(&(from, to));
+        copies.map_or(Ok(()), |copies| self.emit_copy_list(copies))
     }
 
     fn emit_copy_list(&mut self, copies: &[EdgeCopy]) -> Result<(), CompileError> {
         for &c in copies {
             for k in 0..c.width {
-                match (c.dst, c.src) {
-                    (PhysLoc::Sgpr(d), PhysLoc::Sgpr(s)) => {
-                        self.emit_s_mov(Dst::Sgpr(d + k), Src::Sgpr(s + k));
-                    }
-                    (PhysLoc::Vgpr(d), PhysLoc::Vgpr(s)) => {
-                        self.emit_v_mov(d + k, Src::Vgpr(s + k));
-                    }
-                    (PhysLoc::Vgpr(d), PhysLoc::Sgpr(s)) => {
-                        self.emit_v_mov(d + k, Src::Sgpr(s + k));
-                    }
-                    other => {
+                let from = read(c.src.above(k))?;
+                match (c.dst, from) {
+                    (PhysLoc::Sgpr(d), Src::Sgpr(_)) => self.emit_s_mov(Dst::Sgpr(d + k), from),
+                    (PhysLoc::Vgpr(d), _) => self.emit_v_mov(d + k, from),
+                    _ => {
                         return Err(CompileError::new(format!(
-                            "gfx12 emit: illegal edge copy {other:?}"
+                            "gfx12 emit: illegal edge copy {c:?}"
                         )));
                     }
                 }
@@ -729,11 +684,10 @@ impl<'a> Emitter<'a> {
             Op::LaneId => {
                 let vd = self.vdst(dst, "LaneId")?;
                 let (all, zero) = (Src::imm_u32(!0), Src::imm_u32(0));
-                let mods = Vop3Mods::default();
-                self.emit_vop3(d::Op::VMbcntLoU32B32, vd, all, zero, zero, mods);
+                self.emit_vop3(d::Op::VMbcntLoU32B32, vd, all, zero, zero);
                 if self.func.wave == WaveSize::W64 {
                     let low = Src::Vgpr(vd);
-                    self.emit_vop3(d::Op::VMbcntHiU32B32, vd, all, low, zero, mods);
+                    self.emit_vop3(d::Op::VMbcntHiU32B32, vd, all, low, zero);
                 }
             }
             Op::Const(c) => {
@@ -921,7 +875,7 @@ impl<'a> Emitter<'a> {
                         // one comes in through a VGPR.
                         UnOp::CvtF16F32 => {
                             let op = d::Op::VCvtF16F32;
-                            self.emit_vop3(op, vd, sa, zero, zero, Vop3Mods::default());
+                            self.emit_vop3(op, vd, sa, zero, zero);
                             return Ok(());
                         }
                         UnOp::CvtF32F16 | UnOp::CvtF32Fp8 | UnOp::CvtF32Bf8 => {
@@ -931,13 +885,12 @@ impl<'a> Emitter<'a> {
                                 self.emit_v_mov(sv, sa);
                                 sa = Src::Vgpr(sv);
                             }
-                            let base = match op {
+                            let op = match op {
                                 UnOp::CvtF32F16 => d::Op::VCvtF32F16,
                                 UnOp::CvtF32Fp8 => d::Op::VCvtF32Fp8,
                                 _ => d::Op::VCvtF32Bf8,
                             };
-                            let op = base;
-                            self.emit_vop3(op, vd, sa, zero, zero, Vop3Mods::default());
+                            self.emit_vop3(op, vd, sa, zero, zero);
                             return Ok(());
                         }
                         UnOp::CvtFp8F32 | UnOp::CvtBf8F32 => {
@@ -945,7 +898,7 @@ impl<'a> Emitter<'a> {
                                 UnOp::CvtFp8F32 => d::Op::VCvtPkFp8F32,
                                 _ => d::Op::VCvtPkBf8F32,
                             };
-                            self.emit_vop3(hw, vd, sa, sa, zero, Vop3Mods::default());
+                            self.emit_vop3(hw, vd, sa, sa, zero);
                             return Ok(());
                         }
                         UnOp::BitCount => {
@@ -955,7 +908,6 @@ impl<'a> Emitter<'a> {
                                 sa,
                                 Src::Inline(0x80),
                                 Src::Inline(0x80),
-                                Vop3Mods::default(),
                             );
                             return Ok(());
                         }
@@ -1019,32 +971,34 @@ impl<'a> Emitter<'a> {
                 if self.func.info(d).bank == Bank::Vgpr {
                     let vd = self.vgpr(d)?;
                     let zero = Src::imm_u32(0);
-                    let mods = Vop3Mods::default();
                     match op {
                         _ if self.func.info(d).width == 2 => match op {
                             BinOp::AddF => self.emit_valu_bin(d::Op::VAddF64, vd, sa, sb, true),
                             BinOp::SubF => {
                                 let op = d::Op::VAddF64;
                                 let neg = [false, true, false];
-                                self.emit_vop3(op, vd, sa, sb, zero, Vop3Mods { neg, ..mods });
+                                let mods = Vop3Mods {
+                                    neg,
+                                    ..Vop3Mods::default()
+                                };
+                                let src = self.valu_sources([sa, sb, zero]);
+                                self.asm.vop3(op, Dst::Vgpr(vd), src, mods);
                             }
                             BinOp::MulF => self.emit_valu_bin(d::Op::VMulF64, vd, sa, sb, true),
                             BinOp::MinF => self.emit_valu_bin(d::Op::VMinNumF64, vd, sa, sb, true),
                             BinOp::MaxF => self.emit_valu_bin(d::Op::VMaxNumF64, vd, sa, sb, true),
-                            BinOp::Ldexp => {
-                                self.emit_vop3(d::Op::VLdexpF64, vd, sa, sb, zero, mods)
-                            }
+                            BinOp::Ldexp => self.emit_vop3(d::Op::VLdexpF64, vd, sa, sb, zero),
                             _ => return Err(no_form("double", op)),
                         },
                         BinOp::Add => self.emit_valu_bin(d::Op::VAddNcU32, vd, sa, sb, true),
                         BinOp::Sub => {
                             self.emit_v_sub(d::Op::VSubNcU32, d::Op::VSubrevNcU32, vd, sa, sb)
                         }
-                        BinOp::Mul => self.emit_vop3(d::Op::VMulLoU32, vd, sa, sb, zero, mods),
+                        BinOp::Mul => self.emit_vop3(d::Op::VMulLoU32, vd, sa, sb, zero),
                         BinOp::MulU24 => self.emit_valu_bin(d::Op::VMulU32U24, vd, sa, sb, true),
-                        BinOp::MulHiU => self.emit_vop3(d::Op::VMulHiU32, vd, sa, sb, zero, mods),
-                        BinOp::MulHiI => self.emit_vop3(d::Op::VMulHiI32, vd, sa, sb, zero, mods),
-                        BinOp::Ldexp => self.emit_vop3(d::Op::VLdexpF32, vd, sa, sb, zero, mods),
+                        BinOp::MulHiU => self.emit_vop3(d::Op::VMulHiU32, vd, sa, sb, zero),
+                        BinOp::MulHiI => self.emit_vop3(d::Op::VMulHiI32, vd, sa, sb, zero),
+                        BinOp::Ldexp => self.emit_vop3(d::Op::VLdexpF32, vd, sa, sb, zero),
                         BinOp::And => self.emit_valu_bin(d::Op::VAndB32, vd, sa, sb, true),
                         BinOp::Or => self.emit_valu_bin(d::Op::VOrB32, vd, sa, sb, true),
                         BinOp::Xor => self.emit_valu_bin(d::Op::VXorB32, vd, sa, sb, true),
@@ -1137,7 +1091,7 @@ impl<'a> Emitter<'a> {
                         d::Op::VBfeU32
                     };
                     let (off, len) = (Src::imm_u32(offset as u32), Src::imm_u32(width as u32));
-                    self.emit_vop3(vop3, vd, sa, off, len, Vop3Mods::default());
+                    self.emit_vop3(vop3, vd, sa, off, len);
                 } else {
                     let sd = Dst::Sgpr(self.sgpr(d)?);
                     let sop2 = if signed {
@@ -1152,14 +1106,7 @@ impl<'a> Emitter<'a> {
             Op::VLshlAddU32 { a, shift, b } => {
                 let (sa, sb) = (self.src_of(a)?, self.src_of(b)?);
                 let vd = self.vdst(dst, "VLshlAddU32")?;
-                self.emit_vop3(
-                    d::Op::VLshlAddU32,
-                    vd,
-                    sa,
-                    Src::imm_u32(shift as u32),
-                    sb,
-                    Vop3Mods::default(),
-                );
+                self.emit_vop3(d::Op::VLshlAddU32, vd, sa, Src::imm_u32(shift as u32), sb);
             }
             Op::VTern(op, a, b, c) => {
                 let sa = self.src_of(a)?;
@@ -1174,7 +1121,7 @@ impl<'a> Emitter<'a> {
                     crate::ir::TernOp::AddLshl => d::Op::VAddLshlU32,
                     crate::ir::TernOp::MadU24 => d::Op::VMadU32U24,
                 };
-                self.emit_vop3(hw, vd, sa, sb, sc, Vop3Mods::default());
+                self.emit_vop3(hw, vd, sa, sb, sc);
             }
             Op::Dot4 { a, b, acc, signed } => {
                 let src = [self.src_of(a)?, self.src_of(b)?, self.src_of(acc)?];
@@ -1223,13 +1170,13 @@ impl<'a> Emitter<'a> {
                 let d = Self::need_dst(dst, "VFma")?;
                 let vd = self.vgpr(d)?;
                 if self.func.info(d).width == 2 {
-                    self.emit_vop3(d::Op::VFmaF64, vd, sa, sb, sc, Vop3Mods::default());
+                    self.emit_vop3(d::Op::VFmaF64, vd, sa, sb, sc);
                 } else if sc.vgpr_index() == Some(vd)
                     && (sb.vgpr_index().is_some() || sa.vgpr_index().is_some())
                 {
                     self.emit_valu_bin(d::Op::VFmacF32, vd, sa, sb, true);
                 } else {
-                    self.emit_vop3(d::Op::VFmaF32, vd, sa, sb, sc, Vop3Mods::default());
+                    self.emit_vop3(d::Op::VFmaF32, vd, sa, sb, sc);
                 }
             }
             Op::VFmaMix { src, f16, hi } => {
@@ -1696,14 +1643,9 @@ impl<'a> Emitter<'a> {
         if dst == src {
             return;
         }
-        if dst > src && dst < src + width {
-            for k in (0..width).rev() {
-                self.emit_v_mov(dst + k, Src::Vgpr(src + k));
-            }
-        } else {
-            for k in 0..width {
-                self.emit_v_mov(dst + k, Src::Vgpr(src + k));
-            }
+        for k in 0..width {
+            let k = if dst > src { width - 1 - k } else { k };
+            self.emit_v_mov(dst + k, Src::Vgpr(src + k));
         }
     }
 
@@ -1716,7 +1658,7 @@ impl<'a> Emitter<'a> {
             self.asm.vop2(subrev, vd, b, va);
         } else {
             let zero = Src::imm_u32(0);
-            self.emit_vop3(sub, vd, a, b, zero, Vop3Mods::default());
+            self.emit_vop3(sub, vd, a, b, zero);
         }
     }
 }
