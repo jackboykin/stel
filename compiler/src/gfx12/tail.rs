@@ -29,136 +29,63 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
     }
     let mut mrts: Vec<PackedMrt> = Vec::new();
 
-    let pack_slot = |asm: &mut Asm,
-                     max_vgpr: &mut u32,
-                     slot_vgpr: u8,
-                     fmt: ExportFormat,
-                     is_int8: bool,
-                     is_int10: bool|
-     -> Option<([u8; 4], u8)> {
-        let v = [slot_vgpr, slot_vgpr + 1, slot_vgpr + 2, slot_vgpr + 3];
-        match fmt {
-            ExportFormat::Zero => None,
-            ExportFormat::R32 => {
-                *max_vgpr = (*max_vgpr).max(v[0] as u32 + 1);
-                Some(([v[0], 0, 0, 0], 0x1))
-            }
-            ExportFormat::Gr32 => {
-                *max_vgpr = (*max_vgpr).max(v[1] as u32 + 1);
-                Some(([v[0], v[1], 0, 0], 0x3))
-            }
-            ExportFormat::Ar32 => {
-                // GFX10+ 32_AR puts A in channel 1 with mask 0x3 (`aco_select_ps_epilog.cpp:166`).
-                *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
-                Some(([v[0], v[3], 0, 0], 0x3))
-            }
-            ExportFormat::Fp16Abgr => {
-                *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
-                asm.vop2(Op::VCvtPkRtzF16F32, v[0], Src::Vgpr(v[0]), v[1]);
-                asm.vop2(Op::VCvtPkRtzF16F32, v[1], Src::Vgpr(v[2]), v[3]);
-                // GFX11+ compressed 16-bit exports use enabled_mask = 0x3 (no COMPR bit).
-                Some(([v[0], v[1], 0, 0], 0x3))
-            }
-            ExportFormat::Unorm16Abgr => {
-                *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
-                asm.vop3(
-                    Op::VCvtPkNormU16F32,
-                    Dst::Vgpr(v[0]),
-                    [Src::Vgpr(v[0]), Src::Vgpr(v[1]), Src::imm_u32(0)],
-                    Vop3Mods::default(),
-                );
-                asm.vop3(
-                    Op::VCvtPkNormU16F32,
-                    Dst::Vgpr(v[1]),
-                    [Src::Vgpr(v[2]), Src::Vgpr(v[3]), Src::imm_u32(0)],
-                    Vop3Mods::default(),
-                );
-                Some(([v[0], v[1], 0, 0], 0x3))
-            }
-            ExportFormat::Snorm16Abgr => {
-                *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
-                asm.vop3(
-                    Op::VCvtPkNormI16F32,
-                    Dst::Vgpr(v[0]),
-                    [Src::Vgpr(v[0]), Src::Vgpr(v[1]), Src::imm_u32(0)],
-                    Vop3Mods::default(),
-                );
-                asm.vop3(
-                    Op::VCvtPkNormI16F32,
-                    Dst::Vgpr(v[1]),
-                    [Src::Vgpr(v[2]), Src::Vgpr(v[3]), Src::imm_u32(0)],
-                    Vop3Mods::default(),
-                );
-                Some(([v[0], v[1], 0, 0], 0x3))
-            }
-            ExportFormat::Uint16Abgr => {
-                *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
-                if is_int8 || is_int10 {
-                    let max_rgb = if is_int8 { 255u32 } else { 1023u32 };
-                    for (ci, &vc) in v.iter().enumerate() {
-                        let lim = if ci == 3 && is_int10 { 3 } else { max_rgb };
-                        asm.vop2(Op::VMinU32, vc, Src::imm_u32(lim), vc);
-                    }
-                }
-                asm.vop3(
-                    Op::VCvtPkU16U32,
-                    Dst::Vgpr(v[0]),
-                    [Src::Vgpr(v[0]), Src::Vgpr(v[1]), Src::imm_u32(0)],
-                    Vop3Mods::default(),
-                );
-                asm.vop3(
-                    Op::VCvtPkU16U32,
-                    Dst::Vgpr(v[1]),
-                    [Src::Vgpr(v[2]), Src::Vgpr(v[3]), Src::imm_u32(0)],
-                    Vop3Mods::default(),
-                );
-                Some(([v[0], v[1], 0, 0], 0x3))
-            }
-            ExportFormat::Sint16Abgr => {
-                *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
-                if is_int8 || is_int10 {
-                    let (min_rgb, max_rgb) = if is_int8 {
-                        (-128i32, 127i32)
-                    } else {
-                        (-512i32, 511i32)
+    let pack_slot =
+        |asm: &mut Asm, max_vgpr: &mut u32, slot: usize, first: u8| -> Option<([u8; 4], u8)> {
+            let fmt = key.formats[slot];
+            let v = [first, first + 1, first + 2, first + 3];
+            let read = match fmt {
+                ExportFormat::Zero => return None,
+                ExportFormat::R32 => 1,
+                ExportFormat::Gr32 => 2,
+                _ => 4,
+            };
+            *max_vgpr = (*max_vgpr).max(u32::from(first) + read);
+            let narrow = [key.int8_mask, key.int10_mask].map(|m| m >> slot & 1 != 0);
+            let signed = fmt == ExportFormat::Sint16Abgr;
+            if (signed || fmt == ExportFormat::Uint16Abgr) && narrow != [false; 2] {
+                for (c, vc) in v.into_iter().enumerate() {
+                    let bits = match narrow {
+                        [_, true] if c == 3 => 2,
+                        [true, _] => 8,
+                        _ => 10,
                     };
-                    for (ci, &vc) in v.iter().enumerate() {
-                        let (lo, hi) = if ci == 3 && is_int10 {
-                            (-2i32, 1i32)
-                        } else {
-                            (min_rgb, max_rgb)
-                        };
-                        asm.vop2(Op::VMinI32, vc, Src::imm_u32(hi as u32), vc);
-                        asm.vop2(Op::VMaxI32, vc, Src::imm_u32(lo as u32), vc);
+                    let most = |bits: u32| (1u32 << bits) - 1;
+                    if signed {
+                        let most = most(bits - 1);
+                        asm.vop2(Op::VMinI32, vc, Src::imm_u32(most), vc);
+                        asm.vop2(Op::VMaxI32, vc, Src::imm_u32(!most), vc);
+                    } else {
+                        asm.vop2(Op::VMinU32, vc, Src::imm_u32(most(bits)), vc);
                     }
                 }
-                asm.vop3(
-                    Op::VCvtPkI16I32,
-                    Dst::Vgpr(v[0]),
-                    [Src::Vgpr(v[0]), Src::Vgpr(v[1]), Src::imm_u32(0)],
-                    Vop3Mods::default(),
-                );
-                asm.vop3(
-                    Op::VCvtPkI16I32,
-                    Dst::Vgpr(v[1]),
-                    [Src::Vgpr(v[2]), Src::Vgpr(v[3]), Src::imm_u32(0)],
-                    Vop3Mods::default(),
-                );
-                Some(([v[0], v[1], 0, 0], 0x3))
             }
-            ExportFormat::Abgr32 => {
-                *max_vgpr = (*max_vgpr).max(v[3] as u32 + 1);
-                Some((v, 0xf))
+            let pack = match fmt {
+                ExportFormat::Zero | ExportFormat::R32 => return Some(([v[0], 0, 0, 0], 0x1)),
+                ExportFormat::Gr32 => return Some(([v[0], v[1], 0, 0], 0x3)),
+                // GFX10+ 32_AR puts A in channel 1 with mask 0x3 (`aco_select_ps_epilog.cpp:166`).
+                ExportFormat::Ar32 => return Some(([v[0], v[3], 0, 0], 0x3)),
+                ExportFormat::Abgr32 => return Some((v, 0xf)),
+                ExportFormat::Fp16Abgr => {
+                    for (to, k) in [(v[0], 0), (v[1], 2)] {
+                        asm.vop2(Op::VCvtPkRtzF16F32, to, Src::Vgpr(v[k]), v[k + 1]);
+                    }
+                    return Some(([v[0], v[1], 0, 0], 0x3));
+                }
+                ExportFormat::Unorm16Abgr => Op::VCvtPkNormU16F32,
+                ExportFormat::Snorm16Abgr => Op::VCvtPkNormI16F32,
+                ExportFormat::Uint16Abgr => Op::VCvtPkU16U32,
+                ExportFormat::Sint16Abgr => Op::VCvtPkI16I32,
+            };
+            for (to, k) in [(v[0], 0), (v[1], 2)] {
+                let two = [Src::Vgpr(v[k]), Src::Vgpr(v[k + 1]), Src::imm_u32(0)];
+                asm.vop3(pack, Dst::Vgpr(to), two, Vop3Mods::default());
             }
-        }
-    };
+            Some(([v[0], v[1], 0, 0], 0x3))
+        };
 
     if key.dual_src {
-        let fmt = key.formats[0];
-        let is_i8 = (key.int8_mask & 1) != 0;
-        let is_i10 = (key.int10_mask & 1) != 0;
-        if let Some((v0, m0)) = pack_slot(&mut asm, &mut max_vgpr, 0, fmt, is_i8, is_i10)
-            && let Some((v1, m1)) = pack_slot(&mut asm, &mut max_vgpr, 4, fmt, is_i8, is_i10)
+        if let Some((v0, m0)) = pack_slot(&mut asm, &mut max_vgpr, 0, 0)
+            && let Some((v1, m1)) = pack_slot(&mut asm, &mut max_vgpr, 0, 4)
         {
             // The card takes two sources by pairs of lanes: the first
             // target holds both sources of a pair's even lane, in its even
@@ -196,22 +123,12 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
         // `compacted_mrt_index`).
         let mut place = 0u8;
         for slot in 0..MAX_COLOR_TARGETS {
-            let fmt = key.formats[slot];
             let target = EXP_MRT0 + place;
-            place += u8::from(fmt != ExportFormat::Zero);
+            place += u8::from(key.formats[slot] != ExportFormat::Zero);
             if (key.written_mask & (1u8 << slot)) == 0 {
                 continue;
             }
-            let is_i8 = ((key.int8_mask >> slot) & 1) != 0;
-            let is_i10 = ((key.int10_mask >> slot) & 1) != 0;
-            if let Some((vsrcs, mask)) = pack_slot(
-                &mut asm,
-                &mut max_vgpr,
-                (slot * 4) as u8,
-                fmt,
-                is_i8,
-                is_i10,
-            ) {
+            if let Some((vsrcs, mask)) = pack_slot(&mut asm, &mut max_vgpr, slot, 4 * slot as u8) {
                 mrts.push(PackedMrt {
                     target,
                     vsrcs,

@@ -1,9 +1,10 @@
 use super::rsrc_defs as d;
 use crate::WaveSize;
 
-#[inline]
-const fn field_set(val: u32, field: (u32, u32), v: u32) -> u32 {
-    (val & !field.1) | ((v << field.0) & field.1)
+fn word<const N: usize>(fields: [((u32, u32), u32); N]) -> u32 {
+    fields
+        .into_iter()
+        .fold(0, |w, ((shift, mask), v)| w & !mask | v << shift & mask)
 }
 
 /// `FLOAT_MODE` of every stage: round to nearest even, f32 denormals flushed
@@ -42,17 +43,17 @@ pub(super) struct ComputeRsrcConfig {
 }
 
 pub(super) fn compute_pgm_rsrc(cfg: &ComputeRsrcConfig) -> [u32; 3] {
-    let mut rsrc1 = 0u32;
-    rsrc1 = field_set(
-        rsrc1,
-        d::COMPUTE_PGM_RSRC1_VGPRS,
-        vgpr_blocks(cfg.num_vgprs, cfg.wave),
-    );
-    rsrc1 = field_set(rsrc1, d::COMPUTE_PGM_RSRC1_FLOAT_MODE, FLOAT_MODE);
-    // GFX12: FWD_PROGRESS = 1 (`ac_shader_util.c` / RDNA forward progress);
-    // MEM_ORDERED is not used on GFX12 (`radv_shader.c:2508`).
-    rsrc1 = field_set(rsrc1, d::COMPUTE_PGM_RSRC1_FWD_PROGRESS, 1);
-    rsrc1 = field_set(rsrc1, d::COMPUTE_PGM_RSRC1_WGP_MODE, 1);
+    let rsrc1 = word([
+        (
+            d::COMPUTE_PGM_RSRC1_VGPRS,
+            vgpr_blocks(cfg.num_vgprs, cfg.wave),
+        ),
+        (d::COMPUTE_PGM_RSRC1_FLOAT_MODE, FLOAT_MODE),
+        // GFX12: FWD_PROGRESS = 1 (`ac_shader_util.c` / RDNA forward progress);
+        // MEM_ORDERED is not used on GFX12 (`radv_shader.c:2508`).
+        (d::COMPUTE_PGM_RSRC1_FWD_PROGRESS, 1),
+        (d::COMPUTE_PGM_RSRC1_WGP_MODE, 1),
+    ]);
 
     // GFX12 encodes LDS size in 512-byte granules (`ac_shader_util.h:364`).
     let lds_blocks = cfg.lds_bytes.div_ceil(512);
@@ -63,29 +64,18 @@ pub(super) fn compute_pgm_rsrc(cfg: &ComputeRsrcConfig) -> [u32; 3] {
     } else {
         0
     };
-    let mut rsrc2 = 0u32;
-    rsrc2 = field_set(rsrc2, d::COMPUTE_PGM_RSRC2_SCRATCH_EN, cfg.scratch as u32);
-    rsrc2 = field_set(rsrc2, d::COMPUTE_PGM_RSRC2_USER_SGPR, cfg.user_sgprs);
-    rsrc2 = field_set(
-        rsrc2,
-        d::COMPUTE_PGM_RSRC2_TGID_X_EN,
-        cfg.uses_tgid[0] as u32,
-    );
-    rsrc2 = field_set(
-        rsrc2,
-        d::COMPUTE_PGM_RSRC2_TGID_Y_EN,
-        cfg.uses_tgid[1] as u32,
-    );
-    rsrc2 = field_set(
-        rsrc2,
-        d::COMPUTE_PGM_RSRC2_TGID_Z_EN,
-        cfg.uses_tgid[2] as u32,
-    );
-    rsrc2 = field_set(rsrc2, d::COMPUTE_PGM_RSRC2_TIDIG_COMP_CNT, tidig);
-    rsrc2 = field_set(rsrc2, d::COMPUTE_PGM_RSRC2_LDS_SIZE, lds_blocks);
+    let rsrc2 = word([
+        (d::COMPUTE_PGM_RSRC2_SCRATCH_EN, cfg.scratch as u32),
+        (d::COMPUTE_PGM_RSRC2_USER_SGPR, cfg.user_sgprs),
+        (d::COMPUTE_PGM_RSRC2_TGID_X_EN, cfg.uses_tgid[0] as u32),
+        (d::COMPUTE_PGM_RSRC2_TGID_Y_EN, cfg.uses_tgid[1] as u32),
+        (d::COMPUTE_PGM_RSRC2_TGID_Z_EN, cfg.uses_tgid[2] as u32),
+        (d::COMPUTE_PGM_RSRC2_TIDIG_COMP_CNT, tidig),
+        (d::COMPUTE_PGM_RSRC2_LDS_SIZE, lds_blocks),
+    ]);
 
     let inst_pref = inst_pref_size(cfg.exec_size_bytes);
-    let rsrc3 = field_set(0, d::COMPUTE_PGM_RSRC3_INST_PREF_SIZE, inst_pref);
+    let rsrc3 = word([(d::COMPUTE_PGM_RSRC3_INST_PREF_SIZE, inst_pref)]);
 
     [rsrc1, rsrc2, rsrc3]
 }
@@ -97,14 +87,13 @@ pub(super) fn compute_resource_limits(workgroup: [u32; 3], wave: WaveSize) -> u3
         .max(1);
     let waves_per_tg = threads.div_ceil(wave.lanes());
     let tg_per_cu = if waves_per_tg == 1 { 2 } else { 1 };
-    let mut v = 0u32;
-    v = field_set(
-        v,
-        d::COMPUTE_RESOURCE_LIMITS_SIMD_DEST_CNTL,
-        waves_per_tg.is_multiple_of(4) as u32,
-    );
-    v = field_set(v, d::COMPUTE_RESOURCE_LIMITS_CU_GROUP_COUNT, tg_per_cu - 1);
-    v
+    word([
+        (
+            d::COMPUTE_RESOURCE_LIMITS_SIMD_DEST_CNTL,
+            waves_per_tg.is_multiple_of(4) as u32,
+        ),
+        (d::COMPUTE_RESOURCE_LIMITS_CU_GROUP_COUNT, tg_per_cu - 1),
+    ])
 }
 
 /// `SPI_SHADER_PGM_RSRC1_GS`, `RSRC2_GS` and `RSRC4_GS` of a wave32 ngg vertex
@@ -119,53 +108,41 @@ pub(super) fn gs_pgm_rsrc(
     scratch: bool,
     exec_size_bytes: usize,
 ) -> [u32; 3] {
-    let mut rsrc1 = 0u32;
-    rsrc1 = field_set(
-        rsrc1,
-        d::SPI_SHADER_PGM_RSRC1_GS_VGPRS,
-        vgpr_blocks(num_vgprs, WaveSize::W32),
-    );
-    rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_GS_FLOAT_MODE, FLOAT_MODE);
-    rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_GS_FWD_PROGRESS, 1);
-    // The second vgpr of a primitive's lane is its id (`radv_shader.c`,
-    // `gs_vgpr_comp_cnt`).
-    rsrc1 = field_set(
-        rsrc1,
-        d::SPI_SHADER_PGM_RSRC1_GS_GS_VGPR_COMP_CNT,
-        primitive_id as u32,
-    );
+    let rsrc1 = word([
+        (
+            d::SPI_SHADER_PGM_RSRC1_GS_VGPRS,
+            vgpr_blocks(num_vgprs, WaveSize::W32),
+        ),
+        (d::SPI_SHADER_PGM_RSRC1_GS_FLOAT_MODE, FLOAT_MODE),
+        (d::SPI_SHADER_PGM_RSRC1_GS_FWD_PROGRESS, 1),
+        // The second vgpr of a primitive's lane is its id (`radv_shader.c`,
+        // `gs_vgpr_comp_cnt`).
+        (
+            d::SPI_SHADER_PGM_RSRC1_GS_GS_VGPR_COMP_CNT,
+            primitive_id as u32,
+        ),
+    ]);
 
-    let mut rsrc2 = 0u32;
-    rsrc2 = field_set(rsrc2, d::SPI_SHADER_PGM_RSRC2_GS_SCRATCH_EN, scratch as u32);
-    rsrc2 = field_set(
-        rsrc2,
-        d::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR,
-        user_sgprs & 0x1f,
-    );
-    rsrc2 = field_set(
-        rsrc2,
-        d::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR_MSB,
-        user_sgprs >> 5,
-    );
-    rsrc2 = field_set(
-        rsrc2,
-        d::SPI_SHADER_PGM_RSRC2_GS_ES_VGPR_COMP_CNT,
-        uses_instance_id as u32,
-    );
     // Allocated in 1 KiB, counted in 512 bytes (`ac_shader_encode_lds_size`).
     let lds_blocks = lds_bytes.next_multiple_of(1024) / 512;
-    rsrc2 = field_set(rsrc2, d::SPI_SHADER_PGM_RSRC2_GS_LDS_SIZE, lds_blocks);
+    let rsrc2 = word([
+        (d::SPI_SHADER_PGM_RSRC2_GS_SCRATCH_EN, scratch as u32),
+        (d::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR, user_sgprs & 0x1f),
+        (d::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR_MSB, user_sgprs >> 5),
+        (
+            d::SPI_SHADER_PGM_RSRC2_GS_ES_VGPR_COMP_CNT,
+            uses_instance_id as u32,
+        ),
+        (d::SPI_SHADER_PGM_RSRC2_GS_LDS_SIZE, lds_blocks),
+    ]);
 
-    let mut rsrc4 = 0u32;
-    rsrc4 = field_set(
-        rsrc4,
-        d::SPI_SHADER_PGM_RSRC4_GS_SPI_SHADER_LATE_ALLOC_GS,
-        127,
-    );
-    rsrc4 = field_set(rsrc4, d::SPI_SHADER_PGM_RSRC4_GS_GLG_FORCE_DISABLE, 1);
-    rsrc4 = field_set(rsrc4, d::SPI_SHADER_PGM_RSRC4_GS_WAVE_LIMIT, 0x3ff);
     let inst_pref = inst_pref_size(exec_size_bytes);
-    rsrc4 = field_set(rsrc4, d::SPI_SHADER_PGM_RSRC4_GS_INST_PREF_SIZE, inst_pref);
+    let rsrc4 = word([
+        (d::SPI_SHADER_PGM_RSRC4_GS_SPI_SHADER_LATE_ALLOC_GS, 127),
+        (d::SPI_SHADER_PGM_RSRC4_GS_GLG_FORCE_DISABLE, 1),
+        (d::SPI_SHADER_PGM_RSRC4_GS_WAVE_LIMIT, 0x3ff),
+        (d::SPI_SHADER_PGM_RSRC4_GS_INST_PREF_SIZE, inst_pref),
+    ]);
 
     [rsrc1, rsrc2, rsrc4]
 }
@@ -176,33 +153,27 @@ pub(super) fn ps_pgm_rsrc(
     scratch: bool,
     exec_size_bytes: usize,
 ) -> [u32; 3] {
-    let mut rsrc1 = 0u32;
-    rsrc1 = field_set(
-        rsrc1,
-        d::SPI_SHADER_PGM_RSRC1_PS_VGPRS,
-        vgpr_blocks(num_vgprs, WaveSize::W32),
-    );
-    rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_PS_FLOAT_MODE, FLOAT_MODE);
-    rsrc1 = field_set(rsrc1, d::SPI_SHADER_PGM_RSRC1_PS_FWD_PROGRESS, 1);
+    let rsrc1 = word([
+        (
+            d::SPI_SHADER_PGM_RSRC1_PS_VGPRS,
+            vgpr_blocks(num_vgprs, WaveSize::W32),
+        ),
+        (d::SPI_SHADER_PGM_RSRC1_PS_FLOAT_MODE, FLOAT_MODE),
+        (d::SPI_SHADER_PGM_RSRC1_PS_FWD_PROGRESS, 1),
+    ]);
 
-    let mut rsrc2 = 0u32;
-    rsrc2 = field_set(rsrc2, d::SPI_SHADER_PGM_RSRC2_PS_SCRATCH_EN, scratch as u32);
-    rsrc2 = field_set(
-        rsrc2,
-        d::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR,
-        user_sgprs & 0x1f,
-    );
-    rsrc2 = field_set(
-        rsrc2,
-        d::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_MSB,
-        user_sgprs >> 5,
-    );
+    let rsrc2 = word([
+        (d::SPI_SHADER_PGM_RSRC2_PS_SCRATCH_EN, scratch as u32),
+        (d::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR, user_sgprs & 0x1f),
+        (d::SPI_SHADER_PGM_RSRC2_PS_USER_SGPR_MSB, user_sgprs >> 5),
+    ]);
 
-    let mut rsrc4 = 0u32;
-    rsrc4 = field_set(rsrc4, d::SPI_SHADER_PGM_RSRC4_PS_WAVE_LIMIT, 0x3ff);
-    rsrc4 = field_set(rsrc4, d::SPI_SHADER_PGM_RSRC4_PS_LDS_GROUP_SIZE, 1);
     let inst_pref = inst_pref_size(exec_size_bytes);
-    rsrc4 = field_set(rsrc4, d::SPI_SHADER_PGM_RSRC4_PS_INST_PREF_SIZE, inst_pref);
+    let rsrc4 = word([
+        (d::SPI_SHADER_PGM_RSRC4_PS_WAVE_LIMIT, 0x3ff),
+        (d::SPI_SHADER_PGM_RSRC4_PS_LDS_GROUP_SIZE, 1),
+        (d::SPI_SHADER_PGM_RSRC4_PS_INST_PREF_SIZE, inst_pref),
+    ]);
 
     [rsrc1, rsrc2, rsrc4]
 }
