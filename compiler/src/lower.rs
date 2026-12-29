@@ -1957,6 +1957,38 @@ OpBranch %head
     }
 
     #[test]
+    fn a_loop_continued_from_within_a_construct_stays_in_the_one_around() {
+        let body = "%lane = OpLoad %uint %id
+%some = OpINotEqual %bool %lane %zero
+OpSelectionMerge %after None
+OpBranchConditional %some %pre %leaves
+%leaves = OpLabel
+OpReturn
+%pre = OpLabel
+OpBranch %head
+%head = OpLabel
+%turn = OpPhi %uint %zero %pre %next %again
+%more = OpULessThan %bool %turn %one
+OpLoopMerge %done %again None
+OpBranchConditional %more %within %done
+%within = OpLabel
+%goes = OpUGreaterThan %bool %lane %one
+OpSelectionMerge %ends None
+OpBranchConditional %goes %on %ends
+%on = OpLabel
+OpBranch %again
+%ends = OpLabel
+OpReturn
+%again = OpLabel
+%next = OpIAdd %uint %turn %one
+OpBranch %head
+%done = OpLabel
+OpBranch %after
+%after = OpLabel";
+        assert_eq!(compiled_body(LANE, body), Ok(()));
+    }
+
+    #[test]
     fn a_loop_copied_keeps_a_continue_nothing_reaches() {
         let body = "%lane = OpLoad %uint %id
 %some = OpINotEqual %bool %lane %zero

@@ -167,6 +167,7 @@ impl SpvModule {
         );
         if !inside(cont)
             || continued(f, &blocks, cont) > 1
+            || !runs_on(f, at, body, cont)
             || (latch != hlabel && !latch_branches_to_header)
         {
             return None;
@@ -747,6 +748,18 @@ fn step_phis(phis: &[HeaderPhi], before: &BTreeMap<u32, u32>) -> BTreeMap<u32, u
     phis.iter()
         .map(|p| (p.dst, *before.get(&p.latch_val).unwrap_or(&p.latch_val)))
         .collect()
+}
+
+fn runs_on(f: &SpvFunc, at: &BTreeMap<u32, usize>, body: u32, cont: u32) -> bool {
+    let next = |l: &u32| match &f.blocks[*at.get(l)?].insts[..] {
+        [.., m, _] if matches!(m.opcode, spv::OPSELECTIONMERGE | spv::OPLOOPMERGE) => {
+            Some(m.operands[0])
+        }
+        [.., end] if end.opcode == spv::OPBRANCH => Some(end.operands[0]),
+        _ => None,
+    };
+    let ways = core::iter::successors(Some(body), next);
+    ways.take(f.blocks.len() + 1).any(|l| l == cont)
 }
 
 fn continued(f: &SpvFunc, blocks: &[usize], cont: u32) -> usize {
