@@ -1445,6 +1445,7 @@ impl<'a> LowerCtx<'a> {
             | spv::OPIMAGEQUERYSIZELOD
             | spv::OPIMAGEQUERYSIZE
             | spv::OPIMAGEQUERYLOD
+            | spv::OPIMAGEQUERYSAMPLES
             | spv::OPIMAGEQUERYLEVELS => self.lower_image(blk, inst)?,
             spv::OPDPDX
             | spv::OPDPDY

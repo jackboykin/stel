@@ -130,6 +130,7 @@ impl LowerCtx<'_> {
             spv::OPIMAGEFETCH => self.image_fetch(blk, inst),
             spv::OPIMAGEGATHER | spv::OPIMAGEDREFGATHER => self.image_gather(blk, inst),
             spv::OPIMAGEQUERYLOD => self.image_query_lod(blk, inst),
+            spv::OPIMAGEQUERYSAMPLES => self.image_query_samples(blk, inst),
             spv::OPIMAGEQUERYSIZELOD | spv::OPIMAGEQUERYSIZE | spv::OPIMAGEQUERYLEVELS => {
                 self.image_query(blk, inst)
             }
@@ -742,8 +743,8 @@ impl LowerCtx<'_> {
         let dmask: u8 = match (inst.opcode, img.dim, img.arrayed) {
             (spv::OPIMAGEQUERYLEVELS, _, _) => 0b1000,
             (_, 0, _) => 0b0001,
-            (_, 1, _) | (_, CUBE, false) => 0b0011,
-            (_, 2 | 5, _) | (_, CUBE, true) => 0b0111,
+            (_, 1 | 4 | 6, _) | (_, CUBE, false) => 0b0011,
+            (_, 2 | 5 | 7, _) | (_, CUBE, true) => 0b0111,
             (_, dim, _) => {
                 return Err(CompileError::new(format!(
                     "the size of an image of dimension {dim}, which no card has been asked"
@@ -783,6 +784,20 @@ impl LowerCtx<'_> {
             each[2] = self.bin(blk, ValInfo::V1, BinOp::Lshr, hi, two);
         }
         self.set_val(res, LoweredVal::from_components(each));
+        Ok(())
+    }
+
+    fn image_query_samples(&mut self, blk: BlockId, inst: &SpvInst) -> Result<(), CompileError> {
+        let what = "OpImageQuerySamples";
+        let res = need_result(inst, what)?;
+        let img = self.image(blk, need_op(&inst.operands, 0, what)?)?;
+        // Bits 15 to 19 hold the log2 of the samples. The top bit is set for a
+        // multisampled image, and clear for a null one, which has none.
+        let word = (self.func).emit(blk, ValInfo::S1, Op::Extract(img.rsrc, 3));
+        let there = self.bits_of(blk, word, 31, 1);
+        let log2 = self.bits_of(blk, word, 15, 5);
+        let samples = self.bin(blk, ValInfo::S1, BinOp::Shl, there, log2);
+        self.set_val(res, LoweredVal::Scalar(samples));
         Ok(())
     }
 
