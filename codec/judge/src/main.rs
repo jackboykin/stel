@@ -540,7 +540,7 @@ fn vectors_outcome(stream: &[u8], sums: &str) -> Result<Outcome, String> {
                 )));
             }
             let mut md5 = Md5::new();
-            md5.update(&bytes(&picture));
+            sign(&mut md5, &picture);
             if picture.planes.len() == 1 {
                 let chroma = 2 * luma.width.div_ceil(2) * luma.height.div_ceil(2);
                 md5.update(&samples(
@@ -600,7 +600,7 @@ fn argon_outcome(stream: &[u8], sums: &str, annexb: bool) -> Result<Outcome, Str
             Ok(pictures) => {
                 for picture in pictures {
                     given += 1;
-                    md5.update(&bytes(&picture));
+                    sign(&mut md5, &picture);
                 }
             }
             Err(outcome) => return Ok(outcome),
@@ -649,6 +649,11 @@ fn bytes(picture: &Picture) -> Vec<u8> {
         picture.depth,
         planes.flat_map(|plane| plane.samples.iter().copied()),
     )
+}
+fn sign(md5: &mut Md5, picture: &Picture) {
+    for part in picture.planes.iter().flat_map(|p| p.samples.chunks(4096)) {
+        md5.update(&samples(picture.depth, part.iter().copied()));
+    }
 }
 
 fn samples(depth: u8, samples: impl IntoIterator<Item = u16>) -> Vec<u8> {

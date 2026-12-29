@@ -24,13 +24,18 @@ impl Md5 {
 
     pub(crate) fn update(&mut self, bytes: &[u8]) {
         self.length = self.length.wrapping_add(bytes.len() as u64);
-        self.tail.extend_from_slice(bytes);
-        let (blocks, rest) = self.tail.as_chunks::<64>();
+        let missing = (64 - self.tail.len()).min(bytes.len());
+        let (begins, bytes) = bytes.split_at(missing);
+        self.tail.extend_from_slice(begins);
+        if let Ok(block) = self.tail.as_slice().try_into() {
+            self.state = block_step(self.state, block);
+            self.tail.clear();
+        }
+        let (blocks, rest) = bytes.as_chunks::<64>();
         for block in blocks {
             self.state = block_step(self.state, block);
         }
-        let whole = self.tail.len() - rest.len();
-        self.tail.drain(..whole);
+        self.tail.extend_from_slice(rest);
     }
 
     pub(crate) fn finish(mut self) -> String {
