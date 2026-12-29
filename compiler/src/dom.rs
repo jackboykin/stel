@@ -11,7 +11,7 @@ pub(crate) fn lane_edges(func: &Function) -> (Vec<Vec<BlockId>>, Vec<Vec<usize>>
     both_ways(func.blocks.iter().map(|b| b.lanes.clone()).collect())
 }
 
-fn both_ways(succs: Vec<Vec<BlockId>>) -> (Vec<Vec<BlockId>>, Vec<Vec<usize>>) {
+pub(crate) fn both_ways(succs: Vec<Vec<BlockId>>) -> (Vec<Vec<BlockId>>, Vec<Vec<usize>>) {
     let mut preds = vec![Vec::new(); succs.len()];
     for (b, to) in succs.iter().enumerate() {
         for s in to {
@@ -77,4 +77,22 @@ pub(crate) fn dominators(succs: &[Vec<BlockId>], preds: &[Vec<usize>]) -> (Vec<u
         }
     }
     (idom, num)
+}
+
+pub(crate) fn frontiers(
+    preds: &[Vec<usize>],
+    idom: &[usize],
+    along: impl Fn(usize, usize) -> bool,
+) -> Vec<Vec<usize>> {
+    let mut frontiers = vec![Vec::new(); preds.len()];
+    for (join, ps) in preds.iter().enumerate() {
+        let taken = |p: &usize| idom[*p] != UNREACHED && along(*p, join);
+        for mut b in ps.iter().copied().filter(taken) {
+            while b != idom[join] && !frontiers[b].contains(&join) {
+                frontiers[b].push(join);
+                b = idom[b];
+            }
+        }
+    }
+    frontiers
 }

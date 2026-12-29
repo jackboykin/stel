@@ -8,7 +8,10 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 
+use crate::dom::{self, UNREACHED};
+use crate::ir::BlockId;
 use crate::spirv::{Constant, SpvConst, SpvFunc, SpvInst, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 
@@ -19,12 +22,33 @@ struct VarSpec {
 }
 
 struct Cfg {
-    rpo: Vec<usize>,
-    pos: Vec<Option<usize>>,
-    preds: Vec<Vec<usize>>,
-    succs: Vec<Vec<usize>>,
-    dom_children: Vec<Vec<usize>>,
-    df: Vec<Vec<usize>>,
+    succs: Vec<Vec<BlockId>>,
+    under: Vec<Vec<usize>>,
+    frontier: Vec<Vec<usize>>,
+}
+
+impl Cfg {
+    fn new(f: &SpvFunc) -> Self {
+        let at = f.places();
+        let succs = f.blocks.iter().map(|b| {
+            let to = b.insts.last().map_or_else(Vec::new, SpvInst::targets);
+            let to: BTreeSet<usize> = to.iter().filter_map(|t| at.get(t).copied()).collect();
+            to.into_iter().map(BlockId).collect()
+        });
+        let (succs, preds) = dom::both_ways(succs.collect());
+        let (idom, num) = dom::dominators(&succs, &preds);
+        let mut under = vec![Vec::new(); preds.len()];
+        let mut order: Vec<usize> = (1..preds.len()).filter(|&b| idom[b] != UNREACHED).collect();
+        order.sort_by_key(|&b| Reverse(num[b]));
+        for b in order {
+            under[idom[b]].push(b);
+        }
+        Self {
+            succs,
+            under,
+            frontier: dom::frontiers(&preds, &idom, |_, _| true),
+        }
+    }
 }
 
 impl SpvModule {
@@ -46,7 +70,7 @@ impl SpvModule {
         if vars.is_empty() {
             return;
         }
-        let cfg = build_cfg(f);
+        let cfg = Cfg::new(f);
         let var_idx: BTreeMap<u32, usize> = vars
             .iter()
             .enumerate()
@@ -153,8 +177,8 @@ impl SpvModule {
         cfg: &Cfg,
     ) -> Vec<Vec<(usize, u32)>> {
         let mut def_blocks: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); vars.len()];
-        for &bi in &cfg.rpo {
-            for inst in &f.blocks[bi].insts {
+        for (bi, blk) in f.blocks.iter().enumerate() {
+            for inst in &blk.insts {
                 if inst.opcode == spv::OPSTORE
                     && let Some(&vi) = inst.operands.first().and_then(|v| var_idx.get(v))
                 {
@@ -179,8 +203,8 @@ impl SpvModule {
         let mut has_phi = BTreeSet::new();
         let mut work: Vec<usize> = defs.iter().copied().collect();
         while let Some(b) = work.pop() {
-            for &y in &cfg.df[b] {
-                if cfg.preds[y].len() >= 2 && has_phi.insert(y) {
+            for &y in &cfg.frontier[b] {
+                if has_phi.insert(y) {
                     let phi_id = self.fresh_id();
                     placed[y].push((vi, phi_id));
                     if !defs.contains(&y) {
@@ -213,144 +237,6 @@ fn reject_escaping_uses(inst: &SpvInst, candidates: &mut BTreeMap<u32, VarSpec>)
             }
         }
     }
-}
-
-fn build_cfg(f: &SpvFunc) -> Cfg {
-    let n = f.blocks.len();
-    let at = f.places();
-    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (bi, blk) in f.blocks.iter().enumerate() {
-        let Some(term) = blk.insts.last() else {
-            continue;
-        };
-        for t in term.targets() {
-            if let Some(&ti) = at.get(&t)
-                && !succs[bi].contains(&ti)
-            {
-                succs[bi].push(ti);
-            }
-        }
-    }
-
-    let mut visited = vec![false; n];
-    let mut post = Vec::with_capacity(n);
-    dfs_post(0, &succs, &mut visited, &mut post);
-    post.reverse();
-    let rpo = post;
-    let mut pos: Vec<Option<usize>> = vec![None; n];
-    for (idx, &b) in rpo.iter().enumerate() {
-        pos[b] = Some(idx);
-    }
-
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for &b in &rpo {
-        for &s in &succs[b] {
-            if pos[s].is_some() {
-                preds[s].push(b);
-            }
-        }
-    }
-
-    let mut idom: Vec<Option<usize>> = vec![None; n];
-    idom[0] = Some(0);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in rpo.iter().skip(1) {
-            let new_idom = intersect_preds(&preds[b], &idom, &pos);
-            if new_idom != idom[b] {
-                idom[b] = new_idom;
-                changed = true;
-            }
-        }
-    }
-
-    let mut dom_children: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for &b in rpo.iter().skip(1) {
-        if let Some(parent) = idom[b] {
-            dom_children[parent].push(b);
-        }
-    }
-
-    let mut df: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for &b in &rpo {
-        if preds[b].len() < 2 {
-            continue;
-        }
-        for &p in &preds[b] {
-            let mut runner = p;
-            while Some(runner) != idom[b] {
-                if !df[runner].contains(&b) {
-                    df[runner].push(b);
-                }
-                let Some(next) = idom[runner] else {
-                    break;
-                };
-                if next == runner {
-                    break;
-                }
-                runner = next;
-            }
-        }
-    }
-
-    Cfg {
-        rpo,
-        pos,
-        preds,
-        succs,
-        dom_children,
-        df,
-    }
-}
-
-fn dfs_post(start: usize, succs: &[Vec<usize>], visited: &mut [bool], post: &mut Vec<usize>) {
-    let mut stack = vec![(start, 0usize)];
-    visited[start] = true;
-    while let Some((b, next)) = stack.last_mut() {
-        let cur = *b;
-        if *next < succs[cur].len() {
-            let s = succs[cur][*next];
-            *next += 1;
-            if !visited[s] {
-                visited[s] = true;
-                stack.push((s, 0));
-            }
-        } else {
-            post.push(cur);
-            stack.pop();
-        }
-    }
-}
-
-fn intersect_preds(
-    preds: &[usize],
-    idom: &[Option<usize>],
-    pos: &[Option<usize>],
-) -> Option<usize> {
-    let mut acc: Option<usize> = None;
-    for &p in preds {
-        if idom[p].is_none() {
-            continue;
-        }
-        acc = Some(match acc {
-            None => p,
-            Some(a) => intersect(a, p, idom, pos),
-        });
-    }
-    acc
-}
-
-fn intersect(mut a: usize, mut b: usize, idom: &[Option<usize>], pos: &[Option<usize>]) -> usize {
-    while a != b {
-        while pos[a] > pos[b] {
-            a = idom[a].unwrap_or(0);
-        }
-        while pos[b] > pos[a] {
-            b = idom[b].unwrap_or(0);
-        }
-    }
-    a
 }
 
 struct RenameCtx<'a> {
@@ -420,10 +306,7 @@ impl RenameCtx<'_> {
         }
 
         let label = f.blocks[bi].label;
-        for &s in &self.cfg.succs[bi] {
-            if self.cfg.pos[s].is_none() {
-                continue;
-            }
+        for &BlockId(s) in &self.cfg.succs[bi] {
             for &(vi, phi_id) in &self.placed[s] {
                 let val = self.current(vi);
                 let ops = self.phi_operands.entry(phi_id).or_default();
@@ -432,7 +315,7 @@ impl RenameCtx<'_> {
             }
         }
 
-        for &child in &self.cfg.dom_children[bi] {
+        for &child in &self.cfg.under[bi] {
             self.rename(child, f);
         }
 

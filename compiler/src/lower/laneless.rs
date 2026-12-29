@@ -70,16 +70,8 @@ impl Flow {
     fn new(func: &Function) -> Self {
         let (succs, preds) = dom::edges(func);
         let (idom, num) = dom::dominators(&succs, &preds);
-        let mut frontier = vec![Vec::new(); preds.len()];
-        for (join, ps) in preds.iter().enumerate() {
-            let onward = |p: &usize| idom[*p] != UNREACHED && num[*p] > num[join];
-            for mut b in ps.iter().copied().filter(onward) {
-                while b != idom[join] && !frontier[b].contains(&join) {
-                    frontier[b].push(join);
-                    b = idom[b];
-                }
-            }
-        }
+        let onward = |p: usize, join: usize| num[p] > num[join];
+        let frontier = dom::frontiers(&preds, &idom, onward);
         Self {
             preds,
             idom,
