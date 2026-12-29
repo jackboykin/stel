@@ -289,6 +289,7 @@ pub(crate) struct Wave {
     vdef: Vec<u64>,
     scratch: Vec<Vec<u8>>,
     scc: bool,
+    scc_written: bool,
     pc: usize,
     pub steps: u64,
     /// The byte offset of the first instruction that read a register
@@ -328,6 +329,7 @@ impl Wave {
             vdef: vec![0; vgprs],
             scratch: vec![Vec::new(); if scratch_en { size.lanes() as usize } else { 0 }],
             scc: false,
+            scc_written: true,
             pc: 0,
             steps: 0,
             undefined: Cell::new(None),
@@ -360,6 +362,13 @@ impl Wave {
             self.note_undefined();
         }
         self.sgpr[n]
+    }
+
+    fn scc(&self) -> bool {
+        if !self.scc_written {
+            self.note_undefined();
+        }
+        self.scc
     }
 
     fn exec_words(&self, dwords: u8) -> u64 {
@@ -409,8 +418,14 @@ impl Wave {
             Src::Inline(c @ 193..=208) => (192 - i32::from(c)) as u32,
             Src::Inline(c) => F32_INLINE[usize::from(c.saturating_sub(240)).min(8)],
             Src::Lit(v) => v,
-            Src::Scc => u32::from(self.scc),
+            Src::Scc => u32::from(self.scc()),
         })
+    }
+
+    fn moved(&self, s: Src, lane: usize) -> Result<(u32, bool), SimError> {
+        let before = self.undefined.take();
+        let x = self.read(s, lane)?;
+        Ok((x, self.undefined.replace(before).is_none()))
     }
 
     fn read64(&self, s: Src) -> Result<u64, SimError> {
@@ -421,7 +436,7 @@ impl Wave {
             }
             Src::Inline(128..=208) => i64::from(self.read(s, 0)? as i32) as u64,
             Src::Inline(c) => F64_INLINE[usize::from(c.saturating_sub(240)).min(8)],
-            Src::Scc => u64::from(self.scc),
+            Src::Scc => u64::from(self.scc()),
             _ => return Err(SimError::Unsupported(format!("64-bit source {s:?}"))),
         })
     }
@@ -468,6 +483,11 @@ impl Wave {
         let i = prog.fetch(self.pc, &*env.mem)?;
         self.steps += 1;
         let next = self.pc + usize::from(i.words);
+        if i.unit == Unit::Sopp {
+            return self.sopp(i);
+        }
+        let undefined = self.undefined.take();
+        let idle = self.exec() == 0;
         let flow = match i.unit {
             Unit::Salu if i.op == Op::SGetpcB64 => {
                 let Code::At(va) = code else {
@@ -482,7 +502,6 @@ impl Wave {
                 Flow::Next
             }
             Unit::Salu => self.salu(i)?,
-            Unit::Sopp => return self.sopp(i),
             Unit::Smem => self.smem(i, env.mem).map(|_| Flow::Next)?,
             Unit::Valu => self.valu(i, fp, env).map(|_| Flow::Next)?,
             Unit::Buffer => self.buffer(i, env.mem).map(|_| Flow::Next)?,
@@ -491,7 +510,7 @@ impl Wave {
             Unit::Image => self.image(i, env).map(|_| Flow::Next)?,
             Unit::Global => self.global(i, env.mem).map(|_| Flow::Next)?,
             Unit::Scratch => self.scratch(i).map(|_| Flow::Next)?,
-            Unit::Export | Unit::LdsDir => {
+            Unit::Sopp | Unit::Export | Unit::LdsDir => {
                 return Err(SimError::Unsupported(format!(
                     "{} at byte {:#x}",
                     i.op.name(),
@@ -499,16 +518,36 @@ impl Wave {
                 )));
             }
         };
+        let passes = match i.unit {
+            Unit::Salu => idle || matches!(i.op, Op::SMovB32 | Op::SMovB64),
+            Unit::Valu => idle,
+            _ => false,
+        };
+        let unwritten = self.undefined.get().is_some();
+        if unwritten && passes && i.op.exec_dwords() == 0 && self.forget(i) {
+            self.undefined.set(None);
+        }
+        self.undefined.set(undefined.or(self.undefined.get()));
         self.pc = next;
         Ok(flow)
+    }
+
+    fn forget(&mut self, i: &Inst) -> bool {
+        let moves = matches!(i.op, Op::SMovB32 | Op::SMovB64);
+        self.scc_written &= i.unit != Unit::Salu || moves;
+        let Dst::Sgpr(d) = i.dst else {
+            return matches!(i.dst, Dst::Vgpr(_));
+        };
+        self.sdef &= !(((1 << i.op.dwords().0) - 1) << d);
+        d < VCC_LO
     }
 
     fn sopp(&mut self, i: &Inst) -> Result<Flow, SimError> {
         let vcc = || self.mask(Src::Sgpr(VCC_LO));
         let taken = match i.op {
             Op::SBranch => true,
-            Op::SCbranchScc0 => !self.scc,
-            Op::SCbranchScc1 => self.scc,
+            Op::SCbranchScc0 => !self.scc(),
+            Op::SCbranchScc1 => self.scc(),
             Op::SCbranchVccz => vcc()? == 0,
             Op::SCbranchVccnz => vcc()? != 0,
             Op::SCbranchExecz => self.exec() == 0,
@@ -566,6 +605,7 @@ impl Wave {
             self.put_scalar(i.dst, to, r)?;
         }
         self.scc = scc;
+        self.scc_written |= !matches!(i.op, Op::SMovB32 | Op::SMovB64);
         Ok(Flow::Next)
     }
 
@@ -580,7 +620,7 @@ impl Wave {
         let count = u64::from(to - 1);
         Some(match op {
             Op::SMovB32 | Op::SMovB64 => (Some(a), scc),
-            Op::SCselectB32 | Op::SCselectB64 => (Some(if scc { a } else { b }), scc),
+            Op::SCselectB32 | Op::SCselectB64 => (Some(if self.scc() { a } else { b }), scc),
             Op::SNotB32 | Op::SNotB64 => nz(!a),
             Op::SBrevB32 => (Some(u64::from((a as u32).reverse_bits())), scc),
             Op::SWqmB32 | Op::SWqmB64 => nz(wqm(a)),
@@ -644,11 +684,11 @@ impl Wave {
                 ai.checked_sub(bi).is_none(),
             ),
             Op::SAddCoCiU32 => {
-                let t = u64::from(a) + u64::from(b) + u64::from(scc);
+                let t = u64::from(a) + u64::from(b) + u64::from(self.scc());
                 (Some(t as u32), t >> 32 != 0)
             }
             Op::SSubCoCiU32 => {
-                let t = a.wrapping_sub(b).wrapping_sub(u32::from(scc));
+                let t = a.wrapping_sub(b).wrapping_sub(u32::from(self.scc()));
                 (Some(t), u64::from(b) + u64::from(scc) > u64::from(a))
             }
             Op::SMinI32 => (Some(if ai < bi { a } else { b }), ai < bi),
@@ -1019,8 +1059,19 @@ impl Wave {
         }
         // A lane write ignores `exec`.
         if let (Op::VWritelaneB32, Dst::Vgpr(d)) = (i.op, i.dst) {
-            let lane = self.read(i.src[1], 0)? as usize % self.lanes();
-            return self.put_v(usize::from(d), lane, self.read(i.src[0], 0)?);
+            let (to, chosen) = self.moved(i.src[1], 0)?;
+            let (x, written) = self.moved(i.src[0], 0)?;
+            let lane = to as usize % self.lanes();
+            self.put_v(usize::from(d), lane, x)?;
+            if !chosen && exec != 0 {
+                self.note_undefined();
+            }
+            self.vdef[usize::from(d)] &= match (chosen, written) {
+                (true, true) => u64::MAX,
+                (true, false) => !(1 << lane),
+                (false, _) => 0,
+            };
+            return Ok(());
         }
         if i.op == Op::VSwapB32
             && let (Dst::Vgpr(d), Src::Vgpr(s)) = (i.dst, i.src[0])
@@ -1043,8 +1094,11 @@ impl Wave {
             _ => None,
         };
         if let Some(lane) = one {
-            let x = self.read(i.src[0], lane)?;
+            let (x, written) = self.moved(i.src[0], lane)?;
             self.write_s(i.dst, x);
+            if !written && !self.forget(i) {
+                self.note_undefined();
+            }
             return Ok(());
         }
         if i.op.is(decode::TRANS) && exec != 0 && !env.approx.contains(&i.op.name()) {

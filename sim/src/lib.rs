@@ -561,21 +561,19 @@ mod tests {
         assert!(out.undefined.is_empty());
     }
 
-    #[test]
-    fn an_endless_loop_stops_at_the_step_bound() {
-        let s_branch_self = 0xbfa0_ffff;
+    fn run(code: &[u32], wave: WaveSize, blocks: u32) -> Result<Output, SimError> {
         let sh = ComputeShader {
-            wave: WaveSize::W32,
-            code: vec![s_branch_self],
-            exec_size: 4,
-            rsrc: [0xc0 << 12, 0, 0],
+            wave,
+            code: code.to_vec(),
+            exec_size: size_of_val(code),
+            rsrc: [0xc0 << 12 | (blocks - 1), 0, 0],
             resource_limits: 0,
             workgroup: [1, 1, 1],
             user_data: Default::default(),
             lds_bytes: 0,
             scratch_bytes_per_wave: 0,
             num_sgprs: 0,
-            num_vgprs: 1,
+            num_vgprs: 5,
         };
         let d = Dispatch {
             groups: [1, 1, 1],
@@ -584,41 +582,66 @@ mod tests {
             push: vec![],
             max_steps: 1000,
         };
-        assert_eq!(run_compute(&sh, &d).unwrap_err(), SimError::StepLimit(1000));
+        run_compute(&sh, &d)
+    }
+
+    const S_ENDPGM: u32 = 0xbfb0_0000;
+
+    #[test]
+    fn an_endless_loop_stops_at_the_step_bound() {
+        let s_branch_self = 0xbfa0_ffff;
+        let stopped = run(&[s_branch_self], WaveSize::W32, 1).unwrap_err();
+        assert_eq!(stopped, SimError::StepLimit(1000));
     }
 
     #[test]
     fn a_wave_of_64_is_given_its_vgprs_four_to_the_block() {
-        let (v_mov_v4_0, s_endpgm) = (0x7e08_0280, 0xbfb0_0000);
-        let run = |wave, blocks: u32| {
-            let sh = ComputeShader {
-                wave,
-                code: vec![v_mov_v4_0, s_endpgm],
-                exec_size: 8,
-                rsrc: [0xc0 << 12 | (blocks - 1), 0, 0],
-                resource_limits: 0,
-                workgroup: [1, 1, 1],
-                user_data: Default::default(),
-                lds_bytes: 0,
-                scratch_bytes_per_wave: 0,
-                num_sgprs: 0,
-                num_vgprs: 5,
-            };
-            let d = Dispatch {
-                groups: [1, 1, 1],
-                buffers: vec![],
-                images: vec![],
-                push: vec![],
-                max_steps: 8,
-            };
-            run_compute(&sh, &d).map(drop)
-        };
-        run(WaveSize::W32, 1).unwrap();
-        run(WaveSize::W64, 2).unwrap();
-        let past = run(WaveSize::W64, 1).unwrap_err();
+        let v_mov_v4_0 = 0x7e08_0280;
+        let code = [v_mov_v4_0, S_ENDPGM];
+        run(&code, WaveSize::W32, 1).unwrap();
+        run(&code, WaveSize::W64, 2).unwrap();
+        let past = run(&code, WaveSize::W64, 1).unwrap_err();
         let SimError::Unsupported(why) = past else {
             panic!("{past:?}");
         };
         assert!(why.contains("v4 beyond the 4 allocated vgprs"), "{why}");
+    }
+
+    #[test]
+    fn what_nothing_wrote_is_told_of_where_it_matters() {
+        let told = |code: &[u32]| {
+            let out = run(&[code, &[S_ENDPGM]].concat(), WaveSize::W32, 1);
+            out.unwrap().undefined
+        };
+        let [no_lane_on, every_lane_on, lanes_from_s40] = [0xbefe_0080, 0xbefe_00c1, 0xbefe_0028];
+        let move_s5_s40 = 0xbe85_0028;
+        let [s8_of_s40, s8_of_s5, s3_of_s8] = [0x8008_8128, 0x8008_8105, 0x8003_8308];
+        let s_cbranch_scc1 = 0xbfa2_0000;
+
+        assert_eq!(told(&[s8_of_s40]), [0]);
+        assert_eq!(told(&[move_s5_s40]), [0; 0]);
+        assert_eq!(told(&[move_s5_s40, s8_of_s5]), [4]);
+        assert_eq!(told(&[no_lane_on, s8_of_s40]), [0; 0]);
+        assert_eq!(
+            told(&[no_lane_on, s8_of_s40, every_lane_on, s3_of_s8]),
+            [12]
+        );
+        assert_eq!(told(&[no_lane_on, s8_of_s40, s_cbranch_scc1]), [8]);
+        assert_eq!(told(&[lanes_from_s40]), [0]);
+        assert_eq!(told(&[no_lane_on, lanes_from_s40]), [4]);
+
+        let v1_of = |lane: u32, from: u32| [0xd761_0001, from | lane << 9];
+        let s5_of_v1 = [0xd760_0005, 0x0001_0701];
+        let [three, s41] = [0x83, 0x29];
+        let stored = v1_of(three, 0x28);
+        let both = [stored, s5_of_v1].concat();
+        for on in [no_lane_on, every_lane_on] {
+            assert_eq!(told(&[&[on][..], &both].concat()), [0; 0]);
+            let used = [&[on][..], &both, &[every_lane_on, s8_of_s5]].concat();
+            assert_eq!(told(&used), [24]);
+        }
+        let known = [v1_of(three, 0x81), s5_of_v1].concat();
+        assert_eq!(told(&[&known[..], &[s8_of_s5]].concat()), [0; 0]);
+        assert_eq!(told(&v1_of(s41, 0x81)), [0]);
     }
 }
