@@ -371,6 +371,33 @@ layout(xfb_buffer = 0, xfb_stride = 4) out gl_PerVertex {
 }
 
 #[test]
+fn arrays_of_blocks_and_doubles_are_captured_where_the_interface_says() {
+    let vert = "struct S { float a; dvec2 b; float c; };
+layout(location = 0, xfb_buffer = 1, xfb_offset = 0, xfb_stride = 32) out Block { S s; } block[2];
+void main() {
+    for (int i = 0; i < 2; i++) {
+        block[i].s = S(gl_VertexIndex, dvec2(i + 1, i + 3), i + 5);
+    }
+    gl_Position = vec4(0);
+}";
+    let layout = PipelineLayoutDesc::default();
+    let sh = compile_vertex(&stage("vert", vert), "main", &spec(","), &layout).unwrap();
+    let s = Subgroup {
+        xfb: vec![vec![], vec![0; 96], vec![0; 96]],
+        ..list(1, 3, 3)
+    };
+    let given = run(&sh, &s);
+    for (i, buffer) in given.xfb[1..].iter().enumerate() {
+        for (v, vertex) in buffer.as_chunks::<32>().0.iter().enumerate() {
+            let float = |at| f32::from_le_bytes(*vertex[at..].first_chunk().unwrap());
+            let double = |at| f64::from_le_bytes(*vertex[at..].first_chunk().unwrap());
+            assert_eq!([float(0), float(24)], [v as f32, i as f32 + 5.0]);
+            assert_eq!([double(8), double(16)], [i as f64 + 1.0, i as f64 + 3.0]);
+        }
+    }
+}
+
+#[test]
 fn a_vertex_shader_alone_gives_its_primitives_as_they_came() {
     let asked = Spec {
         primitive_id: true,

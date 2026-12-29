@@ -119,13 +119,24 @@ impl Capture {
                 continue;
             };
             let dec = spv.decoration(gvar.id);
+            // An array of blocks is captured by as many buffers, one after another.
+            let (block, count) = match spv.ty(pointee) {
+                Some(&SpvType::Array { elem, len_const })
+                    if matches!(spv.ty(elem), Some(SpvType::Struct { .. })) =>
+                {
+                    (elem, spv.const_u32(len_const).unwrap_or(0))
+                }
+                _ => (pointee, 1),
+            };
             let mut first = 0;
-            for Part { ty, dec: own } in parts(spv, gvar.id, pointee) {
-                let at = places(spv, ty)?;
-                let builtin = own.and_then(|d| d.builtin);
-                let from = |comp| source(gvar.id, builtin, first, comp);
-                cap.add(own, dec, 0, &at, from)?;
-                first += at.len() as u32;
+            for buffer in 0..count {
+                for Part { ty, dec: own } in parts(spv, gvar.id, block) {
+                    let at = places(spv, ty)?;
+                    let builtin = own.and_then(|d| d.builtin);
+                    let from = |comp| source(gvar.id, builtin, first, comp);
+                    cap.add(own, dec, buffer, &at, from)?;
+                    first += at.len() as u32;
+                }
             }
         }
         cap.check()?;
@@ -253,8 +264,43 @@ pub(super) fn parts(spv: &SpvModule, gid: u32, ty: u32) -> Vec<Part<'_>> {
     (0..).zip(fields).map(member).collect()
 }
 
+/// Each dword's bytes from the first. What holds a double is aligned to 8.
 fn places(spv: &SpvModule, ty: u32) -> Result<Vec<u32>, CompileError> {
-    Ok((0..spv.components(ty)? as u32).map(|k| 4 * k).collect())
+    fn walk(spv: &SpvModule, ty: u32, end: &mut u32, out: &mut Vec<u32>) {
+        let to = if doubles(spv, ty) { 8 } else { 4 };
+        *end = end.next_multiple_of(to);
+        match spv.ty(ty) {
+            Some(SpvType::Struct { fields }) => {
+                fields.iter().for_each(|&field| walk(spv, field, end, out));
+            }
+            Some(&SpvType::Array { elem, len_const }) => {
+                let len = spv.const_u32(len_const).unwrap_or(0);
+                (0..len).for_each(|_| walk(spv, elem, end, out));
+            }
+            _ => {
+                let dwords = spv.components(ty).unwrap_or(0) as u32;
+                out.extend((0..dwords).map(|k| *end + 4 * k));
+                *end += 4 * dwords;
+            }
+        }
+        *end = end.next_multiple_of(to);
+    }
+    let mut out = Vec::with_capacity(spv.components(ty)?);
+    walk(spv, ty, &mut 0, &mut out);
+    Ok(out)
+}
+
+fn doubles(spv: &SpvModule, ty: u32) -> bool {
+    match spv.ty(ty) {
+        Some(SpvType::Struct { fields }) => fields.iter().any(|&field| doubles(spv, field)),
+        Some(
+            &(SpvType::Array { elem, .. }
+            | SpvType::Vector { elem, .. }
+            | SpvType::Matrix { column: elem, .. }),
+        ) => doubles(spv, elem),
+        Some(SpvType::Int { bits, .. } | SpvType::Float { bits, .. }) => *bits == 64,
+        _ => false,
+    }
 }
 
 /// Component `comp` of a built-in, or of what lies `first` components into
