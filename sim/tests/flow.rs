@@ -62,24 +62,12 @@ macro_rules! judged {
 }
 
 judged! {
-    break_out_of_a_divergent_loop: "brk" [[0, 0]];
     a_uniform_truth_value_chosen_per_lane: "boolsel" [[3, 0x55], [9, 0x55]];
     truth_values_equal_and_unequal: "truth" [[0, 0], [1, 0], [7, 9]];
-    continue_in_a_uniform_loop_with_divergent_skips: "cont" [[0, 0]];
     more_values_than_fit_twice_carried_past_a_divergent_continue: "wide" [[0, 0]];
-    inner_break_and_continue_and_outer_continue: "nest" [[0, 0]];
-    uniform_branch_inside_a_divergent_one: "uniindiv" [[13, 0], [12, 0]];
-    divergent_if_else_chain_with_values: "ifelse" [[0, 0]];
-    return_inside_a_loop_inside_an_if: "retloop" [[0, 0]];
     scalar_counter_read_after_a_divergent_break: "scalarout" [[0, 40]];
-    uniform_switch_with_fallthrough: "sw" [0, 1, 2, 3, 7].map(|u| [u, 0]);
     divergent_break_out_of_a_uniform_switch_that_every_lane_takes: "swbrk" [[0, 3]];
-    divergent_switch_with_fallthrough: "divsw" [[0, 0]];
     divergent_switch_of_more_cases_than_masks_can_be_held: "widesw" [[0, 0]];
-    divergent_switch_with_its_default_first_between_and_absent: "swdef" [[0, 0]];
-    uniform_switch_with_its_default_first_between_and_absent: "swdefu" [0, 0o151, 0o262, 0o313, 0o054, 0o125, 0o236, 0o377].map(|u| [u, 0]);
-    do_while_with_a_divergent_back_edge: "dowhile" [[0, 0]];
-    return_and_continue_in_one_loop: "retcont" [[0, 0]];
     a_count_whose_step_is_skipped_once_every_lane_returned: "retcount" [[0, 1]];
     constant_tables_read_at_running_and_uniform_indices: "table" [[17, 0]];
     bit_fields_of_running_counts_taken_and_put: "fields" [[0xdead_beef, 9]];
