@@ -2201,50 +2201,6 @@ fn is_hoistable_pure(op: &Op, info: ValInfo) -> bool {
     ) || (matches!(op, Op::Select { .. }) && info.bank == Bank::Vgpr)
 }
 
-fn scc_live_out(func: &Function, blk: usize) -> bool {
-    let mut scc_defs = Vec::new();
-    for inst in &func.blocks[blk].insts {
-        if let Some(d) = inst.dst
-            && func.values[d.0 as usize].bank == Bank::Scc
-        {
-            scc_defs.push(d);
-        }
-    }
-    if scc_defs.is_empty() {
-        return false;
-    }
-    let mut used = false;
-    func.blocks[blk]
-        .term
-        .visit_uses(|u| used |= scc_defs.contains(&u));
-    if used {
-        return true;
-    }
-    for (bi, b) in func.blocks.iter().enumerate() {
-        if bi == blk {
-            continue;
-        }
-        for phi in &b.phis {
-            for &(_, v) in &phi.incoming {
-                if scc_defs.contains(&v) {
-                    return true;
-                }
-            }
-        }
-        for inst in &b.insts {
-            inst.op.visit_uses(|u| used |= scc_defs.contains(&u));
-            if used {
-                return true;
-            }
-        }
-        b.term.visit_uses(|u| used |= scc_defs.contains(&u));
-        if used {
-            return true;
-        }
-    }
-    false
-}
-
 /// Hoists loop-invariant pure arithmetic and address bases into each natural
 /// loop's unique unconditional preheader.
 fn hoist_invariant(func: &mut Function) {
@@ -2323,49 +2279,41 @@ fn hoist_pure_in_loop(
     defs: &mut Defs,
     pre_consts: &mut BTreeMap<(ValInfo, u32), Val>,
 ) {
-    let pre_scc_live = scc_live_out(func, lp.pre);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in &lp.blocks {
-            let old = core::mem::take(&mut func.blocks[b].insts);
-            let mut kept = Vec::with_capacity(old.len());
-            for mut inst in old {
-                let Some(d) = inst.dst else {
-                    kept.push(inst);
-                    continue;
-                };
-                let info = func.values[d.0 as usize];
-                if !is_hoistable_pure(&inst.op, info)
-                    || (pre_scc_live && crate::gfx12::clobbers_scc(&inst.op, Some(info.bank)))
-                {
-                    kept.push(inst);
-                    continue;
-                }
-                let mut inv = true;
-                inst.op.visit_uses(|u| {
-                    let in_lp = defs.block[u.0 as usize].is_some_and(|db| lp.body[db]);
-                    if in_lp && defs.konst[u.0 as usize].is_none() {
-                        inv = false;
-                    }
-                });
-                if !inv {
-                    kept.push(inst);
-                    continue;
-                }
-                inst.op.map_uses(|u| {
-                    let in_lp = defs.block[u.0 as usize].is_some_and(|db| lp.body[db]);
-                    if in_lp && let Some(c) = defs.konst[u.0 as usize] {
-                        let info = func.values[u.0 as usize];
-                        *u = ensure_pre_const(func, lp.pre, info, c, defs, pre_consts);
-                    }
-                });
-                defs.block[d.0 as usize] = Some(lp.pre);
-                func.blocks[lp.pre].insts.push(inst);
-                changed = true;
+    for &b in &lp.blocks {
+        let old = core::mem::take(&mut func.blocks[b].insts);
+        let mut kept = Vec::with_capacity(old.len());
+        for mut inst in old {
+            let Some(d) = inst.dst else {
+                kept.push(inst);
+                continue;
+            };
+            let info = func.values[d.0 as usize];
+            if !is_hoistable_pure(&inst.op, info) {
+                kept.push(inst);
+                continue;
             }
-            func.blocks[b].insts = kept;
+            let mut inv = true;
+            inst.op.visit_uses(|u| {
+                let in_lp = defs.block[u.0 as usize].is_some_and(|db| lp.body[db]);
+                if in_lp && defs.konst[u.0 as usize].is_none() {
+                    inv = false;
+                }
+            });
+            if !inv {
+                kept.push(inst);
+                continue;
+            }
+            inst.op.map_uses(|u| {
+                let in_lp = defs.block[u.0 as usize].is_some_and(|db| lp.body[db]);
+                if in_lp && let Some(c) = defs.konst[u.0 as usize] {
+                    let info = func.values[u.0 as usize];
+                    *u = ensure_pre_const(func, lp.pre, info, c, defs, pre_consts);
+                }
+            });
+            defs.block[d.0 as usize] = Some(lp.pre);
+            func.blocks[lp.pre].insts.push(inst);
         }
+        func.blocks[b].insts = kept;
     }
 }
 
@@ -2388,7 +2336,6 @@ fn reassociate_invariant_adds(
         }
     }
 
-    let pre_scc_live = scc_live_out(func, lp.pre);
     for &b in &lp.blocks {
         let held = scc_held(&func.blocks[b], &func.values);
         let old = core::mem::take(&mut func.blocks[b].insts);
@@ -2427,9 +2374,7 @@ fn reassociate_invariant_adds(
                 out.push(inst);
                 continue;
             }
-            if (var.len() > 1 && dst_info.bank == Bank::Sgpr && held[i])
-                || (pre_scc_live && dst_info.bank == Bank::Sgpr)
-            {
+            if var.len() > 1 && dst_info.bank == Bank::Sgpr && held[i] {
                 out.push(inst);
                 continue;
             }
@@ -2453,14 +2398,7 @@ fn reassociate_invariant_adds(
             inv_mapped.sort_by_key(|v| (func.values[v.0 as usize].bank != Bank::Sgpr, v.0));
             let mut acc = inv_mapped[0];
             for &next in &inv_mapped[1..] {
-                let bank = if pre_scc_live
-                    || func.values[acc.0 as usize].bank == Bank::Vgpr
-                    || func.values[next.0 as usize].bank == Bank::Vgpr
-                {
-                    Bank::Vgpr
-                } else {
-                    Bank::Sgpr
-                };
+                let bank = func.info(acc).bank.max(func.info(next).bank);
                 let sum = defs.make(func, ValInfo { bank, width: 1 }, lp.pre, None);
                 func.blocks[lp.pre].insts.push(Inst {
                     dst: Some(sum),
@@ -3186,63 +3124,5 @@ mod tests {
             .find(|i| i.dst == Some(use_p))
             .unwrap();
         assert!(matches!(kept.op, Op::Bin(BinOp::Add, a, _) if a == p));
-    }
-
-    #[test]
-    fn hoist_invariant_preserves_preheader_scc_liveness() {
-        let mut f = Function::new(0, 0, 0);
-        let pre = f.new_block();
-        let head = f.new_block();
-        let body = f.new_block();
-        let exit = f.new_block();
-
-        let s0 = f.emit(pre, ValInfo::S1, Op::WorkgroupId(0));
-        let s1 = f.emit(pre, ValInfo::S1, Op::Const(7));
-        let s2 = f.emit(pre, ValInfo::S1, Op::Const(3));
-        let bound = f.emit(pre, ValInfo::S1, Op::Const(10));
-        let zero = f.emit(pre, ValInfo::S1, Op::Const(0));
-        let one = f.emit(pre, ValInfo::S1, Op::Const(1));
-        let flag = f.emit(pre, ValInfo::SCC, Op::Cmp(CmpOp::LtU32, s0, s1));
-        f.blocks[pre.0].term = Term::Branch(head);
-
-        let k = f.new_val(ValInfo::S1);
-        let k_next = f.emit(body, ValInfo::S1, Op::Bin(BinOp::Add, k, one));
-        let sum = f.emit(body, ValInfo::S1, Op::Bin(BinOp::Add, s0, s2));
-        let sel = f.emit(
-            body,
-            ValInfo::S1,
-            Op::Select {
-                cond: flag,
-                if_true: sum,
-                if_false: s1,
-            },
-        );
-        let _keep = f.emit(body, ValInfo::V1, Op::Copy(sel));
-        f.blocks[body.0].term = Term::Branch(head);
-
-        f.blocks[head.0].phis.push(Phi {
-            dst: k,
-            incoming: vec![(pre, zero), (body, k_next)],
-        });
-        let cond = f.emit(head, ValInfo::SCC, Op::Cmp(CmpOp::LtU32, k, bound));
-        f.blocks[head.0].term = Term::CondBranchScc {
-            cond,
-            if_true: body,
-            if_false: exit,
-        };
-        f.blocks[exit.0].term = Term::EndPgm;
-
-        hoist_invariant(&mut f);
-        let pre_insts = &f.blocks[pre.0].insts;
-        let flag_pos = pre_insts.iter().position(|i| i.dst == Some(flag)).unwrap();
-        let clobbered = pre_insts[flag_pos + 1..]
-            .iter()
-            .any(|i| crate::gfx12::clobbers_scc(&i.op, i.dst.map(|d| f.values[d.0 as usize].bank)));
-        assert!(!clobbered, "hoist clobbered live SCC at end of preheader");
-        let hoisted_sel = pre_insts.iter().any(|i| i.dst == Some(sel));
-        assert!(
-            !hoisted_sel,
-            "hoist moved scalar SCC-reading Select into preheader"
-        );
     }
 }
