@@ -5,8 +5,8 @@ use core::fmt;
 
 use crate::gfx12::encode::{MAX_SGPRS, MAX_VGPRS};
 use crate::ir::{
-    Addr, Bank, BinOp, BlockId, EdgeCopy, Function, Inst, Lane, Op, Phi, PhysLoc, RegAlloc, Term,
-    UnOp, Val,
+    Addr, Bank, BinOp, Block, BlockId, EdgeCopy, Function, Inst, Lane, Op, Phi, PhysLoc, RegAlloc,
+    Term, UnOp, Val,
 };
 use crate::record::CompileError;
 
@@ -361,6 +361,7 @@ struct CfgInfo {
     vector_phis: Vec<Vec<usize>>,
     const_zero: Vec<bool>,
     undef: Vec<bool>,
+    parks: Vec<bool>,
 }
 
 struct Ctx<'a> {
@@ -665,6 +666,7 @@ fn validate_static(func: &Function, ra: &RegAlloc) -> Result<(ScalarKnown, RegMa
         validate_term(at, &blk.term)?;
     }
     validate_ways(func)?;
+    validate_scalars(func)?;
     validate_edge_copies(func, ra)?;
     Ok((entry_s, entry_v))
 }
@@ -708,6 +710,63 @@ fn validate_ways(func: &Function) -> Result<(), CheckError> {
                     site: Site::Edge(blk.id),
                     msg: "a phi names a block that does not lead to its own",
                 });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_scalars(func: &Function) -> Result<(), CheckError> {
+    let scalar = |v: Val| func.info(v).bank != Bank::Vgpr;
+    let mut made: Vec<Option<Vec<bool>>> = vec![None; func.blocks.len()];
+    made[0] = Some(vec![false; func.values.len()]);
+    let mut work = vec![BlockId(0)];
+    while let Some(b) = work.pop() {
+        let (blk, Some(mut out)) = (&func.blocks[b.0], made[b.0].clone()) else {
+            continue;
+        };
+        let phis = blk.phis.iter().map(|p| p.dst);
+        for v in phis.chain(blk.insts.iter().filter_map(|i| i.dst)) {
+            out[v.0 as usize] = true;
+        }
+        for to in blk.term.succs() {
+            let mut both = made[to.0].clone().unwrap_or_else(|| out.clone());
+            both.iter_mut().zip(&out).for_each(|(a, b)| *a &= b);
+            if made[to.0].as_ref() != Some(&both) {
+                made[to.0] = Some(both);
+                work.push(to);
+            }
+        }
+    }
+    for (b, blk) in func.blocks.iter().enumerate() {
+        let Some(mut here) = made[b].take() else {
+            continue;
+        };
+        let refuse = |site| CheckError::InvalidOperand {
+            block: BlockId(b),
+            site,
+            msg: "a scalar read where the wave can come without it",
+        };
+        blk.phis.iter().for_each(|p| here[p.dst.0 as usize] = true);
+        for (ii, inst) in blk.insts.iter().enumerate() {
+            let mut missing = false;
+            inst.op
+                .visit_uses(|v| missing |= scalar(v) && !here[v.0 as usize]);
+            if missing {
+                return Err(refuse(Site::Inst(ii)));
+            }
+            inst.dst.iter().for_each(|d| here[d.0 as usize] = true);
+        }
+        let mut missing = false;
+        blk.term
+            .visit_uses(|v| missing |= scalar(v) && !here[v.0 as usize]);
+        if missing {
+            return Err(refuse(Site::Term));
+        }
+        for to in blk.term.succs() {
+            let mut ways = func.blocks[to.0].phis.iter().flat_map(|p| &p.incoming);
+            if ways.any(|&(from, v)| from.0 == b && scalar(v) && !here[v.0 as usize]) {
+                return Err(refuse(Site::Edge(to)));
             }
         }
     }
@@ -1082,6 +1141,25 @@ fn validate_edge_copies(func: &Function, ra: &RegAlloc) -> Result<(), CheckError
     Ok(())
 }
 
+fn lessens(blk: &Block, mask: Val) -> bool {
+    let made = blk.insts.iter().find(|i| i.dst == Some(mask));
+    made.is_some_and(|i| match i.op {
+        Op::Cmp(..) | Op::Bin(BinOp::AndN2, ..) => true,
+        Op::Const(lanes) => lanes == 0,
+        Op::Copy(of) => lessens(blk, of),
+        Op::Bin(BinOp::Or, a, b) => lessens(blk, a) && lessens(blk, b),
+        _ => false,
+    })
+}
+
+fn parks(blk: &Block, op: &Op) -> bool {
+    match *op {
+        Op::ExecSet(mask) => lessens(blk, mask),
+        Op::ExecSaveAnd(_) | Op::ExecMaskOff(_) => true,
+        _ => false,
+    }
+}
+
 fn build_cfg(func: &Function) -> CfgInfo {
     let n = func.blocks.len();
     let lin_succs: Vec<Vec<BlockId>> = func.blocks.iter().map(|b| b.term.succs()).collect();
@@ -1107,12 +1185,16 @@ fn build_cfg(func: &Function) -> CfgInfo {
             }
         }
     }
+    let parks = (func.blocks.iter())
+        .map(|blk| blk.insts.iter().any(|i| parks(blk, &i.op)))
+        .collect();
     CfgInfo {
         lin_succs,
         scalar_phis,
         vector_phis,
         const_zero,
         undef,
+        parks,
     }
 }
 
@@ -1363,26 +1445,9 @@ impl Ctx<'_> {
         }
     }
 
-    fn lessens(&self, block: BlockId, mask: Val) -> bool {
-        let insts = &self.func.blocks[block.0].insts;
-        let made = insts.iter().find(|i| i.dst == Some(mask));
-        made.is_some_and(|i| match i.op {
-            Op::Cmp(..) | Op::Bin(BinOp::AndN2, ..) => true,
-            Op::Const(lanes) => lanes == 0,
-            Op::Copy(of) => self.lessens(block, of),
-            Op::Bin(BinOp::Or, a, b) => self.lessens(block, a) && self.lessens(block, b),
-            _ => false,
-        })
-    }
-
     fn step_exec(&self, state: &mut BlockState, block: BlockId, op: &Op) {
         let reachable = state.active != ScalarState::Top;
-        let parks = match *op {
-            Op::ExecSet(mask) => self.lessens(block, mask),
-            Op::ExecSaveAnd(_) | Op::ExecMaskOff(_) => true,
-            _ => false,
-        };
-        if parks {
+        if parks(&self.func.blocks[block.0], op) {
             state.parked.meet_with(&state.lane);
         }
         match *op {
@@ -1498,9 +1563,9 @@ impl Ctx<'_> {
         ScalarState::Known(sk)
     }
 
-    fn held(&self, st: &BlockState, from: BlockId) -> impl Iterator<Item = &BlockId> {
+    fn held(&self, from: BlockId) -> impl Iterator<Item = &BlockId> {
         let near = &self.cfg.lin_succs[from.0];
-        let whole = st.parked == VectorState::Top;
+        let whole = !self.cfg.parks[from.0];
         let phis = &self.cfg.vector_phis;
         let lanes = self.func.blocks[from.0].lanes.iter();
         lanes.filter(move |t| !near.contains(t) && (whole || !phis[t.0].is_empty()))
@@ -1508,10 +1573,10 @@ impl Ctx<'_> {
 
     fn lane_edge(&self, st: &BlockState, from: BlockId, to: BlockId) -> VectorState {
         let near = self.cfg.lin_succs[from.0].contains(&to);
-        let waits = near && self.held(st, from).next().is_some() && st.parked != VectorState::Top;
+        let waits = near && self.held(from).next().is_some() && self.cfg.parks[from.0];
         let mut lane = if waits { &st.parked } else { &st.lane }.clone();
         for &t in self
-            .held(st, from)
+            .held(from)
             .filter(|_| !waits)
             .chain(near.then_some(&to))
         {
@@ -1539,7 +1604,7 @@ impl Ctx<'_> {
                 let by_exec = matches!(blk.term, Term::CondBranchExecZ { .. });
                 changed |= raise(&mut next.may_be_zero, st.may_be_zero && !by_exec);
                 let left = st.lane != VectorState::Top && !blk.lanes.contains(&succ);
-                let left = blk.lanes.iter().filter(|_| left).chain(self.held(st, from));
+                let left = blk.lanes.iter().filter(|_| left).chain(self.held(from));
                 for &to in st.gone.iter().chain(left).filter(|&&to| to != succ) {
                     changed |= next.gone.insert(to);
                 }
@@ -2600,6 +2665,30 @@ mod tests {
             matches!(refused, CheckError::MissingValue { .. }),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn a_scalar_the_wave_can_come_without_is_refused() {
+        let made_in = |then: bool| {
+            let mut func = Function::new(0, 1, 1);
+            let [b0, arm, join] = [(); 3].map(|()| func.new_block());
+            let s0 = func.emit(b0, ValInfo::S1, Op::UserSgpr { idx: 0, width: 1 });
+            func.blocks[b0.0].term = Term::CondBranchExecZ {
+                if_zero: join,
+                if_nonzero: arm,
+            };
+            let at = if then { arm } else { b0 };
+            let sum = func.emit(at, ValInfo::S1, Op::Bin(BinOp::Add, s0, s0));
+            func.blocks[arm.0].term = Term::Branch(join);
+            func.emit(join, ValInfo::V1, Op::Copy(sum));
+            func.blocks[join.0].term = Term::EndPgm;
+            lanes_go(&mut func, &[(b0, &[arm]), (arm, &[join])]);
+            let ra = regalloc::allocate(&func).unwrap();
+            check(&func, &ra)
+        };
+        assert_eq!(made_in(false), Ok(()));
+        let refused = made_in(true).unwrap_err().to_string();
+        assert!(refused.contains("can come without it"), "{refused}");
     }
 
     #[test]
