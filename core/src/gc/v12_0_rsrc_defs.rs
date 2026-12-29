@@ -56,7 +56,6 @@ pub const SQ_IMG_SAMP_WORD2_LOD_BIAS: Field = Field::extracted(0, 0x00003fff);
 pub const SQ_IMG_SAMP_WORD2_XY_MAG_FILTER: Field = Field::extracted(20, 0x00300000);
 pub const SQ_IMG_SAMP_WORD2_XY_MIN_FILTER: Field = Field::extracted(22, 0x00c00000);
 pub const SQ_IMG_SAMP_WORD2_MIP_FILTER: Field = Field::extracted(26, 0x0c000000);
-pub const SQ_IMG_SAMP_WORD2_ANISO_OVERRIDE: Field = Field::extracted(29, 0x20000000);
 pub const SQ_IMG_SAMP_WORD2_PERF_MIP_LO: Field = Field::extracted(30, 0xc0000000);
 pub const SQ_IMG_SAMP_WORD3_PERF_MIP_HI: Field = Field::extracted(0, 0x00000003);
 pub const SQ_IMG_SAMP_WORD3_BORDER_COLOR_PTR: Field = Field::extracted(18, 0x3ffc0000);

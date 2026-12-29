@@ -2855,9 +2855,8 @@ fn image_descriptors_match_mesas_gfx12_rule() {
 /// 2 (bit 16) and bias 4 (bit 21); compare less (1 at bit 12); lods 0.5 and
 /// 17 (clamped from 20) as 8.8 fixed point (bits 0 and 13); bias -1.5 as
 /// signed 8.8 in 14 bits; aniso bilinear both ways (3 at bits 20 and 22),
-/// linear mips (2 at bit 26), the single-level anisotropy override (bit
-/// 29), perf mip 4 + 6 split over bits 30-31 and the next word's 0-1; and
-/// opaque white (2 at bit 30). A bias past either end stops there: 31
+/// linear mips (2 at bit 26), perf mip 4 + 6 split over bits 30-31 and the
+/// next word's 0-1; and opaque white (2 at bit 30). A bias past either end stops there: 31
 /// levels are 0x1f00, and -32 are -0x2000, whose low 14 bits are 0x2000. A
 /// colour of the sampler's own is type 3 with its table slot from bit 18.
 #[test]
@@ -2883,7 +2882,7 @@ fn sampler_descriptors_match_mesas_gfx12_rule() {
     };
     assert_eq!(
         sampler(&s),
-        [0x0082_1988, 0x0220_0080, 0xa8f0_3e80, 0x8000_0002]
+        [0x0082_1988, 0x0220_0080, 0x88f0_3e80, 0x8000_0002]
     );
     let bias = |lod_bias| sampler(&Sampler { lod_bias, ..s })[2] & 0x3fff;
     assert_eq!((bias(40 << 8), bias(-40 << 8)), (0x1f00, 0x2000));

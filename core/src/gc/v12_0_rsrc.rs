@@ -261,7 +261,7 @@ const LOD_BIAS_MIN: i32 = -32 << 8;
 const LOD_BIAS_MAX: i32 = 31 << 8;
 
 /// A sampler descriptor, as `ac_build_sampler_descriptor` builds it for
-/// gfx12, with single-level anisotropy.
+/// gfx12.
 pub fn sampler(s: &Sampler) -> [u32; SQ_IMG_SAMP_DWORDS] {
     let perf_mip = if s.max_aniso_ratio != 0 {
         s.max_aniso_ratio + 6
@@ -286,7 +286,6 @@ pub fn sampler(s: &Sampler) -> [u32; SQ_IMG_SAMP_DWORDS] {
     w2 = d::SQ_IMG_SAMP_WORD2_XY_MAG_FILTER.set(w2, s.mag_filter);
     w2 = d::SQ_IMG_SAMP_WORD2_XY_MIN_FILTER.set(w2, s.min_filter);
     w2 = d::SQ_IMG_SAMP_WORD2_MIP_FILTER.set(w2, s.mip_filter);
-    w2 = d::SQ_IMG_SAMP_WORD2_ANISO_OVERRIDE.set(w2, 1);
     w2 = d::SQ_IMG_SAMP_WORD2_PERF_MIP_LO.set(w2, perf_mip);
     let mut w3 = d::SQ_IMG_SAMP_WORD3_PERF_MIP_HI.set(0, perf_mip >> 2);
     w3 = d::SQ_IMG_SAMP_WORD3_BORDER_COLOR_TYPE.set(w3, s.border_color_type);
