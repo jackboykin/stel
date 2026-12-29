@@ -388,13 +388,8 @@ impl Asm {
             return Err(AsmError(format!("branch offset {rel} exceeds i16")));
         };
         let n = 1 + over;
-        let moved = |p: &mut usize| *p += if *p >= at { n } else { 0 };
-        self.labels.iter_mut().flatten().for_each(moved);
-        self.fixups.iter_mut().for_each(|f| moved(&mut f.0));
-        self.to_data.iter_mut().for_each(|(lit, from)| {
-            moved(lit);
-            moved(from);
-        });
+        let moved = |p| if p >= at { p + n } else { p };
+        self.renumber(moved, moved);
         self.code.splice(at..at, core::iter::repeat_n(jump, n));
         let by_way = self.new_label();
         self.labels[by_way.0] = Some(at + over);
@@ -407,6 +402,19 @@ impl Asm {
             self.fixups.push((at, past));
         }
         Ok(true)
+    }
+
+    fn renumber(&mut self, place: impl Fn(usize) -> usize, word: impl Fn(usize) -> usize) {
+        let labels = self.labels.iter_mut().flatten();
+        for at in labels.chain(self.to_data.iter_mut().map(|(_, from)| from)) {
+            *at = place(*at);
+        }
+        for f in &mut self.fixups {
+            f.0 = word(f.0);
+        }
+        for (lit, _) in &mut self.to_data {
+            *lit = word(*lit);
+        }
     }
 
     /// Pairs independent wave32 VALU instructions into VOPD dual-issue
@@ -425,16 +433,7 @@ impl Asm {
         }
         let (code, pc_map) =
             super::vopd::pair_code(&self.code, &boundaries).map_err(|e| AsmError(e.0))?;
-        for l in self.labels.iter_mut().flatten() {
-            *l = pc_map[*l];
-        }
-        for f in &mut self.fixups {
-            f.0 = pc_map[f.0];
-        }
-        for (lit, from) in &mut self.to_data {
-            *lit = pc_map[*lit];
-            *from = pc_map[*from];
-        }
+        self.renumber(|p| pc_map[p], |p| pc_map[p]);
         self.code = code;
         Ok(())
     }
@@ -459,16 +458,7 @@ impl Asm {
     fn insert(&mut self, plan: &[(usize, u32)]) {
         let before = |p: usize| plan.partition_point(|&(at, _)| at < p);
         let through = |p: usize| plan.partition_point(|&(at, _)| at <= p);
-        for l in self.labels.iter_mut().flatten() {
-            *l += before(*l);
-        }
-        for f in &mut self.fixups {
-            f.0 += through(f.0);
-        }
-        for (lit, from) in &mut self.to_data {
-            *lit += through(*lit);
-            *from += before(*from);
-        }
+        self.renumber(|p| p + before(p), |p| p + through(p));
         let mut code = Vec::with_capacity(self.code.len() + plan.len());
         let mut next = plan.iter().peekable();
         for (at, &w) in self.code.iter().enumerate() {

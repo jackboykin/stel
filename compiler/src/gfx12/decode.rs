@@ -143,7 +143,6 @@ pub(crate) struct MachineBlock {
     pub start: usize,
     pub end: usize,
     pub succs: Vec<usize>,
-    pub exits_with_setpc: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -170,106 +169,47 @@ pub(super) fn build_cfg(
     let insts: Vec<DecodedInst> = insts(code)
         .map(|r| r.map(|(pc, inst)| DecodedInst { pc, inst }))
         .collect::<Result<_, _>>()?;
-    let mut word_to_idx: Vec<Option<usize>> = vec![None; code.len()];
+    let at = |di: &DecodedInst| format!("at word {} (byte {:#x})", di.pc, di.pc * 4);
+    let goes = |di: &DecodedInst| {
+        let to = target(di.pc, di.inst.imm)
+            .ok_or_else(|| DecodeError(format!("branch {} has out-of-range target", at(di))))?;
+        let there = insts.binary_search_by_key(&to, |di| di.pc);
+        there.map_err(|_| DecodeError(format!("branch {} targets invalid word {to}", at(di))))
+    };
+    let jumps = |op: Op| op == Op::SBranch || op.is(CONDITIONAL);
+
+    let mut starts = vec![0];
     for (idx, di) in insts.iter().enumerate() {
-        word_to_idx[di.pc] = Some(idx);
-    }
-
-    let mut is_leader = vec![false; insts.len()];
-    is_leader[0] = true;
-    for (idx, di) in insts.iter().enumerate() {
-        let op = di.inst.op;
-        if op == Op::SBranch || op.is(CONDITIONAL) {
-            let target_pc = target(di.pc, di.inst.imm).ok_or_else(|| {
-                DecodeError(format!(
-                    "branch at word {} (byte {:#x}) has out-of-range target",
-                    di.pc,
-                    di.pc * 4
-                ))
-            })?;
-            let target_idx = word_to_idx
-                .get(target_pc)
-                .copied()
-                .flatten()
-                .ok_or_else(|| {
-                    DecodeError(format!(
-                        "branch at word {} (byte {:#x}) targets invalid word {} (byte {:#x})",
-                        di.pc,
-                        di.pc * 4,
-                        target_pc,
-                        target_pc * 4
-                    ))
-                })?;
-            is_leader[target_idx] = true;
+        if jumps(di.inst.op) {
+            starts.push(goes(di)?);
         }
-        if op.is(BRANCH | TERMINATOR) && idx + 1 < insts.len() {
-            is_leader[idx + 1] = true;
+        if di.inst.op.is(BRANCH | TERMINATOR) && idx + 1 < insts.len() {
+            starts.push(idx + 1);
         }
     }
+    starts.sort_unstable();
+    starts.dedup();
 
-    let mut idx_to_block = vec![0usize; insts.len()];
-    let mut blocks = Vec::new();
-    let mut start = 0usize;
-    for idx in 0..insts.len() {
-        if idx > 0 && is_leader[idx] {
-            let b = blocks.len();
-            blocks.push(MachineBlock {
-                start,
-                end: idx,
-                succs: Vec::new(),
-                exits_with_setpc: false,
-            });
-            for slot in &mut idx_to_block[start..idx] {
-                *slot = b;
-            }
-            start = idx;
-        }
-    }
-    let last_b = blocks.len();
-    blocks.push(MachineBlock {
-        start,
-        end: insts.len(),
-        succs: Vec::new(),
-        exits_with_setpc: false,
-    });
-    for slot in &mut idx_to_block[start..insts.len()] {
-        *slot = last_b;
-    }
-
-    let n_blocks = blocks.len();
-    for (b, blk) in blocks.iter_mut().enumerate() {
-        let last = insts[blk.end - 1];
+    let mut blocks = Vec::with_capacity(starts.len());
+    for (b, &start) in starts.iter().enumerate() {
+        let next = starts.get(b + 1).copied();
+        let end = next.unwrap_or(insts.len());
+        let last = &insts[end - 1];
         let op = last.inst.op;
-        if op == Op::SBranch {
-            let target_pc = target(last.pc, last.inst.imm).unwrap_or(0);
-            let target_idx = word_to_idx[target_pc].unwrap_or(0);
-            blk.succs.push(idx_to_block[target_idx]);
-        } else if op.is(CONDITIONAL) {
-            let target_pc = target(last.pc, last.inst.imm).unwrap_or(0);
-            let target_idx = word_to_idx[target_pc].unwrap_or(0);
-            let tb = idx_to_block[target_idx];
-            blk.succs.push(tb);
-            if b + 1 >= n_blocks {
-                return Err(DecodeError(format!(
-                    "conditional branch at word {} (byte {:#x}) falls off end of code",
-                    last.pc,
-                    last.pc * 4
-                )));
-            }
-            if b + 1 != tb {
-                blk.succs.push(b + 1);
-            }
-        } else if matches!(op, Op::SEndpgm | Op::SSetpcB64 | Op::SCodeEnd) {
-            blk.exits_with_setpc = op == Op::SSetpcB64;
-        } else if b + 1 < n_blocks {
-            blk.succs.push(b + 1);
-        } else {
-            return Err(DecodeError(format!(
-                "shader falls off end of code at word {} (byte {:#x}) without s_endpgm or s_setpc_b64",
-                last.pc,
-                last.pc * 4
-            )));
+        let mut succs = Vec::new();
+        if jumps(op) {
+            let to = goes(last)?;
+            succs.push(starts.partition_point(|&s| s <= to) - 1);
         }
+        let ends = [Op::SBranch, Op::SEndpgm, Op::SSetpcB64, Op::SCodeEnd].contains(&op);
+        if !ends && next.is_none() {
+            let what = format!("shader falls off end of code {}", at(last));
+            return Err(DecodeError(what));
+        }
+        if !ends && !succs.contains(&(b + 1)) {
+            succs.push(b + 1);
+        }
+        blocks.push(MachineBlock { start, end, succs });
     }
 
     let rpo = compute_rpo(&blocks);
