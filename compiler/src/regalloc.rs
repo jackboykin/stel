@@ -1427,6 +1427,10 @@ impl<'a> Flow<'a> {
         most
     }
 
+    pub(crate) fn live_out(&self, bi: usize) -> Set {
+        self.ends(bi).live
+    }
+
     fn ends(&self, bi: usize) -> Ends {
         let blk = &self.func.blocks[bi];
         let copies = &self.copies[bi];

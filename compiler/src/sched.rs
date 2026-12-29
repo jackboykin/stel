@@ -17,6 +17,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::ir::{Addr, Bank, BinOp, Block, Function, Inst, Op, UnOp, Val, ValInfo};
+use crate::regalloc::{Flow, Set};
 
 /// Live VGPR dwords past which freeing a register comes before starting a
 /// value. 128 is 12 waves a SIMD, and the least measured to keep a block's
@@ -51,7 +52,8 @@ struct NodeInfo {
 }
 
 pub(crate) fn schedule(func: &mut Function) {
-    let live_out = compute_live_out(func);
+    let flow = Flow::new(func);
+    let live_out: Vec<Set> = (0..func.blocks.len()).map(|bi| flow.live_out(bi)).collect();
     let values = func.values.clone();
     let most = [
         i32::from(func.regs.sgprs) - 2 - SGPR_HEADROOM,
@@ -80,122 +82,6 @@ fn reg_cost(values: &[ValInfo], v: Val) -> [i32; 2] {
         c[f] = i32::from(values[v.0 as usize].width);
     }
     c
-}
-
-fn compute_live_out(func: &Function) -> Vec<BTreeSet<Val>> {
-    let n = func.blocks.len();
-    let mut use_sets: Vec<BTreeSet<Val>> = vec![BTreeSet::new(); n];
-    let mut def_sets: Vec<BTreeSet<Val>> = vec![BTreeSet::new(); n];
-    let mut phi_defs: Vec<BTreeSet<Val>> = vec![BTreeSet::new(); n];
-    let mut phi_uses_on: Vec<Vec<(usize, Val)>> = vec![Vec::new(); n];
-
-    for (bi, blk) in func.blocks.iter().enumerate() {
-        collect_block_liveness(
-            blk,
-            bi,
-            &func.values,
-            &mut use_sets[bi],
-            &mut def_sets[bi],
-            &mut phi_defs[bi],
-            &mut phi_uses_on,
-        );
-    }
-
-    let mut live_in: Vec<BTreeSet<Val>> = vec![BTreeSet::new(); n];
-    let mut live_out: Vec<BTreeSet<Val>> = vec![BTreeSet::new(); n];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for bi in (0..n).rev() {
-            let out = block_live_out(&func.blocks[bi], &live_in, &phi_defs, &phi_uses_on[bi]);
-            if out != live_out[bi] {
-                live_out[bi] = out;
-                changed = true;
-            }
-            let lin = block_live_in(&use_sets[bi], &def_sets[bi], &phi_defs[bi], &live_out[bi]);
-            if lin != live_in[bi] {
-                live_in[bi] = lin;
-                changed = true;
-            }
-        }
-    }
-    live_out
-}
-
-fn collect_block_liveness(
-    blk: &Block,
-    bi: usize,
-    values: &[ValInfo],
-    uses: &mut BTreeSet<Val>,
-    defs: &mut BTreeSet<Val>,
-    phi_defs: &mut BTreeSet<Val>,
-    phi_uses_on: &mut [Vec<(usize, Val)>],
-) {
-    for phi in &blk.phis {
-        if reg_file(values, phi.dst).is_some() {
-            phi_defs.insert(phi.dst);
-        }
-        for &(pred, v) in &phi.incoming {
-            if reg_file(values, v).is_some() {
-                phi_uses_on[pred.0].push((bi, v));
-            }
-        }
-    }
-    for inst in &blk.insts {
-        inst.op.visit_uses(|v| {
-            if reg_file(values, v).is_some() && !defs.contains(&v) {
-                uses.insert(v);
-            }
-        });
-        if let Some(d) = inst.dst
-            && reg_file(values, d).is_some()
-        {
-            defs.insert(d);
-        }
-    }
-    blk.term.visit_uses(|v| {
-        if reg_file(values, v).is_some() && !defs.contains(&v) {
-            uses.insert(v);
-        }
-    });
-}
-
-fn block_live_out(
-    blk: &Block,
-    live_in: &[BTreeSet<Val>],
-    phi_defs: &[BTreeSet<Val>],
-    phi_uses: &[(usize, Val)],
-) -> BTreeSet<Val> {
-    let mut out = BTreeSet::new();
-    for succ in blk.term.succs() {
-        for &v in &live_in[succ.0] {
-            if !phi_defs[succ.0].contains(&v) {
-                out.insert(v);
-            }
-        }
-    }
-    for &(_, v) in phi_uses {
-        out.insert(v);
-    }
-    out
-}
-
-fn block_live_in(
-    uses: &BTreeSet<Val>,
-    defs: &BTreeSet<Val>,
-    phi_defs: &BTreeSet<Val>,
-    live_out: &BTreeSet<Val>,
-) -> BTreeSet<Val> {
-    let mut lin = uses.clone();
-    for &v in live_out {
-        if !defs.contains(&v) {
-            lin.insert(v);
-        }
-    }
-    for &v in phi_defs {
-        lin.insert(v);
-    }
-    lin
 }
 
 fn is_full_barrier(op: &Op) -> bool {
@@ -511,7 +397,7 @@ struct Pressure {
     target: [i32; 2],
 }
 
-fn schedule_block(blk: &mut Block, values: &[ValInfo], live_out: &BTreeSet<Val>, most: [i32; 2]) {
+fn schedule_block(blk: &mut Block, values: &[ValInfo], live_out: &Set, most: [i32; 2]) {
     let n = blk.insts.len();
     let mut dag = build_dag(blk, values);
 
@@ -529,9 +415,7 @@ fn schedule_block(blk: &mut Block, values: &[ValInfo], live_out: &BTreeSet<Val>,
             rem_uses[v.0 as usize] += 1;
         }
     }
-    for &v in live_out {
-        rem_uses[v.0 as usize] += 1;
-    }
+    live_out.ones().for_each(|v| rem_uses[v] += 1);
 
     let mut cur = [0i32; 2];
     for (vi, &cnt) in rem_uses.iter().enumerate() {
