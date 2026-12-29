@@ -293,13 +293,15 @@ impl Shader {
 }
 
 pub(crate) fn right(name: &str, case: &Case) -> Shader {
-    let kinds = vec![BindingKind::SingleSlot; case.buffers.len()];
-    let push_bytes = size_of_val(&case.push[..]) as u32;
+    let first = &case.inputs[0];
+    let kinds = vec![BindingKind::SingleSlot; first.buffers.len()];
+    let push_bytes = size_of_val(&first.push[..]) as u32;
     let mut sh = Shader::of(name, Arc::new(case.spv.clone()), &kinds, push_bytes);
     sh.given = case.given;
-    let d = dispatch(case.groups, case.buffers.clone(), case.push.clone());
-    let answer = case.answer();
-    sh.held(&d, |left| answer.wrong(&left.buffers));
+    for (on, answer) in case.answers() {
+        let d = dispatch(case.groups, on.buffers.clone(), on.push.clone());
+        sh.held(&d, |left| answer.wrong(&left.buffers));
+    }
     sh
 }
 

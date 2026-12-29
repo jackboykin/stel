@@ -24,6 +24,7 @@ mod clear;
 mod h264;
 mod image;
 mod modifier;
+mod program;
 mod seed;
 mod sync;
 mod vk;
@@ -83,7 +84,7 @@ pub(crate) fn numbered(count: u64, run: fn(&mut Gpu, u64) -> Result<Verdict, Str
 
 type Lister = fn(&Gpu) -> Listed;
 
-const FAMILIES: [(&str, Lister); 10] = [
+const FAMILIES: [(&str, Lister); 11] = [
     ("modifier", modifier::cases),
     ("image", image::colour_cases),
     ("depth", image::depth_cases),
@@ -93,6 +94,7 @@ const FAMILIES: [(&str, Lister); 10] = [
     ("bc", bc::cases),
     ("buffer", buffer::cases),
     ("sync", sync::cases),
+    ("program", program::cases),
     ("h264", h264::cases),
 ];
 

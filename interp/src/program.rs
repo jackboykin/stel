@@ -4,10 +4,13 @@
 
 use std::collections::HashMap;
 
-use super::Case;
+use super::{Case, Input};
 
 const LANES: usize = 64;
-const WORDS: usize = 16;
+const INPUTS: u64 = 4;
+const WORDS: usize = 32;
+const KEPT: usize = 4;
+const SPREAD: u64 = 0x9e37_79b9_7f4a_7c15;
 
 struct Choices<'a>(std::slice::Iter<'a, u32>);
 
@@ -40,6 +43,7 @@ struct Writer<'a> {
     block: Id,
     vars: Vec<Id>,
     loops: Vec<Loop>,
+    held: Vec<(Id, u32)>,
     depth: u32,
     within: u32,
     lane: Id,
@@ -188,11 +192,14 @@ impl Writer<'_> {
             u64::MAX,
             0x9e37_79b9_7f4a_7c15,
         ];
-        match self.choices.of(12) {
+        match self.choices.of(14) {
             8 => self.resize(self.names.spec, 32, bits),
             0 => {
-                let k = self.choices.of(TELLING.len() as u32);
-                self.constant(bits, TELLING[k as usize])
+                let k = self.choices.of(2 * TELLING.len() as u32);
+                let telling = TELLING.get(k as usize).copied();
+                let any = |w: &mut Self| u64::from(w.choices.of(u32::MAX)).wrapping_mul(SPREAD);
+                let value = telling.unwrap_or_else(|| any(self));
+                self.constant(bits, value)
             }
             1 => {
                 let word = self.choices.of(2);
@@ -201,6 +208,12 @@ impl Writer<'_> {
                 let ty = self.int(32);
                 let value = self.make(61, ty, &[at]);
                 self.resize(value, 32, bits)
+            }
+            12.. if !self.held.is_empty() => {
+                let newest = self.held.len() - 1;
+                let k = self.choices.of(newest as u32 + 1) as usize;
+                let (value, from) = self.held[newest - k];
+                self.resize(value, from, bits)
             }
             9.. if self.within < 3 => {
                 self.within += 1;
@@ -212,7 +225,13 @@ impl Writer<'_> {
                 let last = self.vars.len() - 1;
                 let v = last.min(self.choices.of(last as u32 + 4) as usize);
                 let value = self.get(v);
-                self.resize(value, self.width(v), bits)
+                let from = self.width(v);
+                let value = self.resize(value, from, bits);
+                if from < 64 && bits == 64 && self.choices.of(2) == 1 {
+                    let (ty, spread) = (self.int(64), self.constant(64, SPREAD));
+                    return self.make(132, ty, &[value, spread]);
+                }
+                value
             }
         }
     }
@@ -226,12 +245,30 @@ impl Writer<'_> {
         self.make(199, ty, &[value, mask])
     }
 
+    fn split(&mut self) -> [Id; 2] {
+        let word = self.int(32);
+        let v = self.choices.of(self.vars.len() as u32) as usize;
+        let value = self.get(v);
+        let value = self.resize(value, self.width(v), 32);
+        let (spread, by) = (self.constant(32, SPREAD), self.constant(32, 28));
+        let value = self.make(132, word, &[value, spread]);
+        let against = self.choices.of(16);
+        [
+            self.make(194, word, &[value, by]),
+            self.constant(32, against.into()),
+        ]
+    }
+
     fn condition(&mut self) -> Id {
         let ty = self.bool();
         let bits = [32, 32, 64, 16, 8][self.choices.of(5) as usize];
         let op = 170 + self.choices.of(10);
-        let (x, y) = (self.operand(bits), self.operand(bits));
-        let one = self.make(op, ty, &[x, y]);
+        let sides = if self.choices.of(4) > 0 {
+            self.split()
+        } else {
+            [self.operand(bits), self.operand(bits)]
+        };
+        let one = self.make(op, ty, &sides);
         match self.choices.of(6) {
             how @ 3.. => {
                 let (x, y) = (self.operand(32), self.operand(32));
@@ -405,6 +442,7 @@ impl Writer<'_> {
                 1..=4 => {
                     let v = self.choices.of(WIDTHS.len() as u32) as usize;
                     let value = self.computed(WIDTHS[v]);
+                    self.held.push((value, WIDTHS[v]));
                     self.set(v, value);
                 }
                 5 => {
@@ -474,13 +512,21 @@ impl Writer<'_> {
         let from = (self.block, self.vars.clone());
         put(&mut self.code, 247, &[after, 0]);
         put(&mut self.code, 250, &[by, yes, no]);
-        let mut edges = Vec::new();
+        let (mut edges, mut ways) = (Vec::new(), Vec::new());
+        let before = self.held.clone();
         for side in [yes, no] {
+            self.held.clone_from(&before);
             self.open(side, std::slice::from_ref(&from));
             if self.block() {
                 edges.push(self.branch(after));
+                ways.push(std::mem::take(&mut self.held));
             }
         }
+        self.held = if ways.len() == 1 {
+            ways.remove(0)
+        } else {
+            before
+        };
         self.open(after, &edges)
     }
 
@@ -508,12 +554,14 @@ impl Writer<'_> {
             vec![]
         };
         let mut falls = None;
+        let before = self.held.clone();
         for (k, &label) in labels.iter().enumerate() {
             let edges_in: Vec<Edge> = [Some(from.clone()), falls.take()]
                 .into_iter()
                 .flatten()
                 .collect();
             self.open(label, &edges_in);
+            self.held.clone_from(&before);
             if self.block() {
                 if k + 1 < n && self.choices.of(2) == 1 {
                     falls = Some(self.branch(labels[k + 1]));
@@ -522,10 +570,12 @@ impl Writer<'_> {
                 }
             }
         }
+        self.held = before;
         self.open(after, &edges)
     }
 
     fn repeat(&mut self) -> bool {
+        let held = self.held.clone();
         let word = self.int(32);
         let trips = self.masked(32, 8);
         let last = self.choices.of(3) == 1;
@@ -593,6 +643,7 @@ impl Writer<'_> {
         } else {
             put(&mut self.code, 249, &[head]);
         }
+        self.held = held;
         let on = self.open(after, &l.breaks);
         self.vars.truncate(counter);
         on
@@ -624,6 +675,16 @@ impl Writer<'_> {
             }
             values.push(self.resize(value, bits, 32));
         }
+        let n = self.held.len().min(KEPT);
+        for k in 0..n {
+            let (value, bits) = self.held[k * self.held.len() / n];
+            if bits == 64 {
+                let (ty, by) = (self.int(64), self.constant(64, 32));
+                let high = self.make(194, ty, &[value, by]);
+                values.push(self.resize(high, 64, 32));
+            }
+            values.push(self.resize(value, bits, 32));
+        }
         for value in values {
             let to = self.pointer(12, 32, self.names.output, &[zero, at]);
             put(&mut self.code, 62, &[to, value]);
@@ -645,6 +706,7 @@ fn module(choices: &[u32], phis: bool) -> Vec<u32> {
         block: 0,
         vars: Vec::new(),
         loops: Vec::new(),
+        held: Vec::new(),
         depth: 0,
         within: 0,
         lane: 0,
@@ -712,16 +774,25 @@ fn module(choices: &[u32], phis: bool) -> Vec<u32> {
         let to = w.pointer(4, 32, w.names.shared, &[at]);
         put(&mut w.code, 62, &[to, w.lane]);
     }
+    let spread: Vec<Id> = (0..u64::from(ARRAY))
+        .map(|k| w.constant(32, SPREAD.wrapping_mul(2 * k + 1)))
+        .collect();
     for k in 0..ARRAY {
-        let k = w.constant(32, k.into());
-        let to = w.pointer(7, 32, w.names.array, &[k]);
+        let k_id = w.constant(32, k.into());
+        let to = w.pointer(7, 32, w.names.array, &[k_id]);
+        let x = w.make(132, word, &[x, spread[k as usize]]);
         put(&mut w.code, 62, &[to, x]);
     }
     for (v, bits) in WIDTHS.into_iter().enumerate() {
         let first = match v {
             0 => x,
             1 => w.lane,
-            _ => w.resize(x, 32, bits),
+            _ => {
+                let wide = w.resize(x, 32, bits);
+                let (ty, by) = (w.int(bits), SPREAD.rotate_left(8 * v as u32) | 1);
+                let by = w.constant(bits, by);
+                w.make(132, ty, &[wide, by])
+            }
         };
         w.variable(first);
     }
@@ -774,13 +845,19 @@ pub fn stream(seed: u64) -> Vec<u32> {
 }
 
 pub fn case(stream: &[u32], phis: bool) -> Case {
-    let input = drawn(0x5eed, LANES).into_iter().flat_map(u32::to_le_bytes);
+    let bytes = |seed, n| drawn(seed, n).into_iter().flat_map(u32::to_le_bytes);
+    let input = |k| Input {
+        push: vec![drawn(k, 1)[0], 5 >> k],
+        buffers: vec![
+            bytes(0x5eed + k, LANES).collect(),
+            bytes(0xbef0 + k, LANES * WORDS).collect(),
+        ],
+    };
     Case {
         spv: module(stream, phis),
         given: Some(0x8000_0013),
         groups: [1; 3],
-        push: vec![0x9e37_79b9, 5],
-        buffers: vec![input.collect(), vec![0; LANES * WORDS * 4]],
+        inputs: (0..INPUTS).map(input).collect(),
     }
 }
 

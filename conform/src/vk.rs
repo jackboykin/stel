@@ -54,28 +54,27 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-    VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
-    VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, VK_SUCCESS,
-    VK_TIMEOUT, VkApplicationInfo, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
-    VkBufferUsageFlags, VkClearColorValue, VkClearDepthStencilValue, VkCommandBuffer,
-    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandBufferInheritanceInfo,
-    VkCommandBufferLevel, VkCommandPool, VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo,
-    VkDeviceMemory, VkDeviceQueueCreateInfo, VkDrmFormatModifierPropertiesEXT,
-    VkDrmFormatModifierPropertiesListEXT, VkExportMemoryAllocateInfo, VkExtensionProperties,
-    VkExtent3D, VkExternalMemoryImageCreateInfo, VkFence, VkFenceCreateInfo, VkFormat,
-    VkFormatFeatureFlags, VkFormatProperties, VkFormatProperties2, VkImage, VkImageAspectFlags,
-    VkImageBlit, VkImageCopy, VkImageCreateInfo, VkImageDrmFormatModifierExplicitCreateInfoEXT,
-    VkImageDrmFormatModifierListCreateInfoEXT, VkImageDrmFormatModifierPropertiesEXT,
-    VkImageFormatProperties, VkImageMemoryBarrier, VkImageSubresource, VkImageSubresourceRange,
-    VkImageTiling, VkImageType, VkImageUsageFlags, VkInstance, VkInstanceCreateInfo,
-    VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements, VkPhysicalDevice,
-    VkPhysicalDeviceFeatures2, VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
-    VkPhysicalDeviceTimelineSemaphoreFeatures, VkQueue, VkQueueFamilyProperties, VkResult,
-    VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo,
-    VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo,
-    format_desc,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO,
+    VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, VK_SUCCESS, VK_TIMEOUT, VkApplicationInfo,
+    VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy, VkBufferUsageFlags,
+    VkClearColorValue, VkClearDepthStencilValue, VkCommandBuffer, VkCommandBufferAllocateInfo,
+    VkCommandBufferBeginInfo, VkCommandBufferInheritanceInfo, VkCommandBufferLevel, VkCommandPool,
+    VkCommandPoolCreateInfo, VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkDeviceQueueCreateInfo,
+    VkDrmFormatModifierPropertiesEXT, VkDrmFormatModifierPropertiesListEXT,
+    VkExportMemoryAllocateInfo, VkExtensionProperties, VkExtent3D, VkExternalMemoryImageCreateInfo,
+    VkFence, VkFenceCreateInfo, VkFormat, VkFormatFeatureFlags, VkFormatProperties,
+    VkFormatProperties2, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageCreateInfo,
+    VkImageDrmFormatModifierExplicitCreateInfoEXT, VkImageDrmFormatModifierListCreateInfoEXT,
+    VkImageDrmFormatModifierPropertiesEXT, VkImageFormatProperties, VkImageMemoryBarrier,
+    VkImageSubresource, VkImageSubresourceRange, VkImageTiling, VkImageType, VkImageUsageFlags,
+    VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements,
+    VkPhysicalDevice, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties, VkPhysicalDeviceVulkan12Features,
+    VkQueue, VkQueueFamilyProperties, VkResult, VkSemaphore, VkSemaphoreCreateInfo,
+    VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkSubmitInfo,
+    VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo, format_desc,
 };
 
 unsafe extern "C" {
@@ -114,14 +113,14 @@ fn ok(r: VkResult, what: &str) -> Result<(), String> {
 macro_rules! commands {
     ($table:ident: $($field:ident: $command:ident,)*) => {
         #[derive(Clone, Copy)]
-        struct $table {
+        pub(super) struct $table {
             $($field: $command,)*
         }
 
         impl $table {
             /// # Safety
             /// `get` finds the commands of a live instance or device.
-            unsafe fn of(get: impl Fn(&CStr) -> *const c_void) -> Result<$table, String> {
+            pub(super) unsafe fn of(get: impl Fn(&CStr) -> *const c_void) -> Result<$table, String> {
                 Ok($table {
                     $($field: {
                         let name = concat!(stringify!($command), "\0").strip_prefix("PFN_");
@@ -135,6 +134,8 @@ macro_rules! commands {
         }
     };
 }
+
+pub(crate) use compute::Kernel;
 
 commands! {
     Instance:
@@ -288,6 +289,7 @@ pub(crate) struct Batch<'a> {
 
 struct DeviceFeatures {
     timelines: bool,
+    widths: bool,
     sharing: bool,
     decodes: Option<u32>,
 }
@@ -315,6 +317,9 @@ pub(crate) struct Gpu {
     fence: VkFence,
     host_memory: u32,
     d: Commands,
+    compute: compute::Commands,
+    widths: bool,
+    kernels: Vec<Kernel>,
     timelines: Option<Timelines>,
     sharing: Option<Sharing>,
     decoding: Option<video::Decoding>,
@@ -408,6 +413,9 @@ impl Gpu {
                 fence: 0,
                 host_memory,
                 d: Commands::of(of_device)?,
+                compute: compute::Commands::of(of_device)?,
+                widths: feat.widths,
+                kernels: Vec::new(),
                 timelines: timelines.transpose()?,
                 sharing: sharing.transpose()?,
                 decoding: None,
@@ -482,26 +490,33 @@ impl Gpu {
         }
     }
 
+    /// Whether the device has timeline semaphores, and whether its shaders
+    /// have numbers of every width.
+    ///
     /// # Safety
     /// `i` is the instance `phys` belongs to.
-    unsafe fn has_timelines(phys: VkPhysicalDevice, i: &Instance) -> bool {
+    unsafe fn has(phys: VkPhysicalDevice, i: &Instance) -> [bool; 2] {
         // SAFETY: queries of the live physical device into plain structures.
         unsafe {
             let mut p: VkPhysicalDeviceProperties = stel_vk_defs::zeroed();
             (i.properties)(phys, &mut p);
             if p.apiVersion < API_1_2 {
-                return false;
+                return [false; 2];
             }
-            let mut timeline = VkPhysicalDeviceTimelineSemaphoreFeatures {
-                sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-                pNext: null_mut(),
-                timelineSemaphore: 0,
-            };
+            let mut later: VkPhysicalDeviceVulkan12Features = stel_vk_defs::zeroed();
+            later.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
             let mut f: VkPhysicalDeviceFeatures2 = stel_vk_defs::zeroed();
             f.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-            f.pNext = (&raw mut timeline).cast();
+            f.pNext = (&raw mut later).cast();
             (i.features)(phys, &mut f);
-            timeline.timelineSemaphore != 0
+            let integers = [
+                f.features.shaderInt16,
+                f.features.shaderInt64,
+                later.shaderInt8,
+            ];
+            let floats = [later.shaderFloat16, f.features.shaderFloat64];
+            let widths = integers.iter().chain(&floats).all(|&has| has != 0);
+            [later.timelineSemaphore != 0, widths]
         }
     }
 
@@ -515,7 +530,7 @@ impl Gpu {
     ) -> Result<CreatedDevice, String> {
         // SAFETY: the calls follow the API.
         unsafe {
-            let timelines = Self::has_timelines(phys, i);
+            let [timelines, widths] = Self::has(phys, i);
             let sharing = Self::offers(phys, i, &SHARING);
             let decodes = decodes.filter(|_| Self::offers(phys, i, &VIDEO));
             let priority = 1.0f32;
@@ -539,19 +554,20 @@ impl Gpu {
                 .chain(video_names.copied())
                 .map(|n| n.as_ptr())
                 .collect();
-            let mut timeline = VkPhysicalDeviceTimelineSemaphoreFeatures {
-                sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-                pNext: null_mut(),
-                timelineSemaphore: 1,
-            };
-            let mut next: *const c_void = null();
-            if timelines {
-                timeline.pNext = next.cast_mut();
-                next = (&raw const timeline).cast();
-            }
+            let mut later: VkPhysicalDeviceVulkan12Features = stel_vk_defs::zeroed();
+            later.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+            later.timelineSemaphore = timelines.into();
+            (later.shaderInt8, later.shaderFloat16) = (widths.into(), widths.into());
+            let mut core: VkPhysicalDeviceFeatures = stel_vk_defs::zeroed();
+            (core.shaderInt16, core.shaderInt64) = (widths.into(), widths.into());
+            core.shaderFloat64 = widths.into();
             let info = VkDeviceCreateInfo {
                 sType: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                pNext: next,
+                pNext: if timelines || widths {
+                    (&raw const later).cast()
+                } else {
+                    null()
+                },
                 flags: 0,
                 queueCreateInfoCount: queues.len() as u32,
                 pQueueCreateInfos: queues.as_ptr(),
@@ -559,7 +575,7 @@ impl Gpu {
                 ppEnabledLayerNames: null(),
                 enabledExtensionCount: enabled.len() as u32,
                 ppEnabledExtensionNames: enabled.as_ptr(),
-                pEnabledFeatures: null(),
+                pEnabledFeatures: &core,
             };
             let mut device = null_mut();
             ok(
@@ -570,6 +586,7 @@ impl Gpu {
                 device,
                 features: DeviceFeatures {
                     timelines,
+                    widths,
                     sharing,
                     decodes,
                 },
@@ -634,6 +651,10 @@ impl Gpu {
         // SAFETY: the call follows the API on the live device and its pool.
         let r = unsafe { (self.d.allocate_commands)(self.device, &info, &mut cmd) };
         ok(r, "vkAllocateCommandBuffers").map(|()| cmd)
+    }
+
+    pub(crate) fn widths(&self) -> bool {
+        self.widths
     }
 
     pub(crate) fn timelines(&self) -> bool {
@@ -1391,6 +1412,11 @@ impl Gpu {
         // SAFETY: the arguments are the command's, as the API takes them.
         unsafe {
             match c {
+                Command::Dispatch {
+                    kernel,
+                    push,
+                    groups,
+                } => self.compute.record(cmd, kernel, push, *groups),
                 Command::Copy { from, to, regions } => (d.copy_buffer)(
                     cmd,
                     from.handle,
@@ -1482,6 +1508,9 @@ impl Gpu {
         // SAFETY: the device is idle when the buffers and memory go.
         unsafe {
             let idle = (d.wait_idle)(self.device);
+            for k in self.kernels.drain(..) {
+                self.compute.destroy(self.device, k);
+            }
             for b in self.buffers.drain(..) {
                 (d.destroy_buffer)(self.device, b.handle, null());
                 (d.free)(self.device, b.memory, null());
@@ -1525,6 +1554,11 @@ impl Drop for Gpu {
 }
 
 pub(crate) enum Command {
+    Dispatch {
+        kernel: Kernel,
+        push: Vec<u32>,
+        groups: [u32; 3],
+    },
     Copy {
         from: Buffer,
         to: Buffer,
@@ -1575,6 +1609,268 @@ pub(crate) enum Command {
     },
     /// The commands of a secondary, from `Gpu::secondary`.
     Execute(VkCommandBuffer),
+}
+
+mod compute {
+    use core::ffi::{CStr, c_void};
+    use core::ptr::null;
+
+    use stel_vk_defs::{
+        PFN_vkAllocateDescriptorSets, PFN_vkCmdBindDescriptorSets, PFN_vkCmdBindPipeline,
+        PFN_vkCmdDispatch, PFN_vkCmdPushConstants, PFN_vkCreateComputePipelines,
+        PFN_vkCreateDescriptorPool, PFN_vkCreateDescriptorSetLayout, PFN_vkCreatePipelineLayout,
+        PFN_vkCreateShaderModule, PFN_vkDestroyDescriptorPool, PFN_vkDestroyDescriptorSetLayout,
+        PFN_vkDestroyPipeline, PFN_vkDestroyPipelineLayout, PFN_vkDestroyShaderModule,
+        PFN_vkUpdateDescriptorSets, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_PIPELINE_BIND_POINT_COMPUTE,
+        VK_SHADER_STAGE_COMPUTE_BIT, VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        VK_WHOLE_SIZE, VkCommandBuffer, VkComputePipelineCreateInfo, VkDescriptorBufferInfo,
+        VkDescriptorPool, VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSet,
+        VkDescriptorSetAllocateInfo, VkDescriptorSetLayout, VkDescriptorSetLayoutBinding,
+        VkDescriptorSetLayoutCreateInfo, VkDevice, VkPipeline, VkPipelineLayout,
+        VkPipelineLayoutCreateInfo, VkPipelineShaderStageCreateInfo, VkPushConstantRange,
+        VkShaderModule, VkShaderModuleCreateInfo, VkSpecializationInfo, VkSpecializationMapEntry,
+        VkWriteDescriptorSet,
+    };
+
+    use super::{Buffer, Gpu, entry, ok};
+
+    commands! {
+        Commands:
+        create_module: PFN_vkCreateShaderModule,
+        destroy_module: PFN_vkDestroyShaderModule,
+        create_set_layout: PFN_vkCreateDescriptorSetLayout,
+        destroy_set_layout: PFN_vkDestroyDescriptorSetLayout,
+        create_layout: PFN_vkCreatePipelineLayout,
+        destroy_layout: PFN_vkDestroyPipelineLayout,
+        create_pipelines: PFN_vkCreateComputePipelines,
+        destroy_pipeline: PFN_vkDestroyPipeline,
+        create_pool: PFN_vkCreateDescriptorPool,
+        destroy_pool: PFN_vkDestroyDescriptorPool,
+        allocate_sets: PFN_vkAllocateDescriptorSets,
+        update_sets: PFN_vkUpdateDescriptorSets,
+        bind_pipeline: PFN_vkCmdBindPipeline,
+        bind_sets: PFN_vkCmdBindDescriptorSets,
+        push: PFN_vkCmdPushConstants,
+        dispatch: PFN_vkCmdDispatch,
+    }
+
+    #[derive(Clone, Copy, Default)]
+    pub(crate) struct Kernel {
+        module: VkShaderModule,
+        set_layout: VkDescriptorSetLayout,
+        layout: VkPipelineLayout,
+        pipeline: VkPipeline,
+        pool: VkDescriptorPool,
+        set: VkDescriptorSet,
+    }
+
+    impl Commands {
+        /// # Safety
+        /// The kernel is `device`'s, and nothing uses it any more.
+        pub(super) unsafe fn destroy(&self, device: VkDevice, k: Kernel) {
+            // SAFETY: by the caller.
+            unsafe {
+                (self.destroy_pool)(device, k.pool, null());
+                (self.destroy_pipeline)(device, k.pipeline, null());
+                (self.destroy_layout)(device, k.layout, null());
+                (self.destroy_set_layout)(device, k.set_layout, null());
+                (self.destroy_module)(device, k.module, null());
+            }
+        }
+
+        /// # Safety
+        /// `cmd` is recording, and the kernel is of its device.
+        pub(super) unsafe fn record(
+            &self,
+            cmd: VkCommandBuffer,
+            k: &Kernel,
+            push: &[u32],
+            [x, y, z]: [u32; 3],
+        ) {
+            let (point, bytes) = (VK_PIPELINE_BIND_POINT_COMPUTE, size_of_val(push) as u32);
+            let stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            // SAFETY: by the caller; the push is the layout's whole range.
+            unsafe {
+                (self.bind_pipeline)(cmd, point, k.pipeline);
+                (self.bind_sets)(cmd, point, k.layout, 0, 1, &k.set, 0, null());
+                (self.push)(cmd, k.layout, stage, 0, bytes, push.as_ptr().cast());
+                (self.dispatch)(cmd, x, y, z);
+            }
+        }
+    }
+
+    impl Gpu {
+        pub(crate) fn storage(&mut self, data: &[u8]) -> Result<Buffer, String> {
+            // SAFETY: no chain.
+            let made =
+                unsafe { self.make_buffer(data.len(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, null()) };
+            made.inspect(|&b| self.write(b, data))
+        }
+
+        pub(crate) fn kernel(
+            &mut self,
+            spv: &[u32],
+            given: u32,
+            buffers: &[Buffer],
+            push_bytes: u32,
+        ) -> Result<Kernel, String> {
+            let mut k = Kernel::default();
+            // SAFETY: the calls follow the API on the live device; what is made
+            // is kept for `reset` whether or not the rest is.
+            let made = unsafe { self.make_kernel(&mut k, spv, given, buffers, push_bytes) };
+            self.kernels.push(k);
+            made.map(|()| k)
+        }
+
+        /// # Safety
+        /// The module is valid, and its bindings are the buffers.
+        unsafe fn make_kernel(
+            &self,
+            k: &mut Kernel,
+            spv: &[u32],
+            given: u32,
+            buffers: &[Buffer],
+            push_bytes: u32,
+        ) -> Result<(), String> {
+            let (d, f) = (self.device, &self.compute);
+            let n = buffers.len() as u32;
+            let module = VkShaderModuleCreateInfo {
+                sType: VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                codeSize: size_of_val(spv),
+                pCode: spv.as_ptr(),
+            };
+            let bindings: Vec<VkDescriptorSetLayoutBinding> = (0..n)
+                .map(|binding| VkDescriptorSetLayoutBinding {
+                    binding,
+                    descriptorType: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                    descriptorCount: 1,
+                    stageFlags: VK_SHADER_STAGE_COMPUTE_BIT,
+                    pImmutableSamplers: null(),
+                })
+                .collect();
+            let set_layout = VkDescriptorSetLayoutCreateInfo {
+                sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                bindingCount: n,
+                pBindings: bindings.as_ptr(),
+            };
+            let range = VkPushConstantRange {
+                stageFlags: VK_SHADER_STAGE_COMPUTE_BIT,
+                offset: 0,
+                size: push_bytes,
+            };
+            let entry = VkSpecializationMapEntry {
+                constantID: 0,
+                offset: 0,
+                size: size_of::<u32>(),
+            };
+            let spec = VkSpecializationInfo {
+                mapEntryCount: 1,
+                pMapEntries: &entry,
+                dataSize: size_of::<u32>(),
+                pData: (&raw const given).cast(),
+            };
+            let size = VkDescriptorPoolSize {
+                type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                descriptorCount: n,
+            };
+            let pool = VkDescriptorPoolCreateInfo {
+                sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                pNext: null(),
+                flags: 0,
+                maxSets: 1,
+                poolSizeCount: 1,
+                pPoolSizes: &size,
+            };
+            // SAFETY: the calls follow the API, each on what the last made.
+            unsafe {
+                ok(
+                    (f.create_module)(d, &module, null(), &mut k.module),
+                    "vkCreateShaderModule",
+                )?;
+                let made = (f.create_set_layout)(d, &set_layout, null(), &mut k.set_layout);
+                ok(made, "vkCreateDescriptorSetLayout")?;
+                let layout = VkPipelineLayoutCreateInfo {
+                    sType: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                    pNext: null(),
+                    flags: 0,
+                    setLayoutCount: 1,
+                    pSetLayouts: &k.set_layout,
+                    pushConstantRangeCount: 1,
+                    pPushConstantRanges: &range,
+                };
+                ok(
+                    (f.create_layout)(d, &layout, null(), &mut k.layout),
+                    "vkCreatePipelineLayout",
+                )?;
+                let pipeline = VkComputePipelineCreateInfo {
+                    sType: VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                    pNext: null(),
+                    flags: 0,
+                    stage: VkPipelineShaderStageCreateInfo {
+                        sType: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                        pNext: null(),
+                        flags: 0,
+                        stage: VK_SHADER_STAGE_COMPUTE_BIT,
+                        module: k.module,
+                        pName: c"main".as_ptr(),
+                        pSpecializationInfo: &spec,
+                    },
+                    layout: k.layout,
+                    basePipelineHandle: 0,
+                    basePipelineIndex: -1,
+                };
+                let made = (f.create_pipelines)(d, 0, 1, &pipeline, null(), &mut k.pipeline);
+                ok(made, "vkCreateComputePipelines")?;
+                ok(
+                    (f.create_pool)(d, &pool, null(), &mut k.pool),
+                    "vkCreateDescriptorPool",
+                )?;
+                let sets = VkDescriptorSetAllocateInfo {
+                    sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                    pNext: null(),
+                    descriptorPool: k.pool,
+                    descriptorSetCount: 1,
+                    pSetLayouts: &k.set_layout,
+                };
+                ok(
+                    (f.allocate_sets)(d, &sets, &mut k.set),
+                    "vkAllocateDescriptorSets",
+                )?;
+                for (binding, b) in (0..).zip(buffers) {
+                    let info = VkDescriptorBufferInfo {
+                        buffer: b.handle,
+                        offset: 0,
+                        range: VK_WHOLE_SIZE,
+                    };
+                    let write = VkWriteDescriptorSet {
+                        sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                        pNext: null(),
+                        dstSet: k.set,
+                        dstBinding: binding,
+                        dstArrayElement: 0,
+                        descriptorCount: 1,
+                        descriptorType: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                        pImageInfo: null(),
+                        pBufferInfo: &info,
+                        pTexelBufferView: null(),
+                    };
+                    (f.update_sets)(d, 1, &write, 0, null());
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 pub(crate) mod video {

@@ -80,6 +80,10 @@ pub struct Case {
     pub spv: Vec<u32>,
     pub given: Option<u32>,
     pub groups: [u32; 3],
+    pub inputs: Vec<Input>,
+}
+
+pub struct Input {
     pub push: Vec<u32>,
     pub buffers: Vec<Vec<u8>>,
 }
@@ -89,8 +93,10 @@ const STEPS: u64 = 1 << 20;
 pub struct Answer(Vec<Vec<u8>>);
 
 impl Case {
-    pub fn answer(&self) -> Answer {
-        Answer(Module::new(&self.spv, self.given).run(self))
+    pub fn answers(&self) -> impl Iterator<Item = (&Input, Answer)> {
+        let module = Module::new(&self.spv, self.given);
+        let runs = self.inputs.iter();
+        runs.map(move |on| (on, Answer(module.run(self.groups, on))))
     }
 }
 
@@ -342,22 +348,23 @@ impl Module {
         }
     }
 
-    fn run(&self, d: &Case) -> Vec<Vec<u8>> {
-        let mut buffers = d.buffers.clone();
-        for z in 0..d.groups[2] {
-            for y in 0..d.groups[1] {
-                for x in 0..d.groups[0] {
-                    buffers = self.group(d, [x, y, z], buffers);
+    fn run(&self, groups: [u32; 3], on: &Input) -> Vec<Vec<u8>> {
+        let mut buffers = on.buffers.clone();
+        for z in 0..groups[2] {
+            for y in 0..groups[1] {
+                for x in 0..groups[0] {
+                    buffers = self.group(on, [groups, [x, y, z]], buffers);
                 }
             }
         }
         buffers
     }
 
-    fn group(&self, d: &Case, group: [u32; 3], buffers: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    fn group(&self, on: &Input, ids: [[u32; 3]; 2], buffers: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        let group = ids[1];
         let bindings = buffers.len();
         let mut shared = buffers;
-        shared.push(d.push.iter().flat_map(|w| w.to_le_bytes()).collect());
+        shared.push(on.push.iter().flat_map(|w| w.to_le_bytes()).collect());
         let [wx, wy, wz] = self.local;
         let mut lanes: Vec<Lane> = (0..wx * wy * wz)
             .map(|i| {
@@ -367,7 +374,7 @@ impl Module {
                     self,
                     bindings,
                     &mut shared,
-                    [d.groups, group, local, global],
+                    [ids[0], group, local, global],
                     i,
                 )
             })

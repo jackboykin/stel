@@ -1,0 +1,92 @@
+; Two lanes make a value every lane would make alike, or return, and want it
+; again in a loop that is left on its first round.
+               OpCapability Shader
+               OpCapability Int64
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %in DescriptorSet 0
+               OpDecorate %in Binding 0
+               OpDecorate %out DescriptorSet 0
+               OpDecorate %out Binding 1
+               OpDecorate %gid BuiltIn GlobalInvocationId
+       %void = OpTypeVoid
+       %bool = OpTypeBool
+       %uint = OpTypeInt 32 0
+      %ulong = OpTypeInt 64 0
+     %ulong2 = OpTypeVector %ulong 2
+         %u0 = OpConstant %uint 0
+         %u1 = OpConstant %uint 1
+         %u2 = OpConstant %uint 2
+       %l5_5 = OpConstant %ulong 0x500000005
+        %l32 = OpConstant %ulong 32
+      %words = OpTypeRuntimeArray %uint
+      %block = OpTypeStruct %words
+     %blocks = OpTypePointer StorageBuffer %block
+         %in = OpVariable %blocks StorageBuffer
+        %out = OpVariable %blocks StorageBuffer
+       %word = OpTypePointer StorageBuffer %uint
+      %uint3 = OpTypeVector %uint 3
+      %input = OpTypePointer Input %uint3
+        %gid = OpVariable %input Input
+         %fn = OpTypeFunction %void
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+        %ids = OpLoad %uint3 %gid
+       %lane = OpCompositeExtract %uint %ids 0
+       %from = OpAccessChain %word %in %u0 %u2
+      %given = OpLoad %uint %from
+               OpSelectionMerge %end None
+               OpSwitch %lane %others 0 %zeroth 1 %first
+     %zeroth = OpLabel
+               OpBranch %first
+      %first = OpLabel
+         %on = OpINotEqual %bool %given %u0
+               OpSelectionMerge %made None
+               OpBranchConditional %on %makes %leaves
+      %makes = OpLabel
+       %pair = OpCompositeConstruct %ulong2 %l5_5 %l5_5
+        %sum = OpIAdd %ulong2 %pair %pair
+       %kept = OpVectorExtractDynamic %ulong %sum %u1
+               OpBranch %made
+     %leaves = OpLabel
+               OpReturn
+       %made = OpLabel
+               OpSelectionMerge %past None
+               OpBranchConditional %on %goes %past
+       %goes = OpLabel
+               OpBranch %head
+       %head = OpLabel
+               OpLoopMerge %after %next None
+               OpBranch %body
+       %body = OpLabel
+               OpSelectionMerge %join None
+               OpSwitch %u2 %none 1 %one 2 %two 3 %three
+       %none = OpLabel
+               OpBranch %one
+        %one = OpLabel
+               OpBranch %next
+        %two = OpLabel
+       %high = OpShiftRightLogical %ulong %kept %l32
+        %ten = OpUConvert %uint %high
+         %to = OpAccessChain %word %out %u0 %lane
+               OpStore %to %ten
+               OpReturn
+      %three = OpLabel
+               OpBranch %join
+       %join = OpLabel
+               OpBranch %after
+       %next = OpLabel
+               OpBranch %head
+      %after = OpLabel
+               OpReturn
+       %past = OpLabel
+               OpBranch %end
+     %others = OpLabel
+               OpBranch %end
+        %end = OpLabel
+               OpReturn
+               OpFunctionEnd
