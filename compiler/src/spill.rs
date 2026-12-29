@@ -15,6 +15,7 @@ pub(crate) struct Spiller {
     /// The first row of scalar slots and how many are taken. A slot is a
     /// lane of a row.
     slots: Option<(u8, u32)>,
+    recipes: Vec<(Val, Op)>,
 }
 
 enum Home {
@@ -47,7 +48,6 @@ struct Move {
 enum Src {
     Val(Val),
     Slot(i32),
-    Const(u32),
 }
 
 impl Spiller {
@@ -65,21 +65,26 @@ impl Spiller {
         if victims.is_empty() {
             return Ok(false);
         }
+        self.take(func, &victims)?;
+        Ok(true)
+    }
+
+    fn take(&mut self, func: &mut Function, victims: &[Val]) -> Result<(), CompileError> {
         for (blk, tail) in func.blocks.iter_mut().zip(&self.tails) {
             blk.insts.truncate(tail.at);
         }
-        for v in victims {
+        for &v in victims {
             self.spill_one(func, v)?;
         }
         self.tails.resize_with(func.blocks.len(), Tail::default);
         for (bi, tail) in self.tails.iter_mut().enumerate() {
             tail.at = func.blocks[bi].insts.len();
             let mut out = Vec::new();
-            tail.emit(func, &mut out);
+            tail.emit(func, &mut out, &self.recipes);
             func.blocks[bi].insts.extend(out);
         }
         self.unspillable.resize(func.values.len(), true);
-        Ok(true)
+        Ok(())
     }
 
     fn tail(&mut self, blk: BlockId) -> &mut Tail {
@@ -88,17 +93,19 @@ impl Spiller {
         }
         &mut self.tails[blk.0]
     }
+}
 
-    fn resource(&mut self, v: Val, src: Src) {
-        let moves = self.tails.iter_mut().flat_map(|t| &mut t.moves);
-        moves
-            .filter(|m| m.src == Src::Val(v))
-            .for_each(|m| m.src = src);
-    }
+fn again(func: &mut Function, out: &mut Vec<Inst>, recipes: &[(Val, Op)], v: Val) -> Val {
+    let Some((_, op)) = recipes.iter().find(|r| r.0 == v) else {
+        return v;
+    };
+    let mut op = op.clone();
+    op.map_uses(|u| *u = again(func, out, recipes, *u));
+    make(func, out, func.info(v), op)
 }
 
 impl Tail {
-    fn emit(&self, func: &mut Function, out: &mut Vec<Inst>) {
+    fn emit(&self, func: &mut Function, out: &mut Vec<Inst>, recipes: &[(Val, Op)]) {
         for &(r, slot) in &self.loads {
             load_into(func, out, r, slot);
         }
@@ -116,9 +123,8 @@ impl Tail {
             };
             let Move { slot, width, src } = left.remove(free);
             let data = match src {
-                Src::Val(v) => v,
+                Src::Val(v) => again(func, out, recipes, v),
                 Src::Slot(from) => emit_scratch_load(func, out, from, width),
-                Src::Const(c) => make(func, out, ValInfo::V1, Op::Const(c)),
             };
             emit_scratch_store(func, out, data, slot, width);
         }
@@ -324,6 +330,7 @@ impl Spiller {
         };
         let width = func.values[v.0 as usize].width;
         if let Some(op) = recipe(&made(func), v) {
+            self.recipes.push((v, op.clone()));
             self.reread(func, v, &Home::Recipe(op));
             return Ok(());
         }
@@ -408,9 +415,6 @@ impl Spiller {
             self.unspillable.resize(func.values.len(), true);
             op.visit_uses(|u| self.unspillable[u.0 as usize] = false);
         }
-        if let Home::Recipe(Op::Const(c)) = *home {
-            self.resource(v, Src::Const(c));
-        }
         let (rows, lanes) = (self.slots.unwrap_or_default().0, func.wave.lanes());
         let load = |first: u32, k: u8| {
             let (row, lane) = slot(rows, lanes, first + u32::from(k));
@@ -466,7 +470,10 @@ impl Spiller {
     }
 
     fn reload(&mut self, func: &mut Function, v: Val, slot: i32, width: u8) {
-        self.resource(v, Src::Slot(slot));
+        let moves = self.tails.iter_mut().flat_map(|t| &mut t.moves);
+        moves
+            .filter(|m| m.src == Src::Val(v))
+            .for_each(|m| m.src = Src::Slot(slot));
         for bi in 0..func.blocks.len() {
             for pi in 0..func.blocks[bi].phis.len() {
                 for ii in 0..func.blocks[bi].phis[pi].incoming.len() {
@@ -644,20 +651,17 @@ fn load_into(func: &mut Function, out: &mut Vec<Inst>, whole: Val, slot: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::BinOp;
-    use crate::{regalloc, regcheck};
+    use crate::ir::{BinOp, CmpOp, Phi};
+    use crate::{regalloc, regcheck, spillcheck};
 
     fn run_tail(moves: &[(i32, Src)]) -> (Vec<u32>, usize) {
         let mut func = Function::new(0, 0, 1);
         let kept = func.new_val(ValInfo::V1);
+        let gone = func.new_val(ValInfo::V1);
         let moves = moves.iter().map(|&(slot, src)| Move {
             slot,
             width: 1,
-            src: if src == Src::Val(Val(0)) {
-                Src::Val(kept)
-            } else {
-                src
-            },
+            src,
         });
         let tail = Tail {
             at: 0,
@@ -665,7 +669,7 @@ mod tests {
             moves: moves.collect(),
         };
         let mut out = Vec::new();
-        tail.emit(&mut func, &mut out);
+        tail.emit(&mut func, &mut out, &[(gone, Op::Const(7))]);
         let mut slots: Vec<u32> = (0..8).map(|i| 4 * i).collect();
         let mut vals = vec![0u32; func.values.len()];
         vals[kept.0 as usize] = 99;
@@ -700,7 +704,7 @@ mod tests {
             (12, Src::Slot(0)),
             (16, Src::Slot(20)),
             (20, Src::Slot(16)),
-            (24, Src::Const(7)),
+            (24, Src::Val(Val(1))),
             (28, Src::Val(Val(0))),
         ]);
         assert_eq!(slots, [4, 8, 0, 0, 20, 16, 7, 99]);
@@ -783,6 +787,54 @@ mod tests {
         let ra = regalloc::allocate_or_spill(&mut func).expect("attributes load again");
         assert_eq!(regcheck::check(&func, &ra), Ok(()));
         assert_eq!(func.scratch_bytes, 0);
+    }
+
+    #[test]
+    fn an_attribute_is_loaded_again_for_the_slot_of_a_phi() {
+        let mut func = Function::new(0, 0, 1);
+        let [b0, b1, b2] = [(); 3].map(|()| func.new_block());
+        let i = func.emit(b0, ValInfo::V1, Op::LocalIdPacked);
+        let attribute = |n: u8| Op::LdsParamLoad {
+            attr: n / 4,
+            chan: n % 4,
+        };
+        let taken: Vec<Val> = (0..8)
+            .map(|n| func.emit(b0, ValInfo::V1, attribute(n)))
+            .collect();
+        let zero = func.emit(b0, ValInfo::S1, Op::Const(0));
+        let cond = func.emit(b0, ValInfo::SCC, Op::Cmp(CmpOp::EqU32, zero, zero));
+        func.blocks[b0.0].term = Term::CondBranchScc {
+            cond,
+            if_true: b1,
+            if_false: b2,
+        };
+        func.blocks[b0.0].lanes = vec![b1, b2];
+        let mut others = Vec::new();
+        for &a in &taken {
+            others.push(func.emit(b1, ValInfo::V1, Op::Bin(BinOp::Xor, a, i)));
+        }
+        func.blocks[b1.0].term = Term::Branch(b2);
+        func.blocks[b1.0].lanes = vec![b2];
+        let phis: Vec<Val> = (taken.iter().zip(&others))
+            .map(|(&a, &x)| {
+                let dst = func.new_val(ValInfo::V1);
+                let incoming = vec![(b0, a), (b1, x)];
+                func.blocks[b2.0].phis.push(Phi { dst, incoming });
+                dst
+            })
+            .collect();
+        let mut acc = i;
+        for &p in &phis {
+            acc = func.emit(b2, ValInfo::V1, Op::Bin(BinOp::Xor, acc, p));
+        }
+        func.blocks[b2.0].term = Term::EndPgm;
+
+        let before = func.clone();
+        let mut spiller = Spiller::default();
+        assert_eq!(spiller.take(&mut func, &phis), Ok(()));
+        assert_eq!(spiller.take(&mut func, &taken), Ok(()));
+        assert!(func.scratch_bytes > 0);
+        assert_eq!(spillcheck::check(&before, &func), Ok(()));
     }
 
     #[test]
