@@ -48,8 +48,11 @@ impl LowerCtx<'_> {
     fn within(&self, var: u32) -> Vec<u32> {
         let mut within = Vec::from([var]);
         for inst in insts(&self.analysis.funcs) {
-            let chain = matches!(inst.opcode, spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN);
-            if chain
+            let leads = matches!(
+                inst.opcode,
+                spv::OPACCESSCHAIN | spv::OPINBOUNDSACCESSCHAIN | spv::OPCOPYOBJECT
+            );
+            if leads
                 && let Some(res) = inst.result
                 && let Some(base) = inst.operands.first()
                 && within.contains(base)
@@ -67,20 +70,22 @@ impl LowerCtx<'_> {
         let within = self.within(var);
         let mut written = init;
         for inst in insts(&self.analysis.funcs) {
-            let to = inst.operands.first().filter(|p| within.contains(p));
-            match (inst.opcode, to) {
+            match inst.writes().filter(|[to, _]| within.contains(to)) {
                 // Each store of the whole variable must give it one value:
                 // glslang stores a table's initializer again where it starts.
-                (spv::OPSTORE, Some(&to))
-                    if to == var && written.is_none_or(|w| inst.operands.get(1) == Some(&w)) =>
+                Some([to, of])
+                    if inst.opcode == spv::OPSTORE
+                        && to == var
+                        && written.is_none_or(|w| w == of) =>
                 {
-                    written = inst.operands.get(1).copied();
+                    written = Some(of);
                 }
-                (spv::OPSTORE | spv::OPCOPYMEMORY, Some(_)) => return None,
-                (spv::OPFUNCTIONCALL, _) if inst.operands.iter().any(|p| within.contains(p)) => {
-                    return None;
-                }
-                _ => {}
+                Some(_) => return None,
+                None => {}
+            }
+            let called = inst.opcode == spv::OPFUNCTIONCALL;
+            if called && inst.operands.iter().any(|p| within.contains(p)) {
+                return None;
             }
         }
         self.extract_const_array(written?)

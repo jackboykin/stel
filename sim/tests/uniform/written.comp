@@ -1,0 +1,24 @@
+#version 450
+#extension GL_EXT_spirv_intrinsics : require
+layout(local_size_x = 64) in;
+struct Held { uint whole, exponent, copied; float kept, element, rest, mantissa; };
+layout(set = 0, binding = 0) buffer Out { Held o[]; };
+spirv_instruction(set = "GLSL.std.450", id = 35) float modf_to(float x, spirv_by_reference float whole);
+spirv_instruction(set = "GLSL.std.450", id = 51) float frexp_to(float x, spirv_by_reference int e);
+spirv_instruction(id = 63) void copy(spirv_by_reference float to, spirv_by_reference float from);
+uint turns(uint i, int n) {
+    for (int k = 0; k < n; k++) i = i * 3u + 4u;
+    return i;
+}
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    float x = float(i) * 0.25, whole, copied, kept = 7.0;
+    int exponent;
+    float from[2] = float[2](x + 1.0, 1.0), table[4] = float[4](1.5, 2.5, 3.5, 4.5);
+    float rest = modf_to(x, whole), mantissa = frexp_to(x, exponent);
+    copy(copied, from[0]);
+    if (i % 3u == 0u) rest += modf_to(x + 100.0, kept);
+    rest += modf_to(x + 0.5, table[1]);
+    o[i] = Held(turns(i, int(whole)), turns(i, exponent), turns(i, int(copied)),
+                kept, table[i & 3u], rest, mantissa);
+}

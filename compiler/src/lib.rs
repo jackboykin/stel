@@ -1708,13 +1708,20 @@ void main() {
             push_bytes: 0,
         };
         let head = "#version 450\n\
-             layout(set = 0, binding = 0) buffer B { uint n[4]; vec4 seen; } b;\n\
+             #extension GL_EXT_spirv_intrinsics : require\n\
+             spirv_instruction(set = \"GLSL.std.450\", id = 35)\n\
+             float modf_to(float x, spirv_by_reference float whole);\n\
+             layout(set = 0, binding = 0) buffer B { uint n[4]; vec4 seen; float whole; } b;\n\
              layout(location = 0) out vec4 color;\n";
         let bodies = [
             ("void main() { color = b.seen; }", false),
             ("void main() { b.n[2] = 7u; color = vec4(1); }", true),
             (
                 "void main() { uint old = atomicAdd(b.n[0], 1u); color = vec4(float(old)); }",
+                true,
+            ),
+            (
+                "void main() { color = vec4(modf_to(gl_FragCoord.x, b.whole)); }",
                 true,
             ),
             (

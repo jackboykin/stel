@@ -624,11 +624,9 @@ impl SpvModule {
         let mut load_regs = 0usize;
         for &b in blocks {
             for inst in &f.blocks[b].insts {
-                if matches!(inst.opcode, spv::OPSTORE | spv::OPCOPYMEMORY) {
-                    if let Some(&p) = inst.operands.first()
-                        && locals.contains(&p)
-                    {
-                        written_locals.insert(p);
+                if let Some([to, _]) = inst.writes() {
+                    if locals.contains(&to) {
+                        written_locals.insert(to);
                     }
                     continue;
                 }
@@ -1011,8 +1009,7 @@ fn can_weave_runtime(
     let in_loop: BTreeSet<usize> = blocks.iter().copied().collect();
     for &b in blocks {
         for inst in &f.blocks[b].insts {
-            let mem_store = matches!(inst.opcode, spv::OPSTORE | spv::OPCOPYMEMORY)
-                && inst.operands.first().is_none_or(|p| !locals.contains(p));
+            let mem_store = inst.writes().is_some_and(|[to, _]| !locals.contains(&to));
             let forbidden = mem_store
                 || matches!(
                     inst.opcode,
@@ -1296,61 +1293,58 @@ mod tests {
     }
 
     #[test]
-    fn runtime_bounded_loop_with_copy_memory_to_buffer_is_not_woven() {
-        let mut m = module_with(0, false);
-        let ptr_pc_u32 = m.fresh_id();
-        let pc_var = m.fresh_id();
-        let bound_load = m.fresh_id();
-        let ptr_sb_u32 = m.fresh_id();
-        let sb_src = m.fresh_id();
-        let sb_dst = m.fresh_id();
-        let body_load = m.fresh_id();
-        m.types[ptr_pc_u32 as usize] = Some(SpvType::Pointer {
-            storage: spv::STORAGE_PUSHCONSTANT,
-            pointee: 1,
-        });
-        m.globals[pc_var as usize] = Some(crate::spirv::GlobalVar {
-            id: pc_var,
-            ptr_ty: ptr_pc_u32,
-            storage: spv::STORAGE_PUSHCONSTANT,
-            init: None,
-        });
-        m.types[ptr_sb_u32 as usize] = Some(SpvType::Pointer {
-            storage: spv::STORAGE_STORAGEBUFFER,
-            pointee: 1,
-        });
-        for id in [sb_src, sb_dst] {
-            m.globals[id as usize] = Some(crate::spirv::GlobalVar {
-                id,
-                ptr_ty: ptr_sb_u32,
-                storage: spv::STORAGE_STORAGEBUFFER,
+    fn runtime_bounded_loop_that_writes_a_buffer_is_not_woven() {
+        let copy = |to, from, _| inst(spv::OPCOPYMEMORY, None, None, &[to, from]);
+        let modf = |to, _, [value, res]: [u32; 2]| {
+            let operands = [0, spv::GLSL_STD_450_MODF, value, to];
+            inst(spv::OPEXTINST, Some(1), Some(res), &operands)
+        };
+        for write in [copy as fn(u32, u32, [u32; 2]) -> SpvInst, modf] {
+            let mut m = module_with(0, false);
+            let [
+                ptr_pc_u32,
+                pc_var,
+                bound_load,
+                ptr_sb_u32,
+                sb_src,
+                sb_dst,
+                value,
+                res,
+            ] = core::array::from_fn(|_| m.fresh_id());
+            m.types[ptr_pc_u32 as usize] = Some(SpvType::Pointer {
+                storage: spv::STORAGE_PUSHCONSTANT,
+                pointee: 1,
+            });
+            m.globals[pc_var as usize] = Some(crate::spirv::GlobalVar {
+                id: pc_var,
+                ptr_ty: ptr_pc_u32,
+                storage: spv::STORAGE_PUSHCONSTANT,
                 init: None,
             });
-        }
-        {
+            m.types[ptr_sb_u32 as usize] = Some(SpvType::Pointer {
+                storage: spv::STORAGE_STORAGEBUFFER,
+                pointee: 1,
+            });
+            for id in [sb_src, sb_dst] {
+                m.globals[id as usize] = Some(crate::spirv::GlobalVar {
+                    id,
+                    ptr_ty: ptr_sb_u32,
+                    storage: spv::STORAGE_STORAGEBUFFER,
+                    init: None,
+                });
+            }
             let f = m.functions[13].as_mut().unwrap();
-            let hdr = &mut f.blocks[1];
-            hdr.insts
-                .insert(1, inst(spv::OPLOAD, Some(1), Some(bound_load), &[pc_var]));
-            hdr.insts[2].operands[1] = bound_load;
-            f.blocks[2]
-                .insts
-                .insert(0, inst(spv::OPLOAD, Some(1), Some(body_load), &[sb_src]));
-            f.blocks[2]
-                .insts
-                .insert(1, inst(spv::OPCOPYMEMORY, None, None, &[sb_dst, sb_src]));
+            let bound = inst(spv::OPLOAD, Some(1), Some(bound_load), &[pc_var]);
+            f.blocks[1].insts.insert(1, bound);
+            f.blocks[1].insts[2].operands[1] = bound_load;
+            let load = inst(spv::OPLOAD, Some(1), Some(value), &[sb_src]);
+            let written = write(sb_dst, sb_src, [value, res]);
+            f.blocks[2].insts.splice(0..0, [load, written]);
+            m.unroll_loops();
+            let f = m.functions[13].as_ref().unwrap();
+            let insts = f.blocks.iter().flat_map(|b| &b.insts);
+            let loops = insts.filter(|i| i.opcode == spv::OPLOOPMERGE).count();
+            assert_eq!(loops, 1);
         }
-        m.unroll_loops();
-        let f = m.functions[13].as_ref().unwrap();
-        let loops = f
-            .blocks
-            .iter()
-            .flat_map(|b| &b.insts)
-            .filter(|i| i.opcode == spv::OPLOOPMERGE)
-            .count();
-        assert_eq!(
-            loops, 1,
-            "OpCopyMemory to StorageBuffer must block runtime weaving"
-        );
     }
 }

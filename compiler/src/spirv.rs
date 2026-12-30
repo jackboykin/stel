@@ -183,6 +183,17 @@ impl SpvInst {
         }
     }
 
+    /// The pointer it writes through, and what it writes or makes that from.
+    /// Atomics are left out: what they write is shared.
+    pub(crate) fn writes(&self) -> Option<[u32; 2]> {
+        use spv::{GLSL_STD_450_FREXP as FREXP, GLSL_STD_450_MODF as MODF};
+        match (self.opcode, &self.operands[..]) {
+            (spv::OPSTORE | spv::OPCOPYMEMORY, &[to, from, ..]) => Some([to, from]),
+            (spv::OPEXTINST, &[_, FREXP | MODF, from, to, ..]) => Some([to, from]),
+            _ => None,
+        }
+    }
+
     pub(crate) fn targets(&self) -> Vec<u32> {
         let o = &self.operands;
         match self.opcode {

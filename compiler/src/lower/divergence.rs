@@ -228,6 +228,7 @@ fn pointer_roots(id_count: usize, funcs: &[&SpvFunc]) -> Vec<Option<u32>> {
                 | spv::OPINBOUNDSACCESSCHAIN
                 | spv::OPPTRACCESSCHAIN
                 | spv::OPINBOUNDSPTRACCESSCHAIN
+                | spv::OPCOPYOBJECT
         ) && let (Some(res), Some(&base)) = (inst.result, inst.operands.first())
         {
             let r = root.get(base as usize).copied().flatten().unwrap_or(base);
@@ -487,6 +488,13 @@ impl Walk<'_> {
         let split = self.split_context();
         let join_here = self.joins.contains(&Key::Label(l));
         for inst in &b.insts {
+            if let Some([to, from]) = inst.writes() {
+                let root = self.root(to);
+                let differs = split || self.any_div([to, from].iter(), l);
+                if differs && !self.shared[root as usize] {
+                    self.mark(root);
+                }
+            }
             if inst.opcode == spv::OPFUNCTIONCALL {
                 self.call(inst, l);
             } else if let Some(res) = inst.result {
@@ -544,15 +552,6 @@ impl Walk<'_> {
                 };
                 if d {
                     self.mark(res);
-                }
-            } else if inst.opcode == spv::OPSTORE
-                && let (Some(&p), Some(&v)) = (inst.operands.first(), inst.operands.get(1))
-            {
-                let root = self.root(p);
-                if !self.shared[root as usize]
-                    && (split || self.div(v) || self.temporal(v, l) || self.div(p))
-                {
-                    self.mark(root);
                 }
             }
         }

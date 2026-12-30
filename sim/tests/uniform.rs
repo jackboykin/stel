@@ -75,3 +75,37 @@ fn what_only_some_lanes_set_still_differs_by_lane() {
         }
     }
 }
+
+/// By the `Modf` and `Frexp` that take a pointer, which glslang never writes.
+#[test]
+fn what_a_lane_writes_through_a_pointer_is_its_own() {
+    let turns = |i, n| chain(i, n, |i, _| i.wrapping_mul(3).wrapping_add(4));
+    for name in ["written", "written_o"] {
+        for (i, got) in (0..).zip(run(name, 7 * LANES).as_chunks::<7>().0) {
+            let x = i as f32 * 0.25;
+            let exponent = if i == 0 {
+                0
+            } else {
+                x.log2().floor() as i32 + 1
+            };
+            let (kept, rest) = if i % 3 == 0 {
+                (x.trunc() + 100.0, x.fract())
+            } else {
+                (7.0, 0.0)
+            };
+            let table = [1.5, (x + 0.5).trunc(), 3.5, 4.5];
+            let want = [
+                turns(i, x as u32),
+                turns(i, exponent.max(0) as u32),
+                turns(i, x as u32 + 1),
+                kept.to_bits(),
+                table[i as usize % 4].to_bits(),
+                (x.fract() + rest + (x + 0.5).fract()).to_bits(),
+                (x / (exponent as f32).exp2()).to_bits(),
+            ];
+            assert_eq!(*got, want, "{name} lane {i}");
+        }
+    }
+    let evens = (0..LANES).map(|i| if i % 2 == 0 { i } else { 0 });
+    assert!(evens.eq(run("again", LANES)));
+}

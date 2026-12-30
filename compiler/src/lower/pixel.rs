@@ -180,12 +180,7 @@ pub fn lower_pixel(
                 _ => {}
             }
         }
-        if matches!(inst.opcode, spv::OPSTORE | spv::OPCOPYMEMORY)
-            && let Some(&ptr) = inst.operands.first()
-            && analysis.div.reaches_shared(ptr)
-        {
-            writes_memory = true;
-        }
+        writes_memory |= (inst.writes()).is_some_and(|[to, _]| analysis.div.reaches_shared(to));
     }
 
     // Weights moved off the center follow their slopes across the quad.

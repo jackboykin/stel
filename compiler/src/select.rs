@@ -95,6 +95,7 @@ impl SpvModule {
 
     fn computes(&self, inst: &SpvInst) -> bool {
         inst.result.is_some()
+            && inst.writes().is_none()
             && !self.is_pointer(inst.ty)
             && (crate::spirv::folds_in_a_body(inst.opcode) || also_computes(inst.opcode))
     }

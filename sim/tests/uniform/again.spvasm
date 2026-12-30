@@ -1,0 +1,49 @@
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %id
+OpExecutionMode %main LocalSize 64 1 1
+OpDecorate %id BuiltIn LocalInvocationIndex
+OpDecorate %words ArrayStride 4
+OpDecorate %block BufferBlock
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %out DescriptorSet 0
+OpDecorate %out Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%pair = OpTypeArray %uint %two
+%zeros = OpConstantComposite %pair %zero %zero
+%words = OpTypeRuntimeArray %uint
+%block = OpTypeStruct %words
+%in_uint = OpTypePointer Input %uint
+%own_pair = OpTypePointer Function %pair
+%own_uint = OpTypePointer Function %uint
+%out_block = OpTypePointer Uniform %block
+%out_uint = OpTypePointer Uniform %uint
+%id = OpVariable %in_uint Input
+%out = OpVariable %out_block Uniform
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%held = OpVariable %own_pair Function %zeros
+%i = OpLoad %uint %id
+%again = OpCopyObject %own_pair %held
+%to = OpAccessChain %own_uint %again %zero
+OpStore %to %i
+%from = OpAccessChain %own_uint %held %zero
+%x = OpLoad %uint %from
+%at = OpAccessChain %out_uint %out %zero %i
+OpStore %at %x
+%low = OpBitwiseAnd %uint %x %one
+%odd = OpINotEqual %bool %low %zero
+OpSelectionMerge %done None
+OpBranchConditional %odd %then %done
+%then = OpLabel
+OpStore %at %zero
+OpBranch %done
+%done = OpLabel
+OpReturn
+OpFunctionEnd
