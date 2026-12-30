@@ -411,3 +411,21 @@ fn a_vertex_shader_alone_gives_its_primitives_as_they_came() {
     let ids: Vec<u32> = given.prim_params.iter().map(|p| p[0]).collect();
     assert_eq!(ids, (40..90).collect::<Vec<u32>>());
 }
+
+#[test]
+fn a_vertex_shader_reads_the_draw_it_is_in() {
+    let vert = "
+#extension GL_ARB_shader_draw_parameters : require
+void main() {
+    gl_Position = vec4(gl_BaseVertexARB, gl_BaseInstanceARB, gl_DrawIDARB,
+                       gl_InstanceIndex - gl_BaseInstanceARB);
+}";
+    let layout = PipelineLayoutDesc::default();
+    let sh = compile_vertex(&stage("vert", vert), "main", &spec(","), &layout).unwrap();
+    let mut s = list(1, 3, 3);
+    s.draw = [5, 7, 9];
+    s.verts.iter_mut().for_each(|v| v[1] = 2);
+    for vertex in run(&sh, &s).verts {
+        assert_eq!(vertex.position, [5.0, 7.0, 9.0, 2.0]);
+    }
+}

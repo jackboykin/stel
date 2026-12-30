@@ -464,10 +464,12 @@ fn emit_packets(w: &mut Regs, st: &State, res: &DrawResources, draw: Draw) -> Re
     };
     user.set(w, Some(ud.base_vertex), &[base_vertex])?;
     user.set(w, ud.base_instance, &[base_instance])?;
+    user.set(w, ud.draw_index, &[0])?;
     user.set(w, ud.view_index, &[res.view])?;
     user.set_push(w, ud.push, st, res.vs_push_va)?;
     let first = |sgpr: u8| user.reg0.after(sgpr.into());
     let (first_vertex, first_instance) = (first(ud.base_vertex), ud.base_instance.map(first));
+    let draw_index = ud.draw_index.map(first);
 
     let user = UserData {
         reg0: r::SPI_SHADER_USER_DATA_PS_0,
@@ -516,7 +518,8 @@ fn emit_packets(w: &mut Regs, st: &State, res: &DrawResources, draw: Draw) -> Re
             let vertex = w.given_away(first_vertex, 1)?;
             let instance = first_instance.map(|reg| w.given_away(reg, 1));
             let regs = (vertex, instance.transpose()?.unwrap_or(0));
-            w.p.draw_indirect_multi(indexed, regs, count, stride, count_va)
+            let index = draw_index.map(|reg| w.given_away(reg, 1)).transpose()?;
+            w.p.draw_indirect_multi(indexed, regs, index, count, stride, count_va)
         }
         Draw::ByteCount {
             instances,

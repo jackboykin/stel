@@ -547,6 +547,7 @@ const FEATURES: &[(Feature, Status)] = &[
     (Feature::samplerAnisotropy, Proven),
     (Feature::samplerMirrorClampToEdge, Proven),
     (Feature::multiDrawIndirect, Proven),
+    (Feature::shaderDrawParameters, Unproven),
     (Feature::drawIndirectFirstInstance, Proven),
     (Feature::independentBlend, Proven),
     (Feature::geometryShader, GEOMETRY),

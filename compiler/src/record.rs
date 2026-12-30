@@ -156,6 +156,7 @@ pub struct VertexUserData {
     /// card write it from the draw's arguments in memory.
     pub base_vertex: u8,
     pub base_instance: Option<u8>,
+    pub draw_index: Option<u8>,
     pub view_index: Option<u8>,
     /// First of the two user SGPRs holding the transform feedback table's
     /// address ([`XFB_TABLE_DWORDS`]), allocated when the entry point has the

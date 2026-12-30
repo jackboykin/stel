@@ -64,7 +64,8 @@ use super::pm4_fields::{
     PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_CS_SELECT, PFP_ACQUIRE_MEM_PWS_COUNTER_SEL_TS_SELECT,
     PFP_ACQUIRE_MEM_PWS_ENA, PFP_ACQUIRE_MEM_PWS_ENA2, PFP_ACQUIRE_MEM_PWS_STAGE_SEL,
     PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_ME, PFP_ACQUIRE_MEM_PWS_STAGE_SEL_CP_PFP,
-    PFP_DRAW_INDIRECT_MULTI_COUNT_INDIRECT_ENABLE, PFP_EVENT_WRITE_EVENT_INDEX,
+    PFP_DRAW_INDIRECT_MULTI_COUNT_INDIRECT_ENABLE, PFP_DRAW_INDIRECT_MULTI_DRAW_INDEX_ENABLE,
+    PFP_DRAW_INDIRECT_MULTI_DRAW_INDEX_LOC, PFP_EVENT_WRITE_EVENT_INDEX,
     PFP_INDIRECT_BUFFER_IB_SIZE, PFP_INDIRECT_BUFFER_INHERIT_VMID, PFP_RELEASE_MEM_DATA_SEL,
     PFP_RELEASE_MEM_DATA_SEL_SEND_64_BIT_DATA, PFP_RELEASE_MEM_DATA_SEL_SEND_GPU_CLOCK_COUNTER,
     PFP_RELEASE_MEM_DST_SEL, PFP_RELEASE_MEM_DST_SEL_MEMORY_CONTROLLER,
@@ -489,6 +490,7 @@ impl<'a> Pm4Builder<'a> {
         &mut self,
         indexed: bool,
         regs: (u32, u32),
+        draw_index: Option<u32>,
         count: u32,
         stride: u32,
         count_va: Option<u64>,
@@ -498,10 +500,14 @@ impl<'a> Pm4Builder<'a> {
         } else {
             (PACKET3_DRAW_INDIRECT_MULTI, DI_SRC_SEL_AUTO_INDEX)
         };
-        let (flags, addr) = match count_va {
-            Some(va) => (PFP_DRAW_INDIRECT_MULTI_COUNT_INDIRECT_ENABLE.1.mask(), va),
-            None => (0, 0),
-        };
+        let mut flags = PFP_DRAW_INDIRECT_MULTI_COUNT_INDIRECT_ENABLE
+            .1
+            .set(0, count_va.is_some() as u32);
+        if let Some(reg) = draw_index {
+            flags = PFP_DRAW_INDIRECT_MULTI_DRAW_INDEX_ENABLE.1.set(flags, 1);
+            flags = PFP_DRAW_INDIRECT_MULTI_DRAW_INDEX_LOC.1.set(flags, reg);
+        }
+        let addr = count_va.unwrap_or(0);
         self.push(Self::type3_header(op, 9))?;
         let body = [
             0,

@@ -30,6 +30,8 @@ pub struct Subgroup {
     pub verts: Vec<[u32; 2]>,
     pub prims: Vec<Primitive>,
     pub push: Vec<u32>,
+    /// The base vertex, the base instance and the draw's index.
+    pub draw: [u32; 3],
     pub view: u32,
     /// The one to run, where each has a subgroup of its own.
     pub invocation: u32,
@@ -106,6 +108,9 @@ pub fn run_subgroup(sh: &VertexShader, s: &Subgroup) -> Result<Given, SimError> 
     let format = GFX11_FORMAT_32_32_32_32_FLOAT;
     let desc = vertex_buffer(ring, records, stride as u32, format, [0, 1, 2, 3]);
     put(ud.attr_ring, &desc);
+    put(Some(ud.base_vertex), &[s.draw[0]]);
+    put(ud.base_instance, &[s.draw[1]]);
+    put(ud.draw_index, &[s.draw[2]]);
     put(ud.view_index, &[s.view]);
     if let Some((at, words)) = pushed(ud.push, &s.push, &mut l) {
         put(Some(at), &words);

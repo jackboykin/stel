@@ -651,6 +651,11 @@ impl LowerCtx<'_> {
                     .ok_or_else(|| CompileError::new("InstanceIndex used outside vertex shader"))?;
                 Ok(LoweredVal::Scalar(v))
             }
+            spv::BUILTIN_BASEVERTEX | spv::BUILTIN_BASEINSTANCE | spv::BUILTIN_DRAWINDEX => {
+                let v = (self.vs_draw.get(&bi))
+                    .ok_or_else(|| CompileError::new("a draw's parameter outside vertex shader"))?;
+                Ok(LoweredVal::Scalar(*v))
+            }
             spv::BUILTIN_VIEWINDEX => {
                 let v = self
                     .view_index

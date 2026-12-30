@@ -3048,19 +3048,20 @@ fn depth_target_registers_match_mesas_gfx12_rules() {
 /// (`PKT3(.., 8)`): no data offset, the registers the first vertex and
 /// first instance go to, no draw index and no count in memory, the count,
 /// no count address, the stride, and where indices come from: generated
-/// (2), or the index buffer (0).
+/// (2), or the index buffer (0). The other has both: the register its draw
+/// index goes to, under bits 31 and 30.
 #[test]
 fn an_indirect_draw_is_radvs_multi_packet() {
     let mut buf = [0u32; 10];
     let mut pm4 = Pm4Builder::new(&mut buf);
-    pm4.draw_indirect_multi(false, (0x93, 0x94), 3, 20, None)
+    pm4.draw_indirect_multi(false, (0x93, 0x94), None, 3, 20, None)
         .unwrap();
     assert_eq!(
         pm4.dwords(),
         [0xc008_2c00, 0, 0x93, 0x94, 0, 3, 0, 0, 20, 2]
     );
     let mut pm4 = Pm4Builder::new(&mut buf);
-    pm4.draw_indirect_multi(true, (0x93, 0), 1, 20, Some(0x1_2345_6780))
+    pm4.draw_indirect_multi(true, (0x93, 0), Some(0x95), 1, 20, Some(0x1_2345_6780))
         .unwrap();
     assert_eq!(
         pm4.dwords(),
@@ -3069,7 +3070,7 @@ fn an_indirect_draw_is_radvs_multi_packet() {
             0,
             0x93,
             0,
-            0x4000_0000,
+            0xc000_0095,
             1,
             0x2345_6780,
             1,

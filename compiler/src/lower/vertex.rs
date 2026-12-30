@@ -25,6 +25,7 @@ pub(super) struct Stage<'a> {
     pub analysis: Analysis<'a>,
     pub outputs: Vec<Located>,
     instance_index: bool,
+    draw_index: bool,
     view_index: bool,
 }
 
@@ -44,6 +45,7 @@ impl<'a> Stage<'a> {
             analysis,
             outputs: Vec::new(),
             instance_index: false,
+            draw_index: false,
             view_index: false,
         };
         let what = format!("{name} output");
@@ -51,9 +53,11 @@ impl<'a> Stage<'a> {
             let dec = spv.decoration(id);
             sgprs.note_global(storage, dec)?;
             match (storage, dec.and_then(|d| d.builtin)) {
-                (spv::STORAGE_INPUT, Some(spv::BUILTIN_INSTANCEINDEX)) => {
-                    stage.instance_index = true;
-                }
+                (
+                    spv::STORAGE_INPUT,
+                    Some(spv::BUILTIN_INSTANCEINDEX | spv::BUILTIN_BASEINSTANCE),
+                ) => stage.instance_index = true,
+                (spv::STORAGE_INPUT, Some(spv::BUILTIN_DRAWINDEX)) => stage.draw_index = true,
                 (spv::STORAGE_INPUT, Some(spv::BUILTIN_VIEWINDEX)) => stage.view_index = true,
                 (spv::STORAGE_OUTPUT, None) => {
                     stage.outputs.append(&mut located(spv, &what, id, ty)?);
@@ -130,6 +134,7 @@ impl Interface {
         let vertex_table = has_inputs.then(|| sgprs.take_va());
         let base_vertex = sgprs.take(1);
         let base_instance = uses_instance_id.then(|| sgprs.take(1));
+        let draw_index = first.draw_index.then(|| sgprs.take(1));
         let view_index = (first.view_index || last.view_index).then(|| sgprs.take(1));
         let xfb = (!capture.dwords.is_empty()).then(|| sgprs.take_va());
         let push = sgprs.push(
@@ -146,6 +151,7 @@ impl Interface {
             vertex_table,
             base_vertex,
             base_instance,
+            draw_index,
             view_index,
             xfb,
             count: sgprs.next,
@@ -344,6 +350,15 @@ impl LowerCtx<'_> {
         let table = ud.vertex_table.map(|s| take!(user(s, 2)));
         let base_vertex = take!(user(ud.base_vertex, 1));
         let base_instance = ud.base_instance.map(|s| take!(user(s, 1)));
+        let draw_index = ud.draw_index.map(|s| take!(user(s, 1)));
+        let draw = [
+            (spv::BUILTIN_BASEVERTEX, Some(base_vertex)),
+            (spv::BUILTIN_BASEINSTANCE, base_instance),
+            (spv::BUILTIN_DRAWINDEX, draw_index),
+        ];
+        self.vs_draw = (draw.into_iter())
+            .filter_map(|(builtin, v)| Some((builtin, v?)))
+            .collect();
 
         self.register_common_globals()?;
 
