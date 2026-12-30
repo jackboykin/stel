@@ -93,15 +93,8 @@ fn clear_pipeline(dev: &Device) -> Result<Held<GraphicsPipeline>, VkResult> {
         eprintln!("[stel-vk] internal clear PS compile: {e}");
         VK_ERROR_UNKNOWN
     })?;
-    let [vs_code, ps_code] = upload_pair(dev, [&vs.code, &ps.code])?;
-    let pipe = Box::new(GraphicsPipeline {
-        vs,
-        vs_code,
-        ps,
-        ps_code,
-        draw: DrawState::default(),
-        dynamic: 0,
-    });
+    let codes = upload_pair(dev, [&vs.code, &ps.code])?;
+    let pipe = Box::new(GraphicsPipeline::new(codes, vs, ps));
     // SAFETY: as above.
     let held = unsafe { Held::new(&*pipe) };
     cache.clear_gfx = Some(pipe);

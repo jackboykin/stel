@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use stel_compiler::{BindingDesc, BindingKind, DESCRIPTOR_SLOT_BYTES, SetLayoutDesc};
 use stel_core::gc::v12_0_rsrc::{
-    SQ_BUF_RSRC_DWORDS, SQ_IMG_RSRC_DWORDS, SQ_IMG_SAMP_DWORDS, raw_buffer, raw_buffer_va,
+    SQ_BUF_RSRC_DWORDS, SQ_IMG_RSRC_DWORDS, SQ_IMG_SAMP_DWORDS, buffer_va, raw_buffer,
 };
 
 use super::device::Device;
@@ -288,7 +288,7 @@ impl Set {
                 .get_mut((at / 4) as usize..)
                 .and_then(<[u32]>::first_chunk_mut::<SQ_BUF_RSRC_DWORDS>)
                 .ok_or("a dynamic buffer past its set")?;
-            *d = raw_buffer(raw_buffer_va(d) + off as u64, d[2]);
+            *d = raw_buffer(buffer_va(d) + off as u64, d[2]);
         }
         Ok(())
     }

@@ -10,7 +10,7 @@ use super::handle::handle;
 use super::internal::{ClearSpec, record_clear, record_resolves};
 use super::resource::{Buffer, Image};
 use super::state_defs::{MAX_VBS, index_type};
-use super::vertex::{Bound, IndexBuffer, vertex_table};
+use super::vertex::{Bound, IndexBuffer, split_table, vertex_table};
 use super::view::ImageView;
 use super::vk_defs::{
     VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD,
@@ -30,21 +30,29 @@ use super::xfb;
 fn draw_resources(c: &mut CommandBuffer) -> Result<DrawResources, Refusal> {
     let invalid = |why| (VK_ERROR_UNKNOWN, why);
     let pipe = c.state.graphics;
-    let pipe = pipe.ok_or(invalid("draw without a graphics pipeline"))?;
+    let mut pipe = pipe.ok_or(invalid("draw without a graphics pipeline"))?;
     let rendering = c.state.rendering.as_ref();
     let rendering = rendering.ok_or(invalid("draw outside rendering"))?;
     let d = &c.state.draw;
     let export = build_pixel_export_state(rendering, &d.blend, &d.multisample, &pipe.ps);
-    let (vs, ps) = (&pipe.vs, &pipe.ps);
     let mut vertex_table_va = 0;
-    if vs.user_data.vertex_table.is_some() {
-        let t = vertex_table(&c.state.draw.vertex_input, &c.state.vertex_buffers)
+    if pipe.vs.user_data.vertex_table.is_some() {
+        let t = vertex_table(&d.vertex_input, &c.state.vertex_buffers)
             .ok_or(invalid("a vertex format with no buffer form"))?;
-        if !t.is_empty() {
-            let uploaded = c.upload_words(t.as_flattened());
+        let mut words = t.entries.as_flattened();
+        let split = pipe.split(t.hangs, c.device());
+        let split_entries;
+        if let Some((inputs, split)) = split.map_err(|r| (r, "building a vertex shader again"))? {
+            split_entries = split_table(&t.entries, &d.vertex_input, inputs);
+            words = split_entries.as_flattened();
+            pipe = split;
+        }
+        if !words.is_empty() {
+            let uploaded = c.upload_words(words);
             vertex_table_va = uploaded.map_err(|r| (r, "no memory for a vertex table"))?;
         }
     }
+    let (vs, ps) = (&pipe.vs, &pipe.ps);
     let mut xfb_table_va = 0;
     if vs.user_data.xfb.is_some() {
         let t = xfb::table(

@@ -1,4 +1,5 @@
 use stel_core::gc::v12_0_rsrc::{SWIZZLE_0, SWIZZLE_1, SWIZZLE_NONE, Swizzle};
+use stel_core::gc::v12_0_rsrc_defs as d;
 
 use super::format_defs::hw_format;
 use super::vk_defs::{Component, ComponentName, FormatDesc, NumericFormat, VkFormat, format_desc};
@@ -41,6 +42,29 @@ pub(crate) fn format(f: VkFormat) -> Option<Format> {
         depth_stencil: depth_stencil(d),
         channels: channels(d)?,
     })
+}
+
+impl Format {
+    /// The image format of one channel, if there are two or four of 8 or 16
+    /// bits.
+    pub(crate) fn channel(&self) -> Option<u32> {
+        let [first, one] = match self.img {
+            d::GFX11_FORMAT_8_8_UNORM..=d::GFX11_FORMAT_8_8_SINT => {
+                [d::GFX11_FORMAT_8_8_UNORM, d::GFX11_FORMAT_8_UNORM]
+            }
+            d::GFX11_FORMAT_8_8_8_8_UNORM..=d::GFX11_FORMAT_8_8_8_8_SINT => {
+                [d::GFX11_FORMAT_8_8_8_8_UNORM, d::GFX11_FORMAT_8_UNORM]
+            }
+            d::GFX11_FORMAT_16_16_UNORM..=d::GFX11_FORMAT_16_16_FLOAT => {
+                [d::GFX11_FORMAT_16_16_UNORM, d::GFX11_FORMAT_16_UNORM]
+            }
+            d::GFX11_FORMAT_16_16_16_16_UNORM..=d::GFX11_FORMAT_16_16_16_16_FLOAT => {
+                [d::GFX11_FORMAT_16_16_16_16_UNORM, d::GFX11_FORMAT_16_UNORM]
+            }
+            _ => return None,
+        };
+        Some(self.img - first + one)
+    }
 }
 
 fn depth_stencil(d: &FormatDesc) -> bool {
@@ -125,10 +149,11 @@ fn swizzle(d: &FormatDesc) -> [Swizzle; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vk_defs::ComponentName::R;
     use crate::vk_defs::{
-        VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_BC1_RGB_UNORM_BLOCK, VK_FORMAT_D24_UNORM_S8_UINT,
-        VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, VK_FORMAT_R4G4B4A4_UNORM_PACK16, VK_FORMAT_R8_UNORM,
-        VK_FORMAT_S8_UINT,
+        FORMATS, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_BC1_RGB_UNORM_BLOCK,
+        VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32,
+        VK_FORMAT_R4G4B4A4_UNORM_PACK16, VK_FORMAT_R8_UNORM, VK_FORMAT_S8_UINT,
     };
 
     #[test]
@@ -149,6 +174,28 @@ mod tests {
         ] {
             assert_eq!(format(f).unwrap().swizzle, want, "{f}");
         }
+    }
+
+    #[test]
+    fn a_channel_alone_is_the_format_of_one_component() {
+        let linear = |d: &FormatDesc| format(d.format).filter(|f| !f.srgb);
+        let mut found = 0;
+        for d in FORMATS {
+            let [c, _, ..] = d.components else { continue };
+            let Some(f) = linear(d) else { continue };
+            let small = matches!(c.bits, Some(8 | 16));
+            let want = (small && d.components.iter().all(|o| o.bits == c.bits)).then(|| {
+                let alone = |o: &Component| {
+                    o.name == R && (o.bits, o.numeric_format) == (c.bits, c.numeric_format)
+                };
+                let mut one = FORMATS.iter().filter(|d| d.components.len() == 1);
+                let one = one.find(|d| alone(&d.components[0]));
+                one.and_then(linear).unwrap().img
+            });
+            assert_eq!(f.channel(), want, "{}", d.name);
+            found += usize::from(want.is_some());
+        }
+        assert!(found >= 27, "{found}");
     }
 
     #[test]

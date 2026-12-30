@@ -18,6 +18,7 @@ pub(crate) struct ShaderKey {
     pub stage: Arc<Stage>,
     pub layout: PipelineLayoutDesc,
     pub primitive_id: bool,
+    pub split_inputs: u32,
 }
 
 impl ShaderKey {
@@ -26,6 +27,7 @@ impl ShaderKey {
             stage: Arc::new(stage),
             layout,
             primitive_id: false,
+            split_inputs: 0,
         }
     }
 }
@@ -60,8 +62,10 @@ impl PipelineCache {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn get<S: Shader>(&self, key: &ShaderKey) -> Option<S> {
-        S::kept(&mut self.entries()).get(key).cloned()
+    pub(crate) fn get<S: Shader>(&self, key: &ShaderKey) -> Option<(ShaderKey, S)> {
+        let mut entries = self.entries();
+        let (key, shader) = S::kept(&mut entries).get_key_value(key)?;
+        Some((key.clone(), shader.clone()))
     }
 
     pub(crate) fn insert<S: Shader>(&self, key: ShaderKey, shader: S) {

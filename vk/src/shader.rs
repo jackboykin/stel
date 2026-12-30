@@ -1,7 +1,7 @@
 use core::ffi::CStr;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use stel_compiler::gfx12::raw;
 use stel_compiler::{
@@ -123,7 +123,7 @@ pub(crate) fn refusing<T>(compile: impl FnOnce() -> Compiled<T>) -> Compiled<T> 
 /// `STEL_REGS=<sgprs>,<vgprs>`: `24,` makes most programs spill scalars,
 /// `,96` fits more waves at once.
 fn regs_asked() -> Regs {
-    static ASKED: std::sync::OnceLock<Regs> = std::sync::OnceLock::new();
+    static ASKED: OnceLock<Regs> = OnceLock::new();
     *ASKED.get_or_init(|| {
         let Some(text) = super::cmd::said("STEL_REGS") else {
             return Regs::default();
@@ -214,6 +214,50 @@ pub(crate) struct GraphicsPipeline {
     pub ps_code: Chunk,
     pub draw: DrawState,
     pub dynamic: u32,
+    split: Option<Split>,
+}
+
+/// The pipeline again, with a vertex shader that fetches by component the
+/// attributes that may hang. It is built when a draw first has one that would.
+struct Split {
+    vertex: ShaderKey,
+    built: OnceLock<Result<Box<GraphicsPipeline>, VkResult>>,
+}
+
+impl GraphicsPipeline {
+    pub(crate) fn new([vs_code, ps_code]: [Chunk; 2], vs: VertexShader, ps: PixelShader) -> Self {
+        Self {
+            vs,
+            vs_code,
+            ps,
+            ps_code,
+            draw: DrawState::default(),
+            dynamic: 0,
+            split: None,
+        }
+    }
+
+    pub(crate) fn split(
+        &self,
+        hangs: u32,
+        dev: &Device,
+    ) -> Result<Option<(u32, Held<Self>)>, VkResult> {
+        let Some(Split { vertex, built }) = &self.split else {
+            return Ok(None);
+        };
+        if hangs & vertex.split_inputs == 0 {
+            return Ok(None);
+        }
+        let built = built.get_or_init(|| {
+            let maker = Maker { dev, cache: None };
+            let (_, vs) = maker.shader::<VertexShader>(vertex.clone(), false)?;
+            let codes = [upload_code(dev, &vs.code)?, self.ps_code];
+            Ok(Box::new(Self::new(codes, vs, self.ps.clone())))
+        });
+        let built = built.as_deref().map_err(|&r| r)?;
+        // SAFETY: it lives as long as `self`, which holds it.
+        Ok(Some((vertex.split_inputs, unsafe { Held::new(built) })))
+    }
 }
 
 pub(crate) enum Pipeline {
@@ -360,6 +404,7 @@ impl ShaderKey {
     fn source(&self) -> Source<'_> {
         let mut source = self.stage.source();
         source.spec.primitive_id = self.primitive_id;
+        source.spec.split_inputs = self.split_inputs;
         source
     }
 }
@@ -382,11 +427,11 @@ impl Maker<'_> {
         }
     }
 
-    fn shader<S: Shader>(&self, key: &ShaderKey, cached: bool) -> Result<S, VkResult> {
+    fn shader<S: Shader>(&self, key: ShaderKey, cached: bool) -> Result<(ShaderKey, S), VkResult> {
         let own = (!cached).then_some(&self.dev.shader_cache);
         let mut caches = self.cache.into_iter().chain(own);
-        if let Some(shader) = caches.find_map(|c| c.get(key)) {
-            return Ok(shader);
+        if let Some(kept) = caches.find_map(|c| c.get(&key)) {
+            return Ok(kept);
         }
         if cached {
             return Err(VK_PIPELINE_COMPILE_REQUIRED);
@@ -397,14 +442,14 @@ impl Maker<'_> {
                 dump_shader("geometry", &next.source(), &key.layout);
             }
         }
-        let shader = refusing(|| S::compile(key)).map_err(|e| {
+        let shader = refusing(|| S::compile(&key)).map_err(|e| {
             eprintln!("[stel-vk] compiler ({}): {e}", S::STAGE);
             VK_ERROR_UNKNOWN
         })?;
         for cache in self.cache.into_iter().chain([&self.dev.shader_cache]) {
             cache.insert(key.clone(), shader.clone());
         }
-        Ok(shader)
+        Ok((key, shader))
     }
 
     /// # Safety
@@ -423,7 +468,8 @@ impl Maker<'_> {
             })?;
             (Stage::of(&info.stage, wave), bounded(info.layout)?)
         };
-        let shader: ComputeShader = self.shader(&ShaderKey::new(stage, layout), cached)?;
+        let key = ShaderKey::new(stage, layout);
+        let (_, shader) = self.shader::<ComputeShader>(key, cached)?;
         let code = upload_code(self.dev, &shader.code)?;
         Ok(Pipeline::Compute(ComputePipeline { shader, code }))
     }
@@ -465,26 +511,32 @@ impl Maker<'_> {
                 ShaderKey::new(nothing, PipelineLayoutDesc::default())
             }
         };
-        let ps: PixelShader = self.shader(&pixel, cached)?;
+        let (_, ps) = self.shader::<PixelShader>(pixel, cached)?;
         let vertex = ShaderKey {
             primitive_id: ps.primitive_id(),
             ..ShaderKey::new(vertex, layout)
         };
-        let vs: VertexShader = self.shader(&vertex, cached)?;
+        let (vertex, vs) = self.shader::<VertexShader>(vertex, cached)?;
         // SAFETY: as above.
         let (mut draw, dynamic) = unsafe { draw_state(info) }?;
         // A shader that names its sample shades every one of them.
         if ps.per_sample {
             draw.multisample.min_sample_shading = 1.0;
         }
-        let [vs_code, ps_code] = upload_pair(self.dev, [&vs.code, &ps.code])?;
+        let split_inputs = draw.vertex_input.may_hang() & vs.inputs;
+        let split = (split_inputs != 0).then(|| Split {
+            vertex: ShaderKey {
+                split_inputs,
+                ..vertex
+            },
+            built: OnceLock::new(),
+        });
+        let codes = upload_pair(self.dev, [&vs.code, &ps.code])?;
         Ok(Pipeline::Graphics(Box::new(GraphicsPipeline {
-            vs,
-            vs_code,
-            ps,
-            ps_code,
             draw,
             dynamic,
+            split,
+            ..GraphicsPipeline::new(codes, vs, ps)
         })))
     }
 
@@ -812,6 +864,9 @@ pub(crate) unsafe extern "system" fn destroy_pipeline(
                 Pipeline::Graphics(g) => {
                     dev.free(g.vs_code);
                     dev.free(g.ps_code);
+                    if let Some(Ok(split)) = g.split.and_then(|s| s.built.into_inner()) {
+                        dev.free(split.vs_code);
+                    }
                 }
             }
         }

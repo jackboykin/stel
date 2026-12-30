@@ -91,7 +91,7 @@ pub fn attr_ring(va: u64, bytes: u32, params: u32) -> [u32; SQ_BUF_RSRC_DWORDS] 
     desc
 }
 
-pub fn raw_buffer_va(b: &[u32; SQ_BUF_RSRC_DWORDS]) -> u64 {
+pub fn buffer_va(b: &[u32; SQ_BUF_RSRC_DWORDS]) -> u64 {
     b[0] as u64 | (d::SQ_BUF_RSRC_WORD1_BASE_ADDRESS_HI.get(b[1]) as u64) << 32
 }
 
