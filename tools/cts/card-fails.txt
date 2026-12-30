@@ -37,10 +37,6 @@ dEQP-VK.draw.renderpass.implicit_sample_shading.sample_id_static_use
 dEQP-VK.draw.renderpass.implicit_sample_shading.sample_position_static_use
 dEQP-VK.draw.renderpass.multiple_interpolation.*
 dEQP-VK.glsl.builtin_var.simple.fragcoord_w
-dEQP-VK.glsl.struct.local.dynamic_loop_nested_struct_array_fragment
-dEQP-VK.glsl.struct.local.dynamic_loop_nested_struct_array_vertex
-dEQP-VK.glsl.struct.local.nested_struct_array_dynamic_index_fragment
-dEQP-VK.glsl.struct.local.nested_struct_array_dynamic_index_vertex
 dEQP-VK.glsl.texture_functions.query.texturequerylod.isampler1d_zero_uv_width_fragment
 dEQP-VK.glsl.texture_functions.query.texturequerylod.isampler1darray_zero_uv_width_fragment
 dEQP-VK.glsl.texture_functions.query.texturequerylod.isampler2d_zero_uv_width_fragment
