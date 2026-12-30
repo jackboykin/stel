@@ -232,15 +232,11 @@ impl OracleState {
         self.tlb_follow(root, table);
     }
 
-    /// The driver is about to write the entry `val` at `off`. With the
-    /// queues suspended nothing walks, and the resume looks again.
+    /// The driver is about to write the entry `val` at `off`.
     pub(super) fn tlb_before_write64(&mut self, off: u64, val: u64) {
         let Some(&table) = self.tlb.tables.get(&(off & !(TABLE_BYTES - 1))) else {
             return;
         };
-        if self.mes_suspended {
-            return;
-        }
         if !off.is_multiple_of(8) {
             self.tlb.unfollowed = Some(off);
             return;
@@ -278,7 +274,7 @@ impl OracleState {
     pub(super) fn tlb_queue_added(&mut self, root: u64, pasid: u16) {
         let queues = &mut self.tlb.roots.entry(root).or_insert((pasid, 0)).1;
         *queues += 1;
-        if *queues == 1 && !self.mes_suspended {
+        if *queues == 1 {
             self.tlb_follow_root(root, pasid);
         }
     }
@@ -298,26 +294,8 @@ impl OracleState {
     /// buffers touch everything still mapped at once.
     pub(super) fn tlb_invalidated(&mut self, pasid: u16) {
         (self.tlb.cached).retain(|&(by, _), _| by != Walker::Process(pasid));
-        if !self.mes_suspended {
-            self.tlb_walk_roots(Some(pasid));
-        }
-    }
-
-    /// The queues run again, and walk whatever the tables became meanwhile.
-    pub(super) fn tlb_resumed(&mut self) {
-        self.tlb.tables.clear();
-        self.tlb_walk_roots(None);
-    }
-
-    fn tlb_walk_roots(&mut self, only: Option<u16>) {
-        let roots: Vec<(u64, u16)> = self
-            .tlb
-            .roots
-            .iter()
-            .map(|(&root, &(pasid, _))| (root, pasid))
-            .filter(|&(_, pasid)| only.is_none_or(|only| only == pasid))
-            .collect();
-        for (root, pasid) in roots {
+        let roots = (self.tlb.roots.iter()).filter(|&(_, &(by, _))| by == pasid);
+        for root in roots.map(|(&root, _)| root).collect::<Vec<_>>() {
             self.tlb_follow_root(root, pasid);
         }
     }

@@ -63,11 +63,9 @@ use super::v12_api_defs::{
     MES_REMOVE_QUEUE_DOORBELL_OFFSET, MES_REMOVE_QUEUE_GANG_CONTEXT_ADDR,
     MES_REMOVE_QUEUE_QUEUE_TYPE, MES_RESET_API_STATUS, MES_RESET_DOORBELL_OFFSET,
     MES_RESET_QUEUE_TYPE, MES_RESET_RESET_QUEUE_ONLY, MES_RESET_RESET_QUEUE_ONLY_WORD,
-    MES_RESUME_API_STATUS, MES_RESUME_DOORBELL_OFFSET, MES_RESUME_GANG_CONTEXT_ADDR,
-    MES_RESUME_RESUME_ALL_GANGS, MES_RESUME_RESUME_ALL_GANGS_WORD, MES_SCH_API_ADD_QUEUE,
-    MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE,
-    MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1,
-    MES_SCH_API_SUSPEND, MES_SET_HW_RSRC_1_API_STATUS,
+    MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
+    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET, MES_SCH_API_SET_HW_RSRC,
+    MES_SCH_API_SET_HW_RSRC_1, MES_SET_HW_RSRC_1_API_STATUS,
     MES_SET_HW_RSRC_1_CLEANER_SHADER_FENCE_MC_ADDR, MES_SET_HW_RSRC_1_MES_KIQ_UNMAP_TIMEOUT,
     MES_SET_HW_RSRC_AGGREGATED_DOORBELLS, MES_SET_HW_RSRC_API_STATUS,
     MES_SET_HW_RSRC_COMPUTE_HQD_MASK, MES_SET_HW_RSRC_DISABLE_MES_LOG,
@@ -77,9 +75,7 @@ use super::v12_api_defs::{
     MES_SET_HW_RSRC_MMHUB_BASE, MES_SET_HW_RSRC_OSSSYS_BASE,
     MES_SET_HW_RSRC_OVERSUBSCRIPTION_TIMER, MES_SET_HW_RSRC_QUERY_STATUS_FENCE_GPU_MC_PTR,
     MES_SET_HW_RSRC_UNMAPPED_DOORBELL_HANDLING, MES_SET_HW_RSRC_USE_DIFFERENT_VMID_COMPUTE,
-    MES_SET_HW_RSRC_VMID_MASK_GFXHUB, MES_SET_HW_RSRC_VMID_MASK_MMHUB, MES_SUSPEND_API_STATUS,
-    MES_SUSPEND_DOORBELL_OFFSET, MES_SUSPEND_GANG_CONTEXT_ADDR, MES_SUSPEND_SUSPEND_ALL_GANGS,
-    MES_SUSPEND_SUSPEND_ALL_GANGS_WORD,
+    MES_SET_HW_RSRC_VMID_MASK_GFXHUB, MES_SET_HW_RSRC_VMID_MASK_MMHUB,
 };
 
 pub(crate) const MES_VMIDS: u16 = 0xff00;
@@ -397,40 +393,6 @@ impl MesContext {
             Err(e) if e.kind == ErrorKind::MesFailed => Ok(()),
             answered => answered,
         }
-    }
-
-    /// Suspend one gang (or all gangs when `gang_context_mc == 0`).
-    pub(crate) async fn suspend<P: Platform>(
-        &mut self,
-        p: &P,
-        gmc: &GmcConfig,
-        gang_context_mc: u64,
-        doorbell_dword: u32,
-    ) -> Result<(), Error> {
-        let mut pkt = Frame::new(MES_SCH_API_SUSPEND);
-        let all = MES_SUSPEND_SUSPEND_ALL_GANGS.set(0, u32::from(gang_context_mc == 0));
-        pkt.put(MES_SUSPEND_SUSPEND_ALL_GANGS_WORD, all.to_le_bytes());
-        pkt.put(MES_SUSPEND_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
-        pkt.put(MES_SUSPEND_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
-        self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_SUSPEND_API_STATUS)
-            .await
-    }
-
-    /// Resume one gang (or all gangs when `gang_context_mc == 0`).
-    pub(crate) async fn resume<P: Platform>(
-        &mut self,
-        p: &P,
-        gmc: &GmcConfig,
-        gang_context_mc: u64,
-        doorbell_dword: u32,
-    ) -> Result<(), Error> {
-        let mut pkt = Frame::new(MES_SCH_API_RESUME);
-        let all = MES_RESUME_RESUME_ALL_GANGS.set(0, u32::from(gang_context_mc == 0));
-        pkt.put(MES_RESUME_RESUME_ALL_GANGS_WORD, all.to_le_bytes());
-        pkt.put(MES_RESUME_GANG_CONTEXT_ADDR, gang_context_mc.to_le_bytes());
-        pkt.put(MES_RESUME_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
-        self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_RESUME_API_STATUS)
-            .await
     }
 
     /// Ask MES to invalidate TLBs for `pasid` on GFXHUB (`hub_id = 0`).

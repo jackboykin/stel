@@ -33,8 +33,8 @@ use super::super::mes::v12_api_defs::{
     MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, MES_ADD_QUEUE_WPTR_ADDR, MES_QUEUE_TYPE_COMPUTE,
     MES_QUEUE_TYPE_GFX, MES_QUEUE_TYPE_SCHQ, MES_REMOVE_QUEUE_QUEUE_TYPE, MES_RESET_QUEUE_TYPE,
     MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
-    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
-    MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
+    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET, MES_SCH_API_SET_HW_RSRC,
+    MES_SCH_API_SET_HW_RSRC_1,
 };
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::pm4_defs::{
@@ -666,7 +666,6 @@ impl OracleState {
             self.user_queues.clear();
             self.cp_halted = false;
             self.mes_pipe_ring = [0; 2];
-            self.mes_suspended = false;
             self.mes_hung = false;
             self.mes_waits_until = 0;
         }
@@ -864,25 +863,9 @@ impl OracleState {
         self.micro_run();
     }
 
-    /// The scheduler maps its queues again, and each takes up where its
-    /// write pointer in memory says its work ends, whatever a doorbell said
-    /// before (the queue's `CP_RB_WPTR_POLL_ADDR`).
-    fn queues_remapped(&mut self) {
-        for idx in 0..self.user_queues.len() {
-            let q = self.user_queues[idx];
-            if !q.active {
-                continue;
-            }
-            if let Some(at) = self.translate_va(q.root_pd_vram, q.wptr_va, AMDGPU_PTE_READABLE) {
-                self.user_queues[idx].wptr_dw = self.read_u64_target(at);
-            }
-        }
-    }
-
-    /// Each queue runs its packets, unless the scheduler has the queues
-    /// suspended.
+    /// Each queue runs its packets.
     pub(super) fn run_queues(&mut self) {
-        if self.gone || self.mes_suspended {
+        if self.gone {
             return;
         }
         for idx in 0..self.user_queues.len() {
@@ -960,12 +943,6 @@ impl OracleState {
                         let pasid = self.read_u32_vram(slot_off + 24) >> 16;
                         self.tlb_invalidated(pasid as u16);
                     }
-                }
-                MES_SCH_API_SUSPEND => self.mes_suspended = true,
-                MES_SCH_API_RESUME => {
-                    self.mes_suspended = false;
-                    self.tlb_resumed();
-                    self.queues_remapped();
                 }
                 MES_SCH_API_ADD_QUEUE => {
                     let qtype = self.read_u32_vram(slot_off + 112);
@@ -1224,8 +1201,6 @@ impl OracleState {
             | MES_SCH_API_INV_TLBS => 8,
             MES_SCH_API_ADD_QUEUE => 152,
             MES_SCH_API_REMOVE_QUEUE => 24,
-            MES_SCH_API_SUSPEND => 32,
-            MES_SCH_API_RESUME => 16,
             MES_SCH_API_RESET => 112,
             _ => 8,
         };

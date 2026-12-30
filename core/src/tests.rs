@@ -25,8 +25,7 @@ use super::local::Local;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver, VramBlock};
 use super::mes::v12_api_defs::{
     MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
-    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
-    MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
+    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1,
 };
 use super::mock::sink::Sink;
 use super::mock::{
@@ -658,9 +657,6 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
     assert_eq!(sources, [(0x14, 0xb5)]);
 
     dev.unmap_and_free(&mut space, target_va, 1).unwrap();
-    let ops_after = dev.platform().mes_opcodes();
-    assert!(ops_after.contains(&(0, MES_SCH_API_SUSPEND)));
-    assert!(ops_after.contains(&(0, MES_SCH_API_RESUME)));
 
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
@@ -1045,8 +1041,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1683, 0xb736_7870_9fd7_7406), "cold");
-    assert_eq!(run(true), (1307, 0xcc7f_e63c_f5eb_1d6b), "warm");
+    assert_eq!(run(false), (1671, 0x971c_683d_1fbb_054d), "cold");
+    assert_eq!(run(true), (1295, 0x45f7_9178_0749_2d3c), "warm");
 }
 
 #[test]
@@ -3559,39 +3555,31 @@ fn forged_fence_ring_wrap_only_resumes_at_core_headers() {
     dev.shutdown().unwrap();
 }
 
-/// The scheduler never answers one of an unmap's commands, having carried
-/// it out or not: the card is reset, and the scheduler that comes up after
-/// runs a queue, whichever command the old one stopped at.
+/// Whether or not the old one did what it never answered.
 #[test]
-fn a_new_scheduler_runs_after_reset_at_each_unmap_fence() {
-    for hung in [
-        MES_SCH_API_SUSPEND,
-        MES_SCH_API_INV_TLBS,
-        MES_SCH_API_RESUME,
-    ] {
-        for way in [3, 4] {
-            let mock = MockPlatform::new(false, false);
-            let mut dev = Device::bring_up(mock.clone()).unwrap();
-            let mut space = dev.create_address_space().unwrap();
-            let _queue = dev.create_gfx_queue(&mut space, 0).unwrap();
-            let va = dev
-                .alloc_and_map(&mut space, 1, false, MemType::Uc)
-                .unwrap();
-            mock.otherwise(Which::Next(What::Scheduler(hung)), way);
-            let died = dev.unmap(&mut space, va, 1).unwrap_err();
-            assert_eq!(died.kind, ErrorKind::MesTimeout);
-            assert!(dev.ended());
-            let resets = mock.smu_mode1_resets();
-            assert!(dev.handoff().is_err());
-            assert_eq!(mock.smu_mode1_resets(), resets + 1);
-            let mut next = Device::bring_up(mock.clone()).unwrap();
-            let mut fresh = next.create_address_space().unwrap();
-            let mut ring = Ring::new(next.create_gfx_queue(&mut fresh, 0).unwrap());
-            let seq = next.submit(&mut ring, &[]).unwrap();
-            mock.run_gpu();
-            assert_eq!(ring.completed(), seq, "reset at {hung:#x}, way {way}");
-            mock.assert_never_violated();
-        }
+fn a_new_scheduler_runs_after_a_reset_amid_an_unmap() {
+    for way in [3, 4] {
+        let mock = MockPlatform::new(false, false);
+        let mut dev = Device::bring_up(mock.clone()).unwrap();
+        let mut space = dev.create_address_space().unwrap();
+        let _queue = dev.create_gfx_queue(&mut space, 0).unwrap();
+        let va = dev
+            .alloc_and_map(&mut space, 1, false, MemType::Uc)
+            .unwrap();
+        mock.otherwise(Which::Next(What::Scheduler(MES_SCH_API_INV_TLBS)), way);
+        let died = dev.unmap(&mut space, va, 1).unwrap_err();
+        assert_eq!(died.kind, ErrorKind::MesTimeout);
+        assert!(dev.ended());
+        let resets = mock.smu_mode1_resets();
+        assert!(dev.handoff().is_err());
+        assert_eq!(mock.smu_mode1_resets(), resets + 1);
+        let mut next = Device::bring_up(mock.clone()).unwrap();
+        let mut fresh = next.create_address_space().unwrap();
+        let mut ring = Ring::new(next.create_gfx_queue(&mut fresh, 0).unwrap());
+        let seq = next.submit(&mut ring, &[]).unwrap();
+        mock.run_gpu();
+        assert_eq!(ring.completed(), seq, "way {way}");
+        mock.assert_never_violated();
     }
 }
 

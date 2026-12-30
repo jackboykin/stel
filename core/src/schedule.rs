@@ -31,11 +31,11 @@ use super::nbif::v6_3_1_regs::AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START;
 use super::platform::{DmaBuf, FenceWord, Platform, block, ring_doorbell, rreg32, wreg32};
 use super::pm4::{HANG_MS, Pm4Builder, RING_UNITS};
 use super::pm4_defs::{PACKET_TYPE3, PACKET3_NOP};
+use super::shared;
 use super::sync::{Solo, Token};
 use super::vcn::messages::{WRITE_MEMORY_WORDS, write_memory};
 use super::vcn::v5_0_0::{VIDEO_IDLE_MS, WAITING_PER_QUEUE};
 use super::vm::{BusRun, MemType, PagePerms};
-use super::{shared, step};
 
 const MAX_CLIENTS: usize = 4;
 /// Where in a block a submission's indirect buffer is written: by where on
@@ -563,11 +563,6 @@ impl World {
                 Op::Unmap,
                 &self.open_of(c),
                 async |whole, v, held, room| {
-                    // Drain with the queues running: an unmap beside this
-                    // one may hold them all still.
-                    while self.p.queues_suspended() && !self.card.lost() {
-                        step::rest(&self.p, 0).await;
-                    }
                     self.p.run_gpu();
                     for _ in 0..self.video_budget() {
                         whole.pump_video(&self.p, held, v).await?;

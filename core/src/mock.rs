@@ -257,7 +257,6 @@ struct OracleState {
     mes_gfx_hqd_mask: u32,
     mes_compute_hqd_mask: [u32; 2],
     mes_agg_dbs: [u32; 5],
-    mes_suspended: bool,
     /// The scheduler firmware has hung: it reads no more commands.
     mes_hung: bool,
     user_queues: Vec<MappedUserQueue>,
@@ -443,7 +442,6 @@ impl Default for OracleState {
             mes_gfx_hqd_mask: 0,
             mes_compute_hqd_mask: [0; 2],
             mes_agg_dbs: [0; 5],
-            mes_suspended: false,
             mes_hung: false,
             user_queues: Vec::new(),
             tlb: tlb::Tlb::default(),
@@ -982,12 +980,6 @@ impl MockPlatform {
         let mut st = self.state.borrow_mut();
         st.run_firmware();
         st.run_queues();
-    }
-
-    /// The scheduler holds every queue still, between a suspend and its
-    /// resume.
-    pub fn queues_suspended(&self) -> bool {
-        self.state.borrow().mes_suspended
     }
 
     pub fn run_shaders(&self, shaders: std::boxed::Box<dyn Shaders>) {

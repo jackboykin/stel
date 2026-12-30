@@ -14,10 +14,7 @@ use super::gc::v12_0_regs::CP_DEBUG;
 use super::iface::{Engine, MAX_QUEUES};
 use super::ledger::Op;
 use super::mem::VramBlock;
-use super::mes::v12_api_defs::{
-    MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE,
-    MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SUSPEND,
-};
+use super::mes::v12_api_defs::{MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET};
 use super::mock::sink::Sink;
 use super::mock::{MockPlatform, Target, What, Which, draw};
 use super::platform::{Driver, FenceWord, Platform, block, wreg32};
@@ -309,13 +306,8 @@ fn a_map_and_an_alloc_land_beside_a_video_start_and_a_modeset() {
     }
 }
 
-/// An unmap from a space with a queue, looked at each time it waits by a
-/// host that submits meanwhile. The entries stand until the scheduler has
-/// suspended the queues and are gone before it is asked to invalidate;
-/// nothing handed in runs until it resumes them, the other open's queue
-/// included; and no submission is refused.
 #[test]
-fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
+fn an_unmap_stops_no_queue() {
     let p = MockPlatform::new(false, false);
     let card = card(&p);
     let mine = block(&p, open(&p, &card)).unwrap();
@@ -340,9 +332,6 @@ fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
     let queues = [(&*mine, id), (&*beside, other)];
     let done = |open: &Open, queue| card.queue(&mut Token::root(), open, queue).unwrap().done;
 
-    let before = p.mes_opcodes().len();
-    let mut answered = Vec::new();
-    let mut landed = [0; 2];
     let mut free = Token::root();
     let unmap = card.enter(
         &p,
@@ -351,36 +340,19 @@ fn an_unmap_holds_every_queue_while_it_clears_but_refuses_no_submission() {
         &mine,
         async |whole, v, held, room| whole.unmap(&p, held, v, &mut room.space, va, 1).await,
     );
+    let mut looks = 0;
     step::drive(unmap, || {
-        let commands = p.mes_opcodes().len() - before;
-        let stands = p.gpu_sees(root, va, false).is_some();
-        assert_eq!(stands, commands == 0, "after {commands} commands");
-        for ((open, queue), landed) in queues.into_iter().zip(&mut landed) {
-            let seq = card.submit(&p, &mut Token::root(), open, queue, &[]);
-            *landed = seq.expect("a submission");
-            assert_eq!(done(open, queue), 0, "after {commands} commands");
-        }
-        answered.push(commands);
+        assert_eq!(p.gpu_sees(root, va, false), None);
+        let landed = queues.map(|(open, queue)| {
+            card.submit(&p, &mut Token::root(), open, queue, &[])
+                .unwrap()
+        });
         p.wait(p.resume().take(), 0);
+        assert_eq!(queues.map(|(open, queue)| done(open, queue)), landed);
+        looks += 1;
     })
     .expect("unmap");
-    assert_eq!(answered, [0, 2, 4]);
-    let query = MES_SCH_API_QUERY_SCHEDULER_STATUS;
-    assert_eq!(
-        &p.mes_opcodes()[before..],
-        &[
-            (0, MES_SCH_API_SUSPEND),
-            (0, query),
-            (1, MES_SCH_API_INV_TLBS),
-            (1, query),
-            (0, MES_SCH_API_RESUME),
-            (0, query)
-        ]
-    );
-    for ((open, queue), landed) in queues.into_iter().zip(landed) {
-        assert_ne!(landed, 0);
-        assert_eq!(done(open, queue), landed);
-    }
+    assert_ne!(looks, 0);
     assert_eq!(block(&p, map()).unwrap().0, va);
 
     block(&p, card.close(&p, &mut Token::root(), &mine, |_, _, _| ()));

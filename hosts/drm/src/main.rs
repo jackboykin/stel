@@ -48,11 +48,13 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use stel_core::error::Error;
+use stel_core::gc::v12_0_regs as gc;
 use stel_core::iface::{
     Blocks, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, Queue,
 };
 use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
 use stel_core::pm4::{DmaCopy, MAX_IBS, Pm4Builder, QueueKind};
+use stel_core::pm4_defs::{PACKET3_DISPATCH_DIRECT, PACKET3_SET_SH_REG, PACKET3_SET_SH_REG_START};
 use stel_core::props::{FORMATS, Pixels};
 use stel_core::wire::{
     ALLOC_FLAGS, Alloc, FlushHdp, Info, Memory as WireMemory, QueueCreate, QueueDestroy, Submit,
@@ -1035,6 +1037,109 @@ fn stage_hang() -> Result<(), Fail> {
     run(&mut c, &qc, &[])?;
     c.destroy_queue(qc)?;
     println!("hang: THE CARD WENT ON PAST A HUNG QUEUE");
+    Ok(())
+}
+
+fn dispatch(
+    card: &mut DrmCard,
+    q: &Queue,
+    mem: &Memory,
+    code: &[u32],
+    user: [u32; 3],
+) -> Result<u64, String> {
+    write_dwords(mem.cpu, GATE_WORD, code);
+    let at = (mem.va + GATE_WORD as u64) >> 8;
+    let ips = card.props().ips;
+    let sgprs = (user.len() as u32) << 1;
+    let ib = record(card, mem, |p| {
+        for (reg, words) in [
+            (gc::COMPUTE_PGM_LO, &[at as u32, (at >> 32) as u32][..]),
+            (gc::COMPUTE_PGM_RSRC1, &[0, sgprs]),
+            (gc::COMPUTE_PGM_RSRC3, &[0]),
+            (gc::COMPUTE_NUM_THREAD_X, &[64, 1, 1]),
+            (gc::COMPUTE_TMPRING_SIZE, &[0]),
+            (gc::COMPUTE_USER_DATA_0, &user),
+        ] {
+            let at = ips.reg_at(reg)?.dword() - PACKET3_SET_SH_REG_START;
+            let header = Pm4Builder::type3_header(PACKET3_SET_SH_REG, 1 + words.len());
+            p.put(&[header, at])?;
+            p.put(words)?;
+        }
+        p.put(&[
+            Pm4Builder::type3_compute_header(PACKET3_DISPATCH_DIRECT, 4),
+            1,
+            1,
+            1,
+            gc::COMPUTE_DISPATCH_INITIATOR_COMPUTE_SHADER_EN.mask()
+                | gc::COMPUTE_DISPATCH_INITIATOR_CS_W32_EN.mask(),
+        ])
+    })?;
+    card.submit(q, &[ib]).map_err(|e| format!("dispatch: {e}"))
+}
+
+/// Memory given back while a program goes on writing it is its next owner's
+/// alone.
+fn stage_freed() -> Result<(), Fail> {
+    // Store sgpr 2 at the address in sgprs 0 and 1, four bytes on for each
+    // lane, and every 256 bytes from there round a block, for ever.
+    const WRITER: [u32; 12] = [
+        0xbe83_0080,
+        0x3000_0082,
+        0x7e02_0202,
+        0x4a04_0003,
+        0xee06_8000,
+        0x0080_0000,
+        0x0000_0002,
+        0x8003_ff03,
+        0x0000_0100,
+        0x8b03_ff03,
+        0x001f_ffff,
+        0xbfa0_fff7,
+    ];
+    const ROUNDS: u32 = 64;
+    let node = stel_node()?;
+    let mut b = DrmCard::open_path(&node)?;
+    let qb = b.create_queue(Engine::Graphics)?;
+    // With no other block free, the one given back is the next one had.
+    let spare = b.free_vram() / BLOCK_SIZE - 16;
+    let spare = b.alloc(spare * BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    let ours: Vec<u32> = (0..BLOCK_SIZE as u32 / 4).collect();
+    for round in 0..ROUNDS {
+        let engine = [Engine::Graphics, Engine::Compute][round as usize % 2];
+        let mem_type = [MemType::Nc, MemType::Uc][round as usize / 2 % 2];
+        let mut a = DrmCard::open_path(&node)?;
+        let q = a.create_queue(engine)?;
+        let mut all = vec![a.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?];
+        while let Ok(one) = a.alloc(BLOCK_SIZE, Blocks::Any, mem_type) {
+            all.push(one);
+        }
+        let given = all.pop().ok_or("no memory to give")?;
+        let code = all.first().ok_or("no memory left to give")?;
+        let to = [given.va as u32, (given.va >> 32) as u32, !round];
+        dispatch(&mut a, &q, code, &WRITER, to)?;
+        thread::sleep(Duration::from_millis(2));
+        a.free(given)?;
+
+        let taken = b.alloc(BLOCK_SIZE, Blocks::Any, mem_type)?;
+        write_dwords(taken.cpu, 0, &ours);
+        for _ in 0..4 {
+            run(&mut b, &qb, &[])?;
+            thread::sleep(Duration::from_millis(2));
+            let torn = (ours.iter().enumerate().step_by(61))
+                .filter(|&(i, &word)| read_dwords(taken.cpu, i * 4, 1) != [word])
+                .count();
+            check!(
+                torn == 0,
+                "round {round}, {engine:?} on {mem_type:?} memory: {torn} words its owner did not write"
+            );
+        }
+        b.free(taken)?;
+        for mem in all {
+            a.free(mem)?;
+        }
+    }
+    b.free(spare)?;
+    println!("freed: {ROUNDS} BLOCKS GIVEN BACK UNDER A WRITER WERE THEIR NEXT OWNER'S");
     Ok(())
 }
 
@@ -2409,6 +2514,7 @@ fn main() -> ExitCode {
         Some("fault") => stage_fault(),
         Some("reset") => stage_reset(),
         Some("hang") => stage_hang(),
+        Some("freed") => stage_freed(),
         Some("flip") => {
             let seconds = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
             let _still = Still::hold();
@@ -2445,7 +2551,7 @@ fn main() -> ExitCode {
         Some("ledger") => stage_ledger(),
         _ => {
             eprintln!(
-                "usage: stel-drm <open|hostile|unplug [pci]|fault|hang|flip [seconds]|formats|cursor|dpms [cycles]|\
+                "usage: stel-drm <open|hostile|unplug [pci]|fault|reset|hang|freed|flip [seconds]|formats|cursor|dpms [cycles]|\
                  video|decode stream...|pass|compute|ledger>"
             );
             return ExitCode::FAILURE;

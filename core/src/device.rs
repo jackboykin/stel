@@ -66,8 +66,8 @@ use super::vm::{
 #[cfg(test)]
 pub(crate) mod solo;
 
-/// Blocks `unmap_and_free` frees per suspend of the queues; a larger free
-/// takes several, keeping the stack bounded.
+/// Blocks `unmap_and_free` frees per invalidate; a larger free takes several,
+/// keeping the stack bounded.
 const FREE_BATCH: usize = 128;
 /// Driver-chosen host staging buffer size for decompressed firmware blobs.
 const FW_STAGING_BYTES: usize = 2 * 1024 * 1024;
@@ -1814,9 +1814,9 @@ impl<R: RawLock> Whole<R> {
             .map_err(|e| self.end(e))
     }
 
-    /// Take `range` out of `space`, a batch at a time: its entries cleared
-    /// with the queues suspended, and forgotten by both hubs before its
-    /// tables and its va are given back.
+    /// Take `range` out of `space`, a batch at a time: its entries cleared,
+    /// and forgotten by both hubs before its tables and its va are given
+    /// back.
     async fn revoke<P: Platform>(
         &self,
         p: &P,
@@ -1825,20 +1825,11 @@ impl<R: RawLock> Whole<R> {
         space: &mut AddressSpace,
         mut range: Revoke,
     ) -> Result<(), Error> {
-        let gmc = &self.core.gmc;
         while range.left != 0 {
             let mut retired = List::<Page, FREE_BATCH>::new(Page::holding(0));
-            let suspended = space.has_active_queues();
             self.hub(p, held, async |mes| {
-                if suspended {
-                    mes.suspend(p, gmc, 0, 0).await?;
-                }
                 self.clear_mappings(p, mes, space, range, &mut retired)
-                    .await?;
-                if suspended {
-                    mes.resume(p, gmc, 0, 0).await?;
-                }
-                Ok(())
+                    .await
             })
             .await?;
             if let Some(context) = space.video_context() {
