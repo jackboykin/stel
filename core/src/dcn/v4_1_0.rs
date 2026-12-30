@@ -401,6 +401,13 @@ impl<'a, P: Platform> Aux<'a, P> {
             connector.phy,
             connector.aux,
         ))?;
+        let (pad, i2c_mode) = DDC_PADS[usize::from(line)];
+        let mask = r::DC_GPIO_DDC1_MASK_DC_GPIO_DDC1CLK_MASK.mask()
+            | r::DC_GPIO_DDC1_MASK_DC_GPIO_DDC1DATA_MASK.mask();
+        let word = r::DC_GPIO_DDC1_MASK_AUX_PAD1_MODE.set(bus.read(pad)? & !mask, 1);
+        bus.write(pad, word)?;
+        bus.update(&[(i2c_mode, 0)])?;
+
         let bus = bus.nth(line);
         let aux = Self {
             p: bus.p,
@@ -412,12 +419,6 @@ impl<'a, P: Platform> Aux<'a, P> {
             data: bus.at(r::DP_AUX0_AUX_SW_DATA)?,
         };
 
-        let (pad, i2c_mode) = DDC_PADS[usize::from(line)];
-        let mask = r::DC_GPIO_DDC1_MASK_DC_GPIO_DDC1CLK_MASK.mask()
-            | r::DC_GPIO_DDC1_MASK_DC_GPIO_DDC1DATA_MASK.mask();
-        let word = r::DC_GPIO_DDC1_MASK_AUX_PAD1_MODE.set(bus.read(pad)? & !mask, 1);
-        bus.write(pad, word)?;
-        bus.update(&[(i2c_mode, 0)])?;
         bus.write(r::DP_AUX0_AUX_DPHY_TX_CONTROL, AUX_TX)?;
         bus.write(r::DP_AUX0_AUX_DPHY_RX_CONTROL0, AUX_RX)?;
 

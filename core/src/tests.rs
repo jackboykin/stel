@@ -1045,16 +1045,21 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
     assert_eq!(run(true), (1289, 0x77a7_6141_147f_11aa), "warm");
 }
 
+/// The aux line of each displayport, as the board is wired.
+const AUX_OF: [usize; 3] = [2, 1, 0];
+
 #[test]
 fn a_device_reaches_the_sink_on_a_connector_over_aux() {
     let card = MockPlatform::new(false, true);
     let monitor = Sink::monitor(Sink::edid_of(2));
-    card.plug(0, 2, Some(monitor.clone()));
+    for (connector, line) in AUX_OF.into_iter().enumerate() {
+        card.plug(line, connector as u8, Some(monitor.clone()));
+    }
     let mut dev = Device::bring_up(card.clone()).expect("bring-up");
-    assert_eq!(dev.plugged(2), Ok(true));
-    let mut edid = [0; 2 * BLOCK];
-    {
-        let mut aux = dev.aux(2).expect("the third connector is a displayport");
+    for connector in 0..AUX_OF.len() {
+        assert_eq!(dev.plugged(connector), Ok(true));
+        let mut edid = [0; 2 * BLOCK];
+        let mut aux = dev.aux(connector).expect("a displayport");
         assert_eq!(block(&card, edid::read(&mut aux, &mut edid)), Ok(2 * BLOCK));
         assert_eq!(edid[..], monitor.edid[..]);
     }
