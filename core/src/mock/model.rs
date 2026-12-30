@@ -21,6 +21,7 @@
 //!   `INV_TLBS` on pipe 0, rejects `compute_hqd_mask` bits above 3, verifies
 //!   `gfx_hqd_mask[0] == 0xff`, and rejects aggregated doorbells below `0x400`.
 
+use super::super::gc::v12_0::MEC_PLACES;
 use super::super::gc::v12_0_cb_defs::{PIXEL_PIPE_STAT_CONTROL, PIXEL_PIPE_STAT_DUMP};
 use super::super::gc::v12_0_regs as gc;
 use super::super::gmc::gfxhub_v12_0_regs as gh;
@@ -28,19 +29,22 @@ use super::super::ih::v7_0_regs::{
     GFX_12_0_0__SRCID__CP_EOP_INTERRUPT, GFX_12_0_0__SRCID__UTCL2_FAULT, SOC21_IH_CLIENTID_GFX,
     SOC21_IH_CLIENTID_GRBM_CP,
 };
+use super::super::mes::v12_0::MES_VMIDS;
 use super::super::mes::v12_api_defs::{
     API_FRAME_SIZE_IN_DWORDS, MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL,
     MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, MES_ADD_QUEUE_WPTR_ADDR, MES_QUEUE_TYPE_COMPUTE,
-    MES_QUEUE_TYPE_GFX, MES_QUEUE_TYPE_SCHQ, MES_REMOVE_QUEUE_QUEUE_TYPE, MES_RESET_QUEUE_TYPE,
-    MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
-    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET, MES_SCH_API_SET_HW_RSRC,
-    MES_SCH_API_SET_HW_RSRC_1,
+    MES_QUEUE_TYPE_GFX, MES_QUEUE_TYPE_SCHQ, MES_REMOVE_QUEUE_QUEUE_TYPE,
+    MES_RESET_DOORBELL_OFFSET, MES_RESET_QUEUE_TYPE, MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS,
+    MES_SCH_API_QUERY_SCHEDULER_STATUS, MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET,
+    MES_SCH_API_SET_HW_RSRC, MES_SCH_API_SET_HW_RSRC_1, MES_SET_HW_RSRC_FLAGS,
+    MES_SET_HW_RSRC_OS_TDR_TIMEOUT_IN_SEC, MES_SET_HW_RSRC_OS_TDR_TIMEOUT_OVERRIDE,
 };
 use super::super::nbif::v6_3_1_regs as nbif;
 use super::super::pm4_defs::{
-    PACKET_TYPE3, PACKET3_ACQUIRE_MEM, PACKET3_DMA_DATA, PACKET3_DMA_DATA_CP_SYNC,
-    PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_EVENT_WRITE, PACKET3_INDIRECT_BUFFER, PACKET3_NOP,
-    PACKET3_RELEASE_MEM, PACKET3_WAIT_REG_MEM, PACKET3_WRITE_DATA,
+    PACKET_TYPE3, PACKET3_ACQUIRE_MEM, PACKET3_DISPATCH_DIRECT, PACKET3_DMA_DATA,
+    PACKET3_DMA_DATA_CP_SYNC, PACKET3_DMA_DATA_SRC_SEL_SHIFT, PACKET3_EVENT_WRITE,
+    PACKET3_INDIRECT_BUFFER, PACKET3_NOP, PACKET3_RELEASE_MEM, PACKET3_SET_SH_REG,
+    PACKET3_SET_SH_REG_START, PACKET3_WAIT_REG_MEM, PACKET3_WRITE_DATA,
 };
 use super::super::pm4_fields::{
     MEC_ACQUIRE_MEM_COHER_SIZE_HI, MEC_INDIRECT_BUFFER_IB_SIZE, MEC_INDIRECT_BUFFER_INHERIT_VMID,
@@ -80,9 +84,9 @@ use super::{
     MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, Target, What, smuio,
 };
 
-/// How long the scheduler waits for the cp to let a queue go before it
-/// answers that it did not: a little past the firmware's 2 s.
-const MES_GIVES_UP_US: u64 = 2_000_100;
+pub(crate) const S_BRANCH_TO_ITSELF: u32 = 0xbfa0_ffff;
+
+const FIRST_USER_VMID: u32 = MES_VMIDS.trailing_zeros();
 
 impl OracleState {
     /// Whether the card is still there for `call` to read. It may go at
@@ -301,6 +305,13 @@ impl OracleState {
         // amdgpu polls for (`gfx_v12_0_set_safe_mode`, gfx_v12_0.c:4043).
         if addr == reg_addr!(BASE_GC, gc::RLC_SAFE_MODE) {
             self.regs.insert(addr, val & !gc::RLC_SAFE_MODE_CMD.mask());
+        }
+
+        if addr == reg_addr!(BASE_GC, gc::CP_VMID_RESET) {
+            self.vmid_reset(val);
+        }
+        if addr == reg_addr!(BASE_GC, gc::SPI_COMPUTE_QUEUE_RESET) {
+            self.compute_reset();
         }
 
         if addr == reg_addr!(BASE_GC, gc::SH_MEM_BASES) {
@@ -667,7 +678,7 @@ impl OracleState {
             self.cp_halted = false;
             self.mes_pipe_ring = [0; 2];
             self.mes_hung = false;
-            self.mes_waits_until = 0;
+            self.mes_waits_since = None;
         }
         self.regs.insert(
             reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),
@@ -814,6 +825,9 @@ impl OracleState {
         if let Some(q) =
             (self.user_queues.iter_mut()).find(|q| q.active && q.doorbell_dword == dword_index)
         {
+            if q.rptr_dw == q.wptr_dw {
+                q.moved_us = self.now_us;
+            }
             q.wptr_dw = val;
             if self.queues_eager && !self.queues_held {
                 self.run_queues();
@@ -863,15 +877,16 @@ impl OracleState {
         self.micro_run();
     }
 
-    /// Each queue runs its packets.
     pub(super) fn run_queues(&mut self) {
         if self.gone {
             return;
         }
         for idx in 0..self.user_queues.len() {
             let q = self.user_queues[idx];
-            let halted = self.cp_halted && q.qtype == MES_QUEUE_TYPE_GFX;
-            if q.active && !q.faulted && !q.reset && !halted {
+            let graphics = q.qtype == MES_QUEUE_TYPE_GFX;
+            let behind = self.waits_behind(idx);
+            let halted = self.cp_halted && graphics;
+            if q.active && !q.faulted && !q.reset && !halted && !behind {
                 self.process_user_gfx_queue(idx);
             }
         }
@@ -880,13 +895,14 @@ impl OracleState {
     fn process_mes_ring(&mut self, pipe: usize, target_wptr: u64) {
         let ring_off = self.mes_pipe_ring[pipe];
         let ring_dw = 1024u64;
-        while self.mes_pipe_rptr[pipe] < target_wptr
-            && !self.mes_hung
-            && self.now_us >= self.mes_waits_until
-        {
+        while self.mes_pipe_rptr[pipe] < target_wptr && !self.mes_hung {
             let slot_off = ring_off + (self.mes_pipe_rptr[pipe] % ring_dw) * 4;
             let hdr = self.read_u32_vram(slot_off);
             let opcode = (hdr >> 4) & 0xff;
+            let gave_up = match self.waits_for_a_queue(opcode, slot_off) {
+                Some(false) => return,
+                gave_up => gave_up.is_some(),
+            };
             // A command can go wrong four ways: refused or never answered,
             // and either way carried out or not. A firmware that does not
             // answer has hung, and reads nothing more. The status query
@@ -895,7 +911,8 @@ impl OracleState {
                 MES_SCH_API_QUERY_SCHEDULER_STATUS => None,
                 _ => (self.choices.choose(What::Scheduler(opcode), 5)).checked_sub(1),
             };
-            let (refused, carried_out) = (wrong.is_some(), wrong.is_none_or(|way| way % 2 == 1));
+            let refused = gave_up || wrong.is_some();
+            let carried_out = !gave_up && wrong.is_none_or(|way| way % 2 == 1);
             self.mes_hung = wrong.is_some_and(|way| way >= 2);
             if !carried_out {
                 if !self.mes_hung {
@@ -918,6 +935,11 @@ impl OracleState {
                         ok = false;
                     }
                     if pipe == 0 {
+                        let flags = self.read_u32_vram(slot_off + MES_SET_HW_RSRC_FLAGS as u64);
+                        let given = MES_SET_HW_RSRC_OS_TDR_TIMEOUT_OVERRIDE.get(flags) != 0;
+                        let secs = slot_off + MES_SET_HW_RSRC_OS_TDR_TIMEOUT_IN_SEC as u64;
+                        let secs = if given { self.read_u32_vram(secs) } else { 2 };
+                        self.mes_gives_up_us = u64::from(secs) * 1_000_000;
                         let m0 = self.read_u32_vram(slot_off + 20);
                         let m1 = self.read_u32_vram(slot_off + 24);
                         self.mes_compute_hqd_mask = [m0, m1];
@@ -971,10 +993,6 @@ impl OracleState {
                     let qtype = self.read_u32_vram(slot_off + MES_RESET_QUEUE_TYPE as u64);
                     match self.queue_named(db, qtype).filter(|_| only) {
                         Some(idx) if self.waits_for_place(idx) => ok = false,
-                        Some(_) if self.cp_halted && qtype == MES_QUEUE_TYPE_GFX => {
-                            self.wait_out_cp();
-                            ok = false;
-                        }
                         Some(idx) => {
                             if self.choices.choose(What::Killed, 2) == 1 {
                                 self.process_user_gfx_queue(idx);
@@ -988,13 +1006,10 @@ impl OracleState {
                     let db = self.read_u32_vram(slot_off + 4);
                     let qtype = self.read_u32_vram(slot_off + MES_REMOVE_QUEUE_QUEUE_TYPE as u64);
                     match self.queue_named(db, qtype) {
-                        Some(idx) if self.stuck(idx) => {
-                            self.wait_out_cp();
-                            ok = false;
-                        }
                         Some(idx) => {
                             self.user_queues[idx].active = false;
                             let q = self.user_queues[idx];
+                            self.kind_moved(qtype);
                             if let Some(ring) = q.ring_vram {
                                 self.torn_passed(ring, q.ring_dwords, 0, q.ring_dwords);
                             }
@@ -1033,16 +1048,151 @@ impl OracleState {
         before.filter(|q| q.active && q.qtype == qtype).count() >= places as usize
     }
 
-    /// Whether the cp would not let the queue go: one that faulted, or a
-    /// graphics queue held with work behind it, until it is reset.
-    fn stuck(&self, idx: usize) -> bool {
-        let q = &self.user_queues[idx];
-        let held = self.queues_held && q.rptr_dw != q.wptr_dw;
-        !q.reset && (q.faulted || held && q.qtype == MES_QUEUE_TYPE_GFX)
+    fn placed(&self, qtype: u32) -> impl Iterator<Item = usize> {
+        (0..self.user_queues.len()).filter(move |&idx| {
+            let q = &self.user_queues[idx];
+            q.active && q.qtype == qtype && !self.waits_for_place(idx)
+        })
     }
 
-    fn wait_out_cp(&mut self) {
-        self.mes_waits_until = self.now_us + MES_GIVES_UP_US;
+    fn keeps_place(&self, qtype: u32) -> Option<usize> {
+        self.placed(qtype).find(|&idx| {
+            let q = &self.user_queues[idx];
+            // The scheduler cuts a compute queue's wait short.
+            let waits = q.waits && qtype == MES_QUEUE_TYPE_GFX;
+            let held = self.queues_held && q.rptr_dw != q.wptr_dw;
+            !q.reset && (q.faulted || q.endless || waits || held)
+        })
+    }
+
+    fn wants_place(&self, qtype: u32) -> bool {
+        (0..self.user_queues.len()).any(|idx| {
+            let q = &self.user_queues[idx];
+            let works = q.active && q.rptr_dw != q.wptr_dw;
+            works && q.qtype == qtype && self.waits_for_place(idx)
+        })
+    }
+
+    fn waits_behind(&self, idx: usize) -> bool {
+        let qtype = self.user_queues[idx].qtype;
+        let other = self.keeps_place(qtype).is_some_and(|at| at != idx);
+        other && (qtype == MES_QUEUE_TYPE_GFX || self.waits_for_place(idx))
+    }
+
+    /// A queue taken off or reset has every other let go of its place first.
+    /// None if that is no wait, else whether the scheduler has given up.
+    fn waits_for_a_queue(&mut self, opcode: u32, slot_off: u64) -> Option<bool> {
+        let word = |at: usize| self.read_u32_vram(slot_off + at as u64);
+        let (asks, resets) = match opcode {
+            MES_SCH_API_REMOVE_QUEUE => (true, None),
+            MES_SCH_API_RESET => {
+                let (db, qtype) = (word(MES_RESET_DOORBELL_OFFSET), word(MES_RESET_QUEUE_TYPE));
+                (true, self.queue_named(db, qtype))
+            }
+            _ => (false, None),
+        };
+        let stuck = [MES_QUEUE_TYPE_GFX, MES_QUEUE_TYPE_COMPUTE]
+            .into_iter()
+            .any(|qtype| {
+                let kept = self.keeps_place(qtype).filter(|&idx| Some(idx) != resets);
+                kept.is_some() && (asks || self.wants_place(qtype))
+            });
+        if !stuck {
+            self.mes_waits_since = None;
+            return None;
+        }
+        let since = *self.mes_waits_since.get_or_insert(self.now_us);
+        let gave_up = self.now_us >= since + self.mes_gives_up_us;
+        if gave_up {
+            self.mes_waits_since = None;
+        }
+        Some(gave_up)
+    }
+
+    fn selected_place(&self) -> (u32, usize) {
+        let selected = self.reg(reg_addr!(BASE_GC, gc::GRBM_GFX_CNTL));
+        let queue = gc::GRBM_GFX_CNTL_QUEUEID.get(selected);
+        let pipe = gc::GRBM_GFX_CNTL_PIPEID.get(selected);
+        match gc::GRBM_GFX_CNTL_MEID.get(selected) {
+            0 => (MES_QUEUE_TYPE_GFX, queue as usize),
+            _ => (MES_QUEUE_TYPE_COMPUTE, (pipe * MEC_PLACES + queue) as usize),
+        }
+    }
+
+    pub(super) fn hqd_read(&self, addr: u32) -> Option<u32> {
+        const GFX: u32 = MES_QUEUE_TYPE_GFX;
+        const COMPUTE: u32 = MES_QUEUE_TYPE_COMPUTE;
+        if addr == reg_addr!(BASE_GC, gc::CP_GFX_HPD_STATUS0) {
+            let Some(idx) = self.keeps_place(GFX) else {
+                return Some(0);
+            };
+            let mapped = self.placed(GFX).position(|at| at == idx).unwrap_or(0);
+            let state = gc::CP_GFX_HPD_STATUS0_QUEUE_STATE.set(0, 0xc);
+            return Some(gc::CP_GFX_HPD_STATUS0_MAPPED_QUEUE.set(state, mapped as u32));
+        }
+        let (at, of) = [
+            (GFX, reg_addr!(BASE_GC, gc::CP_RB_DOORBELL_CONTROL)),
+            (GFX, reg_addr!(BASE_GC, gc::CP_GFX_HQD_VMID)),
+            (GFX, reg_addr!(BASE_GC, gc::CP_GFX_HQD_CSMD_RPTR)),
+            (COMPUTE, reg_addr!(BASE_GC, gc::CP_HQD_PQ_DOORBELL_CONTROL)),
+            (COMPUTE, reg_addr!(BASE_GC, gc::CP_HQD_PQ_RPTR)),
+            (COMPUTE, reg_addr!(BASE_GC, gc::CP_HQD_ACTIVE)),
+            (COMPUTE, reg_addr!(BASE_GC, gc::CP_HQD_DEQUEUE_REQUEST)),
+        ]
+        .into_iter()
+        .enumerate()
+        .find_map(|(at, (of, reg))| (reg == addr).then_some((at, of)))?;
+        let (kind, place) = self.selected_place();
+        let Some(idx) = self.placed(kind).nth(place).filter(|_| kind == of) else {
+            return Some(0);
+        };
+        let q = &self.user_queues[idx];
+        let asked = self.mes_waits_since.is_some() || self.wants_place(kind);
+        Some(match at {
+            0 => gc::CP_RB_DOORBELL_CONTROL_DOORBELL_OFFSET.set(0, q.doorbell_dword),
+            1 => FIRST_USER_VMID + place as u32,
+            2 | 4 => (q.rptr_dw % q.ring_dwords) as u32,
+            3 => gc::CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET.set(0, q.doorbell_dword),
+            5 => (!q.reset).into(),
+            _ => (asked && self.keeps_place(kind) == Some(idx)).into(),
+        })
+    }
+
+    fn vmid_reset(&mut self, val: u32) {
+        let kept = self.keeps_place(MES_QUEUE_TYPE_GFX);
+        let Some(idx) = kept.filter(|_| !self.cp_halted) else {
+            return;
+        };
+        let place = self.placed(MES_QUEUE_TYPE_GFX).position(|at| at == idx);
+        let place = place.unwrap_or(0) as u32;
+        let named = gc::CP_VMID_RESET_PIPE0_QUEUES.get(val) == 1 << place
+            && gc::CP_VMID_RESET_RESET_REQUEST.get(val) == 1 << (FIRST_USER_VMID + place);
+        if named {
+            self.kill(idx);
+        }
+    }
+
+    fn compute_reset(&mut self) {
+        let asked = self.reg(reg_addr!(BASE_GC, gc::CP_HQD_DEQUEUE_REQUEST));
+        let (kind, place) = self.selected_place();
+        let idx = self.placed(kind).nth(place);
+        if let Some(idx) = idx.filter(|_| kind == MES_QUEUE_TYPE_COMPUTE && asked == 2) {
+            self.kill(idx);
+        }
+    }
+
+    fn kill(&mut self, idx: usize) {
+        if self.choices.choose(What::Killed, 2) == 1 {
+            self.killing = true;
+            self.process_user_gfx_queue(idx);
+            self.killing = false;
+        }
+        self.user_queues[idx].reset = true;
+        self.kind_moved(self.user_queues[idx].qtype);
+    }
+
+    fn kind_moved(&mut self, qtype: u32) {
+        self.kinds_moved_us[usize::from(qtype == MES_QUEUE_TYPE_COMPUTE)] = self.now_us;
     }
 
     fn add_user_queue(&mut self, slot_off: u64, qtype: u32, db: u32, mqd_mc: u64) -> bool {
@@ -1186,6 +1336,10 @@ impl OracleState {
             active: true,
             pasid,
             faulted: false,
+            waits: false,
+            endless: false,
+            program: 0,
+            moved_us: self.now_us,
             reset: false,
         });
         true
@@ -1330,7 +1484,12 @@ impl OracleState {
         if let Some(ring) = q.ring_vram {
             self.torn_passed(ring, q.ring_dwords, q.rptr_dw, rptr);
         }
+        if rptr != q.rptr_dw {
+            self.user_queues[idx].moved_us = self.now_us;
+            self.kind_moved(q.qtype);
+        }
         self.user_queues[idx].rptr_dw = rptr;
+        self.user_queues[idx].waits = rptr != self.user_queues[idx].wptr_dw;
         self.user_queues[idx].ib_rptr = ib_rptr;
         if self.fault_va.get().is_some() {
             self.queue_faulted(idx);
@@ -1462,6 +1621,23 @@ impl OracleState {
         }
     }
 
+    fn never_ends(&mut self, queue: usize, root: u64, opcode: u32, body: &[u32]) -> bool {
+        const PGM_LO: u32 = reg_addr!(BASE_GC, gc::COMPUTE_PGM_LO) - PACKET3_SET_SH_REG_START;
+        match (opcode, body) {
+            (PACKET3_SET_SH_REG, &[PGM_LO, lo, hi]) => {
+                self.user_queues[queue].program = (u64::from(hi) << 32 | u64::from(lo)) << 8;
+            }
+            (PACKET3_DISPATCH_DIRECT, _) => {
+                let program = self.user_queues[queue].program;
+                let endless = self.fetch_pm4(root, program) == Some(S_BRANCH_TO_ITSELF);
+                self.user_queues[queue].endless = endless && !self.killing;
+                return self.user_queues[queue].endless;
+            }
+            _ => {}
+        }
+        false
+    }
+
     /// Run the packets in dwords `from..to` of a stream of user queue
     /// `queue`, whose dword `i` sits at GPU VA `va_of(i)` in the queue's
     /// address space; returns where it stopped. Indirect buffers run only
@@ -1556,6 +1732,10 @@ impl OracleState {
                         && let Some(at) = self.gpu_at(root, fence_va, AMDGPU_PTE_WRITEABLE)
                     {
                         self.write_target_bytes(at, &out.to_le_bytes()[..bytes]);
+                        // `FencePage::hung`
+                        if self.killing && self.read_u64_target(at.add(8)) == 0 {
+                            self.refuse("killed work reads as done");
+                        }
                     }
                     let int_sel = PFP_RELEASE_MEM_INT_SEL.1.get(data);
                     if int_sel == 1
@@ -1620,7 +1800,7 @@ impl OracleState {
                             6 => val > reference,
                             _ => false,
                         };
-                        if !met {
+                        if !met && !self.killing {
                             return rptr;
                         }
                     }
@@ -1701,6 +1881,9 @@ impl OracleState {
                     let Some(body) = body else {
                         return rptr;
                     };
+                    if self.never_ends(queue, root, opcode, &body) {
+                        return rptr;
+                    }
                     self.shade(queue, root, opcode, &body);
                 }
                 _ => {}

@@ -1041,8 +1041,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1671, 0x971c_683d_1fbb_054d), "cold");
-    assert_eq!(run(true), (1295, 0x45f7_9178_0749_2d3c), "warm");
+    assert_eq!(run(false), (1665, 0xf388_8703_82f1_b0e5), "cold");
+    assert_eq!(run(true), (1289, 0x77a7_6141_147f_11aa), "warm");
 }
 
 #[test]
@@ -1532,25 +1532,25 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     let mut ring = Ring::new(dev.create_gfx_queue(&mut space, 0).unwrap());
     let kind = |r: Result<bool, Error>| r.map_err(|e| e.kind);
 
-    assert_eq!(kind(ring.watch(u32::MAX)), Ok(false));
+    assert_eq!(kind(ring.watch(u32::MAX, false)), Ok(false));
     for _ in 0..3 {
         dev.submit(&mut ring, &[]).unwrap();
-        assert_eq!(kind(ring.watch(u32::MAX)), Ok(true));
-        assert_eq!(kind(ring.watch(HANG_MS - 1)), Ok(true));
+        assert_eq!(kind(ring.watch(u32::MAX, false)), Ok(true));
+        assert_eq!(kind(ring.watch(HANG_MS - 1, false)), Ok(true));
         dev.platform().run_gpu();
     }
-    assert_eq!(kind(ring.watch(u32::MAX)), Ok(false));
+    assert_eq!(kind(ring.watch(u32::MAX, false)), Ok(false));
 
     dev.submit(&mut ring, &[]).unwrap();
-    assert_eq!(kind(ring.watch(u32::MAX)), Ok(true));
+    assert_eq!(kind(ring.watch(u32::MAX, false)), Ok(true));
     for _ in 0..3 {
-        assert_eq!(kind(ring.watch(500)), Ok(true));
+        assert_eq!(kind(ring.watch(500, false)), Ok(true));
     }
-    assert_eq!(kind(ring.watch(HANG_MS - 1501)), Ok(true));
-    let hung = ring.watch(1).unwrap_err();
+    assert_eq!(kind(ring.watch(HANG_MS - 1501, false)), Ok(true));
+    let hung = ring.watch(1, false).unwrap_err();
     assert_eq!(hung.kind, ErrorKind::QueueTimeout);
     assert!(ring.queue().fence.condemned());
-    assert_eq!(kind(ring.watch(1)), Err(ErrorKind::Lost));
+    assert_eq!(kind(ring.watch(1, false)), Err(ErrorKind::Lost));
     let refused = dev.submit(&mut ring, &[]).map_err(|e| e.kind);
     assert_eq!(refused, Err(ErrorKind::Lost));
     assert!(ring.completed() < ring.submitted());
@@ -1564,7 +1564,7 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     for ring in [&mut beside, &mut after] {
         dev.submit(ring, &[]).unwrap();
         dev.platform().run_gpu();
-        assert_eq!(kind(ring.watch(u32::MAX)), Ok(false));
+        assert_eq!(kind(ring.watch(u32::MAX, false)), Ok(false));
     }
     dev.destroy_gfx_queue(beside.into_queue(), &mut space)
         .unwrap();

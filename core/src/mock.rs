@@ -13,6 +13,7 @@ use super::gc::v12_0_regs as gc;
 use super::gmc::{gfxhub_v12_0_regs as gh, mmhub_v4_1_0_regs as mh};
 use super::ledger::{Event, Ledger};
 use super::mem::{BLOCK_SIZE, VramAt, VramBlock};
+use super::mes::v12_api_defs::MES_QUEUE_TYPE_COMPUTE;
 use super::nbif::v6_3_1_regs as nbif;
 use super::platform::{Barrier, DmaBuf, Driver, LogLevel, Platform, ScratchBuf};
 use super::psp::gfx_if_defs::MBOX_READY_FLAG;
@@ -52,6 +53,8 @@ mod vcn;
 
 pub use choice::{Choice, What, Which, draw};
 pub use micro::{MICRO_CAPS, MICRO_VERSION};
+#[cfg(test)]
+pub(crate) use model::S_BRANCH_TO_ITSELF;
 pub use tlb::{Reach, Target, Walker};
 
 /// What runs the shaders the model's command processor launches. It is told
@@ -147,6 +150,10 @@ struct MappedUserQueue {
     pasid: u16,
     /// A fault stopped the queue.
     faulted: bool,
+    waits: bool,
+    endless: bool,
+    program: u64,
+    moved_us: u64,
     /// The scheduler reset it: it runs nothing more.
     reset: bool,
 }
@@ -242,8 +249,10 @@ struct OracleState {
     mes_pipe_rptr: [u64; 2],
     /// A graphics queue's fault halted the cp, which then lets go of none.
     cp_halted: bool,
-    /// When the scheduler gives up on the cp and reads on.
-    mes_waits_until: u64,
+    killing: bool,
+    kinds_moved_us: [u64; 2],
+    mes_waits_since: Option<u64>,
+    mes_gives_up_us: u64,
     /// Where each pipe's doorbell last said its commands end.
     mes_pipe_wptr: [u64; 2],
     /// The queues run only when told to, not whenever the cpu waits.
@@ -431,7 +440,8 @@ impl Default for OracleState {
             mes_pipe_ring: [0; 2],
             mes_pipe_rptr: [0; 2],
             cp_halted: false,
-            mes_waits_until: 0,
+            mes_waits_since: None,
+            mes_gives_up_us: 0,
             mes_pipe_wptr: [0; 2],
             queues_eager: false,
             queues_held: false,
@@ -442,6 +452,8 @@ impl Default for OracleState {
             mes_gfx_hqd_mask: 0,
             mes_compute_hqd_mask: [0; 2],
             mes_agg_dbs: [0; 5],
+            killing: false,
+            kinds_moved_us: [0; 2],
             mes_hung: false,
             user_queues: Vec::new(),
             tlb: tlb::Tlb::default(),
@@ -659,6 +671,16 @@ impl MockPlatform {
 
     pub fn ended_told(&self) -> u32 {
         self.state.borrow().ended_told
+    }
+
+    /// How long the queue whose ring is at `ring` has stood still, and how long
+    /// all of its kind have, in ms.
+    pub fn stood_ms(&self, ring: u64) -> Option<(u64, u64)> {
+        let st = self.state.borrow();
+        let since = |at: u64| (st.now_us - at) / 1000;
+        let queue = st.user_queues.iter().rfind(|q| q.ring_va == ring)?;
+        let kind = usize::from(queue.qtype == MES_QUEUE_TYPE_COMPUTE);
+        Some((since(queue.moved_us), since(st.kinds_moved_us[kind])))
     }
 
     pub fn user_queues(&self) -> Vec<UserQueueInfo> {
@@ -1617,6 +1639,9 @@ impl Platform for MockPlatform {
             return word;
         }
         if let Some(word) = st.hpd_read(dword_offset) {
+            return word;
+        }
+        if let Some(word) = st.hqd_read(dword_offset) {
             return word;
         }
         st.smu_read(dword_offset);

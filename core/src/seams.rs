@@ -80,6 +80,12 @@ const UNNOTICED: &[(&str, &str)] = &[
          `SetSoftMinByFreq` names its clock in the high half, which these \
          read as the instance",
     ),
+    ("mmio_write32 a900 in unqueue", LOOKED_AGAIN),
+    ("mmio_write32 30b3", LOOKED_AGAIN),
+    ("mmio_write32 30d8", LOOKED_AGAIN),
+    ("mmio_write32 c200", LOOKED_AGAIN),
+    ("mmio_write32 3221", LOOKED_AGAIN),
+    ("mmio_write32 31d3", LOOKED_AGAIN),
     ("mmio_write32 7e02 = 100", DYNAMIC_GATING),
     ("mmio_write32 7e02 = 101", DYNAMIC_GATING),
     (
@@ -107,6 +113,9 @@ const UNNOTICED: &[(&str, &str)] = &[
          what else it finds there is not known",
     ),
 ];
+
+const LOOKED_AGAIN: &str = "a look at which queue keeps others waiting, place by place, or the \
+     taking of its place: for as long as it does there is another";
 
 const DYNAMIC_GATING: &str = "amdgpu leaves dynamic gating before the smu gates the \
     block (`vcn_v5_0_0_stop_dpg_mode`); what gating it in that mode does is not \

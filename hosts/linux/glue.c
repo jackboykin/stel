@@ -1011,7 +1011,8 @@ static void stel_watch_work_fn(struct work_struct *work)
 	struct stel_device *sd =
 		container_of(to_delayed_work(work), struct stel_device, watch_work);
 	unsigned long now = jiffies;
-	u32 elapsed = jiffies_to_msecs(now - sd->watched_at);
+	/* A late tick counts as one. */
+	u32 elapsed = min(jiffies_to_msecs(now - sd->watched_at), STEL_WATCH_MS);
 	struct drm_file *file;
 	bool busy;
 	int idx;

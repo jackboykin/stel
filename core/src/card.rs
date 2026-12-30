@@ -1062,12 +1062,21 @@ impl<R: RawLock> Card<R> {
                     let Some(place) = self.rings.get(usize::from(name.slot)) else {
                         continue;
                     };
+                    let working = place.with(cx.held, |slot, _| {
+                        let ring = slot.live(live, name.serial)?;
+                        ring.busy().then_some(ring.queue().kind)
+                    });
+                    let behind = match working {
+                        Some(kind) => (cx.whole.behind(p, cx.held, kind, name.slot.into())).await?,
+                        None => false,
+                    };
+                    let judged = cx.whole.condemned(name.slot.into());
                     let watched = place.with(cx.held, |slot, _| {
                         let ring = slot.live(live, name.serial)?;
-                        if faulted {
+                        if faulted || judged {
                             ring.condemn();
                         }
-                        Some(ring.watch(elapsed_ms))
+                        Some(ring.watch(elapsed_ms, behind))
                     });
                     match watched {
                         None => continue,
@@ -1079,6 +1088,13 @@ impl<R: RawLock> Card<R> {
                             LogLevel::Error,
                             format_args!(
                                 "queue is taken off the card: pasid {} faulted",
+                                open.pasid
+                            ),
+                        ),
+                        Some(Err(_)) if judged => p.log(
+                            LogLevel::Error,
+                            format_args!(
+                                "queue is taken off the card: pasid {} kept others waiting",
                                 open.pasid
                             ),
                         ),

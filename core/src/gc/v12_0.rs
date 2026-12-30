@@ -3,6 +3,7 @@ use super::super::error::{Error, ErrorKind};
 use super::super::gmc::v12_0::GmcConfig;
 use super::super::ledger::Wait;
 use super::super::mem::{PAGE_SIZE, Page};
+use super::super::mes::v12_0::QueueKind;
 use super::super::nbif::v6_3_1::flush_hdp;
 use super::super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_GFX_RING0, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END,
@@ -106,6 +107,103 @@ pub(crate) async fn enable_clock_gating<P: Platform>(
         (r::CP_INT_CNTL_RING0_GFX_IDLE_INT_ENABLE, 1),
     ])?;
     safe_mode(0)
+}
+
+pub(crate) const MEC_PIPES: u32 = 2;
+pub(crate) const MEC_PLACES: u32 = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Holder {
+    pub slot: u32,
+    place: u32,
+    read: u32,
+}
+
+fn select_place<P: Platform>(bus: Bus<'_, P>, kind: QueueKind, place: u32) -> Result<(), Error> {
+    match kind {
+        QueueKind::Graphics => grbm_select(bus, 0, 0, place, 0),
+        QueueKind::Compute => grbm_select(bus, 1, place / MEC_PLACES, place % MEC_PLACES, 0),
+    }
+}
+
+/// The queue others are waiting for: the one that has the graphics pipe, or a
+/// compute queue the scheduler has asked to leave.
+pub(crate) fn holder<P: Platform>(
+    bus: Bus<'_, P>,
+    kind: QueueKind,
+) -> Result<Option<Holder>, Error> {
+    let at = |place, doorbell, read| Holder {
+        slot: kind.slot_of(doorbell),
+        place,
+        read,
+    };
+    let mut holder = None;
+    match kind {
+        QueueKind::Graphics => {
+            let [state, mapped] = bus.gets([
+                r::CP_GFX_HPD_STATUS0_QUEUE_STATE,
+                r::CP_GFX_HPD_STATUS0_MAPPED_QUEUE,
+            ])?;
+            if state != 0 {
+                select_place(bus, kind, mapped)?;
+                let doorbell = bus.get(r::CP_RB_DOORBELL_CONTROL_DOORBELL_OFFSET)?;
+                holder = Some(at(mapped, doorbell, bus.read(r::CP_GFX_HQD_CSMD_RPTR)?));
+            }
+        }
+        QueueKind::Compute => {
+            for place in 0..MEC_PIPES * MEC_PLACES {
+                select_place(bus, kind, place)?;
+                if bus.on(r::CP_HQD_ACTIVE_ACTIVE)?
+                    && bus.on(r::CP_HQD_DEQUEUE_REQUEST_DEQUEUE_REQ)?
+                {
+                    let doorbell = bus.get(r::CP_HQD_PQ_DOORBELL_CONTROL_DOORBELL_OFFSET)?;
+                    holder = Some(at(place, doorbell, bus.read(r::CP_HQD_PQ_RPTR)?));
+                    break;
+                }
+            }
+        }
+    }
+    grbm_select(bus, 0, 0, 0, 0)?;
+    Ok(holder)
+}
+
+/// Kill what `holder` runs and empty its place (`mes_v12_0_reset_queue_mmio`).
+pub(crate) fn take_place<P: Platform>(
+    bus: Bus<'_, P>,
+    kind: QueueKind,
+    holder: Holder,
+) -> Result<(), Error> {
+    select_place(bus, kind, holder.place)?;
+    match kind {
+        QueueKind::Graphics => {
+            let vmid = bus.get(r::CP_GFX_HQD_VMID_VMID)?;
+            // The cp kills waves where `GRBM_GFX_INDEX` points, which the
+            // firmware moves too, under this mutex.
+            let ours = [
+                (r::CP_GFX_INDEX_MUTEX_REQUEST, 1),
+                (r::CP_GFX_INDEX_MUTEX_CLIENTID, 4),
+            ];
+            bus.set(&ours)?;
+            if bus.gets(ours.map(|(field, _)| field))? == ours.map(|(_, held)| held) {
+                bus.set(&[
+                    (r::GRBM_GFX_INDEX_SA_BROADCAST_WRITES, 1),
+                    (r::GRBM_GFX_INDEX_INSTANCE_BROADCAST_WRITES, 1),
+                    (r::GRBM_GFX_INDEX_SE_BROADCAST_WRITES, 1),
+                ])?;
+                bus.set(&[(r::CP_GFX_INDEX_MUTEX_REQUEST, 0), ours[1]])?;
+            }
+            let of = |n: u32| 1u32.wrapping_shl(n);
+            bus.set(&[
+                (r::CP_VMID_RESET_RESET_REQUEST, of(vmid)),
+                (r::CP_VMID_RESET_PIPE0_QUEUES, of(holder.place)),
+            ])?;
+        }
+        QueueKind::Compute => {
+            bus.set(&[(r::CP_HQD_DEQUEUE_REQUEST_DEQUEUE_REQ, 2)])?;
+            bus.set(&[(r::SPI_COMPUTE_QUEUE_RESET_RESET, 1)])?;
+        }
+    }
+    grbm_select(bus, 0, 0, 0, 0)
 }
 
 #[derive(Debug, Clone, Copy, Default)]

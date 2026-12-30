@@ -39,7 +39,7 @@ use super::gc::v12_0_regs::{
 use super::gmc::v12_0::GmcConfig;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGE_SIZE, Page, PageCarver, VramAt, VramBlock};
 pub use super::mes::v12_0::QueueKind;
-use super::mes::v12_0::{AddGfxQueueParams, MesContext};
+use super::mes::v12_0::{AddGfxQueueParams, Court, MesContext};
 use super::nbif::v6_3_1::Hdp;
 use super::nbif::v6_3_1_regs::{
     AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_END, AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START,
@@ -722,6 +722,10 @@ impl<K: Copy + PartialEq> Stood<K> {
     pub(crate) fn ms(&self) -> Option<u32> {
         self.0.map(|(_, ms)| ms)
     }
+
+    pub(crate) fn at(&self) -> Option<K> {
+        self.0.map(|(at, _)| at)
+    }
 }
 
 /// Fixed ring unit size in dwords: `[IB|NOP4, IB|NOP4, RELEASE_MEM|ACQUIRE_MEM|NOP8]`.
@@ -822,15 +826,19 @@ impl Ring {
         self.queue.fence.read()
     }
 
+    pub fn busy(&self) -> bool {
+        self.completed() < self.units
+    }
+
     /// Note that `elapsed_ms` passed since the last watch: whether work is
     /// outstanding, or the error of a queue whose fence has stood still with
-    /// work behind it for `HANG_MS`.
-    pub fn watch(&mut self, elapsed_ms: u32) -> Result<bool, Error> {
+    /// work behind it for `HANG_MS`, not counting the time `behind` another.
+    pub fn watch(&mut self, elapsed_ms: u32, behind: bool) -> Result<bool, Error> {
         self.sound()?;
         let done = self.completed().min(self.units);
-        if done == self.units {
+        if done == self.units || behind {
             self.still = Stood::UNSEEN;
-            return Ok(false);
+            return Ok(done < self.units);
         }
         let stood = self.still.watched(done, elapsed_ms);
         if stood >= HANG_MS {
@@ -1025,7 +1033,7 @@ impl GfxQueue<Laid> {
 
     pub async fn register<P: Platform>(
         self,
-        p: &P,
+        court: Court<'_, P>,
         gmc: &GmcConfig,
         mes: &mut MesContext,
         space: &mut AddressSpace,
@@ -1053,21 +1061,17 @@ impl GfxQueue<Laid> {
             queue_size_dwords: (GFX_RING_BYTES / 4) as u32,
             vm_context_cntl: gmc.vm_cntx_cntl,
         };
-        mes.add_gfx_queue(p, gmc, &params).await?;
+        court.fences.note(self.slot.into(), &self.fence);
+        mes.add_gfx_queue(court, gmc, &params).await?;
         space.note_queue_added();
         Ok(q)
     }
 }
 
 impl<S> GfxQueue<S> {
-    /// Its doorbell's dword index, twice the qword's.
     #[inline]
     pub const fn doorbell_dword(&self) -> u32 {
-        let start = match self.kind {
-            QueueKind::Graphics => AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START,
-            QueueKind::Compute => AMDGPU_NAVI10_DOORBELL_USERQUEUE_START,
-        };
-        (start + self.slot as u32) << 1
+        self.kind.doorbell_dword(self.slot as u32)
     }
 
     #[inline]
@@ -1101,13 +1105,14 @@ impl GfxQueue {
 
     pub async fn remove<P: Platform>(
         self,
-        p: &P,
+        court: Court<'_, P>,
         gmc: &GmcConfig,
         mes: &mut MesContext,
         space: &mut AddressSpace,
     ) -> Result<GfxQueue<Removed>, Error> {
         let gang_mc = gmc.vram_to_mc(self.gang_ctx.offset());
-        (mes.remove_gfx_queue(p, gmc, self.kind, self.doorbell_dword(), gang_mc)).await?;
+        (mes.remove_queue(court, gmc, self.kind, self.slot.into(), gang_mc)).await?;
+        court.fences.forget(self.slot.into());
         space.note_queue_removed();
         Ok(GfxQueue {
             kind: self.kind,

@@ -1002,8 +1002,8 @@ fn stage_reset() -> Result<(), Fail> {
 
 /// Work that moves, however slowly, is never judged hung: two gated
 /// submissions, each opened after 1.5 s, keep a queue busy for 3 s. Work
-/// held in a wait no one opens is, two to three seconds on: its fence page,
-/// its waiter and its sync file all say so, and the card goes on.
+/// held in a wait no one opens is, two to three seconds on, and so is a
+/// program that never ends.
 fn stage_hang() -> Result<(), Fail> {
     let node = stel_node()?;
     let mut a = DrmCard::open_path(&node)?;
@@ -1011,33 +1011,90 @@ fn stage_hang() -> Result<(), Fail> {
     let q = a.create_queue(Engine::Graphics)?;
 
     let t0 = Instant::now();
-    let mut last = 0;
     for _ in 0..2 {
-        last = submit_gated(&mut a, &q, &gate)?;
+        let last = submit_gated(&mut a, &q, &gate)?;
         thread::sleep(Duration::from_millis(1500));
         open_gate(&mut a, &gate)?;
         done(&a, &q, last)?;
     }
     println!("hang: work that moved for {:?} stood", t0.elapsed());
 
-    let held = submit_gated(&mut a, &q, &gate)?;
-    check!(held > last, "held work numbered after the slow work");
-    let f = sync_file(&mut a, &q, held)?;
-    let waiter = waiter(&a, &q, held);
-    let dt = taken_off(&q, &f, waiter, Duration::from_secs(5))?;
-    println!("hang: held work's queue was taken off in {dt:?}");
-    check!(
-        dt >= Duration::from_secs(2) && dt < Duration::from_millis(3500),
-        "held work judged hung after {dt:?}, want 2 to 3.5 s"
-    );
-    drop(a);
-
-    let mut c = DrmCard::open_path(&node)?;
-    let qc = c.create_queue(Engine::Graphics)?;
-    run(&mut c, &qc, &[])?;
-    c.destroy_queue(qc)?;
-    println!("hang: THE CARD WENT ON PAST A HUNG QUEUE");
+    for engine in [Engine::Graphics, Engine::Compute] {
+        for beside in [Engine::Graphics, Engine::Compute] {
+            hang_beside(&node, engine, "a wait", submit_gated, beside)?;
+            hang_beside(&node, engine, "a program", submit_endless, beside)?;
+        }
+    }
+    println!("hang: THE CARD WENT ON PAST EVERY HUNG QUEUE");
     Ok(())
+}
+
+/// Beside it are more queues than the card has places for. One client goes,
+/// one frees memory, and none but the hung one is ended.
+fn hang_beside(
+    node: &Path,
+    engine: Engine,
+    at: &str,
+    hang: impl Fn(&mut DrmCard, &Queue, &Memory) -> Result<u64, String>,
+    beside: Engine,
+) -> Result<(), Fail> {
+    const LIMIT: Duration = Duration::from_millis(3500);
+    let mut a = DrmCard::open_path(node)?;
+    let mem = a.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
+    let q = a.create_queue(engine)?;
+    let mut others = Vec::new();
+    for _ in 0..12 {
+        let mut b = DrmCard::open_path(node)?;
+        let q = b.create_queue(beside)?;
+        run(&mut b, &q, &[])?;
+        others.push((b, q));
+    }
+
+    let t0 = Instant::now();
+    let held = hang(&mut a, &q, &mem)?;
+    let file = sync_file(&mut a, &q, held)?;
+    let waiter = waiter(&a, &q, held);
+    let work = |n: usize, (mut b, q): (DrmCard, Queue)| -> Result<(), Fail> {
+        for _ in 0..50 {
+            let seq = b.submit(&q, &[])?;
+            if n == 0 {
+                return Ok(());
+            }
+            if n == 1 {
+                let mem = b.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+                b.free(mem)?;
+            }
+            let finished = b.wait_ioctl(&q, seq, LIMIT.as_nanos() as u64)?;
+            check!(finished, "client {n} beside it waits for {seq} still");
+        }
+        Ok(())
+    };
+    let went_on = thread::scope(|s| {
+        let all: Vec<_> = (others.into_iter().enumerate())
+            .map(|(n, other)| s.spawn(move || work(n, other)))
+            .collect();
+        (all.into_iter()).try_for_each(|one| one.join().map_err(|_| "a client panicked")?)
+    });
+    let beside_done = t0.elapsed();
+    taken_off(&q, &file, waiter, LIMIT)?;
+    let off = t0.elapsed();
+    went_on?;
+    println!(
+        "hang: {engine:?} at {at}, off in {off:?}; {beside:?} beside it done in {beside_done:?}"
+    );
+    check!(
+        off >= Duration::from_secs(2) && off < LIMIT && beside_done < LIMIT,
+        "want a hung queue off in 2 to 3.5 s, and the rest done by then"
+    );
+    let again = a.create_queue(engine)?;
+    run(&mut a, &again, &[])?;
+    a.destroy_queue(again)?;
+    Ok(a.free(mem)?)
+}
+
+fn submit_endless(card: &mut DrmCard, q: &Queue, mem: &Memory) -> Result<u64, String> {
+    // s_branch to itself
+    dispatch(card, q, mem, &[0xbfa0_ffff], [0; 3])
 }
 
 fn dispatch(

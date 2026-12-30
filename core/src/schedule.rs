@@ -105,9 +105,8 @@ struct Queue {
     lane: u32,
     /// The highest fence value seen, while the client has not forged it.
     seen: Option<u64>,
-    /// Where the fence stood at the last time step, and how much of the
-    /// program's time its work has been outstanding with it standing there.
-    standing: (u64, u64),
+    /// Where a video queue's fence stood at the last tick.
+    video_at: u64,
     /// A video queue handed a job that reads what its client does not
     /// hold: the block hangs on it, and the queue is ended.
     touched: bool,
@@ -454,7 +453,7 @@ impl World {
                     submitted: 0,
                     lane,
                     seen: (!self.p.gone()).then_some(0),
-                    standing: (0, 0),
+                    video_at: 0,
                     touched: false,
                 });
                 b.log += &format!("{step}: queue {c} {engine:?} on lane {lane}\n");
@@ -1008,34 +1007,30 @@ impl World {
             .await
     }
     async fn time(&self, step: u64, ms: u32) {
+        const TICK_MS: u32 = 500;
+        self.book.borrow_mut().log += &format!("{step}: pass {ms} ms\n");
+        for at in (0..ms).step_by(TICK_MS as usize) {
+            if self.book.borrow().dead {
+                return;
+            }
+            self.tick(step, TICK_MS.min(ms - at)).await;
+        }
+    }
+
+    async fn tick(&self, step: u64, ms: u32) {
+        self.p.delay_us(ms * 1000);
         if !self.book.borrow().queues_held {
             self.p.run_gpu();
         }
         for _ in 0..self.video_budget() {
             self.pump(step).await;
         }
-        self.book.borrow_mut().log += &format!("{step}: pass {ms} ms\n");
         let live = self.book.borrow().live();
         for c in live {
             if self.book.borrow().dead {
                 return;
             }
-            {
-                let mut b = self.book.borrow_mut();
-                b.settle();
-                for queue in &mut b.client_mut(c).queues {
-                    let done = queue.fence.read();
-                    let outstanding = done < queue.submitted;
-                    if queue.graphics.is_none() {
-                        continue;
-                    }
-                    queue.standing = match queue.standing {
-                        (at, stood) if outstanding && at == done => (at, stood + u64::from(ms)),
-                        _ if outstanding => (done, ms.into()),
-                        _ => (done, 0),
-                    };
-                }
-            }
+            self.book.borrow_mut().settle();
             let mut removed = BTreeMap::new();
             let watched = self
                 .card
@@ -1051,18 +1046,20 @@ impl World {
                 let b = &mut *self.book.borrow_mut();
                 let mut broken = None;
                 let faulted = core::mem::take(&mut b.client_mut(c).faulted);
-                for q in &b.client(c).queues {
-                    if q.graphics.is_none() || q.seen.is_none() || self.p.gone() {
+                for q in b.client(c).queues.iter().filter(|q| q.seen.is_some()) {
+                    let ring = q.graphics.as_ref().map(|gfx| gfx.ring);
+                    let stood = ring.and_then(|ring| self.p.stood_ms(ring));
+                    let Some((stood, kind_stood)) = stood.filter(|_| !self.p.gone()) else {
                         continue;
-                    }
-                    let stood = q.standing.1;
+                    };
                     let gone = removed.contains_key(&q.id);
                     let kept = !gone && watched.is_ok();
+                    let works = q.fence.read() < q.submitted;
                     let wrong = if gone && !faulted && stood < u64::from(HANG_MS) {
                         format!("was judged hung after {stood} ms")
                     } else if kept && faulted {
                         "outlived its client's fault".into()
-                    } else if kept && stood >= u64::from(3 * HANG_MS) {
+                    } else if kept && works && stood.min(kind_stood) >= u64::from(3 * HANG_MS) {
                         format!("stood {stood} ms with work outstanding")
                     } else {
                         continue;
@@ -1100,9 +1097,9 @@ impl World {
             let queues = b.client_mut(c).queues.iter_mut();
             for queue in queues.filter(|queue| queue.graphics.is_none()) {
                 let done = queue.fence.read();
-                video_moved |= done != queue.standing.0;
+                video_moved |= done != queue.video_at;
                 video_outstanding |= done < queue.submitted;
-                queue.standing = (done, 0);
+                queue.video_at = done;
             }
         }
         b.video_stood = match (video_outstanding, video_moved) {
@@ -1971,8 +1968,8 @@ fn with_queue(engine: Engine) -> World {
     world
 }
 
-fn held_world() -> World {
-    let world = small_world();
+fn held_world(engine: Engine) -> World {
+    let world = with_queue(engine);
     world.p.hold_queues();
     world.book.borrow_mut().queues_held = true;
     world.write(0, 4, 0, 0, 0x0000_0005_0bad_f00d, 1);
@@ -2252,7 +2249,7 @@ fn each_invariant_refuses_what_it_forbids() {
 
     // A queue judged hung sooner than its work had stood, as a core that
     // counted time it was not told of would judge it.
-    let mut world = held_world();
+    let mut world = held_world(Engine::Graphics);
     world.watch(1);
     world.watch(HANG_MS - 1);
     block(&world.p, world.time(5, 1));
@@ -2260,9 +2257,9 @@ fn each_invariant_refuses_what_it_forbids() {
 
     // A queue never judged hung, as a core that took a fence's flicker for
     // its work moving would leave it.
-    let mut world = held_world();
-    for step in 5..8 {
-        block(&world.p, world.time(step, 2 * HANG_MS));
+    let mut world = held_world(Engine::Compute);
+    for step in 5..20 {
+        block(&world.p, world.time(step, HANG_MS / 4));
         let fence = world.book.get_mut().client(0).queues[0].fence;
         let done = fence.read();
         fence.write(done + 1);

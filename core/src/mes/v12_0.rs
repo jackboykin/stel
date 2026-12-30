@@ -1,7 +1,7 @@
 use super::super::bus::Bus;
 use super::super::discovery_defs::{GC_HWID, MMHUB_HWID, OSSSYS_HWID};
 use super::super::error::{Error, ErrorKind};
-use super::super::gc::v12_0::grbm_select;
+use super::super::gc::v12_0::{self as gc12, Holder, MEC_PIPES, MEC_PLACES, grbm_select};
 use super::super::gc::v12_0_regs::{
     CMQD_COMPUTE_MISC_RESERVED, CMQD_COMPUTE_PIPELINESTAT_ENABLE,
     CMQD_COMPUTE_STATIC_THREAD_MGMT_SE0, CMQD_COMPUTE_STATIC_THREAD_MGMT_SE1,
@@ -40,9 +40,11 @@ use super::super::ledger::Wait;
 use super::super::mem::{PAGE_SIZE, Page};
 use super::super::nbif::v6_3_1::Hdp;
 use super::super::nbif::v6_3_1_regs::{
-    AMDGPU_NAVI10_DOORBELL_MES_RING0, AMDGPU_NAVI10_DOORBELL_MES_RING1,
+    AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START, AMDGPU_NAVI10_DOORBELL_MES_RING0,
+    AMDGPU_NAVI10_DOORBELL_MES_RING1, AMDGPU_NAVI10_DOORBELL_USERQUEUE_START,
 };
-use super::super::platform::{Platform, ring_doorbell};
+use super::super::platform::{Fences, Platform, ring_doorbell};
+use super::super::pm4::{HANG_MS, Stood};
 use super::super::props::IpTable;
 use super::super::reg::Reg;
 use super::super::state::{At, Block, Shown, shown};
@@ -72,7 +74,8 @@ use super::v12_api_defs::{
     MES_SET_HW_RSRC_DISABLE_RESET, MES_SET_HW_RSRC_ENABLE_LEVEL_PROCESS_QUANTUM_CHECK,
     MES_SET_HW_RSRC_ENABLE_REG_ACTIVE_POLL, MES_SET_HW_RSRC_FLAGS,
     MES_SET_HW_RSRC_G_SCH_CTX_GPU_MC_PTR, MES_SET_HW_RSRC_GC_BASE, MES_SET_HW_RSRC_GFX_HQD_MASK,
-    MES_SET_HW_RSRC_MMHUB_BASE, MES_SET_HW_RSRC_OSSSYS_BASE,
+    MES_SET_HW_RSRC_MMHUB_BASE, MES_SET_HW_RSRC_OS_TDR_TIMEOUT_IN_SEC,
+    MES_SET_HW_RSRC_OS_TDR_TIMEOUT_OVERRIDE, MES_SET_HW_RSRC_OSSSYS_BASE,
     MES_SET_HW_RSRC_OVERSUBSCRIPTION_TIMER, MES_SET_HW_RSRC_QUERY_STATUS_FENCE_GPU_MC_PTR,
     MES_SET_HW_RSRC_UNMAPPED_DOORBELL_HANDLING, MES_SET_HW_RSRC_USE_DIFFERENT_VMID_COMPUTE,
     MES_SET_HW_RSRC_VMID_MASK_GFXHUB, MES_SET_HW_RSRC_VMID_MASK_MMHUB,
@@ -152,6 +155,22 @@ pub enum QueueKind {
 }
 
 impl QueueKind {
+    const fn first_doorbell(self) -> u32 {
+        match self {
+            Self::Graphics => AMDGPU_NAVI10_DOORBELL_GFX_USERQUEUE_START,
+            Self::Compute => AMDGPU_NAVI10_DOORBELL_USERQUEUE_START,
+        }
+    }
+
+    /// Its dword index, twice the qword's.
+    pub const fn doorbell_dword(self, slot: u32) -> u32 {
+        self.first_doorbell().wrapping_add(slot) << 1
+    }
+
+    pub(crate) const fn slot_of(self, doorbell_dword: u32) -> u32 {
+        (doorbell_dword >> 1).wrapping_sub(self.first_doorbell())
+    }
+
     pub const fn mes_queue_type(self) -> u32 {
         match self {
             Self::Graphics => MES_QUEUE_TYPE_GFX,
@@ -181,10 +200,26 @@ pub struct AddGfxQueueParams {
     pub vm_context_cntl: u32,
 }
 
+pub struct Court<'a, P> {
+    pub(crate) bus: Bus<'a, P>,
+    pub(crate) fences: &'a Fences,
+}
+
+impl<P> Clone for Court<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P> Copy for Court<'_, P> {}
+
 pub struct MesContext {
     pipes: [MesPipeState; 2],
     hdp: Hdp,
     ended: Option<Error>,
+    held: [Stood<Holder>; 2],
+    looked_us: u64,
+    leaving: Option<u32>,
     aggregated_doorbells: [u32; 5],
     pub sched_version: u32,
     pub kiq_version: u32,
@@ -213,6 +248,9 @@ impl MesContext {
             pipes,
             hdp: Hdp::find(ips)?,
             ended: None,
+            held: [Stood::UNSEEN; 2],
+            looked_us: 0,
+            leaving: None,
             aggregated_doorbells,
             sched_version: 0,
             kiq_version: 0,
@@ -295,101 +333,166 @@ impl MesContext {
 
     pub async fn add_gfx_queue<P: Platform>(
         &mut self,
-        p: &P,
+        court: Court<'_, P>,
         gmc: &GmcConfig,
         params: &AddGfxQueueParams,
     ) -> Result<(), Error> {
-        let mut pkt = Frame::new(MES_SCH_API_ADD_QUEUE);
-        pkt.put(MES_ADD_QUEUE_PROCESS_ID, params.process_id.to_le_bytes());
-        pkt.put(
-            MES_ADD_QUEUE_PAGE_TABLE_BASE_ADDR,
-            params.page_table_base_addr.to_le_bytes(),
-        );
-        pkt.put(MES_ADD_QUEUE_PROCESS_VA_END, (MAX_VM_PFN - 1).to_le_bytes());
-        // 10 ms (100 ns units)
-        pkt.put(MES_ADD_QUEUE_PROCESS_QUANTUM, 100_000u64.to_le_bytes());
-        pkt.put(
-            MES_ADD_QUEUE_PROCESS_CONTEXT_ADDR,
-            params.process_context_mc.to_le_bytes(),
-        );
-        // 1 ms
-        pkt.put(MES_ADD_QUEUE_GANG_QUANTUM, 10_000u64.to_le_bytes());
-        pkt.put(
-            MES_ADD_QUEUE_GANG_CONTEXT_ADDR,
-            params.gang_context_mc.to_le_bytes(),
-        );
-        let prio = params.kind.mes_priority().to_le_bytes();
-        pkt.put(MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, prio);
-        pkt.put(MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL, prio);
-        pkt.put(
-            MES_ADD_QUEUE_DOORBELL_OFFSET,
-            params.doorbell_dword.to_le_bytes(),
-        );
-        pkt.put(MES_ADD_QUEUE_MQD_ADDR, params.mqd_mc.to_le_bytes());
-        pkt.put(MES_ADD_QUEUE_WPTR_ADDR, params.wptr_mc.to_le_bytes());
-        pkt.put(
-            MES_ADD_QUEUE_QUEUE_TYPE,
-            params.kind.mes_queue_type().to_le_bytes(),
-        );
-        pkt.put(
-            MES_ADD_QUEUE_GDS_SIZE,
-            params.queue_size_dwords.to_le_bytes(),
-        );
-        pkt.put(
-            MES_ADD_QUEUE_VM_CONTEXT_CNTL,
-            params.vm_context_cntl.to_le_bytes(),
-        );
-        self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_ADD_QUEUE_API_STATUS)
-            .await
+        let seq = {
+            let mut pkt = Frame::new(MES_SCH_API_ADD_QUEUE);
+            pkt.put(MES_ADD_QUEUE_PROCESS_ID, params.process_id.to_le_bytes());
+            pkt.put(
+                MES_ADD_QUEUE_PAGE_TABLE_BASE_ADDR,
+                params.page_table_base_addr.to_le_bytes(),
+            );
+            pkt.put(MES_ADD_QUEUE_PROCESS_VA_END, (MAX_VM_PFN - 1).to_le_bytes());
+            // 10 ms (100 ns units)
+            pkt.put(MES_ADD_QUEUE_PROCESS_QUANTUM, 100_000u64.to_le_bytes());
+            pkt.put(
+                MES_ADD_QUEUE_PROCESS_CONTEXT_ADDR,
+                params.process_context_mc.to_le_bytes(),
+            );
+            // 1 ms
+            pkt.put(MES_ADD_QUEUE_GANG_QUANTUM, 10_000u64.to_le_bytes());
+            pkt.put(
+                MES_ADD_QUEUE_GANG_CONTEXT_ADDR,
+                params.gang_context_mc.to_le_bytes(),
+            );
+            let prio = params.kind.mes_priority().to_le_bytes();
+            pkt.put(MES_ADD_QUEUE_INPROCESS_GANG_PRIORITY, prio);
+            pkt.put(MES_ADD_QUEUE_GANG_GLOBAL_PRIORITY_LEVEL, prio);
+            pkt.put(
+                MES_ADD_QUEUE_DOORBELL_OFFSET,
+                params.doorbell_dword.to_le_bytes(),
+            );
+            pkt.put(MES_ADD_QUEUE_MQD_ADDR, params.mqd_mc.to_le_bytes());
+            pkt.put(MES_ADD_QUEUE_WPTR_ADDR, params.wptr_mc.to_le_bytes());
+            pkt.put(
+                MES_ADD_QUEUE_QUEUE_TYPE,
+                params.kind.mes_queue_type().to_le_bytes(),
+            );
+            pkt.put(
+                MES_ADD_QUEUE_GDS_SIZE,
+                params.queue_size_dwords.to_le_bytes(),
+            );
+            pkt.put(
+                MES_ADD_QUEUE_VM_CONTEXT_CNTL,
+                params.vm_context_cntl.to_le_bytes(),
+            );
+            self.issue(court.bus.p, gmc, Pipe::Sched, pkt, MES_ADD_QUEUE_API_STATUS)?
+        };
+        self.settle(court, Pipe::Sched, seq).await
     }
 
-    /// Take one queue off the card, whatever it is running. It is reset first,
-    /// always: a stuck one the scheduler fails to remove after 2 s, and can
-    /// then no longer reset, and whether it is stuck only its fence could say,
-    /// which its process can write.
-    pub async fn remove_gfx_queue<P: Platform>(
+    pub async fn remove_queue<P: Platform>(
         &mut self,
-        p: &P,
+        court: Court<'_, P>,
         gmc: &GmcConfig,
         kind: QueueKind,
-        doorbell_dword: u32,
+        slot: u32,
         gang_context_mc: u64,
     ) -> Result<(), Error> {
-        self.reset_gfx_queue(p, gmc, kind, doorbell_dword).await?;
-        let mut pkt = Frame::new(MES_SCH_API_REMOVE_QUEUE);
-        pkt.put(
-            MES_REMOVE_QUEUE_DOORBELL_OFFSET,
-            doorbell_dword.to_le_bytes(),
-        );
-        pkt.put(
-            MES_REMOVE_QUEUE_GANG_CONTEXT_ADDR,
-            gang_context_mc.to_le_bytes(),
-        );
-        pkt.put(
-            MES_REMOVE_QUEUE_QUEUE_TYPE,
-            kind.mes_queue_type().to_le_bytes(),
-        );
-        self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_REMOVE_QUEUE_API_STATUS)
-            .await
+        let doorbell_dword = kind.doorbell_dword(slot);
+        // A stuck graphics queue is left to `judge`.
+        if matches!(kind, QueueKind::Compute) {
+            self.reset_queue(court, gmc, kind, doorbell_dword).await?;
+        }
+        let seq = {
+            let mut pkt = Frame::new(MES_SCH_API_REMOVE_QUEUE);
+            pkt.put(
+                MES_REMOVE_QUEUE_DOORBELL_OFFSET,
+                doorbell_dword.to_le_bytes(),
+            );
+            pkt.put(
+                MES_REMOVE_QUEUE_GANG_CONTEXT_ADDR,
+                gang_context_mc.to_le_bytes(),
+            );
+            pkt.put(
+                MES_REMOVE_QUEUE_QUEUE_TYPE,
+                kind.mes_queue_type().to_le_bytes(),
+            );
+            self.issue(
+                court.bus.p,
+                gmc,
+                Pipe::Sched,
+                pkt,
+                MES_REMOVE_QUEUE_API_STATUS,
+            )?
+        };
+        self.leaving = Some(slot);
+        let removed = self.settle(court, Pipe::Sched, seq).await;
+        self.leaving = None;
+        for held in &mut self.held {
+            if held.at().is_some_and(|holder| holder.slot == slot) {
+                *held = Stood::UNSEEN;
+            }
+        }
+        removed
+    }
+
+    /// Whether the queue in `slot` may be waiting for another.
+    pub fn behind<P: Platform>(
+        &mut self,
+        court: Court<'_, P>,
+        kind: QueueKind,
+        slot: u32,
+    ) -> Result<bool, Error> {
+        self.judge(court)?;
+        let [graphics, compute] = &self.held;
+        let held = match kind {
+            QueueKind::Graphics => graphics,
+            QueueKind::Compute => compute,
+        };
+        Ok(held.at().is_some_and(|holder| holder.slot != slot))
+    }
+
+    /// Look at whom others wait for, and end one that has been at the same
+    /// submission for `HANG_MS`, whatever its fence says: its process can
+    /// write that.
+    fn judge<P: Platform>(&mut self, court: Court<'_, P>) -> Result<(), Error> {
+        let Court { bus, fences } = court;
+        let now = bus.p.now_us();
+        let since = now.saturating_sub(self.looked_us).div_ceil(1000);
+        if since < u64::from(LOOK_MS) {
+            return Ok(());
+        }
+        self.looked_us = now;
+        let kinds = [QueueKind::Graphics, QueueKind::Compute];
+        for (held, kind) in self.held.iter_mut().zip(kinds) {
+            let Some(holder) = gc12::holder(bus, kind)? else {
+                *held = Stood::UNSEEN;
+                continue;
+            };
+            let patience = match self.leaving == Some(holder.slot) {
+                true => LOOK_MS,
+                false => HANG_MS,
+            };
+            if held.watched(holder, since.min(UNSEEN_MS) as u32) >= patience {
+                fences.condemn(holder.slot);
+                gc12::take_place(bus, kind, holder)?;
+            }
+        }
+        Ok(())
     }
 
     /// Have the cp let one queue go, the others left as they are
     /// (`mes_userq_reset`). Refused of one waiting for a place on the card,
     /// which has nothing to let go of.
-    async fn reset_gfx_queue<P: Platform>(
+    async fn reset_queue<P: Platform>(
         &mut self,
-        p: &P,
+        court: Court<'_, P>,
         gmc: &GmcConfig,
         kind: QueueKind,
         doorbell_dword: u32,
     ) -> Result<(), Error> {
-        let mut pkt = Frame::new(MES_SCH_API_RESET);
-        let only = MES_RESET_RESET_QUEUE_ONLY.set(0, 1);
-        pkt.put(MES_RESET_RESET_QUEUE_ONLY_WORD, only.to_le_bytes());
-        pkt.put(MES_RESET_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
-        pkt.put(MES_RESET_QUEUE_TYPE, kind.mes_queue_type().to_le_bytes());
-        let seq = self.issue(p, gmc, Pipe::Sched, pkt, MES_RESET_API_STATUS)?;
-        match self.answer(p, Pipe::Sched, seq).await {
+        let seq = {
+            let mut pkt = Frame::new(MES_SCH_API_RESET);
+            let only = MES_RESET_RESET_QUEUE_ONLY.set(0, 1);
+            pkt.put(MES_RESET_RESET_QUEUE_ONLY_WORD, only.to_le_bytes());
+            pkt.put(MES_RESET_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
+            pkt.put(MES_RESET_QUEUE_TYPE, kind.mes_queue_type().to_le_bytes());
+            self.issue(court.bus.p, gmc, Pipe::Sched, pkt, MES_RESET_API_STATUS)?
+        };
+        match self.outwait(court, Pipe::Sched, seq).await {
             Err(e) if e.kind == ErrorKind::MesFailed => Ok(()),
             answered => answered,
         }
@@ -400,17 +503,20 @@ impl MesContext {
     /// Submitted on `Pipe::Kiq` (pipe 1), matching `mes_v12_0.c:1204`.
     pub(crate) async fn invalidate<P: Platform>(
         &mut self,
-        p: &P,
+        court: Court<'_, P>,
         gmc: &GmcConfig,
         pasid: u16,
     ) -> Result<(), Error> {
         // By pasid, which is selector 0, on GFXHUB, which is hub 0.
-        let mut pkt = Frame::new(MES_SCH_API_INV_TLBS);
-        // heavyweight
-        pkt.put(MES_INV_TLBS_FLUSH_TYPE, [2u8]);
-        pkt.put(MES_INV_TLBS_INV_SEL_ID, pasid.to_le_bytes());
-        self.submit_and_poll(p, gmc, Pipe::Kiq, pkt, MES_INV_TLBS_API_STATUS)
-            .await
+        let seq = {
+            let mut pkt = Frame::new(MES_SCH_API_INV_TLBS);
+            // Heavyweight: answered once nothing begun through a dropped entry
+            // is still to come, so the queues may run on.
+            pkt.put(MES_INV_TLBS_FLUSH_TYPE, [2u8]);
+            pkt.put(MES_INV_TLBS_INV_SEL_ID, pasid.to_le_bytes());
+            self.issue(court.bus.p, gmc, Pipe::Kiq, pkt, MES_INV_TLBS_API_STATUS)?
+        };
+        self.settle(court, Pipe::Kiq, seq).await
     }
 
     async fn map_sched_pipe<P: Platform>(&mut self, p: &P, gmc: &GmcConfig) -> Result<(), Error> {
@@ -449,7 +555,10 @@ impl MesContext {
             // GC 12.0.1 has 8 GFX queues on pipe 0 (`amdgpu_mes.c:109-111`,
             // `gfx_v12_0.c:1418-1420`) and 4 compute queues per pipe with kernel queues disabled.
             pkt.put_words(MES_SET_HW_RSRC_GFX_HQD_MASK, [0xff]);
-            pkt.put_words(MES_SET_HW_RSRC_COMPUTE_HQD_MASK, [0x0f, 0x0f]);
+            pkt.put_words(
+                MES_SET_HW_RSRC_COMPUTE_HQD_MASK,
+                [(1 << MEC_PLACES) - 1; MEC_PIPES as usize],
+            );
             pkt.put_words(
                 MES_SET_HW_RSRC_AGGREGATED_DOORBELLS,
                 self.aggregated_doorbells,
@@ -482,7 +591,12 @@ impl MesContext {
         flags = MES_SET_HW_RSRC_ENABLE_LEVEL_PROCESS_QUANTUM_CHECK.set(flags, 1);
         flags = MES_SET_HW_RSRC_ENABLE_REG_ACTIVE_POLL.set(flags, 1);
         flags = MES_SET_HW_RSRC_UNMAPPED_DOORBELL_HANDLING.set(flags, 2);
+        flags = MES_SET_HW_RSRC_OS_TDR_TIMEOUT_OVERRIDE.set(flags, 1);
         pkt.put(MES_SET_HW_RSRC_FLAGS, flags.to_le_bytes());
+        pkt.put(
+            MES_SET_HW_RSRC_OS_TDR_TIMEOUT_IN_SEC,
+            GIVES_UP_S.to_le_bytes(),
+        );
         pkt.put(MES_SET_HW_RSRC_OVERSUBSCRIPTION_TIMER, 50u32.to_le_bytes());
         self.submit_and_poll(p, gmc, pipe, pkt, MES_SET_HW_RSRC_API_STATUS)
             .await
@@ -529,13 +643,55 @@ impl MesContext {
         api_status: usize,
     ) -> Result<(), Error> {
         let seq = self.issue(p, gmc, pipe, frame, api_status)?;
-        let answered = self.answer(p, pipe, seq).await;
+        let answered = self.answer(p, pipe, seq, (100, ANSWER_MS * 1000)).await;
         answered.inspect_err(|&e| self.ended = Some(e))
     }
 
+    async fn settle<P: Platform>(
+        &mut self,
+        court: Court<'_, P>,
+        pipe: Pipe,
+        seq: u64,
+    ) -> Result<(), Error> {
+        let answered = self.outwait(court, pipe, seq).await;
+        answered.inspect_err(|&e| self.ended = Some(e))
+    }
+
+    /// The answer to the command `seq`, judging whoever the scheduler waits
+    /// for meanwhile. One that never answers has ended.
+    async fn outwait<P: Platform>(
+        &mut self,
+        court: Court<'_, P>,
+        pipe: Pipe,
+        seq: u64,
+    ) -> Result<(), Error> {
+        let mut looks = 1..ANSWER_MS / LOOK_MS;
+        let mut every_us = 100;
+        loop {
+            let pace = (every_us, LOOK_MS * 1000);
+            match self.answer(court.bus.p, pipe, seq, pace).await {
+                Err(e) if e.kind == ErrorKind::MesTimeout => {
+                    if looks.next().is_none() {
+                        self.ended = Some(e);
+                        return Err(e);
+                    }
+                }
+                answered => return answered,
+            }
+            self.judge(court)?;
+            every_us = 1000;
+        }
+    }
+
     /// Wait for the answer to the command `seq`: `MesFailed` is a refusal,
-    /// after which the scheduler goes on. One that never answers has ended.
-    async fn answer<P: Platform>(&mut self, p: &P, pipe: Pipe, seq: u64) -> Result<(), Error> {
+    /// after which the scheduler goes on.
+    async fn answer<P: Platform>(
+        &self,
+        p: &P,
+        pipe: Pipe,
+        seq: u64,
+        pace_us: (u32, u32),
+    ) -> Result<(), Error> {
         let MesPipeState {
             fence_vram,
             status_vram,
@@ -543,13 +699,11 @@ impl MesContext {
         } = self.pipes[pipe as usize];
         let read = || p.vram_read64(fence_vram.at(0));
         let came = |fence| fence == seq;
-        if let Err(fence) = step::until(p, Wait::MesFence, (100, ANSWER_US), read, came).await {
-            let e = ErrorKind::MesTimeout
+        (step::until(p, Wait::MesFence, pace_us, read, came).await).map_err(|fence| {
+            ErrorKind::MesTimeout
                 .at("mes fence in vram", fence_vram.offset(), fence)
-                .want(seq);
-            self.ended = Some(e);
-            return Err(e);
-        }
+                .want(seq)
+        })?;
         let status = p.vram_read64(status_vram.at(0));
         if status as u32 != 1 {
             return Err(ErrorKind::MesFailed
@@ -603,9 +757,18 @@ impl MesContext {
     }
 }
 
-/// The firmware waits 2 s for the cp, then answers that it failed, so only
-/// one silent for longer is dead (`mes_v12_0_submit_pkt_and_poll_completion`).
-const ANSWER_US: u32 = 2_100_000;
+/// How long the scheduler waits for a queue to let go. Once it gives up it
+/// runs no more of that kind, so `judge` has to end the queue well before.
+const GIVES_UP_S: u32 = 10;
+
+/// It may be waiting on its own account when it is asked, so twice that.
+const ANSWER_MS: u32 = 21_000;
+
+const LOOK_MS: u32 = 100;
+
+/// The most a look counts of the time since the last. A read pointer comes
+/// round its ring, so one found where it was long ago may have moved.
+const UNSEEN_MS: u64 = 500;
 
 /// Write a frame at dword `at_dw` of a pipe's ring. The ring is one page,
 /// so it wraps as the page does.

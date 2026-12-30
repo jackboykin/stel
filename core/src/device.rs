@@ -34,11 +34,11 @@ use super::list::List;
 use super::mem::{
     BLOCK_SIZE, BlockAllocator, PAGE_SIZE, PAGES_PER_BLOCK, Page, PageCarver, VramBlock,
 };
-use super::mes::v12_0::{MesContext, PIPE_PAGES};
+use super::mes::v12_0::{Court, MesContext, PIPE_PAGES};
 use super::mes::v12_api_defs::AMDGPU_MES_VERSION_MASK;
 use super::nbif::v6_3_1::{self as nbif6, Hdp};
-use super::platform::{DmaBuf, FenceWord, LogLevel, Platform, ScratchBuf};
-use super::pm4::{GfxQueue, IndirectBuffer, QueueSpec, Ring, Stood};
+use super::platform::{DmaBuf, FenceWord, Fences, LogLevel, Platform, ScratchBuf};
+use super::pm4::{GfxQueue, IndirectBuffer, QueueKind, QueueSpec, Ring, Stood};
 use super::props::{Connector, ConnectorKind, DeviceProps, Display, IpTable, IpVersion, Scanout};
 use super::psp::gfx_if_defs::{
     GFX_FW_TYPE_CP_MES, GFX_FW_TYPE_CP_MES_KIQ, GFX_FW_TYPE_IMU_D, GFX_FW_TYPE_IMU_I,
@@ -421,6 +421,7 @@ pub struct Whole<R: RawLock = Solo> {
     end: End,
     video: Turn<level::Video, Video, R>,
     hub: Turn<level::Hub, MesContext, R>,
+    fences: Fences,
     psp: Turn<level::Psp, PspContext, R>,
     smu: Turn<level::Smu, SmuState, R>,
     plugs: Plugs,
@@ -1634,7 +1635,7 @@ impl<R: RawLock> Whole<R> {
         self.core.hdp.flush(p);
         let gmc = &self.core.gmc;
         self.hub(p, held, async |mes| {
-            mes.invalidate(p, gmc, space.pasid).await
+            mes.invalidate(self.court(p), gmc, space.pasid).await
         })
         .await
     }
@@ -1866,7 +1867,8 @@ impl<R: RawLock> Whole<R> {
         }
         space.clear_entries(p, range.va, range.batch())?;
         self.core.hdp.flush(p);
-        mes.invalidate(p, &self.core.gmc, space.pasid).await
+        mes.invalidate(self.court(p), &self.core.gmc, space.pasid)
+            .await
     }
 
     pub async fn create_user_queue<P: Platform>(
@@ -1883,8 +1885,33 @@ impl<R: RawLock> Whole<R> {
         })?;
         let gmc = &self.core.gmc;
         laid.map(p, gmc, space).map_err(|e| self.end(e))?;
-        self.hub(p, held, async |mes| laid.register(p, gmc, mes, space).await)
+        self.hub(p, held, async |mes| {
+            laid.register(self.court(p), gmc, mes, space).await
+        })
+        .await
+    }
+
+    pub async fn behind<P: Platform>(
+        &self,
+        p: &P,
+        held: &mut Token<impl Before<level::Hub>>,
+        kind: QueueKind,
+        slot: u32,
+    ) -> Result<bool, Error> {
+        let court = self.court(p);
+        self.hub(p, held, async |mes| mes.behind(court, kind, slot))
             .await
+    }
+
+    pub fn condemned(&self, slot: u32) -> bool {
+        self.fences.condemned(slot)
+    }
+
+    fn court<'a, P: Platform>(&'a self, p: &'a P) -> Court<'a, P> {
+        Court {
+            bus: self.core.bus(p),
+            fences: &self.fences,
+        }
     }
 
     pub async fn destroy_gfx_queue<P: Platform>(
@@ -1896,7 +1923,9 @@ impl<R: RawLock> Whole<R> {
         space: &mut AddressSpace,
     ) -> Result<(), Error> {
         let gmc = &self.core.gmc;
-        let removed = self.hub(p, held, async |mes| queue.remove(p, gmc, mes, space).await);
+        let removed = self.hub(p, held, async |mes| {
+            queue.remove(self.court(p), gmc, mes, space).await
+        });
         let removed = removed.await?;
         self.unmap(p, held, v, space, removed.base_va, 1).await?;
         self.live()?;

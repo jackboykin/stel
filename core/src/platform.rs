@@ -1,10 +1,11 @@
 use core::future::Future;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use core::{fmt, ptr};
 
 use super::error::{Error, ErrorKind};
 use super::ledger::Ledger;
 use super::mem::{PAGE_SIZE, VramAt};
+use super::pm4::MAX_GFX_QUEUE_SLOTS;
 use super::reg::RegAt;
 use super::step::{self, Resume, Until};
 
@@ -200,6 +201,10 @@ impl FencePage {
         let done = self.word.load(Ordering::Acquire);
         (self.hung.load(Ordering::Acquire) == 0).then_some(done)
     }
+
+    pub(crate) fn condemn(&self) {
+        self.hung.store(1, Ordering::Release);
+    }
 }
 
 /// How far the card has come with a queue's work. The cpu reads it from its
@@ -254,17 +259,55 @@ impl FenceWord {
     }
 
     #[cfg(test)]
+    pub(crate) fn completed(&self) -> Option<u64> {
+        self.head().completed()
+    }
+
+    #[cfg(test)]
     pub(crate) fn condemned(&self) -> bool {
-        self.head().completed().is_none()
+        self.completed().is_none()
     }
 
     /// Say that the queue hung, before anything is done to end its work.
     pub(crate) fn condemn(&self) {
-        self.head().hung.store(1, Ordering::Release);
+        self.head().condemn();
     }
 
     pub(crate) fn write(&self, seq: u64) {
         self.head().word.store(seq, Ordering::Release);
+    }
+}
+
+pub(crate) struct Fences([(AtomicPtr<FencePage>, AtomicBool); MAX_GFX_QUEUE_SLOTS as usize]);
+
+impl Fences {
+    /// The page is kept until `forget`.
+    pub(crate) fn note(&self, slot: u32, fence: &FenceWord) {
+        if let Some((page, _)) = self.0.get(slot as usize) {
+            page.store(fence.at.as_ptr(), Ordering::Release);
+        }
+    }
+
+    pub(crate) fn condemn(&self, slot: u32) {
+        let Some((page, hung)) = self.0.get(slot as usize) else {
+            return;
+        };
+        hung.store(true, Ordering::Release);
+        // SAFETY: null, or a page `note` was told of and `forget` not yet.
+        if let Some(page) = unsafe { page.load(Ordering::Acquire).as_ref() } {
+            page.condemn();
+        }
+    }
+
+    pub(crate) fn condemned(&self, slot: u32) -> bool {
+        (self.0.get(slot as usize)).is_some_and(|(_, hung)| hung.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn forget(&self, slot: u32) {
+        if let Some((page, hung)) = self.0.get(slot as usize) {
+            page.store(ptr::null_mut(), Ordering::Release);
+            hung.store(false, Ordering::Release);
+        }
     }
 }
 
