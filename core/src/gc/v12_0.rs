@@ -340,14 +340,17 @@ pub(crate) async fn finish_init<P: Platform>(bus: Bus<'_, P>) -> Result<(), Erro
     unhalt_cp(bus).await
 }
 
+/// Have the cp go on past a fault: a halted one gives up no queue, not even
+/// to a reset (`gfxhub_v12_0_set_fault_enable_default`).
+pub(crate) fn outlast_faults<P: Platform>(bus: Bus<'_, P>) -> Result<(), Error> {
+    bus.update(&[(r::CP_DEBUG_CPG_UTCL1_ERROR_HALT_DISABLE, 1)])
+}
+
 /// A fence's end-of-pipe interrupt reaches the ih only with these set, as
 /// amdgpu arms them for user queues
 /// (`gfx_v12_0_set_gfx_eop_interrupt_state`).
 pub(crate) fn watch_fences<P: Platform>(bus: Bus<'_, P>) -> Result<(), Error> {
     bus.update(&[
-        // A cp halted by a fault gives up no queue, not even to a reset
-        // (`gfxhub_v12_0_set_fault_enable_default`).
-        (r::CP_DEBUG_CPG_UTCL1_ERROR_HALT_DISABLE, 1),
         (r::CP_INT_CNTL_RING0_TIME_STAMP_INT_ENABLE, 1),
         (r::CP_INT_CNTL_RING0_GENERIC0_INT_ENABLE, 1),
     ])?;

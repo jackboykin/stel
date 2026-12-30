@@ -780,7 +780,6 @@ pub struct Ring {
     /// The fence value the last watch found with work behind it, and how
     /// long it has stood there.
     still: Stood<u64>,
-    /// The queue was judged hung. It is handed nothing more.
     hung: bool,
 }
 
@@ -1100,9 +1099,6 @@ impl GfxQueue {
         self.mem_block.at(OFF_WPTR)
     }
 
-    /// Take the queue off the card, whatever it is running and the others
-    /// left as they are. It is always reset first: whether it is stuck only
-    /// its fence could say, which its process can write.
     pub async fn remove<P: Platform>(
         self,
         p: &P,
@@ -1111,9 +1107,7 @@ impl GfxQueue {
         space: &mut AddressSpace,
     ) -> Result<GfxQueue<Removed>, Error> {
         let gang_mc = gmc.vram_to_mc(self.gang_ctx.offset());
-        let (kind, doorbell) = (self.kind, self.doorbell_dword());
-        mes.reset_gfx_queue(p, gmc, kind, doorbell).await?;
-        (mes.remove_gfx_queue(p, gmc, kind, doorbell, gang_mc)).await?;
+        (mes.remove_gfx_queue(p, gmc, self.kind, self.doorbell_dword(), gang_mc)).await?;
         space.note_queue_removed();
         Ok(GfxQueue {
             kind: self.kind,

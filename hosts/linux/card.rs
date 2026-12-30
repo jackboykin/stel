@@ -511,7 +511,6 @@ extern "C" fn stel_card_free(p: *mut Card) {
     drop(unsafe { KBox::from_raw(p) });
 }
 
-/// Have the card reset as if it had faulted itself, to try what follows.
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_fault(p: *mut Card) {
     card(p).core.fault(0);

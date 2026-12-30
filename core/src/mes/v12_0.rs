@@ -347,6 +347,10 @@ impl MesContext {
             .await
     }
 
+    /// Take one queue off the card, whatever it is running. It is reset first,
+    /// always: a stuck one the scheduler fails to remove after 2 s, and can
+    /// then no longer reset, and whether it is stuck only its fence could say,
+    /// which its process can write.
     pub async fn remove_gfx_queue<P: Platform>(
         &mut self,
         p: &P,
@@ -355,6 +359,7 @@ impl MesContext {
         doorbell_dword: u32,
         gang_context_mc: u64,
     ) -> Result<(), Error> {
+        self.reset_gfx_queue(p, gmc, kind, doorbell_dword).await?;
         let mut pkt = Frame::new(MES_SCH_API_REMOVE_QUEUE);
         pkt.put(
             MES_REMOVE_QUEUE_DOORBELL_OFFSET,
@@ -372,12 +377,10 @@ impl MesContext {
             .await
     }
 
-    /// Take one queue off the card whatever it is running, the
-    /// others left as they are (`mes_userq_reset`): refused of one that is
-    /// waiting for a place on the card, and so runs nothing. The queue is
-    /// still the scheduler's to remove, which is not to come first: one that
-    /// is stuck the scheduler fails to remove after 2 s, and then to reset.
-    pub async fn reset_gfx_queue<P: Platform>(
+    /// Have the cp let one queue go, the others left as they are
+    /// (`mes_userq_reset`). Refused of one waiting for a place on the card,
+    /// which has nothing to let go of.
+    async fn reset_gfx_queue<P: Platform>(
         &mut self,
         p: &P,
         gmc: &GmcConfig,
@@ -554,7 +557,7 @@ impl MesContext {
             .await
     }
 
-    /// Ask what must not be refused: a scheduler that does has ended.
+    /// Ask what must not be refused: a scheduler that refuses it has ended.
     async fn submit_and_poll<P: Platform>(
         &mut self,
         p: &P,
@@ -565,10 +568,7 @@ impl MesContext {
     ) -> Result<(), Error> {
         let seq = self.issue(p, gmc, pipe, frame, api_status)?;
         let answered = self.answer(p, pipe, seq).await;
-        if let Err(e) = answered {
-            self.ended.get_or_insert(e);
-        }
-        answered
+        answered.inspect_err(|&e| self.ended = Some(e))
     }
 
     /// Wait for the answer to the command `seq`: `MesFailed` is a refusal,

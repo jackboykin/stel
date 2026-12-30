@@ -1522,12 +1522,12 @@ impl<R: RawLock> Whole<R> {
     }
 
     /// Whether the device has ended: the scheduler refused a command or
-    /// never answered one, or the core found the
-    /// card's memory or its own books not as it left them. What the gpu can
-    /// still reach is then unknown, so nothing is ever handed out again:
-    /// every call that would hand something out, or ask the card for
-    /// anything, is refused until the host resets the card. What is given
-    /// back to an ended device is simply never reused.
+    /// never answered one, or the core found the card's memory or its own
+    /// books not as it left them. What the gpu can still reach is then
+    /// unknown, so nothing is ever handed out again: every call that would
+    /// hand something out, or ask the card for anything, is refused until the
+    /// host resets the card. What is given back to an ended device is simply
+    /// never reused.
     pub fn ended(&self) -> bool {
         self.end.ended()
     }
@@ -2636,6 +2636,7 @@ impl<R: RawLock> Core<R> {
         let bus = self.bus(p);
         nbif6::init_ih_control(bus, self.dummy_dma.device_addr)?;
         irq_slot.write(ih7::init(bus, &self.gmc, arena.ih_pages())?);
+        gc12::outlast_faults(bus)?;
         gc12::watch_fences(bus)?;
         gc12::reserve_graphics_waves(bus)?;
         if let Some(scan) = self.screen.get_mut().scan {

@@ -61,10 +61,10 @@ struct stel_mode {
 /*
  * What stel_card_irq heard: an interrupt a fence waiter may be waiting on,
  * the lit pipe taking the surface it was last flipped to, a fault, which is a
- * client's unless stel_card_faulting, the lit
- * display's scan reaching the vertical blank's vstartup line, the video
- * ring's trap, after which the ring may be handed its next job, and a sink
- * coming to a connector or going from one.
+ * client's unless stel_card_faulting, the lit display's scan reaching the
+ * vertical blank's vstartup line, the video ring's trap, after which the ring
+ * may be handed its next job, and a sink coming to a connector or going from
+ * one.
  */
 #define STEL_IRQ_FENCE (1u << 0)
 #define STEL_IRQ_FLIP (1u << 1)
@@ -185,8 +185,8 @@ void stel_open_free(struct stel_card *card, struct stel_open *open, struct drm_f
  * Tell the open's queues elapsed_ms passed since they were last watched:
  * whether any still has work outstanding. A queue whose fence stands still
  * with work behind it too long is taken off the card and destroyed, as its
- * file destroying it would, and so are all of an open that faulted. A card that does not give it up
- * has ended, which schedules its reset.
+ * file destroying it would, and so are all of an open that faulted. A card
+ * that does not give one up has ended, which schedules its reset.
  */
 bool stel_open_watch(struct stel_card *card, struct stel_open *open, struct drm_file *file,
 		     u32 elapsed_ms);

@@ -163,16 +163,15 @@ impl Phase {
     }
 }
 
-/// The clients that touched what they do not hold, by pasid, until their
-/// queues are ended for it.
-struct Faulted([AtomicU64; 1024]);
+/// A bit for each pasid whose client touched what it does not hold, until
+/// its queues are ended for it.
+struct Faulted([AtomicU64; (1 << u16::BITS) / 64]);
 
 impl Faulted {
     fn at(&self, pasid: u16) -> (&AtomicU64, u64) {
         (&self.0[usize::from(pasid) / 64], 1 << (pasid % 64))
     }
 
-    /// Whether this is the first word of it.
     fn note(&self, pasid: u16) -> bool {
         let (word, bit) = self.at(pasid);
         word.fetch_or(bit, Ordering::AcqRel) & bit == 0
@@ -442,10 +441,10 @@ impl<R: RawLock> Card<R> {
         self.phase.lost()
     }
 
-    /// Note a fault the card raised for the client `pasid`, whose queues
-    /// the next `watch` ends. One of no client's is the card's own: it is
-    /// asked nothing more until it is reset. Whether this is the first word
-    /// of it. Takes nothing, so an interrupt handler may call it.
+    /// Note a fault of the client `pasid`, whose queues the next `watch`
+    /// ends. One of pasid 0 is the card's own, which is asked nothing more
+    /// until it is reset. Whether this is the first word of it. Takes no
+    /// lock, so an interrupt handler may call it.
     pub fn fault(&self, pasid: u16) -> bool {
         match pasid {
             0 => self.phase.mark_lost(),
@@ -832,7 +831,7 @@ impl<R: RawLock> Card<R> {
                 (&raw mut (*at).epoch).write(cx.epoch);
                 (&raw mut (*at).pasid).write((*room).space.pasid);
                 // What the pasid's last owner did is not this one's.
-                self.faulted.take((*room).space.pasid);
+                _ = self.faulted.take((*room).space.pasid);
                 let names = (&raw mut (*at).names).cast::<AtomicU64>();
                 for i in 0..MAX_QUEUES {
                     names.add(i).write(AtomicU64::new(0));
@@ -1028,9 +1027,9 @@ impl<R: RawLock> Card<R> {
     /// scheduler takes it off the card, the others left running, it is
     /// destroyed, and `forgot` is told as by `quiesce`. All of a client that
     /// faulted are ended so at once, as the card does not say which did. A
-    /// scheduler that does not give one up ends the card. A video queue whose job the block hung
-    /// on is destroyed and told of likewise: the block was powered down
-    /// when it was found.
+    /// scheduler that does not give one up ends the card. A video queue whose
+    /// job the block hung on is destroyed and told of likewise: the block was
+    /// powered down when it was found.
     pub async fn watch<P: Platform>(
         &self,
         p: &P,
@@ -1083,11 +1082,10 @@ impl<R: RawLock> Card<R> {
                                 open.pasid
                             ),
                         ),
-                        Some(Err(e)) if e.kind == ErrorKind::QueueTimeout => p.log(
+                        Some(Err(hung)) => p.log(
                             LogLevel::Error,
-                            format_args!("queue hung, and is taken off the card: {e}"),
+                            format_args!("queue is taken off the card: {hung}"),
                         ),
-                        Some(Err(e)) => return Err(e),
                     }
                 }
                 _ = open.drop_name(id);

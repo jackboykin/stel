@@ -2196,7 +2196,6 @@ static irqreturn_t stel_irq(int irq, void *arg)
 	}
 	if (seen & STEL_IRQ_VIDEO)
 		schedule_work(&sd->video_work);
-	/* A client's fault ends its queues, and only the card's own the card. */
 	if (seen & STEL_IRQ_FAULT) {
 		if (stel_card_faulting(sd->card))
 			schedule_work(&sd->reset_work);
