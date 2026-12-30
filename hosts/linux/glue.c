@@ -8,11 +8,13 @@
  * is Rust's (stel.h).
  */
 #include <linux/aperture.h>
+#include <linux/debugfs.h>
 #include <linux/devm-helpers.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-fence.h>
 #include <linux/dma-mapping.h>
 #include <linux/file.h>
+#include <linux/fs.h>
 #include <linux/hwmon.h>
 #include <linux/hwmon-sysfs.h>
 #include <linux/interrupt.h>
@@ -2194,8 +2196,13 @@ static irqreturn_t stel_irq(int irq, void *arg)
 	}
 	if (seen & STEL_IRQ_VIDEO)
 		schedule_work(&sd->video_work);
-	if (seen & STEL_IRQ_FAULT)
-		schedule_work(&sd->reset_work);
+	/* A client's fault ends its queues, and only the card's own the card. */
+	if (seen & STEL_IRQ_FAULT) {
+		if (stel_card_faulting(sd->card))
+			schedule_work(&sd->reset_work);
+		else
+			mod_delayed_work(system_percpu_wq, &sd->watch_work, 0);
+	}
 	return seen ? IRQ_HANDLED : IRQ_NONE;
 }
 
@@ -2277,6 +2284,25 @@ static int stel_debugfs_last_end(struct seq_file *m, void *data)
 	stel_card_show_last_end(to_sd(entry->dev)->card, m);
 	return 0;
 }
+
+static ssize_t stel_debugfs_reset(struct file *file, const char __user *buf, size_t len, loff_t *at)
+{
+	struct stel_device *sd = file->private_data;
+	int idx;
+
+	if (!drm_dev_enter(&sd->drm, &idx))
+		return -ENODEV;
+	stel_card_fault(sd->card);
+	stel_glue_schedule_reset(&sd->drm);
+	drm_dev_exit(idx);
+	return len;
+}
+
+static const struct file_operations stel_reset_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = stel_debugfs_reset,
+};
 
 static s64 stel_sensed_at(const struct stel_sensed *now, size_t at)
 {
@@ -2543,6 +2569,7 @@ static int stel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		goto err_irq;
 	drm_debugfs_add_file(&sd->drm, "stel_state", stel_debugfs_state, NULL);
 	drm_debugfs_add_file(&sd->drm, "stel_last_end", stel_debugfs_last_end, NULL);
+	debugfs_create_file("stel_reset", 0200, sd->drm.debugfs_root, sd, &stel_reset_fops);
 	r = drm_dev_register(&sd->drm, 0);
 	if (r)
 		goto err_irq;

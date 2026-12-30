@@ -54,7 +54,7 @@ fn energy_only_grows_across_a_wrap_and_a_reset() {
     );
     assert_eq!(spent(&p, &card, 2 * KILOJOULE), 65_533_000_000_000);
 
-    assert!(card.fault());
+    assert!(card.fault(0));
     block(&p, card.begin_reset(&p, free, async |_, _, _, _| ()));
     assert_eq!(sense(&p, &card).unwrap_err().kind, ErrorKind::Lost);
     let (_, raised) = block(&p, card.finish_reset(&p, free, |_, _| ()));

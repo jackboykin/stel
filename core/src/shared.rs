@@ -12,6 +12,7 @@ use super::device::Whole;
 use super::error::{Error, ErrorKind};
 use super::gc::v12_0_regs::CP_DEBUG;
 use super::iface::{Engine, MAX_QUEUES};
+use super::ih::v7_0::{IrqEvent, PlatformIrqIo};
 use super::ledger::Op;
 use super::mem::VramBlock;
 use super::mes::v12_api_defs::{
@@ -453,7 +454,7 @@ fn a_failed_bring_up_after_reset_leaves_the_card_lost() {
     let p = MockPlatform::new(false, false);
     let card = card(&p);
     let free = &mut Token::root();
-    assert!(card.fault());
+    assert!(card.fault(0));
     assert_eq!(
         block(&p, card.begin_reset(&p, free, async |_, _, _, _| ())),
         1
@@ -498,7 +499,76 @@ fn a_fence_page_is_given_back_only_once_the_card_is_off_it() {
         p.otherwise(Which::Next(What::Scheduler(MES_SCH_API_REMOVE_QUEUE)), 1);
     };
     assert_eq!(end(unremoved), [false, true]);
-    assert_eq!(end(|_, card| assert!(card.fault())), [false, false]);
+    assert_eq!(end(|_, card| assert!(card.fault(0))), [false, false]);
+}
+
+/// A client that touches what it does not hold loses its queues at the next
+/// watch, however far their work has come, and no other client is told.
+#[test]
+fn a_fault_ends_its_client_and_no_other() {
+    let p = MockPlatform::new(false, false);
+    let card = card(&p);
+    let free = &mut Token::root();
+    let [bad, good] = [(); 2].map(|()| block(&p, open(&p, &card)).unwrap());
+    let made = |open: &Open, engine| block(&p, queue(&p, &card, open, engine)).unwrap();
+    let mine = [Engine::Graphics, Engine::Compute].map(|engine| made(&bad, engine));
+    let (other, _) = made(&good, Engine::Graphics);
+
+    p.hold_queues();
+    let nowhere = IndirectBuffer {
+        va: 1 << 46,
+        dwords: 4,
+    };
+    card.submit(&p, free, &bad, mine[0].0, &[nowhere]).unwrap();
+    let held = card.submit(&p, free, &good, other, &[]).unwrap();
+    p.run_gpu();
+    let mut irq = None;
+    let hears = async |whole: Option<(&Whole, &mut Token<level::Whole>)>| {
+        irq = whole.map(|(whole, _)| whole.irq_handler());
+    };
+    block(&p, card.look_still(&p, free, hears));
+    let mut events = [IrqEvent::default(); 16];
+    let drained = irq.unwrap().poll(&PlatformIrqIo(&p), &mut events);
+    let blamed: Vec<u16> = (events[..drained.events].iter())
+        .filter(|event| event.is_gfx_vm_fault())
+        .map(|event| event.pasid)
+        .collect();
+    assert!(!blamed.is_empty(), "the card said nothing of the fault");
+    for pasid in blamed {
+        card.fault(pasid);
+    }
+    assert!(!card.lost());
+
+    let watched = |open: &Open| {
+        let mut gone = Vec::new();
+        let forgot = |id, off, _: &mut _| gone.push((id, off));
+        block(&p, card.watch(&p, &mut Token::root(), open, 0, forgot)).unwrap();
+        gone
+    };
+    assert_eq!(watched(&good), []);
+    assert_eq!(watched(&bad), mine.map(|(id, _)| (id, true)));
+    assert!(mine.iter().all(|(_, fence)| fence.condemned()));
+    block(&p, reached(&p, &card, &good, other, held));
+
+    // It may begin again, and is not held to account twice.
+    let (again, _) = made(&bad, Engine::Graphics);
+    let seq = card.submit(&p, free, &bad, again, &[]).unwrap();
+    p.run_gpu();
+    assert_eq!(watched(&bad), []);
+    block(&p, reached(&p, &card, &bad, again, seq));
+
+    // What is heard of a client late is not its pasid's next owner's.
+    let mut good = good;
+    card.fault(good.space().pasid + 1);
+    let mut next = block(&p, open(&p, &card)).unwrap();
+    assert_eq!(next.space().pasid, good.space().pasid + 1);
+    made(&next, Engine::Graphics);
+    assert_eq!(watched(&next), []);
+    for open in [&bad, &good, &next] {
+        block(&p, card.close(&p, free, open, |_, off, _| assert!(off)));
+    }
+    assert!(!card.lost());
+    assert_eq!(p.ended_told(), 0);
 }
 
 /// A client may go while its work is stuck: its queue comes off, its work
@@ -624,8 +694,8 @@ fn a_reset_ends_what_was_made_before_it() {
         block(&p, card.begin_reset(&p, free, async |_, _, _, _| ())),
         0
     );
-    assert!(card.fault());
-    assert!(!card.fault());
+    assert!(card.fault(0));
+    assert!(!card.fault(0));
     let mut noted = false;
     let over = block(
         &p,
@@ -690,7 +760,7 @@ fn pre_reset_open_refuses_submit_and_flush_after_slot_reuse() {
     card.flush_open_hdp(&p, free, &old).unwrap();
 
     // Fault alone, before begin_reset, already refuses submit and flush.
-    assert!(card.fault());
+    assert!(card.fault(0));
     assert_eq!(
         card.submit(&p, free, &old, old_gfx, &[]).unwrap_err().kind,
         ErrorKind::Lost

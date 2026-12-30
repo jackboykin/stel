@@ -163,6 +163,27 @@ impl Phase {
     }
 }
 
+/// The clients that touched what they do not hold, by pasid, until their
+/// queues are ended for it.
+struct Faulted([AtomicU64; 1024]);
+
+impl Faulted {
+    fn at(&self, pasid: u16) -> (&AtomicU64, u64) {
+        (&self.0[usize::from(pasid) / 64], 1 << (pasid % 64))
+    }
+
+    /// Whether this is the first word of it.
+    fn note(&self, pasid: u16) -> bool {
+        let (word, bit) = self.at(pasid);
+        word.fetch_or(bit, Ordering::AcqRel) & bit == 0
+    }
+
+    fn take(&self, pasid: u16) -> bool {
+        let (word, bit) = self.at(pasid);
+        word.fetch_and(!bit, Ordering::AcqRel) & bit != 0
+    }
+}
+
 /// Proof that an open belongs to the card's current, live epoch.
 /// Only `Card::live_open` and `Card::see_for` mint one, and `Slot::live`
 /// requires it so no submission can reach a queue of an ended or prior card.
@@ -288,6 +309,7 @@ pub struct Card<R: RawLock> {
     serial: AtomicU64,
     /// The card's generation and whether it has ended or faulted.
     phase: Phase,
+    faulted: Faulted,
     /// Which call keeps the whole, for the ledger.
     holder: Holder,
 }
@@ -389,6 +411,7 @@ impl<R: RawLock> Card<R> {
             Lock::make(&raw mut (*at).slots).write(Slots::clear_below(MAX_GFX_QUEUE_SLOTS));
             (&raw mut (*at).serial).write(AtomicU64::new(0));
             (&raw mut (*at).phase).write(Phase::new());
+            (&raw mut (*at).faulted).write_bytes(0, 1);
             (&raw mut (*at).holder).write(Holder::default());
             // Every field there is, so that one added is written above:
             // all are by now, but `whole`, which need not be.
@@ -401,6 +424,7 @@ impl<R: RawLock> Card<R> {
                 slots: _,
                 serial: _,
                 phase: _,
+                faulted: _,
                 holder: _,
             } = &*at;
             let Body { whole: _, state: _ } = &*body;
@@ -418,11 +442,15 @@ impl<R: RawLock> Card<R> {
         self.phase.lost()
     }
 
-    /// Note a fault the card raised: it is asked nothing more until it is
-    /// reset. Whether this is the first word of it. Takes nothing, so an
-    /// interrupt handler may call it.
-    pub fn fault(&self) -> bool {
-        self.phase.mark_lost()
+    /// Note a fault the card raised for the client `pasid`, whose queues
+    /// the next `watch` ends. One of no client's is the card's own: it is
+    /// asked nothing more until it is reset. Whether this is the first word
+    /// of it. Takes nothing, so an interrupt handler may call it.
+    pub fn fault(&self, pasid: u16) -> bool {
+        match pasid {
+            0 => self.phase.mark_lost(),
+            _ => self.faulted.note(pasid),
+        }
     }
 
     pub fn check_open(&self, open: &Open<R>) -> Result<(), Error> {
@@ -803,6 +831,8 @@ impl<R: RawLock> Card<R> {
                 (&raw mut (*room).live).write(true);
                 (&raw mut (*at).epoch).write(cx.epoch);
                 (&raw mut (*at).pasid).write((*room).space.pasid);
+                // What the pasid's last owner did is not this one's.
+                self.faulted.take((*room).space.pasid);
                 let names = (&raw mut (*at).names).cast::<AtomicU64>();
                 for i in 0..MAX_QUEUES {
                     names.add(i).write(AtomicU64::new(0));
@@ -996,8 +1026,9 @@ impl<R: RawLock> Card<R> {
     /// were last watched: whether any has work outstanding. A queue whose
     /// fence stood still with work behind it for `HANG_MS` has hung: the
     /// scheduler takes it off the card, the others left running, it is
-    /// destroyed, and `forgot` is told as by `quiesce`. A scheduler that does not
-    /// give it up ends the card. A video queue whose job the block hung
+    /// destroyed, and `forgot` is told as by `quiesce`. All of a client that
+    /// faulted are ended so at once, as the card does not say which did. A
+    /// scheduler that does not give one up ends the card. A video queue whose job the block hung
     /// on is destroyed and told of likewise: the block was powered down
     /// when it was found.
     pub async fn watch<P: Platform>(
@@ -1011,6 +1042,7 @@ impl<R: RawLock> Card<R> {
         self.see_for(p, free, Op::Watch, open, async |cx, room| {
             let mut busy = false;
             let live = LiveOpen(());
+            let faulted = self.faulted.take(open.pasid);
             for (id, name) in open.names() {
                 if name.video {
                     let hung = self.video.with(cx.held, |part, _| {
@@ -1032,21 +1064,31 @@ impl<R: RawLock> Card<R> {
                         continue;
                     };
                     let watched = place.with(cx.held, |slot, _| {
-                        Some(slot.live(live, name.serial)?.watch(elapsed_ms))
+                        let ring = slot.live(live, name.serial)?;
+                        if faulted {
+                            ring.condemn();
+                        }
+                        Some(ring.watch(elapsed_ms))
                     });
-                    let hung = match watched {
+                    match watched {
                         None => continue,
                         Some(Ok(outstanding)) => {
                             busy |= outstanding;
                             continue;
                         }
-                        Some(Err(e)) if e.kind == ErrorKind::QueueTimeout => e,
+                        Some(Err(_)) if faulted => p.log(
+                            LogLevel::Error,
+                            format_args!(
+                                "queue is taken off the card: pasid {} faulted",
+                                open.pasid
+                            ),
+                        ),
+                        Some(Err(e)) if e.kind == ErrorKind::QueueTimeout => p.log(
+                            LogLevel::Error,
+                            format_args!("queue hung, and is taken off the card: {e}"),
+                        ),
                         Some(Err(e)) => return Err(e),
-                    };
-                    p.log(
-                        LogLevel::Error,
-                        format_args!("queue hung, and is taken off the card: {hung}"),
-                    );
+                    }
                 }
                 _ = open.drop_name(id);
                 let ended = self.end_work(p, cx, room, name).await;

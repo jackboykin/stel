@@ -511,6 +511,12 @@ extern "C" fn stel_card_free(p: *mut Card) {
     drop(unsafe { KBox::from_raw(p) });
 }
 
+/// Have the card reset as if it had faulted itself, to try what follows.
+#[unsafe(no_mangle)]
+extern "C" fn stel_card_fault(p: *mut Card) {
+    card(p).core.fault(0);
+}
+
 const IRQ_BATCH: usize = 16;
 
 #[unsafe(no_mangle)]
@@ -522,14 +528,7 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
     let Some(Ear { irq, plugs }) = ear.as_mut() else {
         return 0;
     };
-    let mut events = [IrqEvent {
-        client_id: 0,
-        src_id: 0,
-        ring_id: 0,
-        vmid: 0,
-        pasid: 0,
-        src_data: [0; 4],
-    }; IRQ_BATCH];
+    let mut events = [IrqEvent::default(); IRQ_BATCH];
     let scan = card.scan.read();
     let scan = scan.as_deref().and_then(Option::as_ref);
     let mut seen = 0u32;
@@ -583,9 +582,9 @@ extern "C" fn stel_card_irq(p: *mut Card) -> u32 {
             };
             if ev.is_gfx_vm_fault() {
                 _ = card.ledger.befell(Event::Fault);
-                if card.core.fault() {
+                if card.core.fault(ev.pasid) {
                     pr_err!(
-                        "irq: gfx vm fault pasid={} vmid={} va={:#x} flags={:#x}; scheduling mode1 reset\n",
+                        "irq: gfx vm fault pasid={} vmid={} va={:#x} flags={:#x}\n",
                         ev.pasid,
                         ev.vmid,
                         ev.fault_va(),

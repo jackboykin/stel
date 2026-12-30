@@ -232,6 +232,14 @@ fn recovered(node: &Path) -> Result<DrmCard, String> {
     Err("card did not recover after mode1 reset within 10s".into())
 }
 
+/// Have the card reset, as root may.
+fn ask_reset(node: &Path) -> Result<(), String> {
+    let name = node.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let minor = name.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let at = format!("/sys/kernel/debug/dri/{minor}/stel_reset");
+    std::fs::write(&at, "1").map_err(|e| format!("{at}: {e}"))
+}
+
 fn stel_node() -> Result<PathBuf, &'static str> {
     find_stel_node().ok_or("no stel drm node under /dev/dri")
 }
@@ -721,14 +729,12 @@ fn stage_hostile() -> Result<(), Fail> {
     println!("hostile: 100 open/submit/implicit-close cycles ok");
 
     // 7. An open closing while the gpu holds its queue: its pending sync
-    // file must end with an error at once. A pending point means a busy
-    // queue, since only submitted numbers are taken, and mes cannot yet
-    // remove a queue held in a wait: that fails, and the card resets, so
-    // the error is EIO, or ECANCELED once mes can. Last, as it resets.
-    {
+    // file ends with an error at once, and the card goes on for another open.
+    for engine in [Engine::Graphics, Engine::Compute] {
+        let beside = card.create_queue(Engine::Graphics)?;
         let mut c = DrmCard::open_path(&node)?;
         let gate = c.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
-        let q = c.create_queue(Engine::Graphics)?;
+        let q = c.create_queue(engine)?;
         let held = submit_gated(&mut c, &q, &gate)?;
         let g = sync_file(&mut c, &q, held)?;
         check!(file_status(&g)? == 0, "held sync file not pending");
@@ -739,11 +745,12 @@ fn stage_hostile() -> Result<(), Fail> {
         drop(c);
         let (st, dc) = file_settle(&g, Duration::from_secs(1))?;
         check!(
-            st == -ECANCELED || st == -EIO,
+            st == -ETIMEDOUT,
             "open closed: sync file state {st} after {dc:?}"
         );
-        println!("hostile: held sync file ended {st} in {dc:?} as its open closed");
-        recovered(&node)?;
+        println!("hostile: held {engine:?} work ended {st} in {dc:?} as its open closed");
+        run(&mut card, &beside, &[])?;
+        card.destroy_queue(beside)?;
     }
 
     println!("hostile: ALL CHECKS PASSED");
@@ -814,7 +821,64 @@ fn stage_unplug(pci: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// A client that touches what it does not hold loses its queues at once, and
+/// no other client is told: work held beside it goes on, and so does the card.
 fn stage_fault() -> Result<(), Fail> {
+    for engine in [Engine::Graphics, Engine::Compute] {
+        println!("fault: on {engine:?}");
+        fault_on(engine)?;
+    }
+    println!("fault: ONLY THE CLIENT THAT FAULTED WAS ENDED");
+    Ok(())
+}
+
+fn fault_on(engine: Engine) -> Result<(), Fail> {
+    let node = stel_node()?;
+    let mut a = DrmCard::open_path(&node)?;
+    let mut b = DrmCard::open_path(&node)?;
+    let qa = a.create_queue(engine)?;
+    let qb = b.create_queue(Engine::Graphics)?;
+    let gate_a = a.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
+    let gate_b = b.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
+
+    submit_gated(&mut a, &qa, &gate_a)?;
+    let nowhere = IndirectBuffer {
+        va: 0x7000_0000,
+        dwords: 4,
+    };
+    let sa = a.submit(&qa, &[nowhere])?;
+    let fa = sync_file(&mut a, &qa, sa)?;
+    let held = submit_gated(&mut b, &qb, &gate_b)?;
+    let fb = sync_file(&mut b, &qb, held)?;
+    let waits = waiter(&a, &qa, sa);
+    open_gate(&mut a, &gate_a)?;
+    let da = settles(&fa, -ETIMEDOUT, Duration::from_secs(1), "faulting work")?;
+    let (res, dw) = waits.join().map_err(|_| "waiter panicked")?;
+    println!("fault: A's sync file ended in {da:?}, its waiter {res:?} in {dw:?}");
+    check!(
+        res == Err(ETIMEDOUT),
+        "A's waiter got {res:?}, want ETIMEDOUT"
+    );
+    check!(
+        qa.completed().is_none(),
+        "a faulted queue's fence page is believed"
+    );
+
+    check!(file_status(&fb)? == 0, "B's held work ended with A's fault");
+    open_gate(&mut b, &gate_b)?;
+    settles(&fb, 1, Duration::from_secs(1), "B's held work")?;
+    run(&mut b, &qb, &[])?;
+    println!("fault: B's work beside it finished, and more after it");
+
+    let again = a.create_queue(engine)?;
+    run(&mut a, &again, &[])?;
+    a.destroy_queue(again)?;
+    Ok(b.destroy_queue(qb)?)
+}
+
+/// The card reset under two clients with work held: both are told, neither is
+/// let back in, and one that opens the card anew has it whole.
+fn stage_reset() -> Result<(), Fail> {
     let node = stel_node()?;
     let mut a = DrmCard::open_path(&node)?;
     let mut b = DrmCard::open_path(&node)?;
@@ -826,60 +890,51 @@ fn stage_fault() -> Result<(), Fail> {
     let qa = a.create_queue(Engine::Graphics)?;
 
     run(&mut b, &qb, &[])?;
-    println!("fault: B baseline ok");
+    println!("reset: B baseline ok");
 
-    // Submit an IB at unmapped VA 0x7000_0000 on A, held behind a gate so
-    // sync files for it and for B's own held work are pending before it
-    // faults: the fault must end both with EIO.
+    // Work held on both, so that sync files are pending as the card goes.
     let gate_a = a.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
     let gate_b = b.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
-    submit_gated(&mut a, &qa, &gate_a)?;
-    let sa = a.submit(
-        &qa,
-        &[IndirectBuffer {
-            va: 0x7000_0000,
-            dwords: 4,
-        }],
-    )?;
+    let sa = submit_gated(&mut a, &qa, &gate_a)?;
     let held_b = submit_gated(&mut b, &qb, &gate_b)?;
     let fa = sync_file(&mut a, &qa, sa)?;
     let fb = sync_file(&mut b, &qb, held_b)?;
     check!(
         file_status(&fa)? == 0 && file_status(&fb)? == 0,
-        "held sync files not pending before the fault"
+        "held sync files not pending before the reset"
     );
     let t0 = Instant::now();
-    open_gate(&mut a, &gate_a)?;
+    ask_reset(&node)?;
     let ra = a.wait_ioctl(&qa, sa, 5_000_000_000);
     let dt_a = t0.elapsed();
-    println!("fault: A wait returned {ra:?} in {dt_a:?}");
+    println!("reset: A wait returned {ra:?} in {dt_a:?}");
     check!(
         matches!(ra, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
         "A wait did not fail with Lost: {ra:?}"
     );
     check!(
         dt_a < Duration::from_secs(1),
-        "A wait did not wake immediately on VM fault IRQ: {dt_a:?}"
+        "A wait did not wake at once: {dt_a:?}"
     );
-    let da = settles(&fa, -EIO, Duration::from_secs(1), "faulting submission")?;
+    let da = settles(&fa, -EIO, Duration::from_secs(1), "A's held work")?;
     let db = settles(&fb, -EIO, Duration::from_secs(1), "other open's held work")?;
-    println!("fault: sync files ended EIO, A's in {da:?}, B's in {db:?}");
+    println!("reset: sync files ended EIO, A's in {da:?}, B's in {db:?}");
 
     let sb1 = b.submit(&qb, &[]);
-    println!("fault: B post-fault submit returned {sb1:?}");
+    println!("reset: B post-reset submit returned {sb1:?}");
     check!(
         matches!(sb1, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
-        "B post-fault submit did not fail with Lost: {sb1:?}"
+        "B post-reset submit did not fail with Lost: {sb1:?}"
     );
 
     println!(
-        "fault: freeing A after the fault returned ({:?}, {:?}, {:?})",
+        "reset: freeing A after the reset returned ({:?}, {:?}, {:?})",
         a.free(bo_a),
         a.free(gate_a),
         a.destroy_queue(qa),
     );
     drop(a);
-    println!("fault: pre-reset open A closed cleanly; holding B across recovery");
+    println!("reset: pre-reset open A closed cleanly; holding B across recovery");
 
     let mut c = recovered(&node)?;
     let bo_c = c.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
@@ -895,7 +950,7 @@ fn stage_fault() -> Result<(), Fail> {
     let got = read_dwords(bo_c.cpu, 256, magic.len());
     check!(got == magic, "C readback mismatch: {got:#x?}");
     println!(
-        "fault: post-recovery open C PM4 WRITE_DATA landed in {:?}",
+        "reset: post-recovery open C PM4 WRITE_DATA landed in {:?}",
         t1.elapsed()
     );
 
@@ -912,7 +967,7 @@ fn stage_fault() -> Result<(), Fail> {
         "B post-recovery flush_hdp did not fail with Lost: {fb2:?}"
     );
     println!(
-        "fault: pre-reset open B still refused after recovery (submit={sb2:?}, flush={fb2:?}); freeing ({:?}, {:?})",
+        "reset: pre-reset open B still refused after recovery (submit={sb2:?}, flush={fb2:?}); freeing ({:?}, {:?})",
         b.free(gate_b),
         b.destroy_queue(qb),
     );
@@ -933,9 +988,9 @@ fn stage_fault() -> Result<(), Fail> {
         Engine::Graphics,
     )?;
     println!(
-        "fault: post-recovery v_wmma pass (4096x1024x64, 262144 sums) checked clean in {dt_pass:?}"
+        "reset: post-recovery v_wmma pass (4096x1024x64, 262144 sums) checked clean in {dt_pass:?}"
     );
-    println!("fault: AUTOMATIC MODE1 RECOVERY PASSED");
+    println!("reset: AUTOMATIC MODE1 RECOVERY PASSED");
     Ok(())
 }
 
@@ -2361,6 +2416,7 @@ fn main() -> ExitCode {
             stage_unplug(pci)
         }
         Some("fault") => stage_fault(),
+        Some("reset") => stage_reset(),
         Some("hang") => stage_hang(),
         Some("flip") => {
             let seconds = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);

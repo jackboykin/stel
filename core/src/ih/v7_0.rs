@@ -38,7 +38,7 @@ pub trait IrqIo {
     fn doorbell_write64(&self, dword_index: u32, val: u64);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct IrqEvent {
     pub client_id: u8,
     pub src_id: u8,

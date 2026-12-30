@@ -126,6 +126,9 @@ struct Client {
     open: Rc<Open>,
     root: u64,
     pasid: u16,
+    /// The host heard that it touched what it does not hold, and the next
+    /// watch is to end its queues.
+    faulted: bool,
     video: Option<u32>,
     mems: Vec<Mem>,
     host_mems: Vec<HostMem>,
@@ -181,13 +184,10 @@ struct Book {
     /// An invariant a step saw broken as it happened.
     broken: Option<String>,
     ended: Option<Error>,
-    /// The scheduler firmware timed out or failed, or the card reported a
-    /// fault. The kernel host resets the card at that; the runner asks
-    /// nothing more of it but to shut down.
+    /// The scheduler firmware timed out or failed. The kernel host resets
+    /// the card at that; the runner asks nothing more of it but to shut
+    /// down.
     dead: bool,
-    /// The card reported a fault, which a sound card does when a client
-    /// touches what it does not hold.
-    faulted: bool,
     /// Lanes of the video queues whose client freed memory while a job of
     /// theirs stood behind another's that hung: that job alone may read
     /// garbage.
@@ -235,7 +235,6 @@ impl World {
             broken: None,
             ended: None,
             dead: false,
-            faulted: false,
             touched_video: BTreeSet::new(),
             queues_held: false,
             hung: false,
@@ -274,6 +273,7 @@ impl World {
                 b.clients[c] = Some(Client {
                     root: space.root_pd_addr() & !0xfff,
                     pasid: space.pasid,
+                    faulted: false,
                     video: None,
                     open: Rc::from(open),
                     mems: vec![],
@@ -955,6 +955,14 @@ impl World {
         b.log += &format!("{step}: touch {c} {va:x}: {result:?}\n");
     }
 
+    /// The host's interrupt, which tells the card who faulted.
+    fn interrupt(&self, step: u64) {
+        let faulted = self.book.borrow_mut().hear(step);
+        for pasid in faulted {
+            self.card.fault(pasid);
+        }
+    }
+
     async fn pump(&self, step: u64) {
         if let Err(e) = self.card.pump(&self.p, &mut Token::root()).await {
             let mut b = self.book.borrow_mut();
@@ -1047,13 +1055,17 @@ impl World {
             {
                 let b = &mut *self.book.borrow_mut();
                 let mut broken = None;
+                let faulted = core::mem::take(&mut b.client_mut(c).faulted);
                 for q in &b.client(c).queues {
                     if q.graphics.is_none() || q.seen.is_none() || self.p.gone() {
                         continue;
                     }
                     let stood = q.standing.1;
                     let what = format!("client {c}'s queue on lane {}", q.lane);
-                    if removed.contains_key(&q.id) && stood < u64::from(HANG_MS) {
+                    if faulted && watched.is_ok() && !removed.contains_key(&q.id) {
+                        broken = Some(format!("{what} outlived its client's fault"));
+                    }
+                    if removed.contains_key(&q.id) && !faulted && stood < u64::from(HANG_MS) {
                         broken = Some(format!("{what} was judged hung after {stood} ms"));
                     }
                     if watched.is_ok()
@@ -1229,7 +1241,7 @@ impl World {
             29 | 30 if queues > 0 && mems > 0 => {
                 self.forge(c, step, pick("queue", queues), pick("mem", mems));
             }
-            31 => self.book.borrow_mut().interrupt(step),
+            31 => self.interrupt(step),
             32 => self.sense(step).await,
             33.. => {
                 self.run_all(step).await;
@@ -1407,19 +1419,13 @@ impl Book {
     /// The host's interrupt half, as the kernel host's: when the card has
     /// raised an interrupt it reads the ring in batches, a bounded number of
     /// them, and the card may write more meanwhile.
-    fn interrupt(&mut self, step: u64) {
+    fn hear(&mut self, step: u64) -> Vec<u16> {
         const BATCH: usize = 16;
+        let mut faulted = Vec::new();
         if !self.p.take_interrupt() {
-            return;
+            return Vec::new();
         }
-        let mut events = [IrqEvent {
-            client_id: 0,
-            src_id: 0,
-            ring_id: 0,
-            vmid: 0,
-            pasid: 0,
-            src_data: [0; 4],
-        }; BATCH];
+        let mut events = [IrqEvent::default(); BATCH];
         for batch in 0..IH_RING_ENTRIES.div_ceil(BATCH) as u64 {
             let p = &self.p;
             let drained = self.irq.poll(&PlatformIrqIo(p), &mut events);
@@ -1446,7 +1452,7 @@ impl Book {
                     ));
                 }
                 if event.is_gfx_vm_fault() {
-                    return self.faulted(step, event.pasid, event.fault_va());
+                    faulted.push((event.pasid, event.fault_va()));
                 }
             }
             let lost = if drained.lost { ", some lost" } else { "" };
@@ -1455,9 +1461,12 @@ impl Book {
                 p.run_gpu();
             }
         }
+        for &(pasid, va) in &faulted {
+            self.faulted(step, pasid, va);
+        }
+        faulted.into_iter().map(|(pasid, _)| pasid).collect()
     }
-    /// The card reported a fault, and the host resets it, as the kernel host
-    /// does. Only a client's touch of what it does not hold faults, or the
+    /// The card reported a fault. Only a client's touch of what it does not hold faults, or the
     /// work of a cut client, whose tables the core was taking apart when the
     /// device ended.
     fn faulted(&mut self, step: u64, pasid: u16, va: u64) {
@@ -1467,7 +1476,9 @@ impl Book {
                 "the gpu faulted at {va:x} for pasid {pasid}, which no client touched there"
             ));
         }
-        (self.dead, self.faulted) = (true, true);
+        for client in self.clients.iter_mut().flatten() {
+            client.faulted |= client.pasid == pasid;
+        }
         self.log +=
             &format!("{step}: interrupt says the gpu faulted at {va:x} for pasid {pasid}\n");
     }
@@ -1915,7 +1926,7 @@ pub(super) fn over_seeds(default: u64, each: impl Fn(u64, bool) -> Result<(), St
 fn run(seed: u64) -> Result<String, String> {
     let world = run_until_closed(seed, None)?;
     let b = world.book.borrow();
-    if b.dead && !b.faulted && !b.hung {
+    if b.dead && !b.hung {
         return Err(format!(
             "a sound card's scheduler stopped answering\n{}",
             b.log
@@ -2195,17 +2206,17 @@ fn each_invariant_refuses_what_it_forbids() {
     let mut world = small_world();
     let ring = world.book.get_mut().irq.ring();
     world.p.vram_write32(ring.at(28), 7);
-    world.book.get_mut().interrupt(4);
+    world.interrupt(4);
     broken(&mut world, "which the card never wrote");
 
     // A reader that forgot how far it read.
     let mut world = small_world();
     let before = world.book.get_mut().irq;
-    world.book.get_mut().interrupt(4);
+    world.interrupt(4);
     world.book.get_mut().irq = before;
     world.write(0, 5, 0, 0, 0x0000_0004_0bad_f00d, 1);
     world.p.run_gpu();
-    world.book.get_mut().interrupt(6);
+    world.interrupt(6);
     broken(&mut world, "which it had read");
 
     // Honest work on memory the core took away behind the client's back.
@@ -2219,7 +2230,7 @@ fn each_invariant_refuses_what_it_forbids() {
         .unwrap();
     world.write(0, 4, 0, 0, 0x0000_0001_0bad_f00d, 1);
     world.p.run_gpu();
-    world.book.get_mut().interrupt(5);
+    world.interrupt(5);
     broken(&mut world, "which no client touched there");
 
     // A ring that overflowed with the flag held clear.
@@ -2235,7 +2246,7 @@ fn each_invariant_refuses_what_it_forbids() {
         world.write(0, 5, 0, 0, i << 32, 1);
         world.p.run_gpu();
     }
-    world.book.get_mut().interrupt(6);
+    world.interrupt(6);
     broken(&mut world, "said nothing of those between");
 
     // A fence past what was submitted, and one that went back.
