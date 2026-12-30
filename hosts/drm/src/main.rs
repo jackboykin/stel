@@ -972,6 +972,13 @@ fn stage_reset() -> Result<(), Fail> {
         matches!(fb2, Err(e) if e.kind == stel_core::error::ErrorKind::Lost),
         "B post-recovery flush_hdp did not fail with Lost: {fb2:?}"
     );
+    let late = b.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
+    write_dwords(late.cpu, 0, &magic);
+    check!(
+        read_dwords(late.cpu, 0, magic.len()) == magic,
+        "B's memory of its own does not hold what it wrote"
+    );
+    b.free(late)?;
     println!(
         "reset: pre-reset open B still refused after recovery (submit={sb2:?}, flush={fb2:?}); freeing ({:?}, {:?})",
         b.free(gate_b),

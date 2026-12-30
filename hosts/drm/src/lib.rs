@@ -19,7 +19,7 @@ use stel_core::iface::{
     Blocks, DrmNodes, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, MemoryKind,
     Queue, Sleep,
 };
-use stel_core::mem::PAGE_SIZE;
+use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
 use stel_core::props::DeviceProps;
 use stel_core::wire::{
     self, Alloc, FlushHdp, Info, Memory as WireMemory, Placement, QueueCreate, QueueDestroy,
@@ -29,8 +29,9 @@ use stel_core::wire::{
 use crate::uapi::{
     Call, DRM_CLOEXEC, DRM_IOCTL_PRIME_FD_TO_HANDLE, DRM_IOCTL_PRIME_HANDLE_TO_FD,
     DRM_IOCTL_VERSION, DRM_RDWR, DrmGemClose, DrmPrimeHandle, DrmVersion, EINTR, EINVAL, EIO,
-    Ioctl, MAP_FAILED, MAP_SHARED, POLLIN, PROT_READ, PROT_WRITE, PollFd, STEL_IOCTL_INFO, close,
-    ioctl_call, ioctl_call_retry, ioctl_info_query, ioctl_retry, mmap, munmap, poll, zeroed_info,
+    Ioctl, MAP_ANONYMOUS, MAP_FAILED, MAP_PRIVATE, MAP_SHARED, POLLIN, PROT_READ, PROT_WRITE,
+    PollFd, STEL_IOCTL_INFO, close, ioctl_call, ioctl_call_retry, ioctl_info_query, ioctl_retry,
+    mmap, munmap, poll, zeroed_info,
 };
 
 fn wire_err(what: &'static str, errno: i32, w: &WireError) -> Error {
@@ -91,6 +92,9 @@ pub fn probe_version(fd: RawFd) -> Result<Version, i32> {
     })
 }
 
+/// Above every address the gpu has.
+const ORPHANS: u64 = 1 << 48;
+
 pub struct DrmCard {
     file: File,
     props: DeviceProps,
@@ -101,6 +105,7 @@ pub struct DrmCard {
     /// comes back as the handle it already holds; the handle is closed
     /// when the last of them is freed.
     held: HashMap<u32, u32>,
+    orphans: u64,
 }
 
 // SAFETY: the fd and mmap'd device memory views are valid from any thread;
@@ -172,6 +177,7 @@ impl DrmCard {
             host_bytes: info.host_bytes,
             fence_maps: [None; MAX_QUEUES],
             held: HashMap::new(),
+            orphans: ORPHANS,
         })
     }
 
@@ -222,6 +228,31 @@ impl DrmCard {
             return Err(os_err(what, &io::Error::last_os_error()));
         }
         Ok(ptr.cast())
+    }
+
+    /// Memory of the process's own, for an open whose card was reset: it hears
+    /// of that when it next asks for work, and nothing else need fail.
+    fn orphan(&mut self, bytes: u64, blocks: Blocks) -> Result<Memory, Error> {
+        let len = usize::try_from(bytes)
+            .map_err(|_| ErrorKind::OutOfMemory.at("bytes to map", bytes, 0u8))?;
+        let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+        // SAFETY: a new mapping, of no file, where the kernel likes.
+        let cpu = unsafe { mmap(null_mut(), len, prot, flags, -1, 0) };
+        if cpu == MAP_FAILED {
+            return Err(os_err("mmap", &io::Error::last_os_error()));
+        }
+        let va = self.orphans;
+        self.orphans += bytes.next_multiple_of(BLOCK_SIZE);
+        Ok(Memory {
+            va,
+            bytes,
+            cpu: cpu.cast(),
+            handle: 0,
+            kind: match blocks {
+                Blocks::Host => MemoryKind::Host,
+                Blocks::Any | Blocks::Adjacent => MemoryKind::Vram,
+            },
+        })
     }
 
     fn hold(&mut self, handle: u32) {
@@ -413,7 +444,10 @@ impl Interface for DrmCard {
             MemType::Nc => 0,
             MemType::Uc => wire::ALLOC_UNCACHED,
         };
-        ask(self.raw_fd(), &mut req)?;
+        match ask(self.raw_fd(), &mut req) {
+            Err(e) if e.kind == ErrorKind::Lost => return self.orphan(bytes, blocks),
+            asked => asked?,
+        }
         self.hold(req.out.handle);
         self.view(req.out)
     }
@@ -423,7 +457,10 @@ impl Interface for DrmCard {
             // SAFETY: `mem.cpu` was mapped with length `mem.bytes` in `alloc`/`accept`.
             unsafe { munmap(mem.cpu.cast(), mem.bytes as usize) };
         }
-        self.release(mem.handle as u32)
+        match mem.handle {
+            0 => Ok(()),
+            handle => self.release(handle as u32),
+        }
     }
 
     fn share(&mut self, mem: &Memory) -> Result<u64, Error> {
