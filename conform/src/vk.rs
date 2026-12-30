@@ -26,7 +26,7 @@ use stel_vk_defs::{
     VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_LEVEL_SECONDARY,
     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
     VK_ERROR_FORMAT_NOT_SUPPORTED, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
-    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
+    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
     VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, VK_FILTER_NEAREST,
     VK_FORMAT_FEATURE_TRANSFER_DST_BIT, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT,
     VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
@@ -54,6 +54,7 @@ use stel_vk_defs::{
     VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
     VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
     VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -71,10 +72,11 @@ use stel_vk_defs::{
     VkImageSubresource, VkImageSubresourceRange, VkImageTiling, VkImageType, VkImageUsageFlags,
     VkInstance, VkInstanceCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements,
     VkPhysicalDevice, VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2,
-    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties, VkPhysicalDeviceVulkan12Features,
-    VkQueue, VkQueueFamilyProperties, VkResult, VkSemaphore, VkSemaphoreCreateInfo,
-    VkSemaphoreSignalInfo, VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkSubmitInfo,
-    VkSubresourceLayout, VkTimelineSemaphoreSubmitInfo, format_desc,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT, VkPhysicalDeviceVulkan12Features, VkQueue,
+    VkQueueFamilyProperties, VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSemaphoreSignalInfo,
+    VkSemaphoreTypeCreateInfo, VkSemaphoreWaitInfo, VkSubmitInfo, VkSubresourceLayout,
+    VkTimelineSemaphoreSubmitInfo, format_desc,
 };
 
 unsafe extern "C" {
@@ -136,6 +138,7 @@ macro_rules! commands {
 }
 
 pub(crate) use compute::Kernel;
+pub(crate) use draw::{Draw, Fetcher, Inputs};
 
 commands! {
     Instance:
@@ -292,6 +295,7 @@ struct DeviceFeatures {
     widths: bool,
     sharing: bool,
     decodes: Option<u32>,
+    captures: bool,
 }
 
 struct PhysicalPick {
@@ -322,6 +326,8 @@ pub(crate) struct Gpu {
     kernels: Vec<Kernel>,
     timelines: Option<Timelines>,
     sharing: Option<Sharing>,
+    drawing: Option<draw::Commands>,
+    fetchers: Vec<Fetcher>,
     decoding: Option<video::Decoding>,
     buffers: Vec<Buffer>,
     images: Vec<(Image, bool)>,
@@ -402,6 +408,7 @@ impl Gpu {
             let of_device = |name: &CStr| (i.get_device)(device, name.as_ptr());
             let timelines = feat.timelines.then(|| Timelines::of(of_device));
             let sharing = feat.sharing.then(|| Sharing::of(of_device));
+            let drawing = feat.captures.then(|| draw::Commands::of(of_device));
             let mut gpu = Gpu {
                 i,
                 phys,
@@ -418,6 +425,8 @@ impl Gpu {
                 kernels: Vec::new(),
                 timelines: timelines.transpose()?,
                 sharing: sharing.transpose()?,
+                drawing: drawing.transpose()?,
+                fetchers: Vec::new(),
                 decoding: None,
                 buffers: Vec::new(),
                 images: Vec::new(),
@@ -533,6 +542,7 @@ impl Gpu {
             let [timelines, widths] = Self::has(phys, i);
             let sharing = Self::offers(phys, i, &SHARING);
             let decodes = decodes.filter(|_| Self::offers(phys, i, &VIDEO));
+            let captures = Self::offers(phys, i, &[VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME]);
             let priority = 1.0f32;
             let families = [Some(family), decodes.filter(|&d| d != family)];
             let queues: Vec<VkDeviceQueueCreateInfo> = families
@@ -552,8 +562,12 @@ impl Gpu {
             let enabled: Vec<*const c_char> = sharing_names
                 .copied()
                 .chain(video_names.copied())
+                .chain(captures.then_some(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME))
                 .map(|n| n.as_ptr())
                 .collect();
+            let mut feedback: VkPhysicalDeviceTransformFeedbackFeaturesEXT = stel_vk_defs::zeroed();
+            feedback.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT;
+            feedback.transformFeedback = 1;
             let mut later: VkPhysicalDeviceVulkan12Features = stel_vk_defs::zeroed();
             later.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
             later.timelineSemaphore = timelines.into();
@@ -561,13 +575,17 @@ impl Gpu {
             let mut core: VkPhysicalDeviceFeatures = stel_vk_defs::zeroed();
             (core.shaderInt16, core.shaderInt64) = (widths.into(), widths.into());
             core.shaderFloat64 = widths.into();
+            let mut next: *const c_void = null();
+            if captures {
+                next = (&raw const feedback).cast();
+            }
+            if timelines || widths {
+                later.pNext = next.cast_mut();
+                next = (&raw const later).cast();
+            }
             let info = VkDeviceCreateInfo {
                 sType: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                pNext: if timelines || widths {
-                    (&raw const later).cast()
-                } else {
-                    null()
-                },
+                pNext: next,
                 flags: 0,
                 queueCreateInfoCount: queues.len() as u32,
                 pQueueCreateInfos: queues.as_ptr(),
@@ -589,6 +607,7 @@ impl Gpu {
                     widths,
                     sharing,
                     decodes,
+                    captures,
                 },
             })
         }
@@ -909,12 +928,18 @@ impl Gpu {
 
     /// The features `format` offers with optimal tiling.
     pub(crate) fn features(&self, format: VkFormat) -> VkFormatFeatureFlags {
+        self.properties(format).optimalTilingFeatures
+    }
+
+    pub(crate) fn buffer_features(&self, format: VkFormat) -> VkFormatFeatureFlags {
+        self.properties(format).bufferFeatures
+    }
+
+    fn properties(&self, format: VkFormat) -> VkFormatProperties {
+        let mut f: VkFormatProperties = stel_vk_defs::zeroed();
         // SAFETY: a query of the live physical device into a plain structure.
-        unsafe {
-            let mut f: VkFormatProperties = stel_vk_defs::zeroed();
-            (self.i.format_properties)(self.phys, format, &mut f);
-            f.optimalTilingFeatures
-        }
+        unsafe { (self.i.format_properties)(self.phys, format, &mut f) };
+        f
     }
 
     pub(crate) fn limits(&self, d: &ImageDesc) -> Result<Limits, String> {
@@ -1417,6 +1442,11 @@ impl Gpu {
                     push,
                     groups,
                 } => self.compute.record(cmd, kernel, push, *groups),
+                Command::Draw(draw) => {
+                    if let Some(d) = &self.drawing {
+                        d.record(cmd, draw);
+                    }
+                }
                 Command::Copy { from, to, regions } => (d.copy_buffer)(
                     cmd,
                     from.handle,
@@ -1511,6 +1541,11 @@ impl Gpu {
             for k in self.kernels.drain(..) {
                 self.compute.destroy(self.device, k);
             }
+            for f in self.fetchers.drain(..) {
+                if let Some(d) = &self.drawing {
+                    d.destroy(self.device, f);
+                }
+            }
             for b in self.buffers.drain(..) {
                 (d.destroy_buffer)(self.device, b.handle, null());
                 (d.free)(self.device, b.memory, null());
@@ -1554,6 +1589,7 @@ impl Drop for Gpu {
 }
 
 pub(crate) enum Command {
+    Draw(draw::Draw),
     Dispatch {
         kernel: Kernel,
         push: Vec<u32>,
@@ -1869,6 +1905,225 @@ mod compute {
                 }
             }
             Ok(())
+        }
+    }
+}
+
+mod draw {
+    use core::ffi::{CStr, c_void};
+    use core::ptr::null;
+
+    use stel_vk_defs::{
+        PFN_vkCmdBeginRenderPass, PFN_vkCmdBeginTransformFeedbackEXT, PFN_vkCmdBindPipeline,
+        PFN_vkCmdBindTransformFeedbackBuffersEXT, PFN_vkCmdBindVertexBuffers, PFN_vkCmdDraw,
+        PFN_vkCmdEndRenderPass, PFN_vkCmdEndTransformFeedbackEXT, PFN_vkCreateFramebuffer,
+        PFN_vkCreateGraphicsPipelines, PFN_vkCreatePipelineLayout, PFN_vkCreateRenderPass,
+        PFN_vkCreateShaderModule, PFN_vkDestroyFramebuffer, PFN_vkDestroyPipeline,
+        PFN_vkDestroyPipelineLayout, PFN_vkDestroyRenderPass, PFN_vkDestroyShaderModule,
+        VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PRIMITIVE_TOPOLOGY_POINT_LIST,
+        VK_SHADER_STAGE_VERTEX_BIT, VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+        VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_SUBPASS_CONTENTS_INLINE, VkCommandBuffer,
+        VkDevice, VkFramebuffer, VkFramebufferCreateInfo, VkGraphicsPipelineCreateInfo, VkPipeline,
+        VkPipelineInputAssemblyStateCreateInfo, VkPipelineLayout, VkPipelineLayoutCreateInfo,
+        VkPipelineRasterizationStateCreateInfo, VkPipelineShaderStageCreateInfo,
+        VkPipelineVertexInputStateCreateInfo, VkRenderPass, VkRenderPassBeginInfo,
+        VkRenderPassCreateInfo, VkShaderModule, VkShaderModuleCreateInfo, VkSubpassDescription,
+        VkVertexInputAttributeDescription, VkVertexInputBindingDescription, zeroed,
+    };
+
+    use super::{Buffer, Gpu, entry, ok};
+
+    commands! {
+        Commands:
+        create_module: PFN_vkCreateShaderModule,
+        destroy_module: PFN_vkDestroyShaderModule,
+        create_layout: PFN_vkCreatePipelineLayout,
+        destroy_layout: PFN_vkDestroyPipelineLayout,
+        create_pass: PFN_vkCreateRenderPass,
+        destroy_pass: PFN_vkDestroyRenderPass,
+        create_framebuffer: PFN_vkCreateFramebuffer,
+        destroy_framebuffer: PFN_vkDestroyFramebuffer,
+        create_pipelines: PFN_vkCreateGraphicsPipelines,
+        destroy_pipeline: PFN_vkDestroyPipeline,
+        begin_pass: PFN_vkCmdBeginRenderPass,
+        end_pass: PFN_vkCmdEndRenderPass,
+        bind_pipeline: PFN_vkCmdBindPipeline,
+        bind_vertices: PFN_vkCmdBindVertexBuffers,
+        bind_captured: PFN_vkCmdBindTransformFeedbackBuffersEXT,
+        begin_capture: PFN_vkCmdBeginTransformFeedbackEXT,
+        end_capture: PFN_vkCmdEndTransformFeedbackEXT,
+        draw: PFN_vkCmdDraw,
+    }
+
+    #[derive(Clone, Copy, Default)]
+    pub(crate) struct Fetcher {
+        module: VkShaderModule,
+        layout: VkPipelineLayout,
+        pass: VkRenderPass,
+        framebuffer: VkFramebuffer,
+        pipeline: VkPipeline,
+    }
+
+    pub(crate) struct Inputs<'a> {
+        pub(crate) strides: &'a [u32],
+        pub(crate) attributes: &'a [VkVertexInputAttributeDescription],
+    }
+
+    pub(crate) struct Draw {
+        pub(crate) fetcher: Fetcher,
+        pub(crate) bound: Vec<(Buffer, u64)>,
+        pub(crate) captured: (Buffer, u64),
+        pub(crate) count: u32,
+    }
+
+    impl Commands {
+        /// # Safety
+        /// The fetcher is `device`'s, and nothing uses it any more.
+        pub(super) unsafe fn destroy(&self, device: VkDevice, f: Fetcher) {
+            // SAFETY: by the caller.
+            unsafe {
+                (self.destroy_pipeline)(device, f.pipeline, null());
+                (self.destroy_framebuffer)(device, f.framebuffer, null());
+                (self.destroy_pass)(device, f.pass, null());
+                (self.destroy_layout)(device, f.layout, null());
+                (self.destroy_module)(device, f.module, null());
+            }
+        }
+
+        /// # Safety
+        /// `cmd` is recording, and what is drawn is of its device.
+        pub(super) unsafe fn record(&self, cmd: VkCommandBuffer, draw: &Draw) {
+            let (buffers, offsets): (Vec<_>, Vec<_>) =
+                draw.bound.iter().map(|&(b, at)| (b.handle, at)).unzip();
+            let mut begin: VkRenderPassBeginInfo = zeroed();
+            begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            begin.renderPass = draw.fetcher.pass;
+            begin.framebuffer = draw.fetcher.framebuffer;
+            (
+                begin.renderArea.extent.width,
+                begin.renderArea.extent.height,
+            ) = (1, 1);
+            let point = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            let (captured, at) = &draw.captured;
+            let n = buffers.len() as u32;
+            // SAFETY: by the caller.
+            unsafe {
+                (self.bind_captured)(cmd, 0, 1, &captured.handle, at, null());
+                (self.begin_pass)(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
+                (self.bind_pipeline)(cmd, point, draw.fetcher.pipeline);
+                (self.bind_vertices)(cmd, 0, n, buffers.as_ptr(), offsets.as_ptr());
+                (self.begin_capture)(cmd, 0, 0, null(), null());
+                (self.draw)(cmd, draw.count, 1, 0, 0);
+                (self.end_capture)(cmd, 0, 0, null(), null());
+                (self.end_pass)(cmd);
+            }
+        }
+    }
+
+    impl Gpu {
+        pub(crate) fn captures(&self) -> bool {
+            self.drawing.is_some()
+        }
+
+        pub(crate) fn vertices(&mut self, data: &[u8]) -> Result<Buffer, String> {
+            // SAFETY: no chain.
+            let made =
+                unsafe { self.make_buffer(data.len(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, null()) };
+            made.inspect(|&b| self.write(b, data))
+        }
+
+        pub(crate) fn captured(&mut self, bytes: usize) -> Result<Buffer, String> {
+            let usage = VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
+            // SAFETY: no chain.
+            unsafe { self.make_buffer(bytes, usage, null()) }
+        }
+
+        pub(crate) fn fetcher(&mut self, spv: &[u32], inputs: &Inputs) -> Result<Fetcher, String> {
+            let d = self.drawing.as_ref().ok_or("nothing is captured")?;
+            let mut f = Fetcher::default();
+            // SAFETY: the calls follow the API on the live device; what is made
+            // is kept for `reset` whether or not the rest is.
+            let made = unsafe { make_fetcher(d, self.device, &mut f, spv, inputs) };
+            self.fetchers.push(f);
+            made.map(|()| f)
+        }
+    }
+
+    /// # Safety
+    /// The module is valid, and its inputs are those given.
+    unsafe fn make_fetcher(
+        c: &Commands,
+        d: VkDevice,
+        f: &mut Fetcher,
+        spv: &[u32],
+        inputs: &Inputs,
+    ) -> Result<(), String> {
+        let mut module: VkShaderModuleCreateInfo = zeroed();
+        module.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        (module.codeSize, module.pCode) = (size_of_val(spv), spv.as_ptr());
+        let mut layout: VkPipelineLayoutCreateInfo = zeroed();
+        layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        let mut subpass: VkSubpassDescription = zeroed();
+        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        let mut pass: VkRenderPassCreateInfo = zeroed();
+        pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        (pass.subpassCount, pass.pSubpasses) = (1, &subpass);
+        let mut framebuffer: VkFramebufferCreateInfo = zeroed();
+        framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        [framebuffer.width, framebuffer.height, framebuffer.layers] = [1; 3];
+        let bindings: Vec<VkVertexInputBindingDescription> = (0..)
+            .zip(inputs.strides)
+            .map(|(binding, &stride)| {
+                let mut b: VkVertexInputBindingDescription = zeroed();
+                (b.binding, b.stride) = (binding, stride);
+                b
+            })
+            .collect();
+        let mut input: VkPipelineVertexInputStateCreateInfo = zeroed();
+        input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        input.vertexBindingDescriptionCount = bindings.len() as u32;
+        input.pVertexBindingDescriptions = bindings.as_ptr();
+        input.vertexAttributeDescriptionCount = inputs.attributes.len() as u32;
+        input.pVertexAttributeDescriptions = inputs.attributes.as_ptr();
+        let mut assembly: VkPipelineInputAssemblyStateCreateInfo = zeroed();
+        assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+        let mut raster: VkPipelineRasterizationStateCreateInfo = zeroed();
+        raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        (raster.rasterizerDiscardEnable, raster.lineWidth) = (1, 1.0);
+        // SAFETY: the calls follow the API, each on what the last made.
+        unsafe {
+            let made = (c.create_module)(d, &module, null(), &mut f.module);
+            ok(made, "vkCreateShaderModule")?;
+            let made = (c.create_layout)(d, &layout, null(), &mut f.layout);
+            ok(made, "vkCreatePipelineLayout")?;
+            let made = (c.create_pass)(d, &pass, null(), &mut f.pass);
+            ok(made, "vkCreateRenderPass")?;
+            framebuffer.renderPass = f.pass;
+            let made = (c.create_framebuffer)(d, &framebuffer, null(), &mut f.framebuffer);
+            ok(made, "vkCreateFramebuffer")?;
+            let mut stage: VkPipelineShaderStageCreateInfo = zeroed();
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            (stage.stage, stage.module) = (VK_SHADER_STAGE_VERTEX_BIT, f.module);
+            stage.pName = c"main".as_ptr();
+            let mut pipeline: VkGraphicsPipelineCreateInfo = zeroed();
+            pipeline.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+            (pipeline.stageCount, pipeline.pStages) = (1, &stage);
+            pipeline.pVertexInputState = &input;
+            pipeline.pInputAssemblyState = &assembly;
+            pipeline.pRasterizationState = &raster;
+            (pipeline.layout, pipeline.renderPass) = (f.layout, f.pass);
+            pipeline.basePipelineIndex = -1;
+            let made = (c.create_pipelines)(d, 0, 1, &pipeline, null(), &mut f.pipeline);
+            ok(made, "vkCreateGraphicsPipelines")
         }
     }
 }

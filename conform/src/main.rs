@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! stel-conform --icd LIB [--jobs N] [--only PREFIX] [--timeout S] [--out DIR]
-//!              [--streams DIR]
+//!              [--streams DIR] [--draws]
 //! stel-conform --icd LIB --case NAME       one case, its whole failure said
 //! ```
 //!
@@ -17,6 +17,9 @@
 //! `--streams` names a directory of H.264 streams (`*.h264`), which the
 //! `h264` family decodes, a case a stream in the order of their names.
 //! Without it the family has no cases.
+//!
+//! `--draws` says that the device draws, as the mock does not, and gives the
+//! `vertex` family its cases.
 
 mod bc;
 mod buffer;
@@ -27,6 +30,7 @@ mod modifier;
 mod program;
 mod seed;
 mod sync;
+mod vertex;
 mod vk;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -84,7 +88,7 @@ pub(crate) fn numbered(count: u64, run: fn(&mut Gpu, u64) -> Result<Verdict, Str
 
 type Lister = fn(&Gpu) -> Listed;
 
-const FAMILIES: [(&str, Lister); 11] = [
+const FAMILIES: [(&str, Lister); 12] = [
     ("modifier", modifier::cases),
     ("image", image::colour_cases),
     ("depth", image::depth_cases),
@@ -95,6 +99,7 @@ const FAMILIES: [(&str, Lister); 11] = [
     ("buffer", buffer::cases),
     ("sync", sync::cases),
     ("program", program::cases),
+    ("vertex", vertex::cases),
     ("h264", h264::cases),
 ];
 
@@ -107,6 +112,12 @@ fn lazy(name: &str) -> bool {
 
 /// The directory `--streams` names, and its streams.
 static STREAMS: OnceLock<(String, Vec<PathBuf>)> = OnceLock::new();
+
+static DRAWS: OnceLock<()> = OnceLock::new();
+
+pub(crate) fn draws() -> bool {
+    DRAWS.get().is_some()
+}
 
 pub(crate) fn streams() -> usize {
     STREAMS.get().map_or(0, |(_, all)| all.len())
@@ -181,6 +192,7 @@ fn options() -> Result<Options, String> {
                     .set((dir, all))
                     .map_err(|_| "--streams is given once")?;
             }
+            "--draws" => DRAWS.set(()).map_err(|()| "--draws is given once")?,
             "--worker" => o.worker = true,
             _ => return Err(format!("unknown argument {a}")),
         }
@@ -322,6 +334,7 @@ impl Lead<'_> {
         command
             .args(["--icd", &o.icd, "--worker"])
             .args(streams.into_iter().flatten())
+            .args(draws().then_some("--draws"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(log);

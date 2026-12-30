@@ -39,7 +39,7 @@ av1="python3 tools/extract-av1/extract.py --spec \$STEL_AV1_SPEC --check"
 h264="python3 tools/extract-h264/extract.py --spec \$STEL_H264_SPEC --check"
 discovery="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include -o $O/discovery core/testdata/navi48-discovery.c && $O/discovery > $O/discovery.bin && cmp $O/discovery.bin core/testdata/navi48-discovery.bin"
 vbios="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include -o $O/vbios core/testdata/navi48-vbios.c && $O/vbios > $O/vbios.bin && cmp $O/vbios.bin core/testdata/navi48-vbios.bin"
-conform="STEL_UNPROVEN=1 cargo run --quiet --package stel-conform -- --icd target/suite/libstel_mock.so --out $O"
+conform="STEL_UNPROVEN=1 cargo run --quiet --package stel-conform --"
 # The cts runs both wave sizes at once, each on half the cores: on all of
 # them, each case would take twice as long and the slowest would time out.
 half=$(($(nproc) / 2))
@@ -56,8 +56,8 @@ object|push|nix build .#module.obj --out-link $O/module && cargo lint object $O/
 extract|push|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $spirv & s=\$!; $isa & i=\$!; $av1 & a=\$!; $h264 & h=\$!; $discovery && $vbios; d=\$?; wait \$r && wait \$m && wait \$v && wait \$s && wait \$i && wait \$a && wait \$h && [ \$d = 0 ]
 proofs|push|proofs/extract.sh --check && proofs/build.sh
 cts|push|$cts
-card|gold|tools/cts/run --card --every \${1:-1}
-conform|push|cargo build --quiet --profile suite --package stel-mock && $conform/conform
+card|gold|tools/cts/run --card --every \${1:-1} && $conform --icd target/release/libstel_drm.so --draws --only vertex --jobs 1 --out $O/draws
+conform|push|cargo build --quiet --profile suite --package stel-mock && $conform --icd target/suite/libstel_mock.so --out $O/conform
 codec|push|cargo run --quiet --profile suite --package stel-codec-judge -- av1 \$STEL_AV1_VECTORS codec/judge/av1.txt && cargo run --quiet --profile suite --package stel-codec-judge -- h264 \$STEL_H264_VECTORS codec/judge/h264.txt --part
 argon|gold|nix build .#av1-argon --out-link $O/argon && cargo run --quiet --profile suite --package stel-codec-judge -- argon $O/argon codec/judge/argon.txt
 h264|gold|nix build .#h264-vectors --out-link $O/h264 && cargo run --quiet --profile suite --package stel-codec-judge -- h264 $O/h264 codec/judge/h264.txt
