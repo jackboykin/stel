@@ -195,7 +195,6 @@ struct Core<R: RawLock> {
     gmc: GmcConfig,
     books: Lock<level::Part, Books, R>,
     screen: Turn<level::Display, Screen, R>,
-    route: Option<Route>,
     dummy_dma: DmaBuf,
     hdp: Hdp,
     handoff_hash: u64,
@@ -315,6 +314,7 @@ struct Books {
 }
 
 struct Screen {
+    route: Option<Route>,
     lit: Display,
     scan: Option<Scan>,
     micro: Option<Micro>,
@@ -322,15 +322,14 @@ struct Screen {
 }
 
 impl Screen {
-    fn refresh<P: Platform>(
-        &mut self,
-        p: &P,
-        props: &DeviceProps,
-        gmc: &GmcConfig,
-        route: Option<Route>,
-    ) {
+    fn route(&self) -> Result<Route, Error> {
+        self.route
+            .ok_or(ErrorKind::Unsupported.at("a display route", 0u8, 0u8))
+    }
+
+    fn refresh<P: Platform>(&mut self, p: &P, props: &DeviceProps, gmc: &GmcConfig) {
         let (fb, vram) = (gmc.fb_base, props.vram_size_bytes);
-        let (lit, scan) = route
+        let (lit, scan) = (self.route)
             .and_then(|route| dcn4::lit_display(Bus::new(p, &props.ips), route, fb, vram))
             .unzip();
         (self.lit, self.scan) = (lit.unwrap_or_default(), scan);
@@ -598,12 +597,12 @@ impl<R: RawLock> Whole<R> {
             let books = Lock::make(&raw mut (*core_ptr).books);
             (&raw mut (*books).pasids).write(PasidMap::new());
             Turn::make(&raw mut (*core_ptr).screen).write(Screen {
+                route: None,
                 lit: Display::default(),
                 scan: None,
                 micro: None,
                 sink: None,
             });
-            (&raw mut (*core_ptr).route).write(None);
             (&raw mut (*core_ptr).dummy_dma).write(DmaBuf::empty());
             (&raw mut (*core_ptr).found).write(Found::Cold);
             (&raw mut (*ptr).end).write(End::new());
@@ -722,9 +721,9 @@ impl<R: RawLock> Whole<R> {
         f(&mut *self.smu.take(p, held).await).await
     }
 
-    fn shown(&self, lit: Display, scan: Option<Scan>) -> Showing {
+    fn shown(&self, route: Option<Route>, lit: Display, scan: Option<Scan>) -> Showing {
         let shows = self.live().is_ok() && lit.lit;
-        let pipe = (self.core.route.filter(|_| shows)).map(|route| Pipe {
+        let pipe = (route.filter(|_| shows)).map(|route| Pipe {
             lit,
             route,
             vram: self.scan_vram(),
@@ -738,13 +737,14 @@ impl<R: RawLock> Whole<R> {
         held: &mut Token<impl Before<level::Display>>,
     ) -> Showing {
         let screen = self.core.screen.take(p, held).await;
-        self.shown(screen.lit, screen.scan)
+        self.shown(screen.route, screen.lit, screen.scan)
     }
 
     pub fn showing(&mut self) -> Showing {
-        let screen = self.core.screen.get_mut();
-        let (lit, scan) = (screen.lit, screen.scan);
-        self.shown(lit, scan)
+        let &mut Screen {
+            route, lit, scan, ..
+        } = self.core.screen.get_mut();
+        self.shown(route, lit, scan)
     }
 
     fn scan_vram(&self) -> ScanVram {
@@ -755,6 +755,22 @@ impl<R: RawLock> Whole<R> {
         }
     }
 
+    /// Whether the display has a monitor. Dark and without one, it moves to a
+    /// connector that has.
+    pub async fn has_monitor<P: Platform>(
+        &self,
+        p: &P,
+        held: &mut Token<impl Before<level::Display>>,
+    ) -> Result<bool, Error> {
+        self.live()?;
+        let mut screen = self.core.screen.take(p, held).await;
+        let plugged = |route| self.plugged(p, self.core.display_connector(route)?);
+        if !screen.lit.lit && !plugged(screen.route()?)? {
+            screen.route = self.core.display_route(p);
+        }
+        plugged(screen.route()?)
+    }
+
     /// The sink's edid. A probe begins here, so the sink is read anew after.
     pub async fn edid<P: Platform>(
         &self,
@@ -763,8 +779,8 @@ impl<R: RawLock> Whole<R> {
         into: &mut [u8],
     ) -> Result<usize, Error> {
         self.live()?;
-        let connector = self.display_connector()?;
         let mut screen = self.core.screen.take(p, held).await;
+        let connector = self.core.display_connector(screen.route()?)?;
         screen.sink = None;
         edid::read(&mut self.core.aux(p, connector).await?, into).await
     }
@@ -776,10 +792,10 @@ impl<R: RawLock> Whole<R> {
         mode: &Mode,
     ) -> Result<(), Error> {
         self.live()?;
-        let caps = self
-            .sink(p, &mut *self.core.screen.take(p, held).await)
-            .await?;
-        self.links_for(mode, caps, None).map(|_| ())
+        let mut screen = self.core.screen.take(p, held).await;
+        let caps = self.sink(p, &mut screen).await?;
+        self.links_for(screen.route()?, mode, caps, None)
+            .map(|_| ())
     }
 
     /// The display's sink. Its caps change only with a plug or a pulse, and
@@ -788,15 +804,15 @@ impl<R: RawLock> Whole<R> {
         if let Some(caps) = screen.sink {
             return Ok(caps);
         }
-        let connector = self.display_connector()?;
+        let connector = self.core.display_connector(screen.route()?)?;
         let caps = Caps::read(&mut self.core.aux(p, connector).await?).await?;
         screen.sink = Some(caps);
         Ok(caps)
     }
 
     /// The link the display stands on, if the sink holds one.
-    async fn standing<P: Platform>(&self, p: &P) -> Result<Option<Link>, Error> {
-        let connector = self.display_connector()?;
+    async fn standing<P: Platform>(&self, p: &P, route: Route) -> Result<Option<Link>, Error> {
+        let connector = self.core.display_connector(route)?;
         if !self.phy_stands(p, connector)? {
             return Ok(None);
         }
@@ -807,12 +823,12 @@ impl<R: RawLock> Whole<R> {
 
     fn links_for(
         &self,
+        route: Route,
         mode: &Mode,
         caps: Caps,
         standing: Option<Link>,
     ) -> Result<List<Link, { train::TRIES }>, Error> {
-        let route = self.core.route()?;
-        let connector = self.core.connector(self.display_connector()?)?;
+        let connector = (self.core).connector(self.core.display_connector(route)?)?;
         let t = mode.timing;
         dcn4::validate_timing(route, mode)?;
         let bits = dcn4::PIXEL_BITS;
@@ -837,7 +853,7 @@ impl<R: RawLock> Whole<R> {
         connector: Connector,
         target: Option<(&Target, Plane)>,
     ) -> Result<(), Error> {
-        let route = self.core.route()?;
+        let route = screen.route()?;
         // A picture scaled from another surface, as the firmware may leave,
         // is blanked, for the planner to show the one asked for.
         let bus = self.core.bus(p);
@@ -877,7 +893,7 @@ impl<R: RawLock> Whole<R> {
         let mut screen = self.core.screen.take(p, held).await;
         let (screen, held) = screen.parts();
         let settled = self.settle_screen(p, held, screen, shown).await;
-        (settled, self.shown(screen.lit, screen.scan))
+        (settled, self.shown(screen.route, screen.lit, screen.scan))
     }
 
     async fn settle_screen<P: Platform>(
@@ -888,7 +904,8 @@ impl<R: RawLock> Whole<R> {
         shown: Option<(&Mode, Scanout)>,
     ) -> Result<bool, Error> {
         self.live()?;
-        let connector = self.core.connector(self.display_connector()?)?;
+        let route = screen.route()?;
+        let connector = (self.core).connector(self.core.display_connector(route)?)?;
         let plugged = dcn4::plugged(self.core.bus(p), &connector)?;
         let Some((mode, scanout)) = shown.filter(|_| plugged) else {
             self.settle_pipe(p, held, screen, connector, None).await?;
@@ -897,8 +914,8 @@ impl<R: RawLock> Whole<R> {
         };
         screen.sink = None;
         let caps = self.sink(p, screen).await?;
-        let standing = self.standing(p).await?;
-        let links = self.links_for(mode, caps, standing)?;
+        let standing = self.standing(p, route).await?;
+        let links = self.links_for(route, mode, caps, standing)?;
         let t = mode.timing;
         let plane = (self.scan_vram()).surface_at(p, [t.h.active, t.v.active], scanout)?;
 
@@ -944,10 +961,6 @@ impl<R: RawLock> Whole<R> {
         }
         self.core.refresh_display(p, screen);
         refused.map_or(Ok(false), Err)
-    }
-
-    pub fn display_connector(&self) -> Result<usize, Error> {
-        self.core.display_connector()
     }
 
     /// On the display's own mailbox of the smu, not the one the smu's turn
@@ -2135,20 +2148,14 @@ impl<R: RawLock> Core<R> {
         Aux::open(self.bus(p), &connector).await
     }
 
-    fn route(&self) -> Result<Route, Error> {
-        self.route
-            .ok_or(ErrorKind::Unsupported.at("a display route", 0u8, 0u8))
-    }
-
-    fn display_connector(&self) -> Result<usize, Error> {
-        let be = self.route()?.be;
+    fn display_connector(&self, Route { be, .. }: Route) -> Result<usize, Error> {
         (self.props.connectors.as_slice().iter())
             .position(|c| c.phy == be)
             .ok_or(ErrorKind::Unsupported.at("a connector on the display's route", be, 0u8))
     }
 
     fn refresh_display<P: Platform>(&self, p: &P, screen: &mut Screen) {
-        screen.refresh(p, &self.props, &self.gmc, self.route);
+        screen.refresh(p, &self.props, &self.gmc);
     }
 
     /// The route of the first displayport a monitor is plugged into, else
@@ -2195,11 +2202,11 @@ impl<R: RawLock> Core<R> {
     /// The dark plan short of the phy, which needs the microcontroller: a step
     /// runs only once those it needs are done.
     async fn end_display<P: Platform>(&mut self, p: &P) -> Result<(), Error> {
-        let route = self.route()?;
+        let route = self.screen.get_mut().route()?;
         dcn4::blank_picture(self.bus(p), route).await?;
         dcn4::stop_stream(self.bus(p), route).await?;
         let slept = async {
-            let c = self.display_connector()?;
+            let c = self.display_connector(route)?;
             caps::power_down(&mut self.aux(p, c).await?).await
         }
         .await;
@@ -2209,7 +2216,7 @@ impl<R: RawLock> Core<R> {
 
     async fn shutdown_core<P: Platform>(&mut self, p: &P, needs_reset: bool) -> Result<(), Error> {
         self.darken(p).await;
-        self.route = None;
+        self.screen.get_mut().route = None;
         let reset = if needs_reset {
             smu14::mode1_reset(self.bus(p)).await
         } else {
@@ -2246,9 +2253,10 @@ impl<R: RawLock> Core<R> {
     async fn settle_display<P: Platform>(&mut self, p: &P, arena: Arena) -> Result<(), Error> {
         dcn4::guard_bus(self.bus(p));
         let lit = dcn4::lit_route(self.bus(p));
-        self.route = lit.or_else(|| self.display_route(p));
+        let route = lit.or_else(|| self.display_route(p));
         let screen = self.screen.get_mut();
-        screen.refresh(p, &self.props, &self.gmc, self.route);
+        screen.route = route;
+        screen.refresh(p, &self.props, &self.gmc);
         let shown = screen.lit;
         if shown.lit && arena.overlaps_surface(shown.surface) {
             self.darken(p).await;

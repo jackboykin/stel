@@ -3728,6 +3728,61 @@ fn a_reset_cards_display_is_lit_from_nothing() {
 }
 
 #[test]
+fn a_monitor_that_comes_after_bring_up_is_found_on_any_port() {
+    for (connector, line) in AUX_OF.into_iter().enumerate() {
+        let card = MockPlatform::new(false, false);
+        card.plug(0, 2, None);
+        let mut dev = Device::bring_up(card.clone()).expect("bring-up");
+        assert_eq!(dev.has_monitor(), Ok(false));
+
+        let monitor = Sink::monitor(Sink::edid_of(2));
+        card.plug(line, connector as u8, Some(monitor.clone()));
+        card.delay_us(80_000);
+        assert_eq!(dev.has_monitor(), Ok(true));
+        let mut edid = [0; 2 * BLOCK];
+        assert_eq!(dev.edid(&mut edid), Ok(2 * BLOCK));
+        assert_eq!(edid[..], monitor.edid[..]);
+        let shown = Scanout {
+            vram_offset: dev.props().vram_size_bytes / 2,
+            ..SVGA_SURFACE
+        };
+        assert_eq!(dev.settle_display(Some((&SVGA_72, shown))), Ok(true));
+        assert_eq!(dev.display_connector(), Ok(connector));
+        assert_eq!(card.take_refused(), None);
+        card.assert_never_violated();
+        dev.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn a_display_follows_its_monitor_only_while_dark() {
+    let Watching { mut dev, .. } = watching();
+    let card = dev.platform().clone();
+    let plug = |connector: usize, up: bool| {
+        let monitor = up.then(|| Sink::monitor(Sink::edid_of(2)));
+        card.plug(AUX_OF[connector], connector as u8, monitor);
+        card.delay_us(100_000);
+    };
+    for [from, to] in [[2, 1], [1, 0], [0, 2]] {
+        assert_eq!(dev.settle_display(Some((&SVGA_72, SVGA_SURFACE))), Ok(true));
+        plug(from, false);
+        plug(to, true);
+        assert_eq!(dev.has_monitor(), Ok(false));
+        assert_eq!(dev.settle_display(None), Ok(false));
+        assert_eq!(dev.has_monitor(), Ok(true));
+        assert_eq!(dev.display_connector(), Ok(to));
+
+        plug(from, true);
+        assert_eq!(dev.has_monitor(), Ok(true));
+        assert_eq!(dev.display_connector(), Ok(to));
+        plug(from, false);
+    }
+    assert_eq!(card.take_refused(), None);
+    card.assert_never_violated();
+    dev.shutdown().unwrap();
+}
+
+#[test]
 fn the_lit_display_is_retimed_to_a_mode_its_link_carries() {
     let card = MockPlatform::new(false, true);
     card.plug(0, 2, Some(Sink::monitor(Sink::edid_of(2))));

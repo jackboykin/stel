@@ -672,8 +672,8 @@ extern "C" fn stel_card_edid(p: *mut Card, buf: *mut u8, len: usize) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn stel_card_plugged(p: *mut Card) -> c_int {
-    let plugged = card(p).ask(Op::Plugged, async |kp, whole, _, _, _| {
-        whole.plugged(kp, whole.display_connector()?)
+    let plugged = card(p).ask(Op::Plugged, async |kp, whole, _, held, _| {
+        whole.has_monitor(kp, held).await
     });
     code(plugged.map(c_int::from))
 }

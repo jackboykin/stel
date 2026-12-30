@@ -91,8 +91,14 @@ impl<P: Host> Device<P> {
         self.run(async |p, whole, _, free| whole.settle_display(p, free, shown).await.0)
     }
 
-    pub(crate) fn display_connector(&self) -> Result<usize, Error> {
-        self.whole.display_connector()
+    pub(crate) fn has_monitor(&mut self) -> Result<bool, Error> {
+        self.run(async |p, whole, _, free| whole.has_monitor(p, free).await)
+    }
+
+    pub(crate) fn display_connector(&mut self) -> Result<usize, Error> {
+        let core = &mut self.whole.core;
+        let route = core.screen.get_mut().route()?;
+        core.display_connector(route)
     }
 
     pub(crate) fn submit(&self, ring: &mut Ring, ibs: &[IndirectBuffer]) -> Result<u64, Error> {
