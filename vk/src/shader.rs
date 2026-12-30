@@ -6,7 +6,7 @@ use std::sync::Arc;
 use stel_compiler::gfx12::raw;
 use stel_compiler::{
     CompileError, ComputeShader, MAX_PUSH_CONSTANT_BYTES, PipelineLayoutDesc, PixelShader, Regs,
-    Source, Spec, SpecEntry, VertexShader, WaveSize, compile_compute, compile_geometry,
+    Source, Spec, SpecEntry, VertexShader, WaveSize, case, compile_compute, compile_geometry,
     compile_pixel, compile_vertex,
 };
 use stel_core::error::{Error, ErrorKind};
@@ -62,7 +62,7 @@ pub(crate) trait Shader: Clone {
     const STAGE: &str;
 
     fn kept(entries: &mut Entries) -> &mut HashMap<ShaderKey, Self>;
-    fn compile(stage: &Stage, spec: &Spec, layout: &PipelineLayoutDesc) -> Compiled<Self>;
+    fn compile(key: &ShaderKey) -> Compiled<Self>;
 }
 
 impl Shader for ComputeShader {
@@ -72,14 +72,15 @@ impl Shader for ComputeShader {
         &mut entries.compute
     }
 
-    fn compile(stage: &Stage, spec: &Spec, layout: &PipelineLayoutDesc) -> Compiled<Self> {
-        if raw::shape(stage.spirv).is_some()
+    fn compile(key: &ShaderKey) -> Compiled<Self> {
+        let Source { spirv, entry, spec } = key.source();
+        if raw::shape(spirv).is_some()
             && super::cmd::asked("STEL_RAW_CODE")
-            && let Some(code) = raw::compute(stage.spirv)
+            && let Some(code) = raw::compute(spirv)
         {
             return code;
         }
-        compile_compute(stage.spirv, stage.entry, spec, layout, stage.wave)
+        compile_compute(spirv, entry, &spec, &key.layout, key.stage.wave)
     }
 }
 
@@ -90,11 +91,12 @@ impl Shader for VertexShader {
         &mut entries.vertex
     }
 
-    fn compile(stage: &Stage, spec: &Spec, layout: &PipelineLayoutDesc) -> Compiled<Self> {
-        let Some(next) = stage.geometry.as_deref() else {
-            return compile_vertex(stage.spirv, stage.entry, spec, layout);
-        };
-        compile_geometry(&stage.source(*spec), &next.source(next.spec()), layout)
+    fn compile(key: &ShaderKey) -> Compiled<Self> {
+        let own = key.source();
+        match &key.stage.geometry {
+            Some(next) => compile_geometry(&own, &next.source(), &key.layout),
+            None => compile_vertex(own.spirv, own.entry, &own.spec, &key.layout),
+        }
     }
 }
 
@@ -105,8 +107,9 @@ impl Shader for PixelShader {
         &mut entries.pixel
     }
 
-    fn compile(stage: &Stage, spec: &Spec, layout: &PipelineLayoutDesc) -> Compiled<Self> {
-        compile_pixel(stage.spirv, stage.entry, spec, layout)
+    fn compile(key: &ShaderKey) -> Compiled<Self> {
+        let Source { spirv, entry, spec } = key.source();
+        compile_pixel(spirv, entry, &spec, &key.layout)
     }
 }
 
@@ -132,10 +135,10 @@ fn regs_asked() -> Regs {
     })
 }
 
-fn dump_shader(stage: &str, spirv: &[u32], entry: &str, spec: &Spec, layout: &PipelineLayoutDesc) {
+fn dump_shader(stage: &str, source: &Source, layout: &PipelineLayoutDesc) {
     super::cmd::dump("STEL_DUMP_SHADERS", || {
-        let case = stel_compiler::case::Pipeline::text(stage, entry, spec, layout);
-        let spv: Vec<u8> = spirv.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let case = case::Pipeline::text(stage, source.entry, &source.spec, layout);
+        let spv: Vec<u8> = source.spirv.iter().flat_map(|w| w.to_le_bytes()).collect();
         // FNV-1a.
         let hash = (spv.iter().chain(case.as_bytes())).fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
             (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
@@ -301,65 +304,63 @@ impl Create<VkPipelineLayoutCreateInfo> for PipelineLayout {
     }
 }
 
-pub(crate) struct Stage<'a> {
-    spirv: &'a [u32],
-    entry: &'a str,
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct Stage {
+    spirv: Vec<u32>,
+    entry: String,
     entries: Vec<SpecEntry>,
-    data: &'a [u8],
+    data: Vec<u8>,
     wave: WaveSize,
-    geometry: Option<Box<Stage<'a>>>,
+    geometry: Option<Box<Stage>>,
 }
 
-impl<'a> Stage<'a> {
-    const EMPTY_PIXEL: Self = Self {
-        spirv: DUMMY_PS_SPIRV,
-        entry: "main",
-        entries: Vec::new(),
-        data: &[],
-        wave: WaveSize::W32,
-        geometry: None,
-    };
-
-    fn spec(&self) -> Spec<'_> {
-        Spec {
-            entries: &self.entries,
-            data: self.data,
-            regs: regs_asked(),
-            primitive_id: false,
-            split_inputs: 0,
+impl Stage {
+    pub(crate) fn main(spirv: &[u32], wave: WaveSize) -> Self {
+        Self {
+            spirv: spirv.to_vec(),
+            entry: "main".to_owned(),
+            entries: Vec::new(),
+            data: Vec::new(),
+            wave,
+            geometry: None,
         }
     }
 
-    fn source<'s>(&'s self, spec: Spec<'s>) -> Source<'s> {
+    fn source(&self) -> Source<'_> {
         Source {
-            spirv: self.spirv,
-            entry: self.entry,
-            spec,
+            spirv: &self.spirv,
+            entry: &self.entry,
+            spec: Spec {
+                entries: &self.entries,
+                data: &self.data,
+                regs: regs_asked(),
+                ..Spec::default()
+            },
         }
-    }
-
-    fn key(&self, spec: &Spec, layout: &PipelineLayoutDesc) -> ShaderKey {
-        let mut key = ShaderKey::new(self.spirv, self.entry, spec, layout, self.wave);
-        let next = self.geometry.as_ref();
-        key.geometry = next.map(|next| Box::new(next.key(&next.spec(), layout)));
-        key
     }
 
     /// # Safety
     /// `s` is a valid stage naming this driver's module or chaining one's info.
-    unsafe fn of(s: &'a VkPipelineShaderStageCreateInfo, wave: WaveSize) -> Self {
+    unsafe fn of(s: &VkPipelineShaderStageCreateInfo, wave: WaveSize) -> Self {
         // SAFETY: per the contract above.
         unsafe {
             let (entries, data) = stage_spec(s);
+            let entry = CStr::from_ptr(s.pName).to_str().unwrap_or("main");
             Self {
-                spirv: stage_spirv(s),
-                entry: CStr::from_ptr(s.pName).to_str().unwrap_or("main"),
+                entry: entry.to_owned(),
                 entries,
-                data,
-                wave,
-                geometry: None,
+                data: data.to_vec(),
+                ..Self::main(stage_spirv(s), wave)
             }
         }
+    }
+}
+
+impl ShaderKey {
+    fn source(&self) -> Source<'_> {
+        let mut source = self.stage.source();
+        source.spec.primitive_id = self.primitive_id;
+        source
     }
 }
 
@@ -381,33 +382,22 @@ impl Maker<'_> {
         }
     }
 
-    fn shader<S: Shader>(
-        &self,
-        stage: &Stage,
-        layout: &PipelineLayoutDesc,
-        primitive_id: bool,
-        cached: bool,
-    ) -> Result<S, VkResult> {
-        let spec = Spec {
-            primitive_id,
-            ..stage.spec()
-        };
-        let key = stage.key(&spec, layout);
+    fn shader<S: Shader>(&self, key: &ShaderKey, cached: bool) -> Result<S, VkResult> {
         let own = (!cached).then_some(&self.dev.shader_cache);
         let mut caches = self.cache.into_iter().chain(own);
-        if let Some(shader) = caches.find_map(|c| c.get(&key)) {
+        if let Some(shader) = caches.find_map(|c| c.get(key)) {
             return Ok(shader);
         }
         if cached {
             return Err(VK_PIPELINE_COMPILE_REQUIRED);
         }
-        if !core::ptr::eq(stage.spirv, DUMMY_PS_SPIRV) {
-            dump_shader(S::STAGE, stage.spirv, stage.entry, &spec, layout);
-            if let Some(next) = &stage.geometry {
-                dump_shader("geometry", next.spirv, next.entry, &next.spec(), layout);
+        if key.stage.spirv != DUMMY_PS_SPIRV {
+            dump_shader(S::STAGE, &key.source(), &key.layout);
+            if let Some(next) = &key.stage.geometry {
+                dump_shader("geometry", &next.source(), &key.layout);
             }
         }
-        let shader = refusing(|| S::compile(stage, &spec, layout)).map_err(|e| {
+        let shader = refusing(|| S::compile(key)).map_err(|e| {
             eprintln!("[stel-vk] compiler ({}): {e}", S::STAGE);
             VK_ERROR_UNKNOWN
         })?;
@@ -433,7 +423,7 @@ impl Maker<'_> {
             })?;
             (Stage::of(&info.stage, wave), bounded(info.layout)?)
         };
-        let shader: ComputeShader = self.shader(&stage, &layout, false, cached)?;
+        let shader: ComputeShader = self.shader(&ShaderKey::new(stage, layout), cached)?;
         let code = upload_code(self.dev, &shader.code)?;
         Ok(Pipeline::Compute(ComputePipeline { shader, code }))
     }
@@ -468,11 +458,19 @@ impl Maker<'_> {
             return Err(VK_ERROR_UNKNOWN);
         };
         vertex.geometry = geometry;
-        let ps: PixelShader = match pixel {
-            Some(stage) => self.shader(&stage, &layout, false, cached),
-            None => self.shader(&Stage::EMPTY_PIXEL, &Default::default(), false, cached),
-        }?;
-        let vs: VertexShader = self.shader(&vertex, &layout, ps.primitive_id(), cached)?;
+        let pixel = match pixel {
+            Some(stage) => ShaderKey::new(stage, layout.clone()),
+            None => {
+                let nothing = Stage::main(DUMMY_PS_SPIRV, WaveSize::W32);
+                ShaderKey::new(nothing, PipelineLayoutDesc::default())
+            }
+        };
+        let ps: PixelShader = self.shader(&pixel, cached)?;
+        let vertex = ShaderKey {
+            primitive_id: ps.primitive_id(),
+            ..ShaderKey::new(vertex, layout)
+        };
+        let vs: VertexShader = self.shader(&vertex, cached)?;
         // SAFETY: as above.
         let (mut draw, dynamic) = unsafe { draw_state(info) }?;
         // A shader that names its sample shades every one of them.

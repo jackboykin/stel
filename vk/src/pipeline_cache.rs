@@ -1,15 +1,13 @@
 use core::ffi::c_void;
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use stel_compiler::{
-    ComputeShader, PipelineLayoutDesc, PixelShader, Regs, Spec, SpecEntry, VertexShader, WaveSize,
-};
+use stel_compiler::{ComputeShader, PipelineLayoutDesc, PixelShader, VertexShader};
 
 use super::device::Device;
 use super::handle::{Create, dispatchable, handle, slice};
 use super::physical::properties;
-use super::shader::Shader;
+use super::shader::{Shader, Stage};
 use super::vk_defs::{
     VK_INCOMPLETE, VK_PIPELINE_CACHE_HEADER_VERSION_ONE, VK_SUCCESS, VkDevice, VkPipelineCache,
     VkPipelineCacheCreateInfo, VkPipelineCacheHeaderVersionOne, VkResult,
@@ -17,35 +15,17 @@ use super::vk_defs::{
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ShaderKey {
-    spirv: Vec<u32>,
-    entry: String,
-    spec_entries: Vec<SpecEntry>,
-    spec_data: Vec<u8>,
-    layout: PipelineLayoutDesc,
-    wave: WaveSize,
-    regs: Regs,
-    primitive_id: bool,
-    pub(crate) geometry: Option<Box<ShaderKey>>,
+    pub stage: Arc<Stage>,
+    pub layout: PipelineLayoutDesc,
+    pub primitive_id: bool,
 }
 
 impl ShaderKey {
-    pub(crate) fn new(
-        spirv: &[u32],
-        entry: &str,
-        spec: &Spec,
-        layout: &PipelineLayoutDesc,
-        wave: WaveSize,
-    ) -> Self {
+    pub(crate) fn new(stage: Stage, layout: PipelineLayoutDesc) -> Self {
         Self {
-            spirv: spirv.to_vec(),
-            entry: entry.to_owned(),
-            spec_entries: spec.entries.to_vec(),
-            spec_data: spec.data.to_vec(),
-            layout: layout.clone(),
-            wave,
-            regs: spec.regs,
-            primitive_id: spec.primitive_id,
-            geometry: None,
+            stage: Arc::new(stage),
+            layout,
+            primitive_id: false,
         }
     }
 }
@@ -159,16 +139,14 @@ pub(crate) unsafe extern "system" fn merge_pipeline_caches(
 
 #[cfg(test)]
 mod tests {
+    use stel_compiler::WaveSize;
     use stel_compiler::gfx12::raw;
 
     use super::*;
 
     #[test]
     fn a_cached_shader_answers_only_for_its_wave() {
-        let key = |wave| {
-            let layout = PipelineLayoutDesc::default();
-            ShaderKey::new(&[1, 2, 3], "main", &Spec::default(), &layout, wave)
-        };
+        let key = |wave| ShaderKey::new(Stage::main(&[1, 2, 3], wave), Default::default());
         assert!(key(WaveSize::W32) == key(WaveSize::W32));
         assert!(key(WaveSize::W32) != key(WaveSize::W64));
         let cache = PipelineCache::empty();
