@@ -445,7 +445,7 @@ fn emit_packets(w: &mut Regs, st: &State, res: &DrawResources, draw: Draw) -> Re
         let desc = attr_ring(res.rings_va, res.rings_bytes, params);
         user.set(w, ud.attr_ring, &desc)?;
     }
-    user.set_sets(w, &ud.sets, st)?;
+    user.set_sets(w, &ud.sets, &st.graphics_sets)?;
     user.set_va(w, ud.vertex_table, res.vertex_table_va)?;
     user.set_va(w, ud.xfb, res.xfb_table_va)?;
     let (base_vertex, base_instance) = match draw {
@@ -477,7 +477,7 @@ fn emit_packets(w: &mut Regs, st: &State, res: &DrawResources, draw: Draw) -> Re
     };
     let ud = &res.pipe.ps.user_data;
     user.set_va(w, Some(ud.epilog_pc), res.tail.va)?;
-    user.set_sets(w, &ud.sets, st)?;
+    user.set_sets(w, &ud.sets, &st.graphics_sets)?;
     user.set_push(w, ud.push, st, res.ps_push_va)?;
     user.set(w, ud.view_index, &[res.view])?;
     let ms = &st.draw.multisample;

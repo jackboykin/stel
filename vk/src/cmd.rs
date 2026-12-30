@@ -92,12 +92,15 @@ pub(crate) struct CommandPool {
     buffers: Vec<VkCommandBuffer>,
 }
 
+pub(crate) type BoundSets = [u64; MAX_BOUND_SETS as usize];
+
 #[derive(Clone, Copy)]
 pub(crate) struct State {
     pub compute: Option<Held<ComputePipeline>>,
     pub graphics: Option<Held<GraphicsPipeline>>,
     pub push: [u8; MAX_PUSH_CONSTANT_BYTES as usize],
-    pub sets: [u64; MAX_BOUND_SETS as usize],
+    pub graphics_sets: BoundSets,
+    pub compute_sets: BoundSets,
     pub rendering: Option<Rendering>,
     pub draw: DrawState,
     pub vertex_buffers: [Bound; MAX_VBS as usize],
@@ -118,7 +121,8 @@ impl Default for State {
             compute: None,
             graphics: None,
             push: [0; MAX_PUSH_CONSTANT_BYTES as usize],
-            sets: [0; MAX_BOUND_SETS as usize],
+            graphics_sets: BoundSets::default(),
+            compute_sets: BoundSets::default(),
             rendering: None,
             draw: DrawState::default(),
             vertex_buffers: [Bound::default(); MAX_VBS as usize],
@@ -1122,7 +1126,7 @@ pub(crate) fn dispatch(c: &mut CommandBuffer, groups: Groups) {
 
 pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
     h: VkCommandBuffer,
-    _point: VkPipelineBindPoint,
+    point: VkPipelineBindPoint,
     _layout: VkPipelineLayout,
     first: u32,
     n: u32,
@@ -1135,7 +1139,7 @@ pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
     let (c, offsets) = unsafe { (cb(h), slice(dyn_offsets, ndyn)) };
     let mut taken = 0;
     for i in 0..n as usize {
-        if first as usize + i >= c.state.sets.len() {
+        if first as usize + i >= MAX_BOUND_SETS as usize {
             return c.fail(VK_ERROR_UNKNOWN, "descriptor set index past the limit");
         }
         // SAFETY: as above.
@@ -1162,7 +1166,11 @@ pub(crate) unsafe extern "system" fn cmd_bind_descriptor_sets(
                 Err(r) => return c.fail(r, "no memory for a dynamic set's copy"),
             }
         };
-        c.state.sets[first as usize + i] = va;
+        let bound = match point {
+            VK_PIPELINE_BIND_POINT_COMPUTE => &mut c.state.compute_sets,
+            _ => &mut c.state.graphics_sets,
+        };
+        bound[first as usize + i] = va;
     }
 }
 

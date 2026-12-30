@@ -500,7 +500,7 @@ fn dispatch_copy(
         compute: Some(pipe),
         ..*c.state
     };
-    st.sets[0] = set_va;
+    st.compute_sets[0] = set_va;
     set_push(&mut st, push);
     let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8), extent[2]];
     c.with_state(st, |c| dispatch(c, groups.into()));

@@ -11,7 +11,7 @@ use stel_core::pm4_fields::{PFP_SET_BASE_BASE_INDEX, PFP_SET_BASE_BASE_INDEX_PAT
 use stel_core::reg::Reg;
 
 use super::regs::Regs;
-use crate::cmd::State;
+use crate::cmd::{BoundSets, State};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Grid {
@@ -61,10 +61,10 @@ impl UserData {
         &self,
         w: &mut Regs,
         sgprs: &[Option<u8>],
-        st: &State,
+        bound: &BoundSets,
     ) -> Result<(), Error> {
-        let mut sets = sgprs.iter().zip(st.sets);
-        sets.try_for_each(|(&sgpr, va)| self.set_va(w, sgpr, va))
+        let mut sets = sgprs.iter().zip(bound);
+        sets.try_for_each(|(&sgpr, &va)| self.set_va(w, sgpr, va))
     }
 
     pub(crate) fn set_push(
@@ -160,7 +160,7 @@ pub(crate) fn emit_dispatch(
         count: MAX_COMPUTE_USER_SGPRS,
     };
     let ud = &s.user_data;
-    user.set_sets(w, &ud.sets, st)?;
+    user.set_sets(w, &ud.sets, &st.compute_sets)?;
     user.set_push(w, ud.push, st, ds.push_va)?;
 
     let wave32 = match s.wave {
@@ -274,7 +274,7 @@ mod tests {
             count: 15,
         });
         let mut st = State::default();
-        st.sets[1] = 0x0000_0081_2345_6780;
+        st.compute_sets[1] = 0x0000_0081_2345_6780;
         for (i, b) in st.push.iter_mut().enumerate() {
             *b = i as u8;
         }
