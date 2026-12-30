@@ -19,6 +19,7 @@ use super::xfb::{Capture, Feed, Kept, LDS_LIMIT, SCRATCH, SUBGROUP_LIMIT, Source
 use super::{AddrExpr, LowerCtx, LoweredVal, LoweredVertex, Mem, Ptr};
 use crate::ir::{Addr, Bank, BinOp, BlockId, BufAtomic, CmpOp, Op, Term, UnOp, Val, ValInfo};
 use crate::record::{CompileError, PipelineLayoutDesc, Prim, Subgroup};
+use crate::spec::Spec;
 use crate::spirv::{Lay, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 
@@ -234,8 +235,9 @@ pub fn lower_geometry(
     [(vs, vs_entry), (gs, gs_entry)]: [(&SpvModule, &str); 2],
     layout: &PipelineLayoutDesc,
     rows: u8,
-    primitive_id: bool,
+    spec: &Spec,
 ) -> Result<LoweredVertex, CompileError> {
+    let primitive_id = spec.primitive_id;
     let mut sgprs = UserSgprs::default();
     let vs = Stage::new(vs, spv::EXEC_MODEL_VERTEX, "vertex", vs_entry, &mut sgprs)?;
     let model = spv::EXEC_MODEL_GEOMETRY;
@@ -255,7 +257,7 @@ pub fn lower_geometry(
         names(spv::STORAGE_INPUT, spv::BUILTIN_PRIMITIVEID).into()
     };
 
-    let face = Interface::new(&vs, &gs, sgprs, layout, &cap, primitive_id, last_prim_vgpr)?;
+    let face = Interface::new(&vs, &gs, sgprs, layout, &cap, spec, last_prim_vgpr)?;
     let given = Kept::packed(0, given(&gs, &cap, layered, primitive_id));
     let captures = !cap.dwords.is_empty();
     let plan = Plan::new(shape, Taken::new(&vs, &gs)?, given, captures)?;

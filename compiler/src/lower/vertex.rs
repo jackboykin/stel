@@ -1,5 +1,5 @@
+use alloc::format;
 use alloc::vec::Vec;
-use alloc::{format, vec};
 
 use super::stage::{Located, UserSgprs, entry_point, located};
 use super::xfb::{Capture, Kept, SCRATCH, Source};
@@ -7,9 +7,10 @@ use super::{Analysis, LowerCtx, LoweredVal, LoweredVertex, Ptr, analyze, reach};
 use crate::gfx12::encode::{EXP_POS0, EXP_PRIM};
 use crate::ir::{Addr, BinOp, BlockId, CmpOp, Function, Op, Term, Val, ValInfo};
 use crate::record::{
-    CompileError, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc, Prim, Subgroup, VERTEX_ENTRY_DWORDS,
-    VertexUserData,
+    CompileError, MAX_GRAPHICS_USER_SGPRS, PipelineLayoutDesc, Prim, SPLIT_ENTRY_DWORDS, Subgroup,
+    VERTEX_ENTRY_DWORDS, VertexUserData,
 };
+use crate::spec::Spec;
 use crate::spirv::{SpvFunc, SpvModule, SpvType};
 use crate::spirv_defs as spv;
 
@@ -100,6 +101,7 @@ pub(super) struct Interface {
     pub user_data: VertexUserData,
     fetched: Vec<Located>,
     pub inputs: u32,
+    split_inputs: u32,
     pub outputs: Vec<u8>,
     pub prim_param: Option<u8>,
     pub uses_instance_id: bool,
@@ -113,9 +115,10 @@ impl Interface {
         mut sgprs: UserSgprs,
         layout: &PipelineLayoutDesc,
         capture: &Capture,
-        primitive_id: bool,
+        spec: &Spec,
         last_prim_vgpr: u8,
     ) -> Result<Self, CompileError> {
+        let primitive_id = spec.primitive_id;
         let fetched = first.fetched()?;
         let inputs = (fetched.iter()).fold(0u32, |m, share| m | 1 << share.location);
         let mut outputs: Vec<u8> = last.outputs.iter().map(|share| share.location).collect();
@@ -160,6 +163,7 @@ impl Interface {
             user_data,
             fetched,
             inputs,
+            split_inputs: spec.split_inputs & inputs,
             outputs,
             prim_param,
             uses_instance_id,
@@ -200,7 +204,7 @@ pub fn lower_vertex(
     entry_name: &str,
     layout: &PipelineLayoutDesc,
     rows: u8,
-    primitive_id: bool,
+    spec: &Spec,
 ) -> Result<LoweredVertex, CompileError> {
     let mut sgprs = UserSgprs::default();
     let vs = Stage::new(
@@ -217,8 +221,8 @@ pub fn lower_vertex(
         sgprs,
         layout,
         &capture,
-        primitive_id,
-        primitive_id.into(),
+        spec,
+        spec.primitive_id.into(),
     )?;
     let mut func = face.function();
     func.lds_bytes = capture.lds_bytes();
@@ -253,8 +257,13 @@ struct Ring {
     off: Val,
 }
 
+fn width_of(shares: &[Located]) -> u8 {
+    let ends = shares.iter().map(|s| s.component + s.comps);
+    ends.max().unwrap_or(1) as u8
+}
+
 struct VertexAttrRsrc {
-    rsrc: Val,
+    rsrcs: Vec<Val>,
     step: Val,
 }
 
@@ -366,15 +375,22 @@ impl LowerCtx<'_> {
         let mut attrs = Vec::with_capacity(face.fetched.len());
         if let Some(table) = table {
             for shares in face.fetched.chunk_by(|a, b| a.location == b.location) {
-                let at = i32::from(shares[0].location) * VERTEX_ENTRY_DWORDS as i32 * 4;
+                let location = shares[0].location;
+                let bytes = 4 * match face.split_inputs {
+                    0 => VERTEX_ENTRY_DWORDS,
+                    _ => SPLIT_ENTRY_DWORDS,
+                } as i32;
+                let at = i32::from(location) * bytes;
                 let base = Addr::Scalar {
                     base: table,
                     soffset: None,
                 };
                 let mut load = |offset| self.func.load(entry, base.dwords(offset, 4));
-                let rsrc = load(at);
-                let step = load(at + 16);
-                attrs.push(VertexAttrRsrc { rsrc, step });
+                let split = face.split_inputs >> location & 1 != 0;
+                let rsrcs = if split { width_of(shares) } else { 1 };
+                let rsrcs = (0..rsrcs.into()).map(|c| load(at + 16 * c)).collect();
+                let step = load(at + bytes - 16);
+                attrs.push(VertexAttrRsrc { rsrcs, step });
             }
         }
 
@@ -461,36 +477,30 @@ impl LowerCtx<'_> {
         }
 
         let locations = face.fetched.chunk_by(|a, b| a.location == b.location);
-        for (shares, &VertexAttrRsrc { rsrc, step }) in locations.zip(&l.attrs) {
-            let width = shares
-                .iter()
-                .map(|s| s.component + s.comps)
-                .max()
-                .unwrap_or(1) as u8;
+        for (shares, VertexAttrRsrc { rsrcs, step }) in locations.zip(&l.attrs) {
+            let width = width_of(shares);
             let idx = match (l.instance, l.base_instance) {
-                (Some(iid), Some(base)) => self.attribute_index(top, step, vtx_idx, iid, base),
+                (Some(iid), Some(base)) => self.attribute_index(top, *step, vtx_idx, iid, base),
                 _ => vtx_idx,
             };
-            let loaded = self.func.emit(
-                top,
-                ValInfo::vgpr(width),
-                Op::BufferLoadFormat {
+            let mut fetch = |rsrc, width| {
+                let op = Op::BufferLoadFormat {
                     rsrc,
                     vindex: idx,
                     offset: 0,
                     width,
-                },
-            );
+                };
+                self.func.emit(top, ValInfo::vgpr(width), op)
+            };
+            let each = width / rsrcs.len() as u8;
+            let loaded: Vec<Val> = rsrcs.iter().map(|&rsrc| fetch(rsrc, each)).collect();
             for share in shares {
-                let vals = if width == 1 {
-                    vec![loaded]
-                } else {
-                    (share.component..share.component + share.comps)
-                        .map(|c| {
-                            self.func
-                                .emit(top, ValInfo::V1, Op::Extract(loaded, c as u8))
-                        })
-                        .collect()
+                let comps = share.component..share.component + share.comps;
+                let vals = match loaded[..] {
+                    [whole] if width > 1 => comps
+                        .map(|c| (self.func).emit(top, ValInfo::V1, Op::Extract(whole, c as u8)))
+                        .collect(),
+                    _ => loaded[comps].to_vec(),
                 };
                 if share.whole {
                     let input = Ptr::StageInput {

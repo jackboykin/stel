@@ -5,7 +5,7 @@ use stel_sim::ngg::{Given, Primitive, Subgroup, Vertex, run_subgroup};
 
 use super::{built, words};
 
-fn stage(ext: &str, source: &str) -> Vec<u32> {
+pub(crate) fn stage(ext: &str, source: &str) -> Vec<u32> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let at = std::env::temp_dir().join(format!("stel_ngg_{}_{n}.{ext}", std::process::id()));
@@ -26,7 +26,7 @@ void main() {
     beside[1] = v + 200;
 }";
 
-fn spec(regs: &str) -> Spec<'static> {
+pub(crate) fn spec(regs: &str) -> Spec<'static> {
     Spec {
         regs: Regs::parse(regs).unwrap(),
         ..Spec::default()
@@ -47,7 +47,7 @@ fn compile(geom: &str, spec: Spec) -> VertexShader {
     compile_geometry(&of(&vs), &of(&gs), &layout).unwrap()
 }
 
-fn list(count: u32, n: u32, step: u32) -> Subgroup {
+pub(crate) fn list(count: u32, n: u32, step: u32) -> Subgroup {
     let prims = (0..count).map(|p| Primitive {
         verts: (p * step..p * step + n).collect(),
         id: p + 40,
@@ -64,7 +64,7 @@ fn list(count: u32, n: u32, step: u32) -> Subgroup {
     }
 }
 
-fn run(sh: &VertexShader, s: &Subgroup) -> Given {
+pub(crate) fn run(sh: &VertexShader, s: &Subgroup) -> Given {
     let given = run_subgroup(sh, s).unwrap();
     assert_eq!(given.undefined, [0usize; 0], "reads what nothing wrote");
     let last_wave_first = Subgroup {

@@ -24,6 +24,8 @@ pub struct Primitive {
     pub id: u32,
 }
 
+pub const FETCHED_VA: u64 = 1 << 40;
+
 #[derive(Clone, Debug, Default)]
 pub struct Subgroup {
     /// Each one's index and instance.
@@ -36,6 +38,9 @@ pub struct Subgroup {
     /// The one to run, where each has a subgroup of its own.
     pub invocation: u32,
     pub xfb: Vec<Vec<u8>>,
+    /// What lies at `FETCHED_VA`.
+    pub fetched: Vec<u8>,
+    pub vertex_table: Vec<u32>,
     pub last_wave_first: bool,
 }
 
@@ -94,6 +99,7 @@ pub fn run_subgroup(sh: &VertexShader, s: &Subgroup) -> Result<Given, SimError> 
     let stride = 16 * slots.max(1);
     let ring = l.map(alloc::vec![0; stride * count * LANES]);
     let captured: Vec<u64> = s.xfb.iter().map(|b| l.map(b.clone())).collect();
+    let state = l.map(alloc::vec![0; 64]);
 
     let mut user = [0u32; 32];
     let mut put = |at: Option<u8>, words: &[u32]| {
@@ -102,8 +108,8 @@ pub fn run_subgroup(sh: &VertexShader, s: &Subgroup) -> Result<Given, SimError> 
         }
     };
     let ud = &sh.user_data;
-    if ud.vertex_table.is_some() || ud.sets.iter().any(Option::is_some) {
-        return Err(SimError::Unsupported("a vertex table or a set".into()));
+    if ud.sets.iter().any(Option::is_some) {
+        return Err(SimError::Unsupported("a set".into()));
     }
     let records = (count * LANES) as u32;
     let format = GFX11_FORMAT_32_32_32_32_FLOAT;
@@ -116,7 +122,12 @@ pub fn run_subgroup(sh: &VertexShader, s: &Subgroup) -> Result<Given, SimError> 
     if let Some((at, words)) = pushed(ud.push, &s.push, &mut l) {
         put(Some(at), &words);
     }
-    let state = l.map(alloc::vec![0; 64]);
+    if ud.vertex_table.is_some() {
+        l.mem.regions.push((FETCHED_VA, s.fetched.clone()));
+        let table = s.vertex_table.iter().flat_map(|w| w.to_le_bytes());
+        let va = l.map(table.collect());
+        put(ud.vertex_table, &[va as u32, (va >> 32) as u32]);
+    }
     if ud.xfb.is_some() {
         let mut table: Vec<u32> = Vec::new();
         for b in 0..stel_compiler::XFB_BUFFERS {

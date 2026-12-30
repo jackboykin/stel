@@ -36,8 +36,9 @@ pub use record::{
     BindingDesc, BindingKind, CompileError, ComputeShader, ComputeUserData, DESCRIPTOR_SLOT_BYTES,
     ExportFormat, InterpMode, MAX_COLOR_TARGETS, MAX_COMPUTE_USER_SGPRS, MAX_GRAPHICS_USER_SGPRS,
     MAX_PUSH_CONSTANT_BYTES, MAX_SET_BYTES, MAX_SETS, PipelineLayoutDesc, PixelShader, PixelTail,
-    PixelTailKey, PixelUserData, Prim, PsInput, PsSource, PushLoc, SetLayoutDesc, Subgroup,
-    VERTEX_ENTRY_DWORDS, VertexShader, VertexUserData, XFB_BUFFERS, XFB_TABLE_DWORDS,
+    PixelTailKey, PixelUserData, Prim, PsInput, PsSource, PushLoc, SPLIT_ENTRY_DWORDS,
+    SetLayoutDesc, Subgroup, VERTEX_ENTRY_DWORDS, VertexShader, VertexUserData, XFB_BUFFERS,
+    XFB_TABLE_DWORDS,
 };
 pub use spec::{Regs, Spec, SpecEntry};
 
@@ -156,7 +157,7 @@ pub fn compile_vertex(
     let m = spirv::SpvModule::parse(spirv_words, spec, WaveSize::W32)?;
     compile_stage(
         spec.regs,
-        |rows| lower::lower_vertex(&m, entry, layout, rows, spec.primitive_id),
+        |rows| lower::lower_vertex(&m, entry, layout, rows, spec),
         |l| &mut l.func,
         gfx12::emit::emit_vertex,
         |sh| &sh.code[..sh.exec_size / 4],
@@ -181,7 +182,7 @@ pub fn compile_geometry(
     let stages = [(&vs, vertex.entry), (&gs, geometry.entry)];
     compile_stage(
         vertex.spec.regs,
-        |rows| lower::lower_geometry(stages, layout, rows, vertex.spec.primitive_id),
+        |rows| lower::lower_geometry(stages, layout, rows, &vertex.spec),
         |l| &mut l.func,
         gfx12::emit::emit_vertex,
         |sh| &sh.code[..sh.exec_size / 4],

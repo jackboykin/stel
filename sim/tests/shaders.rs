@@ -3,6 +3,7 @@
 mod address;
 mod coop;
 mod copy;
+mod fetch;
 mod flow;
 mod geometry;
 mod launch;

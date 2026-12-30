@@ -16,7 +16,7 @@ use stel_compiler::gfx12::decode::{
 };
 
 use crate::SimError;
-use crate::image::{self, Filter, Ssharp, Tsharp};
+use crate::image::{self, Filter, Ssharp, Tsharp, Typed};
 use crate::valu::{self, Fp, Row};
 
 const LANES: usize = 64;
@@ -1207,8 +1207,18 @@ impl Wave {
 
     fn buffer(&mut self, i: &Inst, mem: &mut dyn Space) -> Result<(), SimError> {
         let m = i.mem;
-        let rsrc = Vsharp::parse(self.descriptor(m.base)?)?;
+        let words = self.descriptor(m.base)?;
+        let rsrc = Vsharp::parse(words)?;
         let soff = u64::from(self.read(Src::Sgpr(m.soffset), 0)?);
+        if matches!(
+            i.op,
+            Op::BufferLoadFormatX
+                | Op::BufferLoadFormatXy
+                | Op::BufferLoadFormatXyz
+                | Op::BufferLoadFormatXyzw
+        ) {
+            return self.typed_load(i, &rsrc, words[3], soff, mem);
+        }
         let store = matches!(
             i.op,
             Op::BufferStoreB32
@@ -1270,6 +1280,43 @@ impl Wave {
                     mem.read(addr, &mut w[..bytes])?;
                 }
                 self.put_v(reg, lane, u32::from_le_bytes(w))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn typed_load(
+        &mut self,
+        i: &Inst,
+        rsrc: &Vsharp,
+        word: u32,
+        soff: u64,
+        mem: &mut dyn Space,
+    ) -> Result<(), SimError> {
+        let m = i.mem;
+        let unsupported = |what: &str| Err(SimError::Unsupported(format!("a typed load {what}")));
+        if m.offen || !m.idxen {
+            return unsupported("by offset");
+        }
+        let typed = Typed::parse(word)?;
+        let bytes = typed.bytes();
+        let off = u64::from(m.offset);
+        for lane in on(self.exec()) {
+            let idx = u64::from(self.v(usize::from(m.vaddr), lane)?);
+            if rsrc.out_of_bounds(idx, off, soff, bytes as u64) {
+                return unsupported("out of bounds");
+            }
+            let addr = rsrc.base + soff + rsrc.stride * idx + off;
+            // The card never answers one, as seen on navi 48.
+            if !addr.is_multiple_of(bytes.min(4) as u64) {
+                let what = format!("a typed load of {bytes} bytes at {addr:#x}");
+                return Err(SimError::Fault(what));
+            }
+            let mut element = [0u8; 16];
+            mem.read(addr, &mut element[..bytes])?;
+            let texel = typed.load(&element[..bytes]);
+            for (k, &c) in texel.iter().enumerate().take(i.op.shape().data.into()) {
+                self.put_v(usize::from(m.data) + k, lane, c)?;
             }
         }
         Ok(())

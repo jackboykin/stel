@@ -52,6 +52,9 @@ pub struct Spec<'a> {
     /// The vertex stage hands each primitive's id to the pixel stage, which
     /// reads `PrimitiveId`.
     pub primitive_id: bool,
+    /// The locations a vertex shader fetches a component at a time. Its table's
+    /// entries are then [`SPLIT_ENTRY_DWORDS`](crate::SPLIT_ENTRY_DWORDS) long.
+    pub split_inputs: u32,
 }
 
 impl Spec<'_> {

@@ -109,7 +109,7 @@ fn check_one(case: &Case, wave: WaveSize) -> Result<(), Unsound> {
         MODEL_VERTEX => checked(
             case,
             WaveSize::W32,
-            |m, rows| lower::lower_vertex(m, entry, l, rows, case.pipeline.primitive_id),
+            |m, rows| lower::lower_vertex(m, entry, l, rows, &case.pipeline.spec()),
             |l| &mut l.func,
             gfx12::emit::emit_vertex,
             |s| &s.code[..s.exec_size / 4],

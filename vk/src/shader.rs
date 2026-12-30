@@ -326,6 +326,7 @@ impl<'a> Stage<'a> {
             data: self.data,
             regs: regs_asked(),
             primitive_id: false,
+            split_inputs: 0,
         }
     }
 

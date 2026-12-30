@@ -153,6 +153,14 @@ impl Format {
         }
     }
 
+    fn through(self, sel: [u32; 4], c: [u32; 4]) -> [u32; 4] {
+        sel.map(|s| match s {
+            r::SQ_SEL_0 => 0,
+            r::SQ_SEL_1 => self.one(),
+            s => c[(s - r::SQ_SEL_X) as usize],
+        })
+    }
+
     fn norm_max(self) -> f32 {
         let bits = match self.number {
             Number::Snorm => self.bits - 1,
@@ -223,6 +231,32 @@ pub(crate) struct Tsharp {
     base_layer: u32,
     layers: u32,
     sel: [u32; 4],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Typed {
+    format: Format,
+    sel: [u32; 4],
+}
+
+impl Typed {
+    pub(crate) fn parse(w: u32) -> Result<Typed, SimError> {
+        let sel = [0, 3, 6, 9].map(|at| w >> at & 7);
+        if let Some(s) = sel.iter().find(|s| matches!(s, 2 | 3)) {
+            return Err(unsupported(format!("buffer swizzle selector {s}")));
+        }
+        let format = Format::of(w >> 12 & 0x3f)?;
+        Ok(Typed { format, sel })
+    }
+
+    pub(crate) fn bytes(self) -> usize {
+        self.format.bytes()
+    }
+
+    pub(crate) fn load(self, element: &[u8]) -> [u32; 4] {
+        self.format
+            .through(self.sel, self.format.decode(element, 0, 0))
+    }
 }
 
 impl Tsharp {
@@ -486,11 +520,7 @@ impl Tsharp {
     }
 
     fn swizzle(&self, c: [u32; 4]) -> [u32; 4] {
-        self.sel.map(|s| match s {
-            r::SQ_SEL_0 => 0,
-            r::SQ_SEL_1 => self.format.one(),
-            s => c[(s - r::SQ_SEL_X) as usize],
-        })
+        self.format.through(self.sel, c)
     }
 
     /// Stores write channel k from component k; a swizzle that moves a

@@ -22,6 +22,11 @@ pub const MAX_COLOR_TARGETS: usize = 8;
 /// than per vertex (7).
 pub const VERTEX_ENTRY_DWORDS: usize = 8;
 
+/// The same of a shader that splits any input (`Spec::split_inputs`): a
+/// descriptor for each component, read as its first (0..16), or the
+/// attribute's own (0..4) if it is not split; and how it steps (16..20).
+pub const SPLIT_ENTRY_DWORDS: usize = 20;
+
 /// Transform feedback buffers a vertex shader may write.
 pub const XFB_BUFFERS: usize = 4;
 

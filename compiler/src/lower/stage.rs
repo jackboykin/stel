@@ -1152,8 +1152,14 @@ layout(location = 0, component = 2) in float z;
 void main() { gl_Position = vec4(x, z, 0, 1); }",
         );
         let m = SpvModule::parse(&words, &Spec::default(), crate::WaveSize::W32).unwrap();
-        let vs = crate::lower::lower_vertex(&m, "main", &PipelineLayoutDesc::default(), 0, false)
-            .unwrap();
+        let vs = crate::lower::lower_vertex(
+            &m,
+            "main",
+            &PipelineLayoutDesc::default(),
+            0,
+            &Spec::default(),
+        )
+        .unwrap();
         let ops = vs.func.blocks.iter().flat_map(|b| &b.insts);
         let mut fetches = ops.clone().filter_map(|i| match i.op {
             Op::BufferLoadFormat { width, .. } => Some((i.dst?, width)),

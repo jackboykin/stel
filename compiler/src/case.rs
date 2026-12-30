@@ -15,7 +15,8 @@
 //!
 //! `binding` joins the last `set`. `spec` is an id, its value, and the
 //! value's bytes when they are not 4. `regs` caps the scalar and vector
-//! registers.
+//! registers. `primitive_id` and `split_inputs`, with its mask, are said as
+//! `Spec` has them.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -37,6 +38,7 @@ pub struct Pipeline {
     pub data: Vec<u8>,
     pub regs: Regs,
     pub primitive_id: bool,
+    pub split_inputs: u32,
 }
 
 impl Pipeline {
@@ -46,6 +48,7 @@ impl Pipeline {
             data: &self.data,
             regs: self.regs,
             primitive_id: self.primitive_id,
+            split_inputs: self.split_inputs,
         }
     }
 
@@ -75,6 +78,9 @@ impl Pipeline {
         }
         if spec.primitive_id {
             out += "primitive_id\n";
+        }
+        if spec.split_inputs != 0 {
+            out += &format!("split_inputs {:#x}\n", spec.split_inputs);
         }
         out
     }
@@ -123,9 +129,10 @@ impl Pipeline {
             }
             ("regs", &[regs]) => self.regs = Regs::parse(regs).ok_or_else(bad)?,
             ("primitive_id", &[]) => self.primitive_id = true,
+            ("split_inputs", &[mask]) => self.split_inputs = small(mask)?,
             (
                 "stage" | "entry" | "push_bytes" | "set" | "binding" | "spec" | "regs"
-                | "primitive_id",
+                | "primitive_id" | "split_inputs",
                 _,
             ) => {
                 return Err(bad());
@@ -194,11 +201,13 @@ mod tests {
                 vgprs: 96,
             },
             primitive_id: true,
+            split_inputs: 0x8000_0005,
         };
         let text = Pipeline::text("vertex", "main", &spec, &layout);
         let p = Pipeline::parse(&text).unwrap();
         assert_eq!((p.stage.as_str(), p.entry.as_str()), ("vertex", "main"));
         assert!(p.spec().primitive_id);
+        assert_eq!(p.spec().split_inputs, 0x8000_0005);
         assert!(Pipeline::default().line("primitive_id", "1").is_err());
         assert_eq!(p.layout, layout);
         assert_eq!(p.spec().value(7), Some(5));
