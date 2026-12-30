@@ -17,13 +17,14 @@ use super::sync::{self, Look, Point};
 use super::vk_defs::{
     VK_ERROR_FEATURE_NOT_PRESENT, VK_NOT_READY, VK_QUERY_RESULT_64_BIT,
     VK_QUERY_RESULT_PARTIAL_BIT, VK_QUERY_RESULT_WAIT_BIT, VK_QUERY_RESULT_WITH_AVAILABILITY_BIT,
-    VK_QUERY_TYPE_OCCLUSION, VK_QUERY_TYPE_TIMESTAMP, VK_SUCCESS, VkAllocationCallbacks, VkBuffer,
-    VkCommandBuffer, VkDevice, VkDeviceSize, VkPipelineStageFlagBits, VkPipelineStageFlags2,
-    VkQueryControlFlags, VkQueryPool, VkQueryPoolCreateInfo, VkQueryResultFlags, VkQueryType,
-    VkResult,
+    VK_QUERY_TYPE_OCCLUSION, VK_QUERY_TYPE_TIMESTAMP, VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT,
+    VK_SUCCESS, VkAllocationCallbacks, VkBuffer, VkCommandBuffer, VkDevice, VkDeviceSize,
+    VkPipelineStageFlagBits, VkPipelineStageFlags2, VkQueryControlFlags, VkQueryPool,
+    VkQueryPoolCreateInfo, VkQueryResultFlags, VkQueryType, VkResult,
 };
+use super::xfb;
 
-const TIMESTAMP_NOT_READY: u64 = u64::MAX;
+const NOT_READY: u64 = u64::MAX;
 const AVAIL_BIT: u64 = 1 << 63;
 const DMA_CHUNK: u64 = 1 << 24;
 
@@ -114,14 +115,22 @@ impl QueryPool {
 
     fn fill_word(&self) -> u32 {
         match self.kind {
-            VK_QUERY_TYPE_TIMESTAMP => u32::MAX,
-            _ => 0,
+            VK_QUERY_TYPE_OCCLUSION => 0,
+            _ => NOT_READY as u32,
         }
     }
 
     fn kind_code(&self) -> u32 {
         match self.kind {
             VK_QUERY_TYPE_TIMESTAMP => 0,
+            VK_QUERY_TYPE_OCCLUSION => 1,
+            _ => 2,
+        }
+    }
+
+    fn values(&self) -> usize {
+        match self.kind {
+            VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT => 2,
             _ => 1,
         }
     }
@@ -155,6 +164,7 @@ impl Create<VkQueryPoolCreateInfo> for QueryPool {
         let stride = match info.queryType {
             VK_QUERY_TYPE_TIMESTAMP => 8u64,
             VK_QUERY_TYPE_OCCLUSION => 16 * u64::from(rbs),
+            VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT => 16,
             _ => return Err(VK_ERROR_FEATURE_NOT_PRESENT),
         };
         let bytes = (stride * u64::from(info.queryCount)).max(8);
@@ -195,16 +205,25 @@ pub(crate) unsafe extern "system" fn reset_query_pool(
     pool.host_reset(dev, first, count);
 }
 
-fn read_once(pool: &QueryPool, query: u32) -> (u64, bool) {
+/// A query's values, and whether they are available.
+type Answer = ([u64; 2], bool);
+
+fn read_once(pool: &QueryPool, query: u32) -> Answer {
     let ptr = pool.slot_cpu(query);
-    if pool.kind == VK_QUERY_TYPE_TIMESTAMP {
-        // SAFETY: `query < pool.count`; uncached VRAM read volatile.
-        let v = unsafe { ptr.read_volatile() };
-        return if v == TIMESTAMP_NOT_READY {
-            (0, false)
-        } else {
-            (v, true)
+    if pool.kind != VK_QUERY_TYPE_OCCLUSION {
+        let last = pool.stride as usize / 8 - 1;
+        // SAFETY: `query < pool.count`, and its slot holds `last + 1` words.
+        // The end is written last, so it is read first.
+        let (end, begin) = unsafe { (ptr.add(last).read_volatile(), ptr.read_volatile()) };
+        let values = match pool.kind {
+            _ if end == NOT_READY => [0; 2],
+            VK_QUERY_TYPE_TIMESTAMP => [end, 0],
+            _ => {
+                let since = |k: u32| ((end >> k) as u32).wrapping_sub((begin >> k) as u32);
+                [0, 32].map(|k| since(k).into())
+            }
         };
+        return (values, end != NOT_READY);
     }
     let mut sum = 0u64;
     let mut avail = true;
@@ -222,18 +241,13 @@ fn read_once(pool: &QueryPool, query: u32) -> (u64, bool) {
             sum = sum.wrapping_add(end.wrapping_sub(start));
         }
     }
-    (sum, avail)
+    ([sum, 0], avail)
 }
 
-fn read_query(
-    dev: &Device,
-    pool: &QueryPool,
-    query: u32,
-    wait: bool,
-) -> Result<(u64, bool), VkResult> {
-    let (val, avail) = read_once(pool, query);
-    if avail || !wait {
-        return Ok((val, avail));
+fn read_query(dev: &Device, pool: &QueryPool, query: u32, wait: bool) -> Result<Answer, VkResult> {
+    let answer = read_once(pool, query);
+    if answer.1 || !wait {
+        return Ok(answer);
     }
     // Whether the work is done is asked before the slot is read: asked
     // after, work that ended between the two would leave a stale read
@@ -241,12 +255,12 @@ fn read_query(
     sync::until(dev, None, || {
         let slot = pool.track.state(query);
         let running = slot.last.filter(|point| !point.done());
-        let (val, avail) = read_once(pool, query);
+        let answer = read_once(pool, query);
         match running {
-            _ if avail => Look::Found((val, true)),
+            _ if answer.1 => Look::Found(answer),
             _ if slot.pending > 0 => Look::Wait(Vec::new(), true),
             Some(point) => Look::Wait(vec![point], false),
-            None => Look::Found((val, false)),
+            None => Look::Found(answer),
         }
     })
 }
@@ -287,7 +301,7 @@ pub(crate) unsafe extern "system" fn get_query_pool_results(
     let partial = flags & VK_QUERY_RESULT_PARTIAL_BIT != 0;
     let mut status = VK_SUCCESS;
     for i in 0..count {
-        let (val, avail) = match read_query(dev, pool, first + i, wait) {
+        let (values, avail) = match read_query(dev, pool, first + i, wait) {
             Ok(r) => r,
             Err(r) => return r,
         };
@@ -297,12 +311,14 @@ pub(crate) unsafe extern "system" fn get_query_pool_results(
         let base = (i as u64 * stride) as usize;
         // SAFETY: caller's output buffer holds `count` elements spaced by `stride`.
         let mut dst = unsafe { data.cast::<u8>().add(base) };
-        if avail || partial {
-            // SAFETY: caller's alignment obeys Vulkan's 4/8-byte rule.
-            dst = unsafe { write_word(dst, is64, val) };
-        } else {
-            // SAFETY: advancing past the unwritten value to the availability slot.
-            dst = unsafe { dst.add(if is64 { 8 } else { 4 }) };
+        for &val in &values[..pool.values()] {
+            if avail || partial {
+                // SAFETY: caller's alignment obeys Vulkan's 4/8-byte rule.
+                dst = unsafe { write_word(dst, is64, val) };
+            } else {
+                // SAFETY: advancing past the unwritten value to what follows.
+                dst = unsafe { dst.add(if is64 { 8 } else { 4 }) };
+            }
         }
         if with_avail {
             // SAFETY: caller's buffer includes the availability word.
@@ -340,8 +356,11 @@ pub(crate) unsafe extern "system" fn cmd_begin_query_indexed(
 ) {
     // SAFETY: this driver's command buffer and query pool.
     let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(pool)) };
-    if pool.kind != VK_QUERY_TYPE_OCCLUSION || index != 0 {
+    if pool.kind == VK_QUERY_TYPE_TIMESTAMP || index != 0 {
         return c.fail(VK_ERROR_FEATURE_NOT_PRESENT, "unsupported query type");
+    }
+    if pool.kind != VK_QUERY_TYPE_OCCLUSION {
+        return xfb::write_counts(c, pool.slot_va(query));
     }
     if c.state.active_occlusion_queries == 0 {
         set_occlusion_counting(c, true);
@@ -365,8 +384,12 @@ pub(crate) unsafe extern "system" fn cmd_end_query_indexed(
 ) {
     // SAFETY: this driver's command buffer and query pool.
     let (c, pool) = unsafe { (cb(h), handle::<QueryPool>(p)) };
-    if pool.kind != VK_QUERY_TYPE_OCCLUSION || index != 0 {
+    if pool.kind == VK_QUERY_TYPE_TIMESTAMP || index != 0 {
         return c.fail(VK_ERROR_FEATURE_NOT_PRESENT, "unsupported query type");
+    }
+    if pool.kind != VK_QUERY_TYPE_OCCLUSION {
+        xfb::write_counts(c, pool.slot_va(query) + 8);
+        return c.note_query(&pool.track, query, 1);
     }
     c.state.active_occlusion_queries = c.state.active_occlusion_queries.saturating_sub(1);
     c.in_rendering(InRendering::EndQuery(p, query));
@@ -540,6 +563,34 @@ mod tests {
         VkCommandBufferBeginInfo, VkCommandBufferInheritanceInfo, VkCommandPool,
         VkCommandPoolCreateInfo, zeroed,
     };
+
+    #[test]
+    fn a_capture_query_reads_as_what_was_added_to_each_count() {
+        let dev = new_dispatchable(Device::new(tests::shared(&Arc::default())));
+        let mut info: VkQueryPoolCreateInfo = zeroed();
+        info.queryType = VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT;
+        info.queryCount = 2;
+        let mut pool: VkQueryPool = 0;
+        let mut got = [0xee_u32; 6];
+        // SAFETY: valid Vulkan objects owned by this test, and room for two
+        // results of three words.
+        unsafe {
+            create::<_, QueryPool>(dev, &info, null(), &mut pool);
+            let slots = handle::<QueryPool>(pool).slot_cpu(0);
+            for (k, counts) in [(0, 7 << 32 | 5), (1, 19 << 32 | 9), (2, 19 << 32 | 9)] {
+                slots.add(k).write_volatile(counts);
+            }
+            let (out, flags) = (
+                got.as_mut_ptr().cast(),
+                VK_QUERY_RESULT_WITH_AVAILABILITY_BIT,
+            );
+            let ready = get_query_pool_results(dev, pool, 0, 2, 24, out, 12, flags);
+            assert_eq!(ready, VK_NOT_READY);
+            destroy_query_pool(dev, pool, null());
+            drop_dispatchable::<Device>(dev);
+        }
+        assert_eq!(got, [4, 12, 1, 0xee, 0xee, 0]);
+    }
 
     #[test]
     fn timestamp_in_continuing_secondary_writes_one_query_per_view() {

@@ -24,6 +24,7 @@ void main() {
 
     uint res_lo = 0u;
     uint res_hi = 0u;
+    uint second = 0u;
     bool avail = false;
 
     if (pc.kind == 0u) {
@@ -33,6 +34,12 @@ void main() {
         if (avail) {
             res_lo = lo;
             res_hi = hi;
+        }
+    } else if (pc.kind == 2u) {
+        avail = (src.data[s + 2u] & src.data[s + 3u]) != 0xffffffffu;
+        if (avail) {
+            res_lo = src.data[s + 2u] - src.data[s];
+            second = src.data[s + 3u] - src.data[s + 1u];
         }
     } else {
         avail = true;
@@ -56,17 +63,27 @@ void main() {
         }
     }
 
+    uint words = is64 ? 2u : 1u;
     if (avail || partial) {
         dst.data[d] = res_lo;
         if (is64) {
             dst.data[d + 1u] = res_hi;
         }
     }
+    d += words;
+    if (pc.kind == 2u) {
+        if (avail || partial) {
+            dst.data[d] = second;
+            if (is64) {
+                dst.data[d + 1u] = 0u;
+            }
+        }
+        d += words;
+    }
     if (with_avail) {
-        uint off = is64 ? 2u : 1u;
-        dst.data[d + off] = avail ? 1u : 0u;
+        dst.data[d] = avail ? 1u : 0u;
         if (is64) {
-            dst.data[d + off + 1u] = 0u;
+            dst.data[d + 1u] = 0u;
         }
     }
 }

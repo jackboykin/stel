@@ -329,10 +329,11 @@ pub(super) struct Feed {
     kept: Kept,
 }
 
-/// The blocks of the first wave's claim, in the order they run.
 /// Where a buffer's written end lies in the state block, past the four
 /// `{ ordered id, claimed bytes }` pairs.
 const STATE_ENDS: i32 = 32;
+/// Past the ends: the primitives written, then those there were to write.
+const STATE_COUNTS: i32 = 48;
 
 struct Settle {
     blk: BlockId,
@@ -341,6 +342,7 @@ struct Settle {
     offsets: Val,
 }
 
+/// The blocks of the first wave's claim, in the order they run.
 struct Claim {
     setup: BlockId,
     retry: BlockId,
@@ -615,8 +617,8 @@ impl LowerCtx<'_> {
     /// Lane `b` of the first wave settles buffer `b` once every lane's fit is
     /// known: a subgroup past the end gives back what it claimed, so the
     /// claims stay near the end; one that wrote raises the buffer's written
-    /// end, which the driver hands to the counter. Neither depends on the
-    /// order the atomics land in.
+    /// end, which the driver hands to the counter. Lanes 0 and 1 count the
+    /// primitives. None of it depends on the order the atomics land in.
     fn settle(
         &mut self,
         cap: &Capture,
@@ -654,6 +656,7 @@ impl LowerCtx<'_> {
         let pair = self.bin(blk, V, BinOp::Shl, lane, three);
         let two = self.emit_const_s(blk, 2);
         let word = self.bin(blk, V, BinOp::Shl, lane, two);
+        let counts = self.per_buffer(blk, lane, &[(0, s.emit), (1, feed.prims)]);
         struct StateAtomicUpdate {
             op: BufAtomic,
             voff: Val,
@@ -672,6 +675,12 @@ impl LowerCtx<'_> {
                 voff: word,
                 data: end,
                 offset: STATE_ENDS,
+            },
+            StateAtomicUpdate {
+                op: BufAtomic::AddU32,
+                voff: word,
+                data: counts,
+                offset: STATE_COUNTS,
             },
         ] {
             let op = Op::GlobalAtomic {

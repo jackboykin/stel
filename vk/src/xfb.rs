@@ -3,7 +3,8 @@
 //! state block, one subgroup after another in primitive order, and stores
 //! its primitives' vertices there (`stel_compiler::XFB_TABLE_DWORDS`).
 //! Begin readies the block and the card's ordered ids; end hands each
-//! buffer's place to its counter.
+//! buffer's place to its counter. The block also counts primitives, for
+//! queries, and those counts run on through the command buffer.
 
 use stel_compiler::{Prim, XFB_BUFFERS, XFB_TABLE_DWORDS};
 use stel_core::gc::v12_0_rsrc::raw_buffer;
@@ -16,29 +17,31 @@ use super::vk_defs::VK_ERROR_UNKNOWN;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Xfb {
     pub bound: [Bound; XFB_BUFFERS],
-    /// The state block, while transform feedback is active.
-    pub active: Option<u64>,
+    /// The state block, from the first begin on.
+    state: Option<u64>,
+    active: bool,
 }
 
 /// Four `{ ordered id, claimed bytes }` pairs, one a buffer, then each
-/// buffer's written end, within one 64-byte block, where the ordered add is
-/// fastest.
-const STATE_BYTES: u64 = 12 * XFB_BUFFERS as u64;
-const STATE_ALIGN: u64 = 64;
+/// buffer's written end, then the primitives written and those there were to
+/// write, within one 64-byte block, where the ordered add is fastest.
+const STATE_BYTES: u64 = 64;
+const COUNTS_AT: u64 = 12 * XFB_BUFFERS as u64;
 
 /// The table a capturing shader reads at a draw of `prim`s. A buffer holds no
 /// bytes while transform feedback is not active, so nothing is captured
 /// and no subgroup takes a place.
 pub(crate) fn table(x: &Xfb, prim: Prim) -> [u32; XFB_TABLE_DWORDS] {
     let mut t = [0; XFB_TABLE_DWORDS];
-    let state = x.active.unwrap_or(0);
+    let state = x.state.filter(|_| x.active);
     for (words, b) in t.as_chunks_mut::<4>().0.iter_mut().zip(&x.bound) {
-        let bytes = match x.active {
+        let bytes = match state {
             Some(_) => u32::try_from(b.bytes).unwrap_or(u32::MAX),
             None => 0,
         };
         words.copy_from_slice(&raw_buffer(b.va, bytes));
     }
+    let state = state.unwrap_or(0);
     t[16] = state as u32;
     t[17] = (state >> 32) as u32;
     t[18] = prim as u32;
@@ -67,39 +70,38 @@ fn written(state: u64, binding: u64) -> u64 {
 /// Make transform feedback active, each binding in `resumed` starting at
 /// the place its counter, at the address given, holds.
 pub(crate) fn begin(c: &mut CommandBuffer, resumed: &[(u64, u64)]) {
-    let Some(state) = state_block(c) else { return };
+    let (state, stale) = match c.state.xfb.state {
+        Some(state) => (state, COUNTS_AT),
+        None => match c.upload(STATE_BYTES, STATE_BYTES) {
+            Ok((state, _)) => (state, STATE_BYTES),
+            Err(r) => return c.fail(r, "no memory for a transform feedback state block"),
+        },
+    };
     // The card's ordered ids are reset only while the geometry engine is
     // idle (radv's `radv_init_streamout_state`); the block and the counters
     // meet the shader's atomics in the l2.
     c.emit_from_state(|w, _, _| {
         let p = &mut *w.p;
         p.graphics_barrier()?;
-        p.write_data(state, &[0; STATE_BYTES as usize / 4], true)?;
+        p.write_data(
+            state,
+            &[0; STATE_BYTES as usize / 4][..stale as usize / 4],
+            true,
+        )?;
         for &(binding, va) in resumed {
             p.dma_data(claimed(state, binding), va, 4, false, true)?;
             p.dma_data(written(state, binding), va, 4, false, true)?;
         }
         emit_xfb_ordered_id_reset(w)
     });
-    c.state.xfb.active = Some(state);
-}
-
-/// A state block for this command buffer's transform feedback, zeroed
-/// when it runs.
-fn state_block(c: &mut CommandBuffer) -> Option<u64> {
-    match c.upload(STATE_BYTES, STATE_ALIGN) {
-        Ok((va, _)) => Some(va),
-        Err(r) => {
-            c.fail(r, "no memory for a transform feedback state block");
-            None
-        }
-    }
+    (c.state.xfb.state, c.state.xfb.active) = (Some(state), true);
 }
 
 /// Make transform feedback inactive, writing each binding's place to its
 /// counter in `saved`, at the address given.
 pub(crate) fn end(c: &mut CommandBuffer, saved: &[(u64, u64)]) {
-    let Some(state) = c.state.xfb.active.take() else {
+    let xfb = &mut c.state.xfb;
+    let Some(state) = xfb.state.filter(|_| std::mem::take(&mut xfb.active)) else {
         return c.fail(
             VK_ERROR_UNKNOWN,
             "ending transform feedback that is not active",
@@ -114,6 +116,17 @@ pub(crate) fn end(c: &mut CommandBuffer, saved: &[(u64, u64)]) {
     });
 }
 
+pub(crate) fn write_counts(c: &mut CommandBuffer, to: u64) {
+    let state = c.state.xfb.state;
+    c.emit(|p| match state {
+        Some(state) => {
+            p.graphics_barrier()?;
+            p.dma_data(to, state + COUNTS_AT, 8, false, true)
+        }
+        None => p.write_data(to, &[0; 2], true),
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,7 +136,10 @@ mod tests {
     /// address and a triangle's three vertices follow the descriptors.
     #[test]
     fn a_draw_reads_its_buffers_and_state_block() {
-        let mut x = Xfb::default();
+        let mut x = Xfb {
+            state: Some(0x34_5678_9ac0),
+            ..Xfb::default()
+        };
         x.bound[1] = Bound {
             va: 0x12_0000_1000,
             bytes: 96,
@@ -131,7 +147,7 @@ mod tests {
         let idle = table(&x, Prim::Triangle);
         assert_eq!(idle[4..8], raw_buffer(0x12_0000_1000, 0));
         assert_eq!(idle[16..19], [0, 0, 3]);
-        x.active = Some(0x34_5678_9ac0);
+        x.active = true;
         let t = table(&x, Prim::Line);
         assert_eq!(t[4..8], raw_buffer(0x12_0000_1000, 96));
         assert_eq!(t[..4], raw_buffer(0, 0));

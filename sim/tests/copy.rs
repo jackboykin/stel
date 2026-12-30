@@ -669,6 +669,31 @@ fn resolve_averages_samples_and_raw_keeps_sample_zero() {
 }
 
 #[test]
+fn a_capture_query_is_copied_as_what_was_added_to_each_count() {
+    const NONE: u32 = 0xeeee_eeee;
+    let slots = [5, 7, 9, 19, 9, 19, !0, !0];
+    let narrow = vec![4, 12, 1, NONE, NONE, 0];
+    let wide = vec![4, 0, 12, 0, 1, 0, NONE, NONE, NONE, NONE, 0, 0];
+    for (flags, want) in [(4, narrow), (5, wide)] {
+        let stride = want.len() as u32 / 2;
+        let data = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let buffer = |binding, data| Buffer {
+            set: 0,
+            binding,
+            element: 0,
+            data,
+        };
+        let buffers = vec![
+            buffer(0, data(&slots)),
+            buffer(1, data(&vec![NONE; want.len()])),
+        ];
+        let push = vec![2, 2, flags, 4, stride, 1];
+        let out = dispatch("query_copy", push, [2, 1, 1], buffers, vec![]);
+        assert_eq!(words(&out.buffers[1]), want);
+    }
+}
+
+#[test]
 fn cube_array_samples_sizes_and_stores() {
     let src = r#"
         #version 450

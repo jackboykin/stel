@@ -426,6 +426,7 @@ unsafe fn chained_properties(shared: &Shared, ty: VkStructureType, s: *mut c_voi
                 maxTransformFeedbackStreamDataSize: 512,
                 maxTransformFeedbackBufferDataSize: 512,
                 maxTransformFeedbackBufferDataStride: 512,
+                transformFeedbackQueries: 1,
                 transformFeedbackDraw: 1
             };
             VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT {

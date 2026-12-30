@@ -73,7 +73,7 @@ fn run(sh: &VertexShader, s: &Subgroup) -> Given {
     };
     let turned = run_subgroup(sh, &last_wave_first).unwrap();
     assert_eq!(turned.drawn(), given.drawn());
-    assert_eq!(turned.xfb, given.xfb);
+    assert_eq!((&turned.xfb, turned.counts), (&given.xfb, given.counts));
     given
 }
 
@@ -354,6 +354,7 @@ layout(xfb_buffer = 0, xfb_stride = 4) out gl_PerVertex {
         };
         let given = run(&sh, &s);
         assert_eq!(xs(&given.drawn()).concat(), want);
+        assert_eq!(given.counts, [fits, want.len()].map(|n| n as u32 / 3));
         let [sizes, colors] = [0, 1].map(|b| words(&given.xfb[b]));
         for (k, &x) in want.iter().enumerate() {
             let size = if k < fits {

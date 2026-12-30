@@ -52,6 +52,7 @@ pub struct Given {
     pub prims: Vec<Vec<usize>>,
     pub prim_params: Vec<[u32; 4]>,
     pub xfb: Vec<Vec<u8>>,
+    pub counts: [u32; 2],
     pub undefined: Vec<usize>,
 }
 
@@ -115,8 +116,8 @@ pub fn run_subgroup(sh: &VertexShader, s: &Subgroup) -> Result<Given, SimError> 
     if let Some((at, words)) = pushed(ud.push, &s.push, &mut l) {
         put(Some(at), &words);
     }
+    let state = l.map(alloc::vec![0; 64]);
     if ud.xfb.is_some() {
-        let state = l.map(alloc::vec![0; 48]);
         let mut table: Vec<u32> = Vec::new();
         for b in 0..stel_compiler::XFB_BUFFERS {
             let at = captured.get(b).zip(s.xfb.get(b));
@@ -212,6 +213,8 @@ pub fn run_subgroup(sh: &VertexShader, s: &Subgroup) -> Result<Given, SimError> 
         .iter()
         .map(|r| r.1.clone())
         .collect();
+    let counts = mem[1 + captured.len()].1[48..].as_chunks().0;
+    given.counts = [0, 1].map(|k| u32::from_le_bytes(counts[k]));
     Ok(given)
 }
 
