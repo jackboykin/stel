@@ -87,13 +87,10 @@ fn number(n: NumericFormat) -> Option<Number> {
     Some(match n {
         NumericFormat::Unorm | NumericFormat::Srgb => Number::Unorm,
         NumericFormat::Snorm => Number::Snorm,
-        NumericFormat::Uint => Number::Uint,
-        NumericFormat::Sint => Number::Sint,
+        NumericFormat::Uint | NumericFormat::Uscaled => Number::Uint,
+        NumericFormat::Sint | NumericFormat::Sscaled => Number::Sint,
         NumericFormat::Ufloat | NumericFormat::Sfloat => Number::Float,
-        NumericFormat::Uscaled
-        | NumericFormat::Sscaled
-        | NumericFormat::Sfixed5
-        | NumericFormat::Bool => return None,
+        NumericFormat::Sfixed5 | NumericFormat::Bool => return None,
     })
 }
 

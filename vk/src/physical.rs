@@ -1399,7 +1399,7 @@ mod tests {
     /// target it is 8_8_8_8 unorm with the alternate swap (mesa's rules
     /// worked by hand). Depth formats are depth targets when tiled (bit 9)
     /// and nothing linear; radv refuses d24s8 outright. 96-bit texels have
-    /// no tiled layout, but are vertex input (bit 3 of a buffer's).
+    /// no tiled layout, but are texel buffers (bit 3 of a buffer's).
     #[test]
     fn format_features_are_radvs_cut_to_what_is_built() {
         let bgra8 = format_features(VK_FORMAT_B8G8R8A8_UNORM);
