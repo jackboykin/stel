@@ -253,6 +253,11 @@ impl FenceWord {
         self.head().word.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(crate) fn condemned(&self) -> bool {
+        self.head().completed().is_none()
+    }
+
     /// Say that the queue hung, before anything is done to end its work.
     pub(crate) fn condemn(&self) {
         self.head().hung.store(1, Ordering::Release);

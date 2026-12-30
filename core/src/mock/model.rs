@@ -80,6 +80,10 @@ use super::{
     MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, Target, What, smuio,
 };
 
+/// How long the scheduler waits for the cp to let a queue go before it
+/// answers that it did not, a little past the firmware's 2 s.
+const MES_GIVES_UP_US: u64 = 2_000_100;
+
 impl OracleState {
     /// Whether the card is still there for `call` to read. It may go at
     /// any read, and stays gone.
@@ -660,6 +664,7 @@ impl OracleState {
             self.written = false;
             self.tlb.reset();
             self.user_queues.clear();
+            self.cp_halted = false;
             self.mes_pipe_ring = [0; 2];
             self.mes_suspended = false;
             self.mes_hung = false;
@@ -881,7 +886,8 @@ impl OracleState {
         }
         for idx in 0..self.user_queues.len() {
             let q = self.user_queues[idx];
-            if q.active && !q.faulted && !q.reset {
+            let halted = self.cp_halted && q.qtype == MES_QUEUE_TYPE_GFX;
+            if q.active && !q.faulted && !q.reset && !halted {
                 self.process_user_gfx_queue(idx);
             }
         }
@@ -890,7 +896,10 @@ impl OracleState {
     fn process_mes_ring(&mut self, pipe: usize, target_wptr: u64) {
         let ring_off = self.mes_pipe_ring[pipe];
         let ring_dw = 1024u64;
-        while self.mes_pipe_rptr[pipe] < target_wptr && !self.mes_hung {
+        while self.mes_pipe_rptr[pipe] < target_wptr
+            && !self.mes_hung
+            && self.now_us >= self.mes_waits_until
+        {
             let slot_off = ring_off + (self.mes_pipe_rptr[pipe] % ring_dw) * 4;
             let hdr = self.read_u32_vram(slot_off);
             let opcode = (hdr >> 4) & 0xff;
@@ -985,7 +994,27 @@ impl OracleState {
                     let named = (self.user_queues.iter())
                         .position(|q| q.active && q.doorbell_dword == db && q.qtype == qtype)
                         .filter(|_| only);
+                    // Only so many queues are on the card at once, and one
+                    // that waits for a place is not reset.
+                    let places = match qtype {
+                        MES_QUEUE_TYPE_GFX => self.mes_gfx_hqd_mask.count_ones(),
+                        _ => self
+                            .mes_compute_hqd_mask
+                            .iter()
+                            .map(|m| m.count_ones())
+                            .sum(),
+                    };
+                    let before = |idx: usize| {
+                        (self.user_queues[..idx].iter())
+                            .filter(|q| q.active && q.qtype == qtype)
+                            .count()
+                    };
                     match named {
+                        Some(idx) if before(idx) >= places as usize => ok = false,
+                        Some(_) if self.cp_halted && qtype == MES_QUEUE_TYPE_GFX => {
+                            self.mes_waits_until = self.now_us + MES_GIVES_UP_US;
+                            ok = false;
+                        }
                         Some(idx) => {
                             if self.choices.choose(What::Killed, 2) == 1 {
                                 self.process_user_gfx_queue(idx);
@@ -1002,6 +1031,15 @@ impl OracleState {
                     for i in 0..self.user_queues.len() {
                         let q = self.user_queues[i];
                         if q.doorbell_dword != db || q.qtype != qtype || !q.active {
+                            continue;
+                        }
+                        // The cp lets go of no graphics queue with work
+                        // behind it, unless it was reset: the scheduler
+                        // gives up on it and says so.
+                        let held = self.queues_held && q.rptr_dw != q.wptr_dw;
+                        let stuck = q.faulted || held && qtype == MES_QUEUE_TYPE_GFX;
+                        if stuck && !q.reset {
+                            self.mes_waits_until = self.now_us + MES_GIVES_UP_US;
                             continue;
                         }
                         matched = true;
@@ -1328,7 +1366,10 @@ impl OracleState {
         let va = self.fault_va.take().unwrap_or(0);
         let q = &mut self.user_queues[idx];
         q.faulted |= self.fault_stops.get();
-        let pasid = q.pasid;
+        let (pasid, graphics) = (q.pasid, q.qtype == MES_QUEUE_TYPE_GFX);
+        let goes_on = gc::CP_DEBUG_CPG_UTCL1_ERROR_HALT_DISABLE.mask();
+        let debug = self.reg(BASE_GC[0] + gc::CP_DEBUG.offset());
+        self.cp_halted |= graphics && debug & goes_on == 0;
         self.ih_raise(
             SOC21_IH_CLIENTID_GFX,
             GFX_12_0_0__SRCID__UTCL2_FAULT,

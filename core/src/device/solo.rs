@@ -99,8 +99,9 @@ impl<P: Host> Device<P> {
         self.whole.submit(&self.platform, ring, ibs)
     }
 
-    pub(crate) fn watch(&mut self, ring: &mut Ring, elapsed_ms: u32) -> Result<bool, Error> {
-        self.run(async |p, whole, _, free| whole.watch(p, free, ring, elapsed_ms).await)
+    pub(crate) fn watch(&self, ring: &mut Ring, elapsed_ms: u32) -> Result<bool, Error> {
+        self.whole.live()?;
+        ring.watch(elapsed_ms)
     }
 
     pub(crate) fn ensure_video(&mut self) -> Result<(), Error> {

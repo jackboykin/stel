@@ -25,7 +25,7 @@ use super::local::Local;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver, VramBlock};
 use super::mes::v12_api_defs::{
     MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
-    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
+    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
     MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
 };
 use super::mock::sink::Sink;
@@ -1061,8 +1061,8 @@ fn bring_up_and_shutdown_write_the_recorded_sequence() {
         });
         (text.lines().count(), sum)
     };
-    assert_eq!(run(false), (1676, 0xa580_c2a2_4d93_be86), "cold");
-    assert_eq!(run(true), (1300, 0x4e9e_f1b2_5853_9627), "warm");
+    assert_eq!(run(false), (1683, 0xb736_7870_9fd7_7406), "cold");
+    assert_eq!(run(true), (1307, 0xcc7f_e63c_f5eb_1d6b), "warm");
 }
 
 #[test]
@@ -1575,7 +1575,6 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     assert_eq!(dev.state().cause, None);
     let hung = dev.watch(&mut ring, 1).unwrap_err();
     assert_eq!(hung.kind, ErrorKind::QueueTimeout);
-    assert!(dev.platform().mes_opcodes().contains(&(0, 8)));
     assert_eq!((dev.ended(), dev.state().cause), (false, None));
     assert_eq!(kind(dev.watch(&mut ring, 1)), Err(ErrorKind::Lost));
     let refused = dev.submit(&mut ring, &[]).map_err(|e| e.kind);
@@ -1587,6 +1586,8 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     let mut beside = Ring::new(dev.create_gfx_queue(&mut space, 1).unwrap());
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
+    let asked = dev.platform().mes_opcodes();
+    assert!(asked.contains(&(0, MES_SCH_API_RESET)));
     let mut after = Ring::new(dev.create_gfx_queue(&mut space, 0).unwrap());
     for ring in [&mut beside, &mut after] {
         dev.submit(ring, &[]).unwrap();

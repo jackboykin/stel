@@ -240,6 +240,10 @@ struct OracleState {
 
     mes_pipe_ring: [u64; 2],
     mes_pipe_rptr: [u64; 2],
+    /// A graphics queue's fault halted the cp, which then lets go of none.
+    cp_halted: bool,
+    /// When the scheduler gives up on the cp and reads on.
+    mes_waits_until: u64,
     /// Where each pipe's doorbell last said its commands end.
     mes_pipe_wptr: [u64; 2],
     /// The queues run only when told to, not whenever the cpu waits.
@@ -427,6 +431,8 @@ impl Default for OracleState {
             psp_loaded_fw: Vec::new(),
             mes_pipe_ring: [0; 2],
             mes_pipe_rptr: [0; 2],
+            cp_halted: false,
+            mes_waits_until: 0,
             mes_pipe_wptr: [0; 2],
             queues_eager: false,
             queues_held: false,

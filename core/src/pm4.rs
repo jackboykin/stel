@@ -780,7 +780,7 @@ pub struct Ring {
     /// The fence value the last watch found with work behind it, and how
     /// long it has stood there.
     still: Stood<u64>,
-    /// A watch found the queue hung. It is handed nothing more.
+    /// The queue was judged hung. It is handed nothing more.
     hung: bool,
 }
 
@@ -798,7 +798,12 @@ impl Ring {
         &self.queue
     }
 
-    pub const fn into_queue(self) -> GfxQueue {
+    /// The queue, to be ended. Work still outstanding is killed with it, and
+    /// so judged hung.
+    pub fn into_queue(mut self) -> GfxQueue {
+        if self.completed() < self.units {
+            self.condemn();
+        }
         self.queue
     }
 
@@ -830,13 +835,19 @@ impl Ring {
         }
         let stood = self.still.watched(done, elapsed_ms);
         if stood >= HANG_MS {
-            self.hung = true;
-            self.queue.fence.condemn();
+            self.condemn();
             return Err(ErrorKind::QueueTimeout
                 .at("queue fence standing ms", done, stood)
                 .want(HANG_MS));
         }
         Ok(true)
+    }
+
+    /// Judge the queue hung: none of its work reads as done, and it is
+    /// handed nothing more.
+    pub(crate) fn condemn(&mut self) {
+        self.hung = true;
+        self.queue.fence.condemn();
     }
 
     fn sound(&self) -> Result<(), Error> {
@@ -1089,6 +1100,9 @@ impl GfxQueue {
         self.mem_block.at(OFF_WPTR)
     }
 
+    /// Take the queue off the card, whatever it is running and the others
+    /// left as they are. It is always reset first: whether it is stuck only
+    /// its fence could say, which its process can write.
     pub async fn remove<P: Platform>(
         self,
         p: &P,
@@ -1097,7 +1111,9 @@ impl GfxQueue {
         space: &mut AddressSpace,
     ) -> Result<GfxQueue<Removed>, Error> {
         let gang_mc = gmc.vram_to_mc(self.gang_ctx.offset());
-        (mes.remove_gfx_queue(p, gmc, self.kind, self.doorbell_dword(), gang_mc)).await?;
+        let (kind, doorbell) = (self.kind, self.doorbell_dword());
+        mes.reset_gfx_queue(p, gmc, kind, doorbell).await?;
+        (mes.remove_gfx_queue(p, gmc, kind, doorbell, gang_mc)).await?;
         space.note_queue_removed();
         Ok(GfxQueue {
             kind: self.kind,

@@ -10,7 +10,8 @@ use std::vec::Vec;
 use super::card::{Card, Open, Parts, level};
 use super::device::Whole;
 use super::error::{Error, ErrorKind};
-use super::iface::Engine;
+use super::gc::v12_0_regs::CP_DEBUG;
+use super::iface::{Engine, MAX_QUEUES};
 use super::ledger::Op;
 use super::mem::VramBlock;
 use super::mes::v12_api_defs::{
@@ -19,8 +20,8 @@ use super::mes::v12_api_defs::{
 };
 use super::mock::sink::Sink;
 use super::mock::{MockPlatform, Target, What, Which, draw};
-use super::platform::{Driver, FenceWord, Platform, block};
-use super::pm4::HANG_MS;
+use super::platform::{Driver, FenceWord, Platform, block, wreg32};
+use super::pm4::{HANG_MS, IndirectBuffer};
 use super::smu::v14_0_2::SmuMetrics;
 use super::step::{self, Until};
 use super::sync::{Solo, Token};
@@ -498,6 +499,71 @@ fn a_fence_page_is_given_back_only_once_the_card_is_off_it() {
     };
     assert_eq!(end(unremoved), [false, true]);
     assert_eq!(end(|_, card| assert!(card.fault())), [false, false]);
+}
+
+/// A client may go while its work is stuck: its queue comes off, its work
+/// does not read as done, and the card goes on. Were the queue removed and
+/// not reset first, the scheduler would find it stuck.
+#[test]
+fn a_stuck_queue_comes_off_as_its_client_goes() {
+    let p = MockPlatform::new(false, false);
+    let card = card(&p);
+    let free = &mut Token::root();
+    let [goes, stays] = [(); 2].map(|()| block(&p, open(&p, &card)).unwrap());
+    let (id, fence) = block(&p, queue(&p, &card, &goes, Engine::Graphics)).unwrap();
+    let (other, _) = block(&p, queue(&p, &card, &stays, Engine::Graphics)).unwrap();
+    p.hold_queues();
+    card.submit(&p, free, &goes, id, &[]).unwrap();
+    block(&p, card.close(&p, free, &goes, |_, off, _| assert!(off)));
+    assert!(fence.condemned());
+    let seq = card.submit(&p, free, &stays, other, &[]).unwrap();
+    p.run_gpu();
+    block(&p, reached(&p, &card, &stays, other, seq));
+    assert!(!card.lost());
+}
+
+/// More queues than the card has places for: those that wait for one are not
+/// reset, and come off all the same.
+#[test]
+fn queues_past_the_cards_places_come_off() {
+    for engine in [Engine::Graphics, Engine::Compute] {
+        let p = MockPlatform::new(false, false);
+        let card = card(&p);
+        let free = &mut Token::root();
+        let mine = block(&p, open(&p, &card)).unwrap();
+        let made = [(); MAX_QUEUES].map(|()| block(&p, queue(&p, &card, &mine, engine)).unwrap());
+        // The last made first, while those before it have the places.
+        for (id, _) in made.into_iter().rev() {
+            block(&p, card.destroy_queue(&p, free, &mine, id, |_, _| ())).unwrap();
+        }
+        block(&p, card.close(&p, free, &mine, |_, off, _| assert!(off)));
+        assert!(!card.lost());
+    }
+}
+
+/// The scheduler takes 2 s to say that a queue will not come off, as from a
+/// cp that a fault halted. It is heard out: the card ends by its refusal,
+/// not for its silence.
+#[test]
+fn a_scheduler_slow_to_refuse_is_heard_out() {
+    let p = MockPlatform::new(false, false);
+    let card = card(&p);
+    let free = &mut Token::root();
+    let mine = block(&p, open(&p, &card)).unwrap();
+    let (id, _) = block(&p, queue(&p, &card, &mine, Engine::Graphics)).unwrap();
+    let debug =
+        async |whole: &Whole, _: &Parts<'_, Solo>, _: &mut _, _| whole.props().ips.reg_at(CP_DEBUG);
+    let at = block(&p, card.ask(&p, free, Op::Look, debug)).unwrap();
+    wreg32(&p, at, 0);
+    let nowhere = IndirectBuffer {
+        va: 1 << 46,
+        dwords: 4,
+    };
+    card.submit(&p, free, &mine, id, &[nowhere]).unwrap();
+    p.run_gpu();
+    let destroyed = block(&p, card.destroy_queue(&p, free, &mine, id, |_, _| ()));
+    assert_eq!(destroyed.unwrap_err().kind, ErrorKind::MesFailed);
+    assert!(card.lost());
 }
 
 #[test]

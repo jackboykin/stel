@@ -953,7 +953,6 @@ impl<R: RawLock> Card<R> {
         cx: &mut Cx<'_, R>,
         room: &mut Room,
         name: Name,
-        hung: bool,
     ) -> Result<(), Error> {
         let Cx {
             whole, door, held, ..
@@ -964,9 +963,6 @@ impl<R: RawLock> Card<R> {
             }
             Work::Graphics(ring) => {
                 let queue = ring.into_queue();
-                if hung {
-                    whole.take_off(p, *held, &queue).await?;
-                }
                 let slot = queue.slot;
                 (whole.destroy_gfx_queue(p, *held, door, queue, &mut room.space)).await?;
                 (self.slots).with(*held, |slots, _| slots.clear(slot.into()));
@@ -989,7 +985,7 @@ impl<R: RawLock> Card<R> {
             let name = open
                 .drop_name(id)
                 .ok_or(ErrorKind::InvalidArgument.at("queue id", 0u8, id))?;
-            let ended = self.end_work(p, cx, room, name, false).await;
+            let ended = self.end_work(p, cx, room, name).await;
             forgot(ended.is_ok(), cx.held);
             ended
         })
@@ -1053,7 +1049,7 @@ impl<R: RawLock> Card<R> {
                     );
                 }
                 _ = open.drop_name(id);
-                let ended = self.end_work(p, cx, room, name, true).await;
+                let ended = self.end_work(p, cx, room, name).await;
                 forgot(id, ended.is_ok(), cx.held);
                 ended?;
             }
@@ -1096,7 +1092,7 @@ impl<R: RawLock> Card<R> {
             let Some(name) = open.drop_name(id) else {
                 continue;
             };
-            let ended = self.end_work(p, cx, room, name, false).await;
+            let ended = self.end_work(p, cx, room, name).await;
             forgot(id, ended.is_ok(), cx.held);
             if let Err(e) = ended {
                 p.log(LogLevel::Debug, format_args!("close queue: {e}"));

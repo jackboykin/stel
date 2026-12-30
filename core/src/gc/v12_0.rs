@@ -345,6 +345,9 @@ pub(crate) async fn finish_init<P: Platform>(bus: Bus<'_, P>) -> Result<(), Erro
 /// (`gfx_v12_0_set_gfx_eop_interrupt_state`).
 pub(crate) fn watch_fences<P: Platform>(bus: Bus<'_, P>) -> Result<(), Error> {
     bus.update(&[
+        // A cp halted by a fault gives up no queue, not even to a reset
+        // (`gfxhub_v12_0_set_fault_enable_default`).
+        (r::CP_DEBUG_CPG_UTCL1_ERROR_HALT_DISABLE, 1),
         (r::CP_INT_CNTL_RING0_TIME_STAMP_INT_ENABLE, 1),
         (r::CP_INT_CNTL_RING0_GENERIC0_INT_ENABLE, 1),
     ])?;

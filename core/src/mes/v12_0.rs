@@ -373,8 +373,10 @@ impl MesContext {
     }
 
     /// Take one queue off the card whatever it is running, the
-    /// others left as they are (`mes_userq_reset`). The queue is still the
-    /// scheduler's to remove.
+    /// others left as they are (`mes_userq_reset`): refused of one that is
+    /// waiting for a place on the card, and so runs nothing. The queue is
+    /// still the scheduler's to remove, which is not to come first: one that
+    /// is stuck the scheduler fails to remove after 2 s, and then to reset.
     pub async fn reset_gfx_queue<P: Platform>(
         &mut self,
         p: &P,
@@ -387,8 +389,11 @@ impl MesContext {
         pkt.put(MES_RESET_RESET_QUEUE_ONLY_WORD, only.to_le_bytes());
         pkt.put(MES_RESET_DOORBELL_OFFSET, doorbell_dword.to_le_bytes());
         pkt.put(MES_RESET_QUEUE_TYPE, kind.mes_queue_type().to_le_bytes());
-        self.submit_and_poll(p, gmc, Pipe::Sched, pkt, MES_RESET_API_STATUS)
-            .await
+        let seq = self.issue(p, gmc, Pipe::Sched, pkt, MES_RESET_API_STATUS)?;
+        match self.answer(p, Pipe::Sched, seq).await {
+            Err(e) if e.kind == ErrorKind::MesFailed => Ok(()),
+            answered => answered,
+        }
     }
 
     /// Suspend one gang (or all gangs when `gang_context_mc == 0`).
@@ -549,6 +554,7 @@ impl MesContext {
             .await
     }
 
+    /// Ask what must not be refused: a scheduler that does has ended.
     async fn submit_and_poll<P: Platform>(
         &mut self,
         p: &P,
@@ -558,6 +564,16 @@ impl MesContext {
         api_status: usize,
     ) -> Result<(), Error> {
         let seq = self.issue(p, gmc, pipe, frame, api_status)?;
+        let answered = self.answer(p, pipe, seq).await;
+        if let Err(e) = answered {
+            self.ended.get_or_insert(e);
+        }
+        answered
+    }
+
+    /// Wait for the answer to the command `seq`: `MesFailed` is a refusal,
+    /// after which the scheduler goes on. One that never answers has ended.
+    async fn answer<P: Platform>(&mut self, p: &P, pipe: Pipe, seq: u64) -> Result<(), Error> {
         let MesPipeState {
             fence_vram,
             status_vram,
@@ -565,25 +581,20 @@ impl MesContext {
         } = self.pipes[pipe as usize];
         let read = || p.vram_read64(fence_vram.at(0));
         let came = |fence| fence == seq;
-        let result = match step::until(p, Wait::MesFence, (100, 2_000_000), read, came).await {
-            Err(fence) => Err(ErrorKind::MesTimeout
+        if let Err(fence) = step::until(p, Wait::MesFence, (100, ANSWER_US), read, came).await {
+            let e = ErrorKind::MesTimeout
                 .at("mes fence in vram", fence_vram.offset(), fence)
-                .want(seq)),
-            Ok(_) => {
-                let status = p.vram_read64(status_vram.at(0));
-                if status as u32 == 1 {
-                    Ok(())
-                } else {
-                    Err(ErrorKind::MesFailed
-                        .at("mes api status in vram", status_vram.offset(), status)
-                        .want(1u8))
-                }
-            }
-        };
-        if let Err(e) = result {
+                .want(seq);
             self.ended = Some(e);
+            return Err(e);
         }
-        result
+        let status = p.vram_read64(status_vram.at(0));
+        if status as u32 != 1 {
+            return Err(ErrorKind::MesFailed
+                .at("mes api status in vram", status_vram.offset(), status)
+                .want(1u8));
+        }
+        Ok(())
     }
 
     /// Hand `frame` to the firmware: the number its fence will read once
@@ -629,6 +640,10 @@ impl MesContext {
         Ok(seq)
     }
 }
+
+/// The firmware waits 2 s for the cp, then answers that it failed, so only
+/// one silent for longer is dead (`mes_v12_0_submit_pkt_and_poll_completion`).
+const ANSWER_US: u32 = 2_100_000;
 
 /// Write a frame at dword `at_dw` of a pipe's ring. The ring is one page,
 /// so it wraps as the page does.

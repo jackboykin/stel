@@ -977,44 +977,6 @@ impl<R: RawLock> Whole<R> {
         ring.submit(p, ibs)
     }
 
-    /// Tell the core `elapsed_ms` passed since `ring` was last watched:
-    /// whether work is still outstanding on it. A queue whose fence stands
-    /// still with work behind it for `HANG_MS` has hung: the scheduler takes
-    /// it off the card, the other queues left running, and it is handed
-    /// nothing more, so all that is left to do with it is destroy it. A
-    /// scheduler that does not take it ends the device.
-    pub async fn watch<P: Platform>(
-        &self,
-        p: &P,
-        held: &mut Token<impl Before<level::Hub>>,
-        ring: &mut Ring,
-        elapsed_ms: u32,
-    ) -> Result<bool, Error> {
-        self.live()?;
-        let hung = match ring.watch(elapsed_ms) {
-            Err(e) if e.kind == ErrorKind::QueueTimeout => e,
-            watched => return watched,
-        };
-        self.take_off(p, held, ring.queue()).await?;
-        Err(hung)
-    }
-
-    /// Have the scheduler take a hung queue off the card, the others left
-    /// running.
-    pub async fn take_off<P: Platform>(
-        &self,
-        p: &P,
-        held: &mut Token<impl Before<level::Hub>>,
-        queue: &GfxQueue,
-    ) -> Result<(), Error> {
-        let gmc = &self.core.gmc;
-        self.hub(p, held, async |mes| {
-            mes.reset_gfx_queue(p, gmc, queue.kind, queue.doorbell_dword())
-                .await
-        })
-        .await
-    }
-
     pub async fn metrics<P: Platform>(
         &self,
         p: &P,
@@ -1560,7 +1522,7 @@ impl<R: RawLock> Whole<R> {
     }
 
     /// Whether the device has ended: the scheduler refused a command or
-    /// never answered one, a queue hung (`watch`), or the core found the
+    /// never answered one, or the core found the
     /// card's memory or its own books not as it left them. What the gpu can
     /// still reach is then unknown, so nothing is ever handed out again:
     /// every call that would hand something out, or ask the card for
