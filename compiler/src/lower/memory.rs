@@ -11,6 +11,10 @@ use crate::record::{BindingKind, CompileError, DESCRIPTOR_SLOT_BYTES};
 use crate::spirv::{Lay, SpvInst, SpvType};
 use crate::spirv_defs as spv;
 
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
 pub(super) struct MemRun {
     pub addr: AddrExpr,
     pub count: usize,
@@ -362,26 +366,22 @@ impl LowerCtx<'_> {
                         (base, pointee_ty) = self.local_step(base, pointee_ty, step as usize)?;
                         continue;
                     }
-                    // A second running index, into an element it spans
-                    // whole: the two pick one of `count * inner` parts laid
-                    // end to end, part `idx * inner + this`.
                     let (part, inner) = self.picked(pointee_ty)?;
                     let step = self.spv.components(part)?;
-                    if step * inner != stride {
-                        return Err(CompileError::new(
-                            "a running index into part of a local array's element",
-                        ));
-                    }
+                    // Both indices become one, in the largest unit that
+                    // divides both strides.
+                    let unit = gcd(stride, step);
                     let this = self.index(blk, idx_id)?;
-                    let rows = self.scale_by_const(blk, idx, inner as u32);
-                    let info = if self.is_divergent_bin(rows, this) {
+                    let this = self.scale_by_const(blk, this, (step / unit) as u32);
+                    let outer = self.scale_by_const(blk, idx, (stride / unit) as u32);
+                    let info = if self.is_divergent_bin(outer, this) {
                         ValInfo::V1
                     } else {
                         ValInfo::S1
                     };
-                    idx = self.bin(blk, info, BinOp::Add, rows, this);
-                    stride = step;
-                    count *= inner;
+                    idx = self.bin(blk, info, BinOp::Add, outer, this);
+                    count = ((count - 1) * stride + (inner - 1) * step) / unit + 1;
+                    stride = unit;
                     pointee_ty = part;
                 }
                 Ok(Ptr::LocalElem {

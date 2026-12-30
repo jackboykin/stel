@@ -79,6 +79,7 @@ judged! {
     unpacked_fields_are_their_quotients_correctly_rounded: "exact" [[0, 0]];
     local_array_written_and_read_by_running_indices: "localarr" [[0, 0]];
     local_grid_written_and_read_by_two_running_indices: "localgrid" [[0, 0]];
+    two_running_indices_step_unlike_ways_into_a_local: "localnest" [[0, 0]];
     pointers_made_in_a_loop_lanes_leave_apart_are_used_after_it: "chainloop" [[0, 40]];
     calls_lowered_where_they_stand: "calls" [[2, 9], [0, 0]];
     matrices: "mats" [[0, 0]];
