@@ -1,8 +1,9 @@
 use alloc::format;
 use alloc::vec::Vec;
 
+use crate::WaveSize;
 use crate::gfx12::encode::{
-    Asm, EXP_DUAL_SRC_BLEND0, EXP_DUAL_SRC_BLEND1, EXP_MRT0, EXP_MRTZ, Vop3Mods, WAIT_ALU_VA_VCC_0,
+    Asm, EXP_DUAL_SRC_BLEND0, EXP_DUAL_SRC_BLEND1, EXP_MRT0, EXP_MRTZ, Vop3Mods,
 };
 use crate::gfx12::inst::{Dst, Src};
 use crate::gfx12::isa_defs::Op;
@@ -151,7 +152,6 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             [Src::Vgpr(bit), Src::imm_u32(0), Src::imm_u32(0)],
             Vop3Mods::default(),
         );
-        asm.sopp(Op::SWaitAlu, WAIT_ALU_VA_VCC_0);
         asm.sop2(Op::SAndB32, Dst::EXEC, Src::EXEC, Src::VCC);
     }
 
@@ -185,7 +185,8 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
 
     asm.sopp(Op::SEndpgm, 0);
     let (code, exec_size) = asm
-        .finish()
+        .settle(WaveSize::W32)
+        .and_then(|()| asm.finish())
         .map_err(|err| CompileError::new(format!("gfx12 pixel tail assembly failed: {err}")))?;
 
     Ok(PixelTail {

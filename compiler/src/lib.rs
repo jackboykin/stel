@@ -2246,6 +2246,37 @@ OpFunctionEnd
         assert_eq!([w, z].map(inverts), [true, false]);
     }
 
+    #[test]
+    fn two_blend_sources_are_exported_without_a_hazard_in_any_format() {
+        use ExportFormat::{
+            Abgr32, Ar32, Fp16Abgr, Gr32, R32, Sint16Abgr, Snorm16Abgr, Uint16Abgr, Unorm16Abgr,
+        };
+        for format in [
+            R32,
+            Gr32,
+            Ar32,
+            Abgr32,
+            Fp16Abgr,
+            Unorm16Abgr,
+            Snorm16Abgr,
+            Uint16Abgr,
+            Sint16Abgr,
+        ] {
+            let mut formats = [ExportFormat::Zero; MAX_COLOR_TARGETS];
+            formats[0] = format;
+            let key = PixelTailKey {
+                formats,
+                written_mask: 1,
+                dual_src: true,
+                ..Default::default()
+            };
+            let tail = compile_pixel_tail(&key).unwrap();
+            let words = &tail.code[..tail.exec_size / 4];
+            let checked = gfx12::hazardcheck::check(words, WaveSize::W32);
+            assert_eq!(checked, Ok(()), "{format:?}");
+        }
+    }
+
     /// An input attachment is read at the fragment's pixel, in the layer of
     /// its view, single sampled or by a sample the shader names.
     #[test]
