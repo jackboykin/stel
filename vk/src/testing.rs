@@ -1,5 +1,7 @@
+use std::cell::Cell;
+
 use stel_core::discovery::parse_discovery_binary;
-use stel_core::error::Error;
+use stel_core::error::{Error, ErrorKind};
 use stel_core::pm4::Pm4Builder;
 use stel_core::props::DeviceProps;
 
@@ -47,7 +49,12 @@ pub(crate) fn packets(dw: &[u32]) -> Vec<Packet<'_>> {
     out
 }
 
+thread_local! {
+    pub(crate) static CARD: Cell<Option<super::Card>> = const { Cell::new(None) };
+}
+
 #[unsafe(no_mangle)]
-fn stel_open_card() -> Result<super::Card, stel_core::error::Error> {
-    Err(stel_core::error::ErrorKind::Unsupported.at("card in a test", 0u32, 0u32))
+fn stel_open_card() -> Result<super::Card, Error> {
+    CARD.take()
+        .ok_or(ErrorKind::Unsupported.at("card in a test", 0u32, 0u32))
 }

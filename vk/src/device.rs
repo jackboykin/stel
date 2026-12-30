@@ -650,7 +650,13 @@ pub(crate) unsafe extern "system" fn create_device(
         return r;
     }
     // SAFETY: this driver's physical device.
-    let shared = Arc::clone(&unsafe { dispatchable::<PhysicalDevice>(phys) }.shared);
+    let shared = match unsafe { dispatchable::<PhysicalDevice>(phys) }.card() {
+        Ok(shared) => shared,
+        Err(e) => {
+            crate::report("opening the card again", &e);
+            return VK_ERROR_DEVICE_LOST;
+        }
+    };
     let h = new_dispatchable(Device::new(shared));
     // SAFETY: just made; it stays where it is until destroyed.
     let dev = unsafe { dispatchable_mut::<Device>(h) };
@@ -1125,6 +1131,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn shared(probe: &Arc<Mutex<Probe>>) -> Arc<Shared> {
+        Arc::new(Shared::from_card(card(probe)).unwrap())
+    }
+
+    fn card(probe: &Arc<Mutex<Probe>>) -> crate::Card {
         let card = FakeCard {
             props: DeviceProps::new(),
             fence: Arc::clone(&probe.lock().unwrap().fence),
@@ -1132,11 +1142,10 @@ pub(crate) mod tests {
             next_va: BLOCK_SIZE,
             probe: Arc::clone(probe),
         };
-        let card = crate::Card {
+        crate::Card {
             calls: Box::new(card),
             sleep: None,
-        };
-        Arc::new(Shared::from_card(card).unwrap())
+        }
     }
 
     impl FakeCard {
@@ -1260,6 +1269,36 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_physical_device_outlives_the_open_a_reset_ended() {
+        let rig = Rig::new();
+        rig.probe.lock().unwrap().fail = Some(Call::Flush);
+        let again = Arc::default();
+        crate::testing::CARD.set(Some(card(&again)));
+        let dev = compute_device(rig.phys);
+        // SAFETY: just made.
+        assert!(unsafe { dispatchable::<Device>(dev) }.live().is_ok());
+        assert_eq!(again.lock().unwrap().created, [Engine::Compute]);
+        // SAFETY: as above, and nothing runs on it.
+        unsafe { destroy_device(dev, null()) };
+    }
+
+    fn compute_device(phys: VkPhysicalDevice) -> VkDevice {
+        let prio = 1.0f32;
+        let mut qci: VkDeviceQueueCreateInfo = zeroed();
+        qci.queueFamilyIndex = COMPUTE_FAMILY;
+        qci.queueCount = 1;
+        qci.pQueuePriorities = &prio;
+        let mut dci: VkDeviceCreateInfo = zeroed();
+        dci.queueCreateInfoCount = 1;
+        dci.pQueueCreateInfos = &qci;
+        let mut dev = null_mut();
+        // SAFETY: a physical device of a test's, a valid info and out pointer.
+        let made = unsafe { create_device(phys, &dci, null(), &mut dev) };
+        assert_eq!(made, VK_SUCCESS);
+        dev
+    }
+
     struct Rig {
         probe: Arc<Mutex<Probe>>,
         phys: VkPhysicalDevice,
@@ -1273,21 +1312,13 @@ pub(crate) mod tests {
             let probe = Arc::default();
             let shared = shared(&probe);
             let phys = new_dispatchable(PhysicalDevice { shared });
-            let (mut dev, mut queue) = (null_mut(), null_mut());
+            let dev = compute_device(phys);
+            let mut queue = null_mut();
             let mut pool = 0;
-            let prio = 1.0f32;
-            let mut qci: VkDeviceQueueCreateInfo = zeroed();
-            qci.queueFamilyIndex = COMPUTE_FAMILY;
-            qci.queueCount = 1;
-            qci.pQueuePriorities = &prio;
-            let mut dci: VkDeviceCreateInfo = zeroed();
-            dci.queueCreateInfoCount = 1;
-            dci.pQueueCreateInfos = &qci;
             let mut pci: VkCommandPoolCreateInfo = zeroed();
             pci.queueFamilyIndex = COMPUTE_FAMILY;
-            // SAFETY: valid test handles, create infos and out pointers.
+            // SAFETY: valid test handles, a create info and out pointers.
             unsafe {
-                assert_eq!(create_device(phys, &dci, null(), &mut dev), VK_SUCCESS);
                 get_device_queue(dev, COMPUTE_FAMILY, 0, &mut queue);
                 create::<_, cmd::CommandPool>(dev, &pci, null(), &mut pool);
             }

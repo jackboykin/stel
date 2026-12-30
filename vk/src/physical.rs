@@ -5,6 +5,7 @@ use stel_compiler::{
     DESCRIPTOR_SLOT_BYTES, MAX_PUSH_CONSTANT_BYTES, MAX_SET_BYTES, MAX_WORKGROUPS, WaveSize,
     XFB_BUFFERS,
 };
+use stel_core::error::Error;
 use stel_core::gc::v12_0_cb::ColorEncoding;
 use stel_core::gc::v12_0_rsrc::SWIZZLE_1;
 use stel_core::gc::v12_0_surface::{MAX_SIDE, Tiling};
@@ -128,6 +129,17 @@ pub(crate) struct PhysicalDevice {
 impl PhysicalDevice {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self { shared }
+    }
+
+    /// The card, opened anew if a reset has ended this open, as the flush tells.
+    pub(crate) fn card(&self) -> Result<Arc<Shared>, Error> {
+        if let Err(e) = self.shared.card().flush_hdp() {
+            self.shared.report("looking at the card", &e);
+        }
+        match self.shared.is_lost() {
+            false => Ok(Arc::clone(&self.shared)),
+            true => Shared::open(),
+        }
     }
 }
 
