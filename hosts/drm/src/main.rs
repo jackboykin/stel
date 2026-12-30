@@ -851,6 +851,8 @@ fn fault_on(engine: Engine) -> Result<(), Fail> {
     let held = submit_gated(&mut b, &qb, &gate_b)?;
     let fb = sync_file(&mut b, &qb, held)?;
     let waits = waiter(&a, &qa, sa);
+    // The wait is to begin before the fault: the queue is gone after it.
+    thread::sleep(Duration::from_millis(100));
     open_gate(&mut a, &gate_a)?;
     let da = settles(&fa, -ETIMEDOUT, Duration::from_secs(1), "faulting work")?;
     let (res, dw) = waits.join().map_err(|_| "waiter panicked")?;
