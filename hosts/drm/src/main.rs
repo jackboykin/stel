@@ -232,7 +232,24 @@ fn recovered(node: &Path) -> Result<DrmCard, String> {
     Err("card did not recover after mode1 reset within 10s".into())
 }
 
-/// Have the card reset, as root may.
+/// A queue taken off the card says so wherever it is asked: by the sync file
+/// and the waiter of its work, and by its fence page. How long the file took.
+fn taken_off(
+    q: &Queue,
+    file: &OwnedFd,
+    waiter: JoinHandle<(Result<(), i32>, Duration)>,
+    limit: Duration,
+) -> Result<Duration, String> {
+    let ended = settles(file, -ETIMEDOUT, limit, "work taken off the card")?;
+    let (told, after) = waiter.join().map_err(|_| "waiter panicked")?;
+    check!(
+        told == Err(ETIMEDOUT),
+        "its waiter got {told:?} after {after:?}, want ETIMEDOUT"
+    );
+    check!(q.completed().is_none(), "its fence page is believed");
+    Ok(ended)
+}
+
 fn ask_reset(node: &Path) -> Result<(), String> {
     let name = node.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let minor = name.trim_start_matches(|c: char| !c.is_ascii_digit());
@@ -698,8 +715,7 @@ fn stage_hostile() -> Result<(), Fail> {
 
     // 5. Sync files. A number not yet submitted is refused, since nothing
     // would reach it and a sync file must signal; so are a bogus queue and a
-    // filled output. One pending ends with ECANCELED once its queue is
-    // destroyed, or its open closes.
+    // filled output.
     {
         expect_ioctl_err::<SyncFile>(fd, EINVAL, "sync file fd", |r| r.fd = 1)?;
         expect_ioctl_err::<SyncFile>(fd, EINVAL, "sync file bogus id", |r| r.id = 99)?;
@@ -743,12 +759,8 @@ fn stage_hostile() -> Result<(), Fail> {
         // SAFETY: `gate.cpu` is the live `gate.bytes` mapping and is not touched after.
         unsafe { munmap(gate.cpu.cast(), gate.bytes as usize) };
         drop(c);
-        let (st, dc) = file_settle(&g, Duration::from_secs(1))?;
-        check!(
-            st == -ETIMEDOUT,
-            "open closed: sync file state {st} after {dc:?}"
-        );
-        println!("hostile: held {engine:?} work ended {st} in {dc:?} as its open closed");
+        let dc = settles(&g, -ETIMEDOUT, Duration::from_secs(1), "open closed")?;
+        println!("hostile: held {engine:?} work ended in {dc:?} as its open closed");
         run(&mut card, &beside, &[])?;
         card.destroy_queue(beside)?;
     }
@@ -854,17 +866,8 @@ fn fault_on(engine: Engine) -> Result<(), Fail> {
     // The wait is to begin before the fault: the queue is gone after it.
     thread::sleep(Duration::from_millis(100));
     open_gate(&mut a, &gate_a)?;
-    let da = settles(&fa, -ETIMEDOUT, Duration::from_secs(1), "faulting work")?;
-    let (res, dw) = waits.join().map_err(|_| "waiter panicked")?;
-    println!("fault: A's sync file ended in {da:?}, its waiter {res:?} in {dw:?}");
-    check!(
-        res == Err(ETIMEDOUT),
-        "A's waiter got {res:?}, want ETIMEDOUT"
-    );
-    check!(
-        qa.completed().is_none(),
-        "a faulted queue's fence page is believed"
-    );
+    let ended = taken_off(&qa, &fa, waits, Duration::from_secs(1))?;
+    println!("fault: A's queue was taken off in {ended:?}");
 
     check!(file_status(&fb)? == 0, "B's held work ended with A's fault");
     open_gate(&mut b, &gate_b)?;
@@ -894,7 +897,6 @@ fn stage_reset() -> Result<(), Fail> {
     run(&mut b, &qb, &[])?;
     println!("reset: B baseline ok");
 
-    // Work held on both, so that sync files are pending as the card goes.
     let gate_a = a.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
     let gate_b = b.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
     let sa = submit_gated(&mut a, &qa, &gate_a)?;
@@ -1020,32 +1022,19 @@ fn stage_hang() -> Result<(), Fail> {
     check!(held > last, "held work numbered after the slow work");
     let f = sync_file(&mut a, &q, held)?;
     let waiter = waiter(&a, &q, held);
-    let (st, dt) = file_settle(&f, Duration::from_secs(5))?;
-    let (res, dw) = waiter.join().map_err(|_| "waiter panicked")?;
-    println!("hang: held work's sync file ended {st} in {dt:?}, its waiter {res:?} in {dw:?}");
-    check!(
-        st == -ETIMEDOUT,
-        "held work's sync file ended {st}, want ETIMEDOUT"
-    );
-    check!(
-        res == Err(ETIMEDOUT),
-        "held work's waiter got {res:?}, want ETIMEDOUT"
-    );
-    check!(
-        q.completed().is_none(),
-        "a hung queue's fence page is believed"
-    );
+    let dt = taken_off(&q, &f, waiter, Duration::from_secs(5))?;
+    println!("hang: held work's queue was taken off in {dt:?}");
     check!(
         dt >= Duration::from_secs(2) && dt < Duration::from_millis(3500),
         "held work judged hung after {dt:?}, want 2 to 3.5 s"
     );
     drop(a);
 
-    let mut c = recovered(&node)?;
+    let mut c = DrmCard::open_path(&node)?;
     let qc = c.create_queue(Engine::Graphics)?;
     run(&mut c, &qc, &[])?;
     c.destroy_queue(qc)?;
-    println!("hang: RECOVERED FROM A HUNG QUEUE");
+    println!("hang: THE CARD WENT ON PAST A HUNG QUEUE");
     Ok(())
 }
 

@@ -72,8 +72,8 @@ if [ $on = card ] && [ -z "$strike" ]; then
     echo "stel does not hold the card: scripts/card.sh bind stel" >&2
     exit 1
   }
-  # A queue that hangs is taken off the card alone, but a fault in a
-  # process's memory still resets the card under everyone on it.
+  # A queue that hangs or faults is taken off the card alone. One that will
+  # not come off still resets the card under everyone on it.
   nodes=$(for n in "$dev"/drm/*; do echo "/dev/dri/${n##*/}"; done)
   users=$(for fd in /proc/[0-9]*/fd/*; do
     readlink "$fd" 2> /dev/null | grep -qxF "$nodes" || continue

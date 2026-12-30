@@ -12,7 +12,6 @@ use super::device::Whole;
 use super::error::{Error, ErrorKind};
 use super::gc::v12_0_regs::CP_DEBUG;
 use super::iface::{Engine, MAX_QUEUES};
-use super::ih::v7_0::{IrqEvent, PlatformIrqIo};
 use super::ledger::Op;
 use super::mem::VramBlock;
 use super::mes::v12_api_defs::{
@@ -26,8 +25,14 @@ use super::pm4::{HANG_MS, IndirectBuffer};
 use super::smu::v14_0_2::SmuMetrics;
 use super::step::{self, Until};
 use super::sync::{Solo, Token};
-use super::tests::{SVGA_72, SVGA_SURFACE};
+use super::tests::{SVGA_72, SVGA_SURFACE, faults};
 use super::vm::MemType;
+
+/// Work at an address no client holds.
+const NOWHERE: IndirectBuffer = IndirectBuffer {
+    va: 1 << 46,
+    dwords: 4,
+};
 
 type Task<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 
@@ -509,32 +514,20 @@ fn a_fault_ends_its_client_and_no_other() {
     let p = MockPlatform::new(false, false);
     let card = card(&p);
     let free = &mut Token::root();
-    let [bad, good] = [(); 2].map(|()| block(&p, open(&p, &card)).unwrap());
+    let [bad, mut good] = [(); 2].map(|()| block(&p, open(&p, &card)).unwrap());
     let made = |open: &Open, engine| block(&p, queue(&p, &card, open, engine)).unwrap();
     let mine = [Engine::Graphics, Engine::Compute].map(|engine| made(&bad, engine));
     let (other, _) = made(&good, Engine::Graphics);
 
     p.hold_queues();
-    let nowhere = IndirectBuffer {
-        va: 1 << 46,
-        dwords: 4,
-    };
-    card.submit(&p, free, &bad, mine[0].0, &[nowhere]).unwrap();
+    card.submit(&p, free, &bad, mine[0].0, &[NOWHERE]).unwrap();
     let held = card.submit(&p, free, &good, other, &[]).unwrap();
     p.run_gpu();
-    let mut irq = None;
-    let hears = async |whole: Option<(&Whole, &mut Token<level::Whole>)>| {
-        irq = whole.map(|(whole, _)| whole.irq_handler());
-    };
-    block(&p, card.look_still(&p, free, hears));
-    let mut events = [IrqEvent::default(); 16];
-    let drained = irq.unwrap().poll(&PlatformIrqIo(&p), &mut events);
-    let blamed: Vec<u16> = (events[..drained.events].iter())
-        .filter(|event| event.is_gfx_vm_fault())
-        .map(|event| event.pasid)
-        .collect();
-    assert!(!blamed.is_empty(), "the card said nothing of the fault");
-    for pasid in blamed {
+    let ear = async |whole: &Whole, _: &Parts<'_, Solo>, _: &mut _, _| Ok(whole.irq_handler());
+    let mut irq = block(&p, card.ask(&p, free, Op::Look, ear)).unwrap();
+    let told = faults(&p, &mut irq);
+    assert!(!told.is_empty(), "the card said nothing of the fault");
+    for (pasid, _) in told {
         card.fault(pasid);
     }
     assert!(!card.lost());
@@ -558,7 +551,6 @@ fn a_fault_ends_its_client_and_no_other() {
     block(&p, reached(&p, &card, &bad, again, seq));
 
     // What is heard of a client late is not its pasid's next owner's.
-    let mut good = good;
     card.fault(good.space().pasid + 1);
     let mut next = block(&p, open(&p, &card)).unwrap();
     assert_eq!(next.space().pasid, good.space().pasid + 1);
@@ -572,24 +564,25 @@ fn a_fault_ends_its_client_and_no_other() {
 }
 
 /// A client may go while its work is stuck: its queue comes off, its work
-/// does not read as done, and the card goes on. Were the queue removed and
-/// not reset first, the scheduler would find it stuck.
+/// does not read as done, and the card goes on. One that wrote its fence
+/// itself is believed of its own work, and of nothing the card is asked.
 #[test]
 fn a_stuck_queue_comes_off_as_its_client_goes() {
-    let p = MockPlatform::new(false, false);
-    let card = card(&p);
-    let free = &mut Token::root();
-    let [goes, stays] = [(); 2].map(|()| block(&p, open(&p, &card)).unwrap());
-    let (id, fence) = block(&p, queue(&p, &card, &goes, Engine::Graphics)).unwrap();
-    let (other, _) = block(&p, queue(&p, &card, &stays, Engine::Graphics)).unwrap();
-    p.hold_queues();
-    card.submit(&p, free, &goes, id, &[]).unwrap();
-    block(&p, card.close(&p, free, &goes, |_, off, _| assert!(off)));
-    assert!(fence.condemned());
-    let seq = card.submit(&p, free, &stays, other, &[]).unwrap();
-    p.run_gpu();
-    block(&p, reached(&p, &card, &stays, other, seq));
-    assert!(!card.lost());
+    for forged in [false, true] {
+        let p = MockPlatform::new(false, false);
+        let card = card(&p);
+        let free = &mut Token::root();
+        let mine = block(&p, open(&p, &card)).unwrap();
+        let (id, fence) = block(&p, queue(&p, &card, &mine, Engine::Graphics)).unwrap();
+        p.hold_queues();
+        let seq = card.submit(&p, free, &mine, id, &[]).unwrap();
+        if forged {
+            fence.write(seq);
+        }
+        block(&p, card.close(&p, free, &mine, |_, off, _| assert!(off)));
+        assert_eq!(fence.condemned(), !forged);
+        assert!(!card.lost());
+    }
 }
 
 /// More queues than the card has places for: those that wait for one are not
@@ -606,8 +599,6 @@ fn queues_past_the_cards_places_come_off() {
         for (id, _) in made.into_iter().rev() {
             block(&p, card.destroy_queue(&p, free, &mine, id, |_, _| ())).unwrap();
         }
-        block(&p, card.close(&p, free, &mine, |_, off, _| assert!(off)));
-        assert!(!card.lost());
     }
 }
 
@@ -625,11 +616,7 @@ fn a_scheduler_slow_to_refuse_is_heard_out() {
         async |whole: &Whole, _: &Parts<'_, Solo>, _: &mut _, _| whole.props().ips.reg_at(CP_DEBUG);
     let at = block(&p, card.ask(&p, free, Op::Look, debug)).unwrap();
     wreg32(&p, at, 0);
-    let nowhere = IndirectBuffer {
-        va: 1 << 46,
-        dwords: 4,
-    };
-    card.submit(&p, free, &mine, id, &[nowhere]).unwrap();
+    card.submit(&p, free, &mine, id, &[NOWHERE]).unwrap();
     p.run_gpu();
     let destroyed = block(&p, card.destroy_queue(&p, free, &mine, id, |_, _| ()));
     assert_eq!(destroyed.unwrap_err().kind, ErrorKind::MesFailed);

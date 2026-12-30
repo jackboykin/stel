@@ -25,7 +25,7 @@ use super::local::Local;
 use super::mem::{BLOCK_SIZE, BlockAllocator, PAGES_PER_BLOCK, PageCarver, VramBlock};
 use super::mes::v12_api_defs::{
     MES_SCH_API_ADD_QUEUE, MES_SCH_API_INV_TLBS, MES_SCH_API_QUERY_SCHEDULER_STATUS,
-    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESET, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
+    MES_SCH_API_REMOVE_QUEUE, MES_SCH_API_RESUME, MES_SCH_API_SET_HW_RSRC,
     MES_SCH_API_SET_HW_RSRC_1, MES_SCH_API_SUSPEND,
 };
 use super::mock::sink::Sink;
@@ -433,16 +433,8 @@ fn handoff_adopts_live_card_keeps_display_lit_and_runs_pm4() {
         assert_eq!(dev.platform().vram_read32(block.at(4)), pattern[1]);
 
         let mut irq = dev.irq_handler();
-        let mut events = [IrqEvent {
-            client_id: 0,
-            src_id: 0,
-            ring_id: 0,
-            vmid: 0,
-            pasid: 0,
-            src_data: [0; 4],
-        }; 8];
-        let drained = irq.poll(&PlatformIrqIo(dev.platform()), &mut events);
-        assert!(drained.events > 0, "fence irq after round {round}");
+        let heard = unread(dev.platform(), &mut irq);
+        assert!(!heard.is_empty(), "fence irq after round {round}");
 
         let hdr = handoff_record(dev.props().vram_size_bytes);
         assert_eq!(dev.platform().vram_read64(hdr.at(0)), 0, "round {round}");
@@ -661,17 +653,9 @@ fn cold_bring_up_satisfies_oracle_invariants_and_lands_pm4_write() {
 
     // The fence's end-of-pipe interrupt, as the card writes it.
     let mut irq = dev.irq_handler();
-    let mut events = [IrqEvent {
-        client_id: 0,
-        src_id: 0,
-        ring_id: 0,
-        vmid: 0,
-        pasid: 0,
-        src_data: [0; 4],
-    }; 4];
-    let io = PlatformIrqIo(dev.platform());
-    assert_eq!(irq.poll(&io, &mut events).events, 1);
-    assert_eq!((events[0].client_id, events[0].src_id), (0x14, 0xb5));
+    let heard = unread(dev.platform(), &mut irq);
+    let sources: Vec<_> = heard.iter().map(|e| (e.client_id, e.src_id)).collect();
+    assert_eq!(sources, [(0x14, 0xb5)]);
 
     dev.unmap_and_free(&mut space, target_va, 1).unwrap();
     let ops_after = dev.platform().mes_opcodes();
@@ -778,23 +762,23 @@ fn the_lit_pipe_draws_a_cursor_only_from_vram() {
     );
 }
 
-fn unread(dev: &Device<MockPlatform>, irq: &mut IrqHandler) -> Vec<IrqEvent> {
-    let mut events = [IrqEvent {
-        client_id: 0,
-        src_id: 0,
-        ring_id: 0,
-        vmid: 0,
-        pasid: 0,
-        src_data: [0; 4],
-    }; 16];
-    let read = irq.poll(&PlatformIrqIo(dev.platform()), &mut events).events;
+pub(super) fn unread(p: &MockPlatform, irq: &mut IrqHandler) -> Vec<IrqEvent> {
+    let mut events = [IrqEvent::default(); 16];
+    let read = irq.poll(&PlatformIrqIo(p), &mut events).events;
     events[..read].to_vec()
 }
 
-/// taken.
+/// The faults the card told of since, by pasid and address.
+pub(super) fn faults(p: &MockPlatform, irq: &mut IrqHandler) -> Vec<(u16, u64)> {
+    (unread(p, irq).iter())
+        .filter(|event| event.is_gfx_vm_fault())
+        .map(|event| (event.pasid, event.fault_va()))
+        .collect()
+}
+
 fn seen(dev: &Device<MockPlatform>, irq: &mut IrqHandler, scan: &Scan) -> Vec<Seen> {
     let io = PlatformIrqIo(dev.platform());
-    unread(dev, irq)
+    unread(dev.platform(), irq)
         .iter()
         .filter_map(|event| scan.take(&io, event))
         .collect()
@@ -840,7 +824,7 @@ fn the_lit_display_tells_of_each_blank_while_watched_and_of_each_flip() {
     dev.flip(xr24(other, s.pitch_bytes)).unwrap();
     assert!(!recover(&dev), "a flip not yet taken");
     frame(&dev);
-    assert_eq!(unread(&dev, &mut irq).len(), 2);
+    assert_eq!(unread(dev.platform(), &mut irq).len(), 2);
     assert!(recover(&dev));
     frame(&dev);
     assert_eq!(seen(&dev, &mut irq, &scan), [Seen::Blank]);
@@ -1091,7 +1075,7 @@ fn a_device_reaches_the_sink_on_a_connector_over_aux() {
 fn heard(dev: &Device<MockPlatform>, irq: &mut IrqHandler) -> Vec<Plug> {
     let plugs = dev.plugs();
     let io = PlatformIrqIo(dev.platform());
-    unread(dev, irq)
+    unread(dev.platform(), irq)
         .iter()
         .filter_map(|event| plugs.take(&io, event))
         .collect()
@@ -1177,10 +1161,8 @@ fn detectors_no_longer_watched_raise_nothing() {
     let late = IrqEvent {
         client_id: SOC15_IH_CLIENTID_DCE,
         src_id: DCN_1_0__SRCID__DC_HPD1_INT,
-        ring_id: 0,
-        vmid: 0,
-        pasid: 0,
         src_data: [2, 0, 0, 0],
+        ..IrqEvent::default()
     };
     let line = Plug::Line {
         connector: 2,
@@ -1189,7 +1171,7 @@ fn detectors_no_longer_watched_raise_nothing() {
     assert_eq!(plugs.take(&io, &late), Some(line));
     dev.platform().pulse(2);
     dev.platform().plug(0, 2, None);
-    assert_eq!(unread(&dev, &mut irq), []);
+    assert_eq!(unread(dev.platform(), &mut irq), []);
 }
 
 #[test]
@@ -1200,10 +1182,8 @@ fn an_event_is_taken_only_for_a_connectors_detector() {
     let event = |client_id, src_id, context| IrqEvent {
         client_id,
         src_id,
-        ring_id: 0,
-        vmid: 0,
-        pasid: 0,
         src_data: [context, 0, 0, 0],
+        ..IrqEvent::default()
     };
     let line = Some(Plug::Line {
         connector: 2,
@@ -1556,27 +1536,25 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     let mut ring = Ring::new(dev.create_gfx_queue(&mut space, 0).unwrap());
     let kind = |r: Result<bool, Error>| r.map_err(|e| e.kind);
 
-    assert_eq!(kind(dev.watch(&mut ring, u32::MAX)), Ok(false));
+    assert_eq!(kind(ring.watch(u32::MAX)), Ok(false));
     for _ in 0..3 {
         dev.submit(&mut ring, &[]).unwrap();
-        assert_eq!(kind(dev.watch(&mut ring, u32::MAX)), Ok(true));
-        assert_eq!(kind(dev.watch(&mut ring, HANG_MS - 1)), Ok(true));
+        assert_eq!(kind(ring.watch(u32::MAX)), Ok(true));
+        assert_eq!(kind(ring.watch(HANG_MS - 1)), Ok(true));
         dev.platform().run_gpu();
     }
-    assert_eq!(kind(dev.watch(&mut ring, u32::MAX)), Ok(false));
+    assert_eq!(kind(ring.watch(u32::MAX)), Ok(false));
 
     dev.submit(&mut ring, &[]).unwrap();
-    assert_eq!(kind(dev.watch(&mut ring, u32::MAX)), Ok(true));
+    assert_eq!(kind(ring.watch(u32::MAX)), Ok(true));
     for _ in 0..3 {
-        assert_eq!(kind(dev.watch(&mut ring, 500)), Ok(true));
+        assert_eq!(kind(ring.watch(500)), Ok(true));
     }
-    assert_eq!(kind(dev.watch(&mut ring, HANG_MS - 1501)), Ok(true));
-    assert!(!dev.ended());
-    assert_eq!(dev.state().cause, None);
-    let hung = dev.watch(&mut ring, 1).unwrap_err();
+    assert_eq!(kind(ring.watch(HANG_MS - 1501)), Ok(true));
+    let hung = ring.watch(1).unwrap_err();
     assert_eq!(hung.kind, ErrorKind::QueueTimeout);
-    assert_eq!((dev.ended(), dev.state().cause), (false, None));
-    assert_eq!(kind(dev.watch(&mut ring, 1)), Err(ErrorKind::Lost));
+    assert!(ring.queue().fence.condemned());
+    assert_eq!(kind(ring.watch(1)), Err(ErrorKind::Lost));
     let refused = dev.submit(&mut ring, &[]).map_err(|e| e.kind);
     assert_eq!(refused, Err(ErrorKind::Lost));
     assert!(ring.completed() < ring.submitted());
@@ -1586,13 +1564,11 @@ fn a_queue_hangs_only_when_its_fence_stands_still_with_work_behind_it() {
     let mut beside = Ring::new(dev.create_gfx_queue(&mut space, 1).unwrap());
     dev.destroy_gfx_queue(ring.into_queue(), &mut space)
         .unwrap();
-    let asked = dev.platform().mes_opcodes();
-    assert!(asked.contains(&(0, MES_SCH_API_RESET)));
     let mut after = Ring::new(dev.create_gfx_queue(&mut space, 0).unwrap());
     for ring in [&mut beside, &mut after] {
         dev.submit(ring, &[]).unwrap();
         dev.platform().run_gpu();
-        assert_eq!(kind(dev.watch(ring, u32::MAX)), Ok(false));
+        assert_eq!(kind(ring.watch(u32::MAX)), Ok(false));
     }
     dev.destroy_gfx_queue(beside.into_queue(), &mut space)
         .unwrap();
@@ -2392,7 +2368,7 @@ fn video_jobs_wait_their_turn() {
     let (mut done, mut runs) = (Vec::new(), true);
     while runs {
         p.run_gpu();
-        let traps = unread(&dev, &mut irq)
+        let traps = unread(dev.platform(), &mut irq)
             .iter()
             .filter(|e| e.is_video_trap())
             .count();
@@ -3364,15 +3340,7 @@ fn compute_eop_requires_execute_permission() {
         "MEC must report updated rptr"
     );
 
-    let mut events = [IrqEvent {
-        client_id: 0,
-        src_id: 0,
-        ring_id: 0,
-        vmid: 0,
-        pasid: 0,
-        src_data: [0; 4],
-    }; 16];
-    let _ = irq.poll(&PlatformIrqIo(dev.platform()), &mut events);
+    unread(dev.platform(), &mut irq);
 
     let eop_pte = read_pte(0x13);
     dev.platform()
@@ -3385,11 +3353,9 @@ fn compute_eop_requires_execute_permission() {
         seq1,
         "compute queue must stall on EOP permission fault"
     );
-    let drained = irq.poll(&PlatformIrqIo(dev.platform()), &mut events);
+    let told = faults(dev.platform(), &mut irq);
     assert!(
-        events[..drained.events]
-            .iter()
-            .any(|e| e.is_gfx_vm_fault() && e.fault_va() == base_va + 0x1_3000),
+        told.iter().any(|&(_, va)| va == base_va + 0x1_3000),
         "non-executable compute EOP page must raise UTCL2 fault at base_va + 0x13000"
     );
 
@@ -3871,19 +3837,9 @@ fn host_pages_map_scatter_and_huge_and_fault_past_end_or_on_ro() {
         .unwrap();
     run_ib(&mut dev, &mut ring, ib.dwords());
     let mut irq = dev.irq_handler();
-    let mut events = [IrqEvent {
-        client_id: 0,
-        src_id: 0,
-        ring_id: 0,
-        vmid: 0,
-        pasid: 0,
-        src_data: [0; 4],
-    }; 16];
-    let drained = irq.poll(&PlatformIrqIo(dev.platform()), &mut events);
+    let told = faults(dev.platform(), &mut irq);
     assert!(
-        events[..drained.events]
-            .iter()
-            .any(|e| e.is_gfx_vm_fault() && e.fault_va() == host_va + 3 * 4096),
+        told.iter().any(|&(_, va)| va == host_va + 3 * 4096),
         "partial slot tail must fault"
     );
 
@@ -3924,11 +3880,9 @@ fn host_pages_map_scatter_and_huge_and_fault_past_end_or_on_ro() {
     run_ib(&mut dev, &mut ring, ib.dwords());
     // SAFETY: huge is live.
     unsafe { assert_eq!(huge.cpu_ptr.cast::<u32>().read(), 0x7788_99aa) };
-    let drained = irq.poll(&PlatformIrqIo(dev.platform()), &mut events);
+    let told = faults(dev.platform(), &mut irq);
     assert!(
-        events[..drained.events]
-            .iter()
-            .any(|e| e.is_gfx_vm_fault() && e.fault_va() == huge_va),
+        told.iter().any(|&(_, va)| va == huge_va),
         "RO huge host page must refuse GPU write"
     );
 

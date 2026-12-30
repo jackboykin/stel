@@ -955,10 +955,10 @@ impl World {
         b.log += &format!("{step}: touch {c} {va:x}: {result:?}\n");
     }
 
-    /// The host's interrupt, which tells the card who faulted.
     fn interrupt(&self, step: u64) {
-        let faulted = self.book.borrow_mut().hear(step);
-        for pasid in faulted {
+        let faults = self.book.borrow_mut().hear(step);
+        for (pasid, va) in faults {
+            self.book.borrow_mut().faulted(step, pasid, va);
             self.card.fault(pasid);
         }
     }
@@ -1061,19 +1061,18 @@ impl World {
                         continue;
                     }
                     let stood = q.standing.1;
-                    let what = format!("client {c}'s queue on lane {}", q.lane);
-                    if faulted && watched.is_ok() && !removed.contains_key(&q.id) {
-                        broken = Some(format!("{what} outlived its client's fault"));
-                    }
-                    if removed.contains_key(&q.id) && !faulted && stood < u64::from(HANG_MS) {
-                        broken = Some(format!("{what} was judged hung after {stood} ms"));
-                    }
-                    if watched.is_ok()
-                        && !removed.contains_key(&q.id)
-                        && stood >= u64::from(3 * HANG_MS)
-                    {
-                        broken = Some(format!("{what} stood {stood} ms with work outstanding"));
-                    }
+                    let gone = removed.contains_key(&q.id);
+                    let kept = !gone && watched.is_ok();
+                    let wrong = if gone && !faulted && stood < u64::from(HANG_MS) {
+                        format!("was judged hung after {stood} ms")
+                    } else if kept && faulted {
+                        "outlived its client's fault".into()
+                    } else if kept && stood >= u64::from(3 * HANG_MS) {
+                        format!("stood {stood} ms with work outstanding")
+                    } else {
+                        continue;
+                    };
+                    broken = Some(format!("client {c}'s queue on lane {} {wrong}", q.lane));
                 }
                 if let Some(why) = broken {
                     b.broken.get_or_insert(why);
@@ -1418,12 +1417,13 @@ impl Book {
 
     /// The host's interrupt half, as the kernel host's: when the card has
     /// raised an interrupt it reads the ring in batches, a bounded number of
-    /// them, and the card may write more meanwhile.
-    fn hear(&mut self, step: u64) -> Vec<u16> {
+    /// them, and the card may write more meanwhile. The faults told of, by
+    /// pasid and address.
+    fn hear(&mut self, step: u64) -> Vec<(u16, u64)> {
         const BATCH: usize = 16;
-        let mut faulted = Vec::new();
+        let mut faults = Vec::new();
         if !self.p.take_interrupt() {
-            return Vec::new();
+            return faults;
         }
         let mut events = [IrqEvent::default(); BATCH];
         for batch in 0..IH_RING_ENTRIES.div_ceil(BATCH) as u64 {
@@ -1452,7 +1452,7 @@ impl Book {
                     ));
                 }
                 if event.is_gfx_vm_fault() {
-                    faulted.push((event.pasid, event.fault_va()));
+                    faults.push((event.pasid, event.fault_va()));
                 }
             }
             let lost = if drained.lost { ", some lost" } else { "" };
@@ -1461,14 +1461,12 @@ impl Book {
                 p.run_gpu();
             }
         }
-        for &(pasid, va) in &faulted {
-            self.faulted(step, pasid, va);
-        }
-        faulted.into_iter().map(|(pasid, _)| pasid).collect()
+        faults
     }
-    /// The card reported a fault. Only a client's touch of what it does not hold faults, or the
-    /// work of a cut client, whose tables the core was taking apart when the
-    /// device ended.
+
+    /// The card reported a fault. Only a client's touch of what it does not
+    /// hold faults, or the work of a cut client, whose tables the core was
+    /// taking apart when the device ended.
     fn faulted(&mut self, step: u64, pasid: u16, va: u64) {
         let cut = (self.clients.iter().flatten()).any(|client| client.pasid == pasid && client.cut);
         if !cut && !self.touches.contains(&(pasid, va)) {

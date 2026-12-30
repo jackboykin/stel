@@ -81,7 +81,7 @@ use super::{
 };
 
 /// How long the scheduler waits for the cp to let a queue go before it
-/// answers that it did not, a little past the firmware's 2 s.
+/// answers that it did not: a little past the firmware's 2 s.
 const MES_GIVES_UP_US: u64 = 2_000_100;
 
 impl OracleState {
@@ -668,6 +668,7 @@ impl OracleState {
             self.mes_pipe_ring = [0; 2];
             self.mes_suspended = false;
             self.mes_hung = false;
+            self.mes_waits_until = 0;
         }
         self.regs.insert(
             reg_addr!(BASE_MP0, psp_r::MPASP_SMN_C2PMSG_35),
@@ -991,28 +992,10 @@ impl OracleState {
                     let only = self.read_u32_vram(slot_off + 4) & 1 != 0;
                     let db = self.read_u32_vram(slot_off + 16);
                     let qtype = self.read_u32_vram(slot_off + MES_RESET_QUEUE_TYPE as u64);
-                    let named = (self.user_queues.iter())
-                        .position(|q| q.active && q.doorbell_dword == db && q.qtype == qtype)
-                        .filter(|_| only);
-                    // Only so many queues are on the card at once, and one
-                    // that waits for a place is not reset.
-                    let places = match qtype {
-                        MES_QUEUE_TYPE_GFX => self.mes_gfx_hqd_mask.count_ones(),
-                        _ => self
-                            .mes_compute_hqd_mask
-                            .iter()
-                            .map(|m| m.count_ones())
-                            .sum(),
-                    };
-                    let before = |idx: usize| {
-                        (self.user_queues[..idx].iter())
-                            .filter(|q| q.active && q.qtype == qtype)
-                            .count()
-                    };
-                    match named {
-                        Some(idx) if before(idx) >= places as usize => ok = false,
+                    match self.queue_named(db, qtype).filter(|_| only) {
+                        Some(idx) if self.waits_for_place(idx) => ok = false,
                         Some(_) if self.cp_halted && qtype == MES_QUEUE_TYPE_GFX => {
-                            self.mes_waits_until = self.now_us + MES_GIVES_UP_US;
+                            self.wait_out_cp();
                             ok = false;
                         }
                         Some(idx) => {
@@ -1027,32 +1010,22 @@ impl OracleState {
                 MES_SCH_API_REMOVE_QUEUE => {
                     let db = self.read_u32_vram(slot_off + 4);
                     let qtype = self.read_u32_vram(slot_off + MES_REMOVE_QUEUE_QUEUE_TYPE as u64);
-                    let mut matched = false;
-                    for i in 0..self.user_queues.len() {
-                        let q = self.user_queues[i];
-                        if q.doorbell_dword != db || q.qtype != qtype || !q.active {
-                            continue;
+                    match self.queue_named(db, qtype) {
+                        Some(idx) if self.stuck(idx) => {
+                            self.wait_out_cp();
+                            ok = false;
                         }
-                        // The cp lets go of no graphics queue with work
-                        // behind it, unless it was reset: the scheduler
-                        // gives up on it and says so.
-                        let held = self.queues_held && q.rptr_dw != q.wptr_dw;
-                        let stuck = q.faulted || held && qtype == MES_QUEUE_TYPE_GFX;
-                        if stuck && !q.reset {
-                            self.mes_waits_until = self.now_us + MES_GIVES_UP_US;
-                            continue;
+                        Some(idx) => {
+                            self.user_queues[idx].active = false;
+                            let q = self.user_queues[idx];
+                            if let Some(ring) = q.ring_vram {
+                                self.torn_passed(ring, q.ring_dwords, 0, q.ring_dwords);
+                            }
+                            if let Some(root) = q.root_pd_vram.checked_sub(MOCK_FB_OFFSET) {
+                                self.tlb_queue_removed(root);
+                            }
                         }
-                        matched = true;
-                        self.user_queues[i].active = false;
-                        if let Some(ring) = q.ring_vram {
-                            self.torn_passed(ring, q.ring_dwords, 0, q.ring_dwords);
-                        }
-                        if let Some(root) = q.root_pd_vram.checked_sub(MOCK_FB_OFFSET) {
-                            self.tlb_queue_removed(root);
-                        }
-                    }
-                    if !matched {
-                        ok = false;
+                        None => ok = false,
                     }
                 }
                 _ => {}
@@ -1064,6 +1037,35 @@ impl OracleState {
             self.answer_mes(slot_off, opcode, ok && !refused);
             self.mes_pipe_rptr[pipe] += API_FRAME_SIZE_IN_DWORDS as u64;
         }
+    }
+
+    fn queue_named(&self, doorbell_dword: u32, qtype: u32) -> Option<usize> {
+        (self.user_queues.iter())
+            .position(|q| q.active && q.doorbell_dword == doorbell_dword && q.qtype == qtype)
+    }
+
+    /// The card has only so many places for each kind of queue, which those
+    /// added first hold.
+    fn waits_for_place(&self, idx: usize) -> bool {
+        let qtype = self.user_queues[idx].qtype;
+        let places: u32 = match qtype {
+            MES_QUEUE_TYPE_GFX => self.mes_gfx_hqd_mask.count_ones(),
+            _ => self.mes_compute_hqd_mask.map(u32::count_ones).iter().sum(),
+        };
+        let before = self.user_queues[..idx].iter();
+        before.filter(|q| q.active && q.qtype == qtype).count() >= places as usize
+    }
+
+    /// Whether the cp would not let the queue go: one that faulted, or a
+    /// graphics queue held with work behind it, until it is reset.
+    fn stuck(&self, idx: usize) -> bool {
+        let q = &self.user_queues[idx];
+        let held = self.queues_held && q.rptr_dw != q.wptr_dw;
+        !q.reset && (q.faulted || held && q.qtype == MES_QUEUE_TYPE_GFX)
+    }
+
+    fn wait_out_cp(&mut self) {
+        self.mes_waits_until = self.now_us + MES_GIVES_UP_US;
     }
 
     fn add_user_queue(&mut self, slot_off: u64, qtype: u32, db: u32, mqd_mc: u64) -> bool {
