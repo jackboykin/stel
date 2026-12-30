@@ -36,7 +36,6 @@ dEQP-VK.draw.renderpass.implicit_sample_shading.minSampleShadingValue_zero_sampl
 dEQP-VK.draw.renderpass.implicit_sample_shading.sample_id_static_use
 dEQP-VK.draw.renderpass.implicit_sample_shading.sample_position_static_use
 dEQP-VK.draw.renderpass.multiple_interpolation.*
-dEQP-VK.glsl.builtin_var.simple.fragcoord_w
 dEQP-VK.glsl.texture_functions.query.texturequerylod.isampler1d_zero_uv_width_fragment
 dEQP-VK.glsl.texture_functions.query.texturequerylod.isampler1darray_zero_uv_width_fragment
 dEQP-VK.glsl.texture_functions.query.texturequerylod.isampler2d_zero_uv_width_fragment

@@ -2227,6 +2227,25 @@ OpFunctionEnd
         assert!(exports[1].contains("v20, v21, v22, v23"), "{dis}");
     }
 
+    #[test]
+    fn a_fragments_w_is_the_reciprocal_of_the_positions() {
+        let w = "void main() { color = vec4(gl_FragCoord.w); }";
+        let z = "void main() { color = vec4(gl_FragCoord.z); }";
+        let inverts = |main: &str| {
+            let src = format!("#version 450\nlayout(location = 0) out vec4 color;\n{main}\n");
+            let spv = compile_glsl_stage("frag", &src);
+            let ps = compile_pixel(
+                &spv,
+                "main",
+                &Spec::default(),
+                &PipelineLayoutDesc::default(),
+            );
+            let ps = ps.unwrap();
+            disassemble_gfx12(&ps.code[..ps.exec_size / 4]).contains("v_rcp_f32")
+        };
+        assert_eq!([w, z].map(inverts), [true, false]);
+    }
+
     /// An input attachment is read at the fragment's pixel, in the layer of
     /// its view, single sampled or by a sample the shader names.
     #[test]

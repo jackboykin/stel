@@ -529,12 +529,10 @@ impl LowerCtx<'_> {
             })
         });
         if let Some([vx, vy, vz, vw]) = frag_coord {
-            self.ps_frag_coord = Some([
-                self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vx)),
-                self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vy)),
-                self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vz)),
-                self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vw)),
-            ]);
+            let [x, y, z, w] =
+                [vx, vy, vz, vw].map(|v| self.func.emit(entry, ValInfo::V1, Op::SysVgpr(v)));
+            let w = self.un(entry, ValInfo::V1, UnOp::Rcp, w);
+            self.ps_frag_coord = Some([x, y, z, w]);
         }
         if let Some(vf) = front_face {
             self.ps_front_face = Some(self.func.emit(entry, ValInfo::V1, Op::SysVgpr(vf)));
