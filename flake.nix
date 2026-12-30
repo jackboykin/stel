@@ -95,6 +95,28 @@
       ln -s ${vectors ./tools/cts/video-samples.toml} $out/vulkan/video
     '';
 
+    glesCts = pkgs.vulkan-cts.overrideAttrs (old: {
+      pname = "gles-cts";
+      cmakeFlags = old.cmakeFlags ++ ["-DDEQP_TARGET=surfaceless"];
+      ninjaFlags = ["deqp-gles2" "deqp-gles3"];
+      installPhase = ''
+        mkdir -p $out/bin $out/data $out/cases
+        for module in gles2 gles3; do
+          cp modules/$module/deqp-$module $out/bin
+          cp -r modules/$module/$module $out/data
+          sort -u ../android/cts/main/$module-main-*.txt > $out/cases/$module.txt
+        done
+      '';
+      postFixup = ''
+        for module in $out/bin/*; do
+          wrapProgram $module --set EGL_PLATFORM surfaceless \
+            --add-flags "--deqp-archive-dir=$out/data --deqp-surface-type=pbuffer" \
+            --add-flags "--deqp-surface-width=256 --deqp-surface-height=256" \
+            --add-flags "--deqp-gl-config-name=rgba8888d24s8ms0"
+        done
+      '';
+    });
+
     h264Pin = builtins.fromTOML (builtins.readFile ./codec/judge/h264-vectors.toml);
     h264Vectors = keep: let
       member = archive: name: "unzip -p ${archive} ${pkgs.lib.escapeShellArg name}";
@@ -161,6 +183,7 @@
       STEL_LLAMA = "${pinned ./diff/llama/pin.toml}";
       STEL_VULKAN_CTS = "${pkgs.vulkan-cts}";
       STEL_VULKAN_CTS_DATA = "${ctsData}";
+      STEL_GLES_CTS = "${glesCts}";
       # What the codec crate is written from, and what its judge decodes.
       STEL_AV1_SPEC = "${pinned ./codec/av1-spec.toml}";
       STEL_AV1_VECTORS = "${vectors ./codec/judge/av1-vectors.toml}";

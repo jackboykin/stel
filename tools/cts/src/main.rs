@@ -1,11 +1,15 @@
-//! Drive the conformance suite's own binary over its cases, and judge.
+//! Drive a conformance suite's own binaries over its cases, and judge.
 //!
-//!   stel-cts --out DIR --icd FILE [--jobs N] [--timeout S] [--every N]
-//!            [--expect LIST [--may-pass]] [--skips FILE]... [--flakes FILE]
-//!            [--env K=V]... [--only PATTERN]... CASELIST...
+//!   stel-cts --suite DIR --out DIR --icd FILE | --egl FILE [--jobs N]
+//!            [--timeout S] [--every N] [--expect LIST [--may-pass]]
+//!            [--skips FILE]... [--flakes FILE] [--env K=V]...
+//!            [--only PATTERN]... CASELIST...
 //!   stel-cts --out DIR --expect LIST --strike [--flakes FILE] CASELIST...
 //!
-//! The suite's binary runs the cases it is given in one process and says
+//! The driver is the one whose Vulkan manifest is given, or whose EGL
+//! vendor file is. A case is run by the binary its name begins with, under
+//! DIR/bin of the suite: `deqp-gles3` for `dEQP-GLES3.info.vendor`.
+//!
 //! each verdict on its output, where the driver's own lines also go. So what
 //! the driver said while a case ran is that case's, and a failure is kept
 //! with its cause: the first thing the driver refused, or nothing, which is
@@ -238,8 +242,9 @@ impl Process {
 }
 
 struct Asked {
+    suite: PathBuf,
     out: PathBuf,
-    icd: String,
+    driver: Option<(&'static str, String)>,
     jobs: usize,
     timeout: Duration,
     every: usize,
@@ -254,13 +259,14 @@ struct Asked {
 }
 
 fn asked() -> Result<Asked, String> {
-    let usage = "stel-cts --out DIR --icd FILE [--jobs N] [--timeout S] [--every N] \
-                 [--expect LIST [--may-pass]] [--skips FILE]... [--flakes FILE] [--env K=V]... \
-                 [--only PATTERN]... CASELIST...\n\
+    let usage = "stel-cts --suite DIR --out DIR --icd FILE | --egl FILE [--jobs N] [--timeout S] \
+                 [--every N] [--expect LIST [--may-pass]] [--skips FILE]... [--flakes FILE] \
+                 [--env K=V]... [--only PATTERN]... CASELIST...\n\
                  stel-cts --out DIR --expect LIST --strike [--flakes FILE] CASELIST...";
     let mut asked = Asked {
+        suite: PathBuf::new(),
         out: PathBuf::new(),
-        icd: String::new(),
+        driver: None,
         jobs: std::thread::available_parallelism().map_or(1, usize::from),
         timeout: Duration::from_secs(60),
         every: 1,
@@ -278,12 +284,14 @@ fn asked() -> Result<Asked, String> {
         let mut value = || args.next().ok_or(format!("{arg} takes a value\n{usage}"));
         let number = |v: String| v.parse::<usize>().map_err(|e| format!("{v}: {e}"));
         match arg.as_str() {
+            "--suite" => asked.suite = value()?.into(),
             // The suite is run from its own directory, where a relative
             // path would name another place.
             "--out" => {
                 asked.out = std::path::absolute(value()?).map_err(|e| format!("--out: {e}"))?;
             }
-            "--icd" => asked.icd = value()?,
+            "--icd" => asked.driver = Some(("VK_DRIVER_FILES", value()?)),
+            "--egl" => asked.driver = Some(("__EGL_VENDOR_LIBRARY_FILENAMES", value()?)),
             "--jobs" => asked.jobs = number(value()?)?.max(1),
             "--timeout" => asked.timeout = Duration::from_secs(number(value()?)? as u64),
             "--every" => asked.every = number(value()?)?.max(1),
@@ -305,7 +313,7 @@ fn asked() -> Result<Asked, String> {
     let told = if asked.strike {
         asked.expect.is_some()
     } else {
-        !asked.icd.is_empty()
+        asked.driver.is_some() && !asked.suite.as_os_str().is_empty()
     };
     if asked.out.as_os_str().is_empty() || asked.caselists.is_empty() || !told {
         return Err(usage.into());
@@ -313,12 +321,21 @@ fn asked() -> Result<Asked, String> {
     Ok(asked)
 }
 
-/// The cases cut into runs of about `SPAN_SECONDS`, the costliest last.
+fn module(name: &str) -> &str {
+    name.split_once('.').map_or(name, |(module, _)| module)
+}
+
+/// The cases cut into runs of about `SPAN_SECONDS`, each of one binary, the
+/// costliest last.
 fn spans(names: &[&str], took: &HashMap<String, f32>) -> Vec<Vec<u32>> {
     let each = SPAN_SECONDS / SPAN_CASES as f32;
     let mut out: Vec<(f32, Vec<u32>)> = Vec::new();
     let (mut span, mut cost) = (Vec::new(), 0.0);
     for (at, name) in (0u32..).zip(names) {
+        let other = |&last: &u32| module(names[last as usize]) != module(name);
+        if span.last().is_some_and(other) {
+            out.push((std::mem::take(&mut cost), std::mem::take(&mut span)));
+        }
         span.push(at);
         cost += match took.is_empty() {
             true => each,
@@ -338,7 +355,7 @@ fn spans(names: &[&str], took: &HashMap<String, f32>) -> Vec<Vec<u32>> {
 
 struct Run<'a> {
     names: &'a [&'a str],
-    deqp: PathBuf,
+    binaries: PathBuf,
     data: PathBuf,
     scratch: PathBuf,
     env: &'a [(String, String)],
@@ -364,7 +381,9 @@ impl Run<'_> {
         // the driver's falls among the lines of the case it was said in.
         let (mut reader, writer) = std::io::pipe().map_err(|e| format!("pipe: {e}"))?;
         let both = writer.try_clone().map_err(|e| format!("pipe: {e}"))?;
-        let child = Command::new(&self.deqp)
+        let deqp = module(self.names[span[0] as usize]).to_ascii_lowercase();
+        let deqp = self.binaries.join(deqp);
+        let child = Command::new(&deqp)
             .arg(format!("--deqp-caselist-file={}", listed.display()))
             .arg("--deqp-log-filename=/dev/null")
             .arg("--deqp-log-images=disable")
@@ -381,7 +400,7 @@ impl Run<'_> {
             .stdout(writer)
             .stderr(both)
             .spawn()
-            .map_err(|e| format!("{}: {e}", self.deqp.display()))?;
+            .map_err(|e| format!("{}: {e}", deqp.display()))?;
         let tx = tx.clone();
         std::thread::spawn(move || {
             loop {
@@ -517,7 +536,6 @@ fn drive(
     names: &[&str],
     took: &HashMap<String, f32>,
 ) -> Result<Vec<Outcome>, String> {
-    let cts = std::env::var("STEL_VULKAN_CTS").map_err(|_| "STEL_VULKAN_CTS is not set")?;
     let data =
         std::env::var("STEL_VULKAN_CTS_DATA").map_err(|_| "STEL_VULKAN_CTS_DATA is not set")?;
     let scratch = asked.out.join("scratch");
@@ -528,10 +546,10 @@ fn drive(
     std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     let failed = asked.out.join("failed.log");
     let mut env = asked.env.clone();
-    env.push(("VK_DRIVER_FILES".into(), asked.icd.clone()));
+    env.extend(asked.driver.iter().map(|(k, v)| ((*k).into(), v.clone())));
     let mut run = Run {
         names,
-        deqp: Path::new(&cts).join("bin/deqp-vk"),
+        binaries: asked.suite.join("bin"),
         data: data.into(),
         scratch: scratch.clone(),
         env: &env,
@@ -734,7 +752,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Expected, alike, matches, verdict};
+    use super::{Expected, HashMap, alike, matches, spans, verdict};
 
     #[test]
     fn a_star_stands_for_any_run_of_characters() {
@@ -761,6 +779,14 @@ mod tests {
         assert_eq!(verdict(b"  Pass (ok)"), Some(("Pass", "ok".into())));
         assert_eq!(verdict(b"  Passing (ok)"), None);
         assert_eq!(verdict(b" Pass (ok)"), None);
+    }
+
+    #[test]
+    fn a_span_is_of_one_binary() {
+        let names = ["dEQP-VK.a", "dEQP-VK.b", "dEQP-GLES2.a", "dEQP-GLES3.a"];
+        let mut cut = spans(&names, &HashMap::new());
+        cut.sort();
+        assert_eq!(cut, [vec![0, 1], vec![2], vec![3]]);
     }
 
     #[test]

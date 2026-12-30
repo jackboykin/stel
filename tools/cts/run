@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run cases of the Vulkan conformance suite against the driver:
-#   tools/cts/run [--card] [--wave64] [--proven] [--every N] [--jobs N] [--strike] [pattern...]
+#   tools/cts/run [--card | --gles] [--wave64] [--proven] [--every N] [--jobs N] [--strike] [pattern...]
 #
 # Over the model of the card by default, which needs no card: the
 # device-information cases, which hold every limit and format a version
@@ -16,12 +16,15 @@
 # every process on it, and card-flakes.txt those that fail in some runs,
 # which are run and not judged.
 #
-# A case that fails must be in model-fails.txt or card-fails.txt, and a case
-# there that runs must fail: the list only shrinks, and --strike writes it
-# again by the last run, without what that run found passing. The suite's
-# own binary is driven by `tools/cts` (stel-cts), which says what the lists
-# hold, what a run leaves under target/cts, and what a pattern is. A pattern
-# names the cases to run instead of the default.
+# With --gles, over the model too: every case of the suite's OpenGL ES 2 and 3
+# modules, or one in every N.
+#
+# A case that fails must be in model-fails.txt, card-fails.txt or
+# gles-fails.txt, and a case there that runs must fail: the list only shrinks,
+# and --strike writes it again by the last run, without what that run found
+# passing. The suite's own binary is driven by `tools/cts` (stel-cts), which
+# says what the lists hold, what a run leaves under target/cts, and what a
+# pattern is. A pattern names the cases to run instead of the default.
 #
 # The unproven entries are on: the suite judges what is built. With
 # --proven they are off, and the cases that need them skip or pass, so only
@@ -39,12 +42,18 @@ ulimit -c 0
 on=model profile=suite package=stel-mock lib=libstel_mock.so
 jobs=$(nproc) flakes='' skips="--skips $here/model-skips.txt"
 cases='dEQP-VK.info.* dEQP-VK.api.info.* dEQP-VK.compute.pipeline.* dEQP-VK.spirv_assembly.instruction.compute.* dEQP-VK.ssbo.layout.single_basic_type.* dEQP-VK.subgroups.*.compute.* dEQP-VK.subgroups.size_control.generic.* dEQP-VK.pipeline.monolithic.bind_point.* dEQP-VK.pipeline.monolithic.blend.dual_source.*'
+suite=$STEL_VULKAN_CTS driver=--icd
+lists=$(find "$STEL_VULKAN_CTS/vk-default" -name '*.txt' | sort)
 wave='' unproven='--env STEL_UNPROVEN=1' every=1 strike=''
 while [ $# -gt 0 ]; do
   case $1 in
   --card)
     on=card profile=release package=stel-drm lib=libstel_drm.so
     jobs=8 cases='' skips="--skips $here/card-skips.txt" flakes="--flakes $here/card-flakes.txt"
+    ;;
+  --gles)
+    on=gles cases='' skips='' flakes="--flakes $here/gles-flakes.txt" suite=$STEL_GLES_CTS driver=--egl
+    lists="$suite/cases/gles2.txt $suite/cases/gles3.txt"
     ;;
   --wave64) wave=1 ;;
   --proven) unproven=--may-pass ;;
@@ -92,7 +101,6 @@ only=''
 for pattern; do only="$only --only $pattern"; done
 into=$out/$on${wave:+64}
 [ -z "$wave" ] || wave="--env STEL_WAVE64=1 --skips $here/wave64-skips.txt"
-lists=$(find "$STEL_VULKAN_CTS/vk-default" -name '*.txt' | sort)
 cts="cargo run --quiet --profile suite --manifest-path $root/Cargo.toml --package stel-cts --"
 
 if [ -n "$strike" ]; then
@@ -108,7 +116,8 @@ mkdir -p "$into"
 cp "$built/$lib" "$into/"
 "$root/scripts/icd-json.sh" "$into/$lib" > "$into/icd.json"
 ran=0
-nice "$root/scripts/held.sh" "$into.held" $cts --out "$into" --icd "$into/icd.json" --jobs "$jobs" \
-  --every "$every" --expect "$here/$on-fails.txt" $unproven $wave $skips $flakes $only $lists || ran=$?
+nice "$root/scripts/held.sh" "$into.held" $cts --suite "$suite" --out "$into" \
+  $driver "$into/icd.json" --jobs "$jobs" --every "$every" --expect "$here/$on-fails.txt" \
+  $unproven $wave $skips $flakes $only $lists || ran=$?
 [ ! -e "$into.held" ] || echo "memory held: $(cat "$into.held")" >&2
 exit $ran
