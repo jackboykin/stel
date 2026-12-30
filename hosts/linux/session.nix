@@ -1,9 +1,7 @@
 # A NixOS module: a desktop session on the card stel holds. The card gets a
 # name kwin can be given, /dev/dri/stel (kwin splits its list of devices at
-# colons, which a by-path name has), and every program draws through zink on
-# stel's Vulkan driver, which the system is told of, not the session's
-# environment. Loading stel.ko for the card, and before any other driver
-# that would take it, is the system's own to arrange.
+# colons, which a by-path name has). Loading stel.ko for the card, and before
+# any other driver that would take it, is the system's own to arrange.
 {
   config,
   lib,
@@ -41,6 +39,9 @@ in {
       </driconf>
     '';
 
-    environment.sessionVariables.KWIN_DRM_DEVICES = "/dev/dri/stel";
+    environment.sessionVariables = {
+      KWIN_DRM_DEVICES = "/dev/dri/stel";
+      QSG_RHI_BACKEND = "vulkan";
+    };
   };
 }
