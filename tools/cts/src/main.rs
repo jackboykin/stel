@@ -10,10 +10,11 @@
 //! vendor file is. A case is run by the binary its name begins with, under
 //! DIR/bin of the suite: `deqp-gles3` for `dEQP-GLES3.info.vendor`.
 //!
-//! each verdict on its output, where the driver's own lines also go. So what
-//! the driver said while a case ran is that case's, and a failure is kept
-//! with its cause: the first thing the driver refused, or nothing, which is
-//! a wrong answer and not a refusal.
+//! A binary runs the cases it is given in one process and says each verdict
+//! on its output, where the driver's own lines also go. So what the driver
+//! said while a case ran is that case's, and a failure is kept with its
+//! cause: the first thing the driver refused, or nothing, which is a wrong
+//! answer and not a refusal.
 //!
 //! The cases are dealt in spans to as many processes as there are jobs. A
 //! process that dies or stands still has ended the case it was on, `Crash`
@@ -460,17 +461,26 @@ impl Run<'_> {
     }
 
     /// A process's output has ended: the case it was on has crashed, and
-    /// what it left of its span is given back.
-    fn left(&mut self, mut process: Process) -> Result<Option<Vec<u32>>, String> {
+    /// what it left of its span is given back. One that began no case ended
+    /// as it prepared some group of them, which halving the span finds.
+    fn left(&mut self, mut process: Process) -> Result<Vec<Vec<u32>>, String> {
         let status = process.child.wait().map_err(|e| format!("wait: {e}"))?;
         if process.began.is_some() {
             self.end(&mut process, CRASH, format!("the process ended, {status}"));
+        } else if process.ended == 0 && process.span.len() > 1 {
+            let half = process.span.split_off(process.span.len() / 2);
+            return Ok(vec![process.span, half]);
         } else if process.ended == 0 {
-            let said = String::from_utf8_lossy(&process.text);
-            return Err(format!("the suite ran no case of a span:\n{said}"));
+            if self.outcomes.iter().all(Option::is_none) {
+                let said = String::from_utf8_lossy(&process.text);
+                return Err(format!("the suite ran no case:\n{said}"));
+            }
+            process.began = Some(Instant::now());
+            self.end(&mut process, CRASH, "the process ended before it".into());
         }
         let more = process.ended < process.span.len();
-        Ok(more.then(|| process.span.split_off(process.ended)))
+        let more = more.then(|| process.span.split_off(process.ended));
+        Ok(more.into_iter().collect())
     }
 
     /// End a process whose case has stood past its time. Its end comes down
@@ -514,16 +524,16 @@ impl Run<'_> {
             }
             process.text.extend_from_slice(line);
             process.text.push(b'\n');
-            if process.began.is_none() {
-                continue;
-            }
-            if let Some((word, reason)) = verdict(line) {
-                self.end(process, word, reason);
-            } else if process.cause.is_empty()
+            if process.cause.is_empty()
                 && let Some(said) = line.strip_prefix(b"[stel-")
                 && let Some(at) = said.iter().position(|&c| c == b']')
             {
                 process.cause = alike(String::from_utf8_lossy(&said[at + 1..]).trim());
+            }
+            if process.began.is_some()
+                && let Some((word, reason)) = verdict(line)
+            {
+                self.end(process, word, reason);
             }
         }
         process.pending = last.to_vec();
