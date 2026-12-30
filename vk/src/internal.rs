@@ -957,10 +957,11 @@ pub(crate) fn record_resolves(c: &mut CommandBuffer, r: &Rendering) {
                     baseArrayLayer: layer,
                     layerCount: n,
                 },
+                // Only a volume reads `z`: its layers are slices.
                 at: VkOffset3D {
                     x: offset.x,
                     y: offset.y,
-                    z: 0,
+                    z: layer as i32,
                 },
                 format: v.vk_format,
             };
