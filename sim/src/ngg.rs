@@ -11,12 +11,14 @@ use stel_core::gc::v12_0_rsrc::{raw_buffer, vertex_buffer};
 use stel_core::gc::v12_0_rsrc_defs::GFX11_FORMAT_32_32_32_32_FLOAT;
 
 use crate::exec::{Code, Env, Program, Sent, Wave};
-use crate::{Layout, SimError, field, pushed, run_group, unwritten, valu};
+use crate::{Layout, SimError, Space, field, pushed, run_group, unwritten, valu};
 
 const POS0: u8 = 12;
+const POS1: u8 = 13;
 const PRIM: u8 = 20;
 const GS_ALLOC_REQ: u16 = 9;
-const LANES: usize = 32;
+pub(crate) const LANES: usize = 32;
+pub(crate) const MAX_STEPS: u64 = 1 << 20;
 
 #[derive(Clone, Debug)]
 pub struct Primitive {
@@ -47,6 +49,7 @@ pub struct Subgroup {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 4],
+    pub size: Option<f32>,
     pub layer: Option<u32>,
     pub params: Vec<[u32; 4]>,
 }
@@ -92,8 +95,19 @@ pub fn run_subgroup(sh: &VertexShader, s: &Subgroup) -> Result<Given, SimError> 
     if filled.iter().zip(most).any(|(&n, most)| n > most as usize) {
         return Err(fault("a subgroup past what the program was built for"));
     }
-    let lanes = [s.verts.len(), lanes_gs.len(), most_verts, most_prims];
-    let count = lanes.into_iter().max().unwrap_or(0).div_ceil(LANES).max(1);
+    let prims = lanes_gs.iter().map(|&(p, invocation)| {
+        let (first, rest) = p.verts.split_at(p.verts.len().min(3));
+        [packed(first) | invocation << 27, p.id, packed(rest)]
+    });
+    let mut launch = Launch {
+        rsrc: [r1, r2],
+        user: &[],
+        verts: &s.verts,
+        prims: &prims.collect::<Vec<_>>(),
+        room: [most_verts, most_prims],
+        last_wave_first: s.last_wave_first,
+    };
+    let count = launch.waves();
 
     let slots = sh.outputs.len() + usize::from(sh.prim_param.is_some());
     let stride = 16 * slots.max(1);
@@ -144,64 +158,18 @@ pub fn run_subgroup(sh: &VertexShader, s: &Subgroup) -> Result<Given, SimError> 
         put(ud.xfb, &[va as u32, (va >> 32) as u32]);
     }
 
-    let vgprs = (field(r1, d::SPI_SHADER_PGM_RSRC1_GS_VGPRS) as usize + 1) * 8;
-    let last_prim = field(r1, d::SPI_SHADER_PGM_RSRC1_GS_GS_VGPR_COMP_CNT) as usize;
-    let last_vert = field(r2, d::SPI_SHADER_PGM_RSRC2_GS_ES_VGPR_COMP_CNT) as usize;
-    let users = field(r2, d::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR)
-        | field(r2, d::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR_MSB) << 5;
-    let scratch = field(r2, d::SPI_SHADER_PGM_RSRC2_GS_SCRATCH_EN) != 0;
-    let mut waves: Vec<Wave> = Vec::new();
-    for w in 0..count {
-        let mut wave = Wave::new(WaveSize::W32, vgprs, scratch);
-        let here = |n: usize| n.saturating_sub(w * LANES).min(LANES) as u32;
-        let own = here(s.verts.len()) | here(lanes_gs.len()) << 8;
-        let group = (most_verts as u32) << 12 | (most_prims as u32) << 22;
-        wave.set_sgpr(2, group);
-        wave.set_sgpr(3, own | (w as u32) << 24 | (count as u32) << 28);
-        wave.set_sgpr(5, 0);
-        for (i, &u) in user.iter().enumerate().take(users as usize) {
-            wave.set_sgpr(8 + i as u8, u);
-        }
-        for lane in 0..LANES {
-            let at = w * LANES + lane;
-            if let Some(&(p, invocation)) = lanes_gs.get(at) {
-                let packed = |verts: &[u32]| (0..).zip(verts).fold(0, |x, (k, v)| x | v << (9 * k));
-                let (first, rest) = p.verts.split_at(p.verts.len().min(3));
-                let regs = [packed(first) | invocation << 27, p.id, packed(rest)];
-                for (r, &x) in regs.iter().enumerate().take(last_prim + 1) {
-                    wave.set_vgpr(r, lane, x);
-                }
-            }
-            if let Some(vert) = s.verts.get(at) {
-                for (r, &x) in vert.iter().enumerate().take(last_vert + 1) {
-                    wave.set_vgpr(3 + r, lane, x);
-                }
-            }
-        }
-        // As seen on the card, whatever the wave's counts.
-        wave.set_exec(1, 1);
-        waves.push(wave);
-    }
-    if s.last_wave_first {
-        waves.reverse();
-    }
+    launch.user = &user[..user_sgprs(r2)];
+    let mut program = program(Code::Words(&sh.code), r1)?;
+    let waves = launch.run(&mut program, &mut l.mem)?;
+    let corners = sh.gives.map_or(3, |prim| prim as usize);
+    let made = collect(&waves, launch.room, sh.gives.is_some(), corners)?;
 
-    let lds = field(r2, d::SPI_SHADER_PGM_RSRC2_GS_LDS_SIZE) as usize * 512;
-    let mut lds = unwritten(lds);
-    let fp = valu::Fp::from_float_mode(field(r1, d::SPI_SHADER_PGM_RSRC1_GS_FLOAT_MODE))?;
-    let mut prog = Program::new(Code::Words(&sh.code), fp);
-    let mut approximate = Vec::new();
-    let mut env = Env::new(&mut l.mem, &mut lds, &mut approximate);
-    run_group(&mut waves, &mut prog, &mut env, 1 << 20)?;
-    if s.last_wave_first {
-        waves.reverse();
-    }
-
-    let mut given = Given::default();
-    given
-        .undefined
-        .extend(waves.iter().filter_map(|w| w.undefined.get()));
-    collect(sh, &waves, [most_verts, most_prims], &mut given)?;
+    let mut given = Given {
+        verts: made.verts,
+        prims: made.prims.into_iter().map(|(_, of)| of).collect(),
+        undefined: waves.iter().filter_map(|w| w.undefined.get()).collect(),
+        ..Given::default()
+    };
     let mem = &l.mem.regions;
     let word = |at: usize| {
         let b = &mem[0].1[at..at + 4];
@@ -229,12 +197,101 @@ pub fn run_subgroup(sh: &VertexShader, s: &Subgroup) -> Result<Given, SimError> 
     Ok(given)
 }
 
-fn collect(
-    sh: &VertexShader,
+pub(crate) fn packed(verts: &[u32]) -> u32 {
+    (0..).zip(verts).fold(0, |x, (k, v)| x | v << (9 * k))
+}
+
+pub(crate) fn user_sgprs(r2: u32) -> usize {
+    let msb = field(r2, d::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR_MSB);
+    (field(r2, d::SPI_SHADER_PGM_RSRC2_GS_USER_SGPR) | msb << 5) as usize
+}
+
+pub(crate) fn program(code: Code, r1: u32) -> Result<Program, SimError> {
+    let mode = field(r1, d::SPI_SHADER_PGM_RSRC1_GS_FLOAT_MODE);
+    Ok(Program::new(code, valu::Fp::from_float_mode(mode)?))
+}
+
+pub(crate) struct Launch<'a> {
+    pub rsrc: [u32; 2],
+    pub user: &'a [u32],
+    pub verts: &'a [[u32; 2]],
+    /// Each lane's packed corners, primitive id, and corners past the third.
+    pub prims: &'a [[u32; 3]],
+    /// The most vertices and primitives the subgroup may export.
+    pub room: [usize; 2],
+    pub last_wave_first: bool,
+}
+
+impl Launch<'_> {
+    fn waves(&self) -> usize {
+        let [verts, prims] = self.room;
+        let lanes = verts.max(prims).max(self.verts.len()).max(self.prims.len());
+        lanes.div_ceil(LANES).max(1)
+    }
+
+    fn wave(&self, w: usize) -> Wave {
+        let [r1, r2] = self.rsrc;
+        let vgprs = (field(r1, d::SPI_SHADER_PGM_RSRC1_GS_VGPRS) as usize + 1) * 8;
+        let last_prim = field(r1, d::SPI_SHADER_PGM_RSRC1_GS_GS_VGPR_COMP_CNT) as usize;
+        let last_vert = field(r2, d::SPI_SHADER_PGM_RSRC2_GS_ES_VGPR_COMP_CNT) as usize;
+        let scratch = field(r2, d::SPI_SHADER_PGM_RSRC2_GS_SCRATCH_EN) != 0;
+        let mut wave = Wave::new(WaveSize::W32, vgprs, scratch);
+        let here = |n: usize| n.saturating_sub(w * LANES).min(LANES) as u32;
+        let own = here(self.verts.len()) | here(self.prims.len()) << 8;
+        let [verts, prims] = self.room.map(|n| n as u32);
+        wave.set_sgpr(2, verts << 12 | prims << 22);
+        wave.set_sgpr(3, own | (w as u32) << 24 | (self.waves() as u32) << 28);
+        wave.set_sgpr(5, 0);
+        for (i, &u) in self.user.iter().enumerate() {
+            wave.set_sgpr(8 + i as u8, u);
+        }
+        for lane in 0..LANES {
+            let at = w * LANES + lane;
+            let prim = self.prims.get(at).into_iter().flatten().take(last_prim + 1);
+            let vert = self.verts.get(at).into_iter().flatten().take(last_vert + 1);
+            for (r, &x) in (0..).zip(prim).chain((3..).zip(vert)) {
+                wave.set_vgpr(r, lane, x);
+            }
+        }
+        // As seen on the card, whatever the wave's counts.
+        wave.set_exec(1, 1);
+        wave
+    }
+
+    pub(crate) fn run(
+        &self,
+        program: &mut Program,
+        mem: &mut dyn Space,
+    ) -> Result<Vec<Wave>, SimError> {
+        let mut waves: Vec<Wave> = (0..self.waves()).map(|w| self.wave(w)).collect();
+        let lds = field(self.rsrc[1], d::SPI_SHADER_PGM_RSRC2_GS_LDS_SIZE) as usize * 512;
+        let mut lds = unwritten(lds);
+        let mut approximate = Vec::new();
+        let mut env = Env::new(mem, &mut lds, &mut approximate);
+        if self.last_wave_first {
+            waves.reverse();
+        }
+        run_group(&mut waves, program, &mut env, MAX_STEPS)?;
+        if self.last_wave_first {
+            waves.reverse();
+        }
+        Ok(waves)
+    }
+}
+
+pub(crate) struct Made {
+    pub verts: Vec<Vertex>,
+    pub prims: Vec<(usize, Vec<usize>)>,
+}
+
+/// What `waves` exported, in primitives of `corners`. A geometry shader
+/// `asks` for the room it fills, and nothing else may.
+pub(crate) fn collect(
     waves: &[Wave],
     [mut verts, mut prims]: [usize; 2],
-    given: &mut Given,
-) -> Result<(), SimError> {
+    asks: bool,
+    corners: usize,
+) -> Result<Made, SimError> {
     let sent = || {
         waves
             .iter()
@@ -245,7 +302,7 @@ fn collect(
         Sent::Message { which, m0 } => Some(((w, which), m0)),
         Sent::Export { .. } => None,
     });
-    if sh.gives.is_some() {
+    if asks {
         let (Some(((0, GS_ALLOC_REQ), m0)), None) = (asked.next(), asked.next()) else {
             return Err(fault("a subgroup asks for room once, by its first wave"));
         };
@@ -259,9 +316,9 @@ fn collect(
     } else if asked.next().is_some() {
         return Err(fault("a passthrough subgroup asks for room"));
     }
-    let mut packed: Vec<Option<u32>> = alloc::vec![None; prims];
+    let mut named: Vec<Option<u32>> = alloc::vec![None; prims];
     let mut done = alloc::vec![false; verts];
-    given.verts = alloc::vec![Vertex::default(); verts];
+    let mut given = alloc::vec![Vertex::default(); verts];
     for (w, s) in sent() {
         let Sent::Export {
             lane,
@@ -276,20 +333,22 @@ fn collect(
         let at = w * LANES + lane;
         let nowhere = || fault(format!("export {target} by lane {at}, which has no room"));
         if target == PRIM {
-            let slot = packed.get_mut(at).ok_or_else(nowhere)?;
+            let slot = named.get_mut(at).ok_or_else(nowhere)?;
             if slot.replace(words[0]).is_some() {
                 return Err(fault(format!("primitive {at} exported twice")));
             }
             continue;
         }
         let (v, done) = given
-            .verts
             .get_mut(at)
             .zip(done.get_mut(at))
             .ok_or_else(nowhere)?;
         match (target, enabled) {
             (POS0, 0xf) => v.position = words.map(f32::from_bits),
-            (13, 0b100) => v.layer = Some(words[2]),
+            (POS1, 0b001 | 0b100 | 0b101) => {
+                v.size = (enabled & 1 != 0).then(|| f32::from_bits(words[0]));
+                v.layer = (enabled & 4 != 0).then_some(words[2]);
+            }
             _ => {
                 return Err(SimError::Unsupported(format!(
                     "export {target}, {enabled:#x}"
@@ -300,20 +359,26 @@ fn collect(
             return Err(fault(format!("vertex {at} exports past its last")));
         }
     }
-    if done.contains(&false) || packed.contains(&None) {
+    if done.contains(&false) || named.contains(&None) {
         return Err(fault(
             "a vertex or a primitive there is room for never comes",
         ));
     }
-    let corners = sh.gives.map(|prim| prim as u32);
-    for p in packed.into_iter().flatten().filter(|p| p >> 31 == 0) {
-        let of: Vec<usize> = (0..corners.unwrap_or(3))
+    let mut out = Vec::new();
+    for (lane, p) in named.into_iter().flatten().enumerate() {
+        if p >> 31 != 0 {
+            continue;
+        }
+        let of: Vec<usize> = (0..corners)
             .map(|k| (p >> (9 * k) & 0xff) as usize)
             .collect();
         if of.iter().any(|&v| v >= verts) {
             return Err(fault(format!("primitive {p:#x} names no vertex given")));
         }
-        given.prims.push(of);
+        out.push((lane, of));
     }
-    Ok(())
+    Ok(Made {
+        verts: given,
+        prims: out,
+    })
 }

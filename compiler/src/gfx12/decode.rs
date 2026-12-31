@@ -65,6 +65,7 @@ impl Op {
 
 /// An image instruction's DIM field (llvm's `dim:SQ_RSRC_IMG_*`).
 pub const DIM_2D: u8 = 1;
+pub const DIM_3D: u8 = 2;
 pub const DIM_CUBE: u8 = 3;
 pub const DIM_2D_ARRAY: u8 = 5;
 pub const DIM_2D_MSAA: u8 = 6;

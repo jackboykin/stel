@@ -477,6 +477,26 @@ pub(crate) fn eval(
             let r = math::f32_of_bf8(a as u8).to_bits();
             if is_nan(r) { r | QUIET } else { r }
         }),
+        Op::VCvtPkRtzF16F32 => w.u32(|[a, b, _]| {
+            let half = |x: u32| u32::from(math::f16_toward_zero(f32::from_bits(x)));
+            half(a) | half(b) << 16
+        }),
+        Op::VCvtPkNormU16F32 | Op::VCvtPkNormI16F32 => w.u32(|[a, b, _]| {
+            let (least, most) = match op {
+                Op::VCvtPkNormU16F32 => (0.0, 65535.0),
+                _ => (-1.0, 32767.0),
+            };
+            let one = |x: u32| {
+                let x = f32::from_bits(x).max(least).min(1.0);
+                math::round_ties_even_f32(x * most) as i32 as u32 & 0xffff
+            };
+            one(a) | one(b) << 16
+        }),
+        Op::VCvtPkU16U32 => w.u32(|[a, b, _]| a.min(0xffff) | b.min(0xffff) << 16),
+        Op::VCvtPkI16I32 => w.u32(|[a, b, _]| {
+            let one = |x: u32| (x as i32).clamp(-0x8000, 0x7fff) as u32 & 0xffff;
+            one(a) | one(b) << 16
+        }),
         Op::VCvtPkFp8F32 => w.u32(|[a, b, _]| {
             u32::from(math::fp8_of_f32(f(fp.input(a))))
                 | (u32::from(math::fp8_of_f32(f(fp.input(b)))) << 8)

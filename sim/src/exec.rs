@@ -5,18 +5,20 @@
 //! layout of §9.6) and LDS (§3.3.5.1); lane arithmetic lives in `valu`,
 //! image descriptors, texels and filtering in `image`.
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 use core::cell::Cell;
+use core::ops::Range;
 
 use stel_compiler::WaveSize;
 use stel_compiler::gfx12::decode::{
-    self, DIM_2D, DIM_2D_ARRAY, DIM_2D_MSAA, DIM_2D_MSAA_ARRAY, DIM_CUBE, Dst, EXEC_LO, Inst, M0,
-    NULL, Op, Src, Unit, VCC_LO,
+    self, DIM_2D, DIM_2D_ARRAY, DIM_2D_MSAA, DIM_2D_MSAA_ARRAY, DIM_3D, DIM_CUBE, Dst, EXEC_LO,
+    Inst, M0, NULL, Op, Src, Unit, VCC_LO,
 };
 
 use crate::SimError;
-use crate::image::{self, Filter, Ssharp, Tsharp, Typed};
+use crate::image::{self, Ask, Filter, Level, Ssharp, Tsharp, Typed};
 use crate::valu::{self, Fp, Row};
 
 const LANES: usize = 64;
@@ -162,7 +164,7 @@ fn decode_at(
 }
 
 fn check_supported(i: &Inst, pc: usize) -> Result<(), SimError> {
-    if i.dpp {
+    if i.dpp && i.dpp_ctrl > 0xff {
         return Err(SimError::Unsupported(format!(
             "{} with dpp at byte {:#x}",
             i.op.name(),
@@ -187,10 +189,10 @@ fn check_supported(i: &Inst, pc: usize) -> Result<(), SimError> {
             ("a16", m.a16),
             ("dmask 0", m.dmask == 0),
             (
-                "a dim other than 2d, cube, 2d array, 2d msaa or 2d msaa array",
+                "a dim other than 2d, 3d, cube, 2d array, 2d msaa or 2d msaa array",
                 !matches!(
                     m.dim,
-                    DIM_2D | DIM_CUBE | DIM_2D_ARRAY | DIM_2D_MSAA | DIM_2D_MSAA_ARRAY
+                    DIM_2D | DIM_3D | DIM_CUBE | DIM_2D_ARRAY | DIM_2D_MSAA | DIM_2D_MSAA_ARRAY
                 ),
             ),
         ];
@@ -211,6 +213,7 @@ pub(crate) enum Flow {
     Signal,
     Wait,
     End,
+    Jump(u64),
 }
 
 pub(crate) struct Env<'a> {
@@ -244,6 +247,8 @@ struct Vsharp {
     records: u64,
     oob: u32,
     unbound: bool,
+    /// How many elements are interleaved, 16 bytes of each in turn.
+    woven: Option<u64>,
 }
 
 impl Vsharp {
@@ -252,7 +257,7 @@ impl Vsharp {
         let swizzle = w[1] >> 30;
         let add_tid = (w[3] >> 23) & 1;
         let ty = w[3] >> 30;
-        if swizzle != 0 || add_tid != 0 || ty != 0 {
+        if swizzle & 1 != 0 && swizzle != 3 || add_tid != 0 || ty != 0 {
             return Err(SimError::Unsupported(format!(
                 "V# {w:08x?}: swizzle {swizzle}, add_tid {add_tid}, type {ty}"
             )));
@@ -264,7 +269,15 @@ impl Vsharp {
             oob: (w[3] >> 28) & 3,
             // §9.6 "Unbound Resources": data format 0 without add_tid.
             unbound: (w[3] >> 12) & 0x3f == 0,
+            woven: (swizzle == 3).then(|| 8 << ((w[3] >> 21) & 3)),
         })
+    }
+
+    fn place(&self, idx: u64, off: u64) -> u64 {
+        match self.woven {
+            None => self.stride * idx + off,
+            Some(n) => (idx / n) * self.stride * n + (off / 16 * n + idx % n) * 16 + off % 16,
+        }
     }
 
     /// Table 56 for `bytes` at byte `off` of record `idx`; `soff` is the
@@ -304,8 +317,16 @@ pub(crate) enum Sent {
     },
 }
 
+/// Each channel at the first corner, and the way from there to the second
+/// and the third.
+pub(crate) type Attribute = [[f32; 3]; 4];
+
+/// The export targets of two blend sources.
+pub(crate) const DUAL: [u8; 2] = [21, 22];
+
 pub(crate) struct Wave {
     pub sent: Vec<Sent>,
+    pub quads: Vec<Rc<[Attribute]>>,
     size: WaveSize,
     sgpr: [u32; 128],
     vgpr: Vec<u32>,
@@ -347,6 +368,7 @@ impl Wave {
     pub(crate) fn new(size: WaveSize, vgprs: usize, scratch_en: bool) -> Wave {
         Wave {
             sent: Vec::new(),
+            quads: Vec::new(),
             size,
             sgpr: core::array::from_fn(|r| {
                 if r == usize::from(NULL) {
@@ -367,6 +389,10 @@ impl Wave {
             steps: 0,
             undefined: Cell::new(None),
         }
+    }
+
+    pub(crate) fn restart(&mut self) {
+        self.pc = 0;
     }
 
     pub(crate) fn set_sgpr(&mut self, code: u8, v: u32) {
@@ -534,6 +560,7 @@ impl Wave {
                 self.put_scalar(i.dst, 2, pc)?;
                 Flow::Next
             }
+            Unit::Salu if i.op == Op::SSetpcB64 => Flow::Jump(self.read64(i.src[0])?),
             Unit::Salu => self.salu(i)?,
             Unit::Smem => self.smem(i, env.mem).map(|_| Flow::Next)?,
             Unit::Valu => self.valu(i, fp, env).map(|_| Flow::Next)?,
@@ -544,6 +571,7 @@ impl Wave {
             Unit::Global => self.global(i, env.mem).map(|_| Flow::Next)?,
             Unit::Scratch => self.scratch(i).map(|_| Flow::Next)?,
             Unit::Export => self.export(i).map(|_| Flow::Next)?,
+            Unit::LdsDir if i.op == Op::DsParamLoad => self.param(i).map(|_| Flow::Next)?,
             Unit::Sopp | Unit::LdsDir => {
                 return Err(SimError::Unsupported(format!(
                     "{} at byte {:#x}",
@@ -576,8 +604,52 @@ impl Wave {
         d < VCC_LO
     }
 
+    fn param(&mut self, i: &Inst) -> Result<(), SimError> {
+        let Dst::Vgpr(d) = i.dst else {
+            return Ok(());
+        };
+        let (attr, chan) = (usize::from(i.ldsdir.attr), usize::from(i.ldsdir.chan));
+        let live = wqm(self.exec());
+        let mut row = [0; LANES];
+        for lane in on(live).filter(|lane| lane % 4 < 3) {
+            let of = self.quads.get(lane / 4).and_then(|q| q.get(attr));
+            let of = of.ok_or_else(|| {
+                SimError::Fault(format!("attribute {attr}, which the rasterizer has not"))
+            })?;
+            row[lane] = of[chan][lane % 4].to_bits();
+        }
+        self.put_row(usize::from(d), live, 0, |lane| row[lane])
+    }
+
+    /// `P10 * I + P0`, then `P20 * J` and that.
+    fn interpolate(&mut self, i: &Inst) -> Result<(), SimError> {
+        let (Dst::Vgpr(d), [Src::Vgpr(p), Src::Vgpr(by), Src::Vgpr(and)]) = (i.dst, i.src) else {
+            return Err(SimError::Unsupported(
+                "an interpolation of constants".into(),
+            ));
+        };
+        let first = i.op == Op::VInterpP10F32;
+        let exec = self.exec();
+        let [p, by, and] = [p, by, and].map(usize::from);
+        let mut out = [0; LANES];
+        for lane in on(exec) {
+            let quad = lane & !3;
+            let f = |r: usize, lane: usize| self.v(r, lane).map(f32::from_bits);
+            let slope = f(p, quad + if first { 1 } else { 2 })?;
+            let rest = f(and, if first { quad } else { lane })?;
+            out[lane] = crate::math::fma_f32(slope, f(by, lane)?, rest).to_bits();
+        }
+        self.put_row(usize::from(d), exec, 0, |lane| out[lane])
+    }
+
     fn export(&mut self, i: &Inst) -> Result<(), SimError> {
-        for lane in on(self.exec()) {
+        let exec = self.exec();
+        // Two blend sources go by pairs of lanes, whole if either is on.
+        let sent = match DUAL.contains(&i.exp.target) {
+            true => exec | (exec & 0x5555_5555) << 1 | exec >> 1 & 0x5555_5555,
+            false => exec,
+        };
+        for lane in on(sent) {
             let mut words = [0; 4];
             for (k, word) in words.iter_mut().enumerate() {
                 if i.exp.en >> k & 1 != 0 {
@@ -588,7 +660,7 @@ impl Wave {
                 lane,
                 target: i.exp.target,
                 enabled: i.exp.en,
-                done: i.exp.done,
+                done: i.exp.done && exec >> lane & 1 != 0,
                 words,
             });
         }
@@ -1110,6 +1182,9 @@ impl Wave {
         if i.op == Op::VFmaMixF32 {
             return self.fma_mix(i, fp);
         }
+        if matches!(i.op, Op::VInterpP10F32 | Op::VInterpP2F32) {
+            return self.interpolate(i);
+        }
         self.check_mods(i)?;
         let exec = self.exec();
         if i.op == Op::VNop {
@@ -1175,6 +1250,12 @@ impl Wave {
         for (k, s) in [&mut *a, b, c].into_iter().enumerate() {
             match (k, picks) {
                 (2, Some(picks)) => *s = core::array::from_fn(|l| picks >> l & 1),
+                (0, _) if i.dpp => {
+                    self.source(i, k, wqm(exec), &mut s[..n])?;
+                    let of = *s;
+                    let from = |l: usize| usize::from(i.dpp_ctrl >> (2 * (l % 4)) & 3);
+                    *s = core::array::from_fn(|l| of[l & !3 | from(l)]);
+                }
                 _ => self.source(i, k, exec, &mut s[..n])?,
             }
         }
@@ -1216,8 +1297,9 @@ impl Wave {
                 | Op::BufferLoadFormatXy
                 | Op::BufferLoadFormatXyz
                 | Op::BufferLoadFormatXyzw
+                | Op::BufferStoreFormatXyzw
         ) {
-            return self.typed_load(i, &rsrc, words[3], soff, mem);
+            return self.typed_buffer(i, &rsrc, words[3], soff, mem);
         }
         let store = matches!(
             i.op,
@@ -1227,7 +1309,6 @@ impl Wave {
                 | Op::BufferStoreB128
                 | Op::BufferStoreB8
                 | Op::BufferStoreB16
-                | Op::BufferStoreFormatXyzw
         );
         let load = matches!(
             i.op,
@@ -1259,14 +1340,14 @@ impl Wave {
             if atomic {
                 let off = u64::from(m.offset.wrapping_add(voff));
                 let oob = rsrc.out_of_bounds(u64::from(idx), off, soff, 4);
-                let addr = rsrc.base + soff + rsrc.stride * u64::from(idx) + off;
+                let addr = rsrc.base + soff + rsrc.place(idx.into(), off);
                 self.atomic_at(i, m.data, (!oob).then_some(addr), lane, mem)?;
                 continue;
             }
             for k in 0..usize::from(dwords) {
                 let off = u64::from(m.offset.wrapping_add(voff).wrapping_add(4 * k as u32));
                 let oob = rsrc.out_of_bounds(u64::from(idx), off, soff, bytes as u64);
-                let addr = rsrc.base + soff + rsrc.stride * u64::from(idx) + off;
+                let addr = rsrc.base + soff + rsrc.place(idx.into(), off);
                 let reg = usize::from(m.data) + k;
                 if store {
                     let x = self.v(reg, lane)?;
@@ -1285,7 +1366,7 @@ impl Wave {
         Ok(())
     }
 
-    fn typed_load(
+    fn typed_buffer(
         &mut self,
         i: &Inst,
         rsrc: &Vsharp,
@@ -1294,29 +1375,47 @@ impl Wave {
         mem: &mut dyn Space,
     ) -> Result<(), SimError> {
         let m = i.mem;
-        let unsupported = |what: &str| Err(SimError::Unsupported(format!("a typed load {what}")));
         if m.offen || !m.idxen {
-            return unsupported("by offset");
+            return Err(SimError::Unsupported("a typed access by offset".into()));
+        }
+        let stores = i.op == Op::BufferStoreFormatXyzw;
+        let data = usize::from(m.data)..usize::from(m.data + i.op.shape().data);
+        if rsrc.unbound {
+            return match stores {
+                true => Ok(()),
+                false => self.read_nothing(data),
+            };
         }
         let typed = Typed::parse(word)?;
-        let bytes = typed.bytes();
+        let bytes = typed.format.bytes();
         let off = u64::from(m.offset);
         for lane in on(self.exec()) {
             let idx = u64::from(self.v(usize::from(m.vaddr), lane)?);
-            if rsrc.out_of_bounds(idx, off, soff, bytes as u64) {
-                return unsupported("out of bounds");
-            }
-            let addr = rsrc.base + soff + rsrc.stride * idx + off;
-            // The card never answers one, as seen on navi 48.
-            if !addr.is_multiple_of(bytes.min(4) as u64) {
-                let what = format!("a typed load of {bytes} bytes at {addr:#x}");
+            let addr = rsrc.base + soff + rsrc.place(idx, off);
+            let within = !rsrc.out_of_bounds(idx, off, soff, bytes as u64);
+            // The card never answers a load that is not, as seen on navi 48.
+            if within && !addr.is_multiple_of(bytes.min(4) as u64) {
+                let what = format!("a typed access of {bytes} bytes at {addr:#x}");
                 return Err(SimError::Fault(what));
             }
             let mut element = [0u8; 16];
-            mem.read(addr, &mut element[..bytes])?;
-            let texel = typed.load(&element[..bytes]);
-            for (k, &c) in texel.iter().enumerate().take(i.op.shape().data.into()) {
-                self.put_v(usize::from(m.data) + k, lane, c)?;
+            let element = &mut element[..bytes];
+            if stores {
+                let mut c = [0; 4];
+                for (c, reg) in c.iter_mut().zip(data.clone()) {
+                    *c = self.v(reg, lane)?;
+                }
+                typed.store(c, element);
+                if within {
+                    mem.write(addr, element)?;
+                }
+                continue;
+            }
+            if within {
+                mem.read(addr, element)?;
+            }
+            for (c, reg) in typed.load(element).into_iter().zip(data.clone()) {
+                self.put_v(reg, lane, c)?;
             }
         }
         Ok(())
@@ -1487,13 +1586,20 @@ impl Wave {
     /// (the ISA's description of DMASK).
     fn image(&mut self, i: &Inst, env: &mut Env) -> Result<(), SimError> {
         let g = i.img;
-        let t = Tsharp::parse(self.descriptor(g.rsrc)?)?;
-        let samp = match i.op {
-            Op::ImageSampleLz => Some(Ssharp::parse(self.descriptor(g.samp)?)?),
-            Op::ImageLoad | Op::ImageLoadMip | Op::ImageStore | Op::ImageGetResinfo => None,
-            op if op.is(decode::ATOMIC) => None,
+        if let Some(how) = Sampling::of(i.op) {
+            return self.sampled(i, how, env);
+        }
+        let data = usize::from(g.data)..usize::from(g.data) + g.dmask.count_ones() as usize;
+        let words = self.descriptor(g.rsrc)?;
+        if words == [0; 8] && !decode::image_reads_data(i.op) {
+            return self.read_nothing(data);
+        }
+        let t = Tsharp::parse(words)?;
+        match i.op {
+            Op::ImageLoad | Op::ImageLoadMip | Op::ImageStore | Op::ImageGetResinfo => {}
+            op if op.is(decode::ATOMIC) => {}
             op => return Err(SimError::Unsupported(op.name().into())),
-        };
+        }
         if decode::image_reads_data(i.op) {
             t.check_store()?;
         }
@@ -1503,13 +1609,9 @@ impl Wave {
             return Err(SimError::Unsupported(what));
         }
         let exec = self.exec();
-        let approx = samp.is_some_and(|s| s.filter == Filter::Linear) && exec != 0;
-        if approx && !env.approx.contains(&i.op.name()) {
-            env.approx.push(i.op.name());
-        }
         let coords = match g.dim {
             DIM_2D => 2,
-            DIM_CUBE | DIM_2D_ARRAY | DIM_2D_MSAA => 3,
+            DIM_3D | DIM_CUBE | DIM_2D_ARRAY | DIM_2D_MSAA => 3,
             _ => 4,
         };
         let enabled = || (0..4).filter(move |c| g.dmask >> c & 1 != 0);
@@ -1527,39 +1629,135 @@ impl Wave {
             for (k, v) in a.iter_mut().enumerate().take(coords) {
                 *v = self.v(usize::from(g.addr[k]), lane)?;
             }
-            let c = match samp {
-                Some(s) => {
-                    image::sample(&t, s, [a[0], a[1], a[2]].map(f32::from_bits), |va, b| {
-                        env.mem.read(va, b)
-                    })?
-                }
-                None => {
-                    let (l, s) = match g.dim {
-                        DIM_2D_MSAA => (0, a[2]),
-                        DIM_2D_MSAA_ARRAY => (a[2], a[3]),
-                        _ => (a[2], 0),
-                    };
-                    let at = t.texel(a[0], a[1], l, s)?;
-                    if i.op == Op::ImageStore {
-                        let mut c = [0u32; 4];
-                        for (k, ch) in enabled().enumerate() {
-                            c[ch] = self.v(usize::from(g.data) + k, lane)?;
-                        }
-                        t.store(c, bytes);
-                        env.mem.write(at, bytes)?;
-                        continue;
-                    }
-                    if atomic {
-                        self.atomic_at(i, g.data, Some(at), lane, env.mem)?;
-                        continue;
-                    }
-                    env.mem.read(at, bytes)?;
-                    t.load(bytes, a[0], a[1])
-                }
+            let (l, s) = match g.dim {
+                DIM_2D_MSAA => (0, a[2]),
+                DIM_2D_MSAA_ARRAY => (a[2], a[3]),
+                _ => (a[2], 0),
             };
+            let mip = match i.op {
+                Op::ImageLoadMip => self.v(usize::from(g.addr[coords]), lane)?,
+                _ => 0,
+            };
+            let at = t.texel_of(mip, [a[0], a[1], l], s)?;
+            if i.op == Op::ImageStore {
+                let mut c = [0u32; 4];
+                for (k, ch) in enabled().enumerate() {
+                    c[ch] = self.v(usize::from(g.data) + k, lane)?;
+                }
+                t.store(c, bytes);
+                env.mem.write(at, bytes)?;
+                continue;
+            }
+            if atomic {
+                self.atomic_at(i, g.data, Some(at), lane, env.mem)?;
+                continue;
+            }
+            env.mem.read(at, bytes)?;
+            let c = t.load(bytes, a[0], a[1]);
             for (k, ch) in enabled().enumerate() {
                 self.put_v(usize::from(g.data) + k, lane, c[ch])?;
             }
+        }
+        Ok(())
+    }
+
+    /// A descriptor of zeros reads as zeros.
+    fn read_nothing(&mut self, mut data: Range<usize>) -> Result<(), SimError> {
+        data.try_for_each(|reg| self.put_row(reg, self.exec(), 0, |_| 0))
+    }
+
+    /// The operands come in this order: offset, bias, reference, derivatives,
+    /// coordinates, level. Past the fourth they follow it in one run.
+    fn sampled(&mut self, i: &Inst, how: Sampling, env: &mut Env) -> Result<(), SimError> {
+        let g = i.img;
+        let words: [u32; 8] = self.descriptor(g.rsrc)?;
+        let channels: Vec<usize> = match how.gather {
+            true => (0..4).collect(),
+            false => (0..4).filter(|c| g.dmask >> c & 1 != 0).collect(),
+        };
+        let first = usize::from(g.data);
+        let exec = self.exec();
+        if words == [0; 8] {
+            return self.read_nothing(first..first + channels.len());
+        }
+        let t = Tsharp::parse(words)?;
+        let samp = Ssharp::parse(self.descriptor(g.samp)?)?;
+        let approx = [samp.min, samp.mag].contains(&Filter::Linear) && exec != 0;
+        if approx && !env.approx.contains(&i.op.name()) {
+            env.approx.push(i.op.name());
+        }
+        let axes = if g.dim == DIM_3D { 3 } else { 2 };
+        let coords = if g.dim == DIM_2D { 2 } else { 3 };
+        let reg = |k: usize| match k {
+            0..=2 => usize::from(g.addr[k]),
+            _ => usize::from(g.addr[3]) + k - 3,
+        };
+        let mut next = 0;
+        let mut take = |n: usize| {
+            next += n;
+            next - n
+        };
+        let offset = how.offset.then(|| take(1));
+        let bias = how.bias.then(|| take(1));
+        let near = how.compare.then(|| take(1));
+        let grads = (how.level == Asks::Grads).then(|| take(2 * axes));
+        let at = take(coords);
+        let lod = (how.level == Asks::Lod).then(|| take(1));
+        // Every lane of a quad reads its first, which the result may be put over.
+        let mut out = [[0u32; 4]; LANES];
+        for lane in on(exec) {
+            let f = |k: usize, lane: usize| self.v(reg(k), lane).map(f32::from_bits);
+            let read = |first: usize, n: usize, lane: usize| {
+                let mut out = [0f32; 3];
+                for (k, o) in out.iter_mut().enumerate().take(n) {
+                    *o = f(first + k, lane)?;
+                }
+                Ok::<_, SimError>(out)
+            };
+            let level = match (how.level, lod, grads) {
+                (_, Some(k), _) => Level::At(f(k, lane)?),
+                (_, _, Some(k)) => {
+                    Level::Moves([read(k, axes, lane)?, read(k + axes, axes, lane)?])
+                }
+                (Asks::Auto | Asks::Which, ..) => {
+                    let quad = lane & !3;
+                    let n = if t.cube { coords } else { axes };
+                    let own = read(at, coords, lane)?[2];
+                    let corner = |l: usize| {
+                        let c = read(at, n, quad + l)?;
+                        Ok::<_, SimError>(if t.cube { image::refaced(c, own) } else { c })
+                    };
+                    let [o, x, y] = [corner(0)?, corner(1)?, corner(2)?];
+                    let away = |a: [f32; 3]| core::array::from_fn(|k| a[k] - o[k]);
+                    Level::Moves([away(x), away(y)])
+                }
+                _ => Level::At(0.0),
+            };
+            let offset = match offset {
+                Some(k) => {
+                    let packed = self.v(reg(k), lane)?;
+                    [0, 8, 16].map(|s| ((packed >> s) as i32) << 26 >> 26)
+                }
+                None => [0; 3],
+            };
+            let ask = Ask {
+                at: read(at, coords, lane)?,
+                level,
+                bias: bias.map_or(Ok(0.0), |k| f(k, lane))?,
+                near: near.map(|k| f(k, lane)).transpose()?,
+                offset,
+                gather: how.gather.then(|| g.dmask.trailing_zeros() as usize),
+            };
+            out[lane] = match how.level {
+                Asks::Which => {
+                    let lods = image::lods(&t, &samp, &ask);
+                    [lods.level.to_bits(), lods.asked.to_bits(), 0, 0]
+                }
+                _ => image::sample(&t, &samp, &ask, |va, b| env.mem.read(va, b))?,
+            };
+        }
+        for (k, ch) in channels.into_iter().enumerate() {
+            self.put_row(first + k, exec, 0, |lane| out[lane][ch])?;
         }
         Ok(())
     }
@@ -1657,6 +1855,49 @@ impl Wave {
             self.put_row(vdst + k, exec, 0, |lane| x[lane])?;
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    Auto,
+    First,
+    Lod,
+    Grads,
+    Which,
+}
+
+#[derive(Clone, Copy)]
+struct Sampling {
+    level: Asks,
+    offset: bool,
+    bias: bool,
+    compare: bool,
+    gather: bool,
+}
+
+impl Sampling {
+    fn of(op: Op) -> Option<Self> {
+        let name = op.name();
+        let gather = name.starts_with("image_gather4");
+        let which = op == Op::ImageGetLod;
+        if !name.starts_with("image_sample") && !gather && !which {
+            return None;
+        }
+        let has = |part: &str| name.split('_').any(|p| p == part);
+        Some(Self {
+            level: match () {
+                () if which => Asks::Which,
+                () if has("lz") => Asks::First,
+                () if has("l") => Asks::Lod,
+                () if has("d") => Asks::Grads,
+                () => Asks::Auto,
+            },
+            offset: has("o"),
+            bias: has("b"),
+            compare: has("c"),
+            gather,
+        })
     }
 }
 
@@ -1799,7 +2040,7 @@ pub(crate) mod tests {
             "image_load v[4:5], [v1, v2], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D tfe",
             "image_load v4, [v1, v2], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D d16",
             "image_load v4, [v1], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_2D a16",
-            "image_load v4, [v1, v2, v3], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_3D",
+            "image_load v4, [v1, v2, v3], s[8:15] dmask:0x1 dim:SQ_RSRC_IMG_CUBE r128",
             "image_sample_lz v[4:5], [v1, v2], s[8:15], s[16:19] dmask:0x1 dim:SQ_RSRC_IMG_2D tfe",
         ]
         .map(String::from)
@@ -1811,6 +2052,26 @@ pub(crate) mod tests {
             let e = prog.fetch(3 * k, &none);
             assert!(matches!(e, Err(SimError::Unsupported(_))), "{line}: {e:?}");
         }
+    }
+
+    #[test]
+    fn a_gather_of_a_null_image_reads_four_zeros() {
+        let gather = "image_gather4_lz v[4:7], [v1, v2], s[8:15], s[16:19] dmask:0x1 \
+                      dim:SQ_RSRC_IMG_2D";
+        let words = assemble(&[gather, "s_endpgm"].map(String::from));
+        let mut prog = Program::new(Code::Words(&words), Fp::from_float_mode(0).unwrap());
+        let mut mem = Memory::default();
+        let mut wave = Wave::new(WaveSize::W32, 8, false);
+        wave.set_sgpr(decode::EXEC_LO, 1);
+        (8..20).for_each(|s| wave.set_sgpr(s, 0));
+        (0..8).for_each(|v| wave.set_vgpr(v, 0, 7));
+        let mut approx = Vec::new();
+        let mut env = Env::new(&mut mem, &mut [], &mut approx);
+        while wave.step(&mut prog, &mut env).unwrap() != Flow::End {}
+        assert_eq!(
+            [3, 4, 5, 6, 7].map(|v| wave.v(v, 0).unwrap()),
+            [7, 0, 0, 0, 0]
+        );
     }
 
     #[test]

@@ -2,13 +2,12 @@
 # Run cases of the Vulkan conformance suite against the driver:
 #   tools/cts/run [--card] [--wave64] [--proven] [--every N] [--jobs N] [--strike] [pattern...]
 #
-# Over the model of the card by default, which needs no card. The model
-# draws nothing, and its host computes (`hosts/mock`), so it can judge a
-# case that asks, or computes, and never looks at what was drawn: the
+# Over the model of the card by default, which needs no card: the
 # device-information cases, which hold every limit and format a version
 # requires, the compute cases, the subgroup operations in compute shaders
-# with the sizes a subgroup may be, and the storage buffer layouts of one
-# basic type. model-skips.txt names the cases it cannot judge.
+# with the sizes a subgroup may be, the storage buffer layouts of one basic
+# type, and the draws that bind sets for each bind point and that blend two
+# sources. model-skips.txt names the cases it cannot judge.
 #
 # With --card, on the card through the kernel's host (`hosts/drm` over the
 # `stel` module that holds the card): every case of the suite, or one in
@@ -39,7 +38,7 @@ ulimit -c 0
 
 on=model profile=suite package=stel-mock lib=libstel_mock.so
 jobs=$(nproc) flakes='' skips="--skips $here/model-skips.txt"
-cases='dEQP-VK.info.* dEQP-VK.api.info.* dEQP-VK.compute.pipeline.* dEQP-VK.spirv_assembly.instruction.compute.* dEQP-VK.ssbo.layout.single_basic_type.* dEQP-VK.subgroups.*.compute.* dEQP-VK.subgroups.size_control.generic.*'
+cases='dEQP-VK.info.* dEQP-VK.api.info.* dEQP-VK.compute.pipeline.* dEQP-VK.spirv_assembly.instruction.compute.* dEQP-VK.ssbo.layout.single_basic_type.* dEQP-VK.subgroups.*.compute.* dEQP-VK.subgroups.size_control.generic.* dEQP-VK.pipeline.monolithic.bind_point.* dEQP-VK.pipeline.monolithic.blend.dual_source.*'
 wave='' unproven='--env STEL_UNPROVEN=1' every=1 strike=''
 while [ $# -gt 0 ]; do
   case $1 in

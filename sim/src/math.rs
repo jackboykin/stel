@@ -53,6 +53,12 @@ pub(crate) fn f16_of_f32(x: f32) -> u16 {
     e5_of_f32(x, 10)
 }
 
+pub(crate) fn f16_toward_zero(x: f32) -> u16 {
+    let half = f16_of_f32(x);
+    let past = f32_of_f16(half).abs() > x.abs();
+    half - u16::from(past)
+}
+
 /// OCP FP8 E4M3FN (bias 7, no infinities, `0x7f`/`0xff` NaN) to f32.
 pub(crate) fn f32_of_fp8(b: u8) -> f32 {
     let sign = u32::from(b & 0x80) << 24;

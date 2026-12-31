@@ -15,6 +15,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
+use core::ops::Range;
 
 use stel_core::gc::v12_0_cb_defs::{ADDR3_64KB_2D, ADDR3_LINEAR};
 use stel_core::gc::v12_0_surface::{Dim, Layout, Surface, Tiling, layout};
@@ -28,29 +29,106 @@ fn unsupported(m: String) -> SimError {
     SimError::Unsupported(m)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Number {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Number {
     Uint,
     Sint,
     Unorm,
     Snorm,
+    Uscaled,
+    Sscaled,
     Float,
+    Srgb,
+    Shared,
 }
 
 /// A texel format, or a compressed one whose elements are blocks of 4x4
-/// texels.
-#[derive(Clone, Copy)]
-struct Format {
-    channels: usize,
-    bits: u32,
-    number: Number,
+/// texels. Channels go from the lowest bit up.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Format {
+    pub channels: usize,
+    bits: [u32; 4],
+    pub number: Number,
     bc: Option<Bc>,
 }
 
+const NUMBERS: [Number; 9] = [
+    Number::Unorm,
+    Number::Snorm,
+    Number::Uscaled,
+    Number::Sscaled,
+    Number::Uint,
+    Number::Sint,
+    Number::Float,
+    Number::Srgb,
+    Number::Shared,
+];
+
+/// Formats in a row, alike but for their numbers, which are as in `NUMBERS`.
+struct Run {
+    first: u32,
+    bits: [u32; 4],
+    numbers: Range<usize>,
+}
+
+const fn run(first: u32, bits: [u32; 4], numbers: Range<usize>) -> Run {
+    Run {
+        first,
+        bits,
+        numbers,
+    }
+}
+
+const FORMATS: [Run; 20] = [
+    run(d::GFX11_FORMAT_8_UNORM, [8, 0, 0, 0], 0..6),
+    run(d::GFX11_FORMAT_16_UNORM, [16, 0, 0, 0], 0..7),
+    run(d::GFX11_FORMAT_8_8_UNORM, [8, 8, 0, 0], 0..6),
+    run(d::GFX11_FORMAT_32_UINT, [32, 0, 0, 0], 4..7),
+    run(d::GFX11_FORMAT_16_16_UNORM, [16, 16, 0, 0], 0..7),
+    run(d::GFX11_FORMAT_10_11_11_FLOAT, [11, 11, 10, 0], 6..7),
+    run(d::GFX11_FORMAT_2_10_10_10_UNORM, [10, 10, 10, 2], 0..6),
+    run(d::GFX11_FORMAT_8_8_8_8_UNORM, [8; 4], 0..6),
+    run(d::GFX11_FORMAT_32_32_UINT, [32, 32, 0, 0], 4..7),
+    run(d::GFX11_FORMAT_16_16_16_16_UNORM, [16; 4], 0..7),
+    run(d::GFX11_FORMAT_32_32_32_UINT, [32, 32, 32, 0], 4..7),
+    run(d::GFX11_FORMAT_32_32_32_32_UINT, [32; 4], 4..7),
+    run(d::GFX11_FORMAT_8_SRGB, [8, 0, 0, 0], 7..8),
+    run(d::GFX11_FORMAT_8_8_SRGB, [8, 8, 0, 0], 7..8),
+    run(d::GFX11_FORMAT_8_8_8_8_SRGB, [8; 4], 7..8),
+    run(d::GFX11_FORMAT_5_9_9_9_FLOAT, [9, 9, 9, 5], 8..9),
+    run(d::GFX11_FORMAT_5_6_5_UNORM, [5, 6, 5, 0], 0..1),
+    run(d::GFX11_FORMAT_1_5_5_5_UNORM, [5, 5, 5, 1], 0..1),
+    run(d::GFX11_FORMAT_5_5_5_1_UNORM, [1, 5, 5, 5], 0..1),
+    run(d::GFX11_FORMAT_4_4_4_4_UNORM, [4; 4], 0..1),
+];
+
+/// Whether `a` passes against `b`. `SQ_TEX_DEPTH_COMPARE_*` and `FRAG_*`
+/// number the comparisons alike.
+pub(crate) fn compares(op: u32, a: f64, b: f64) -> bool {
+    match op {
+        r::SQ_TEX_DEPTH_COMPARE_NEVER => false,
+        r::SQ_TEX_DEPTH_COMPARE_LESS => a < b,
+        r::SQ_TEX_DEPTH_COMPARE_EQUAL => a == b,
+        r::SQ_TEX_DEPTH_COMPARE_LESSEQUAL => a <= b,
+        r::SQ_TEX_DEPTH_COMPARE_GREATER => a > b,
+        r::SQ_TEX_DEPTH_COMPARE_NOTEQUAL => a != b,
+        r::SQ_TEX_DEPTH_COMPARE_GREATEREQUAL => a >= b,
+        _ => true,
+    }
+}
+
+pub(crate) fn tiling(mode: u32) -> Result<Tiling, SimError> {
+    match mode {
+        ADDR3_LINEAR => Ok(Tiling::Linear),
+        ADDR3_64KB_2D => Ok(Tiling::Swizzle64K2d),
+        m => Err(unsupported(format!("swizzle mode {m}"))),
+    }
+}
+
 impl Format {
-    const fn plain(channels: usize, bits: u32, number: Number) -> Self {
+    pub(crate) fn packed(bits: [u32; 4], number: Number) -> Self {
         Self {
-            channels,
+            channels: bits.iter().filter(|&&b| b > 0).count(),
             bits,
             number,
             bc: None,
@@ -84,50 +162,16 @@ impl Format {
             let bc = Some(bc);
             return Ok(Format {
                 channels: 4,
-                bits: 32,
+                bits: [32; 4],
                 number,
                 bc,
             });
         }
-        Ok(match code {
-            d::GFX11_FORMAT_8_UNORM => Self::plain(1, 8, Number::Unorm),
-            d::GFX11_FORMAT_8_SNORM => Self::plain(1, 8, Number::Snorm),
-            d::GFX11_FORMAT_8_UINT => Self::plain(1, 8, Number::Uint),
-            d::GFX11_FORMAT_8_SINT => Self::plain(1, 8, Number::Sint),
-            d::GFX11_FORMAT_8_8_UNORM => Self::plain(2, 8, Number::Unorm),
-            d::GFX11_FORMAT_8_8_SNORM => Self::plain(2, 8, Number::Snorm),
-            d::GFX11_FORMAT_8_8_UINT => Self::plain(2, 8, Number::Uint),
-            d::GFX11_FORMAT_8_8_SINT => Self::plain(2, 8, Number::Sint),
-            d::GFX11_FORMAT_8_8_8_8_UNORM => Self::plain(4, 8, Number::Unorm),
-            d::GFX11_FORMAT_8_8_8_8_SNORM => Self::plain(4, 8, Number::Snorm),
-            d::GFX11_FORMAT_8_8_8_8_UINT => Self::plain(4, 8, Number::Uint),
-            d::GFX11_FORMAT_8_8_8_8_SINT => Self::plain(4, 8, Number::Sint),
-            d::GFX11_FORMAT_16_UNORM => Self::plain(1, 16, Number::Unorm),
-            d::GFX11_FORMAT_16_SNORM => Self::plain(1, 16, Number::Snorm),
-            d::GFX11_FORMAT_16_UINT => Self::plain(1, 16, Number::Uint),
-            d::GFX11_FORMAT_16_SINT => Self::plain(1, 16, Number::Sint),
-            d::GFX11_FORMAT_16_FLOAT => Self::plain(1, 16, Number::Float),
-            d::GFX11_FORMAT_16_16_UNORM => Self::plain(2, 16, Number::Unorm),
-            d::GFX11_FORMAT_16_16_SNORM => Self::plain(2, 16, Number::Snorm),
-            d::GFX11_FORMAT_16_16_UINT => Self::plain(2, 16, Number::Uint),
-            d::GFX11_FORMAT_16_16_SINT => Self::plain(2, 16, Number::Sint),
-            d::GFX11_FORMAT_16_16_FLOAT => Self::plain(2, 16, Number::Float),
-            d::GFX11_FORMAT_16_16_16_16_UNORM => Self::plain(4, 16, Number::Unorm),
-            d::GFX11_FORMAT_16_16_16_16_SNORM => Self::plain(4, 16, Number::Snorm),
-            d::GFX11_FORMAT_16_16_16_16_UINT => Self::plain(4, 16, Number::Uint),
-            d::GFX11_FORMAT_16_16_16_16_SINT => Self::plain(4, 16, Number::Sint),
-            d::GFX11_FORMAT_16_16_16_16_FLOAT => Self::plain(4, 16, Number::Float),
-            d::GFX11_FORMAT_32_UINT => Self::plain(1, 32, Number::Uint),
-            d::GFX11_FORMAT_32_SINT => Self::plain(1, 32, Number::Sint),
-            d::GFX11_FORMAT_32_FLOAT => Self::plain(1, 32, Number::Float),
-            d::GFX11_FORMAT_32_32_UINT => Self::plain(2, 32, Number::Uint),
-            d::GFX11_FORMAT_32_32_SINT => Self::plain(2, 32, Number::Sint),
-            d::GFX11_FORMAT_32_32_FLOAT => Self::plain(2, 32, Number::Float),
-            d::GFX11_FORMAT_32_32_32_32_UINT => Self::plain(4, 32, Number::Uint),
-            d::GFX11_FORMAT_32_32_32_32_SINT => Self::plain(4, 32, Number::Sint),
-            d::GFX11_FORMAT_32_32_32_32_FLOAT => Self::plain(4, 32, Number::Float),
-            _ => return Err(unsupported(format!("image format {code}"))),
-        })
+        let of = |r: &Run| {
+            let at = r.numbers.start + code.checked_sub(r.first)? as usize;
+            (r.numbers.contains(&at)).then(|| Self::packed(r.bits, NUMBERS[at]))
+        };
+        (FORMATS.iter().find_map(of)).ok_or_else(|| unsupported(format!("image format {code}")))
     }
 
     /// Texels along x and y an element spans.
@@ -135,22 +179,19 @@ impl Format {
         if self.bc.is_some() { 4 } else { 1 }
     }
 
-    fn channel_bytes(self) -> usize {
-        self.bits as usize / 8
-    }
-
-    fn bytes(self) -> usize {
+    pub(crate) fn bytes(self) -> usize {
         match self.bc {
             Some(bc) => bc.bytes(),
-            None => self.channels * self.channel_bytes(),
+            None => self.bits.iter().take(self.channels).sum::<u32>() as usize / 8,
         }
+    }
+
+    pub(crate) fn is_integer(self) -> bool {
+        matches!(self.number, Number::Uint | Number::Sint)
     }
 
     fn one(self) -> u32 {
-        match self.number {
-            Number::Uint | Number::Sint => 1,
-            Number::Unorm | Number::Snorm | Number::Float => 1f32.to_bits(),
-        }
+        if self.is_integer() { 1 } else { 1f32.to_bits() }
     }
 
     fn through(self, sel: [u32; 4], c: [u32; 4]) -> [u32; 4] {
@@ -161,57 +202,130 @@ impl Format {
         })
     }
 
-    fn norm_max(self) -> f32 {
-        let bits = match self.number {
-            Number::Snorm => self.bits - 1,
-            _ => self.bits,
-        };
+    fn most(bits: u32) -> f32 {
         ((1u64 << bits) - 1) as f32
     }
 
+    fn read(self, k: usize, v: u32) -> u32 {
+        let bits = self.bits[k];
+        let signed = ((v << (32 - bits)) as i32) >> (32 - bits);
+        match self.number {
+            Number::Uint => v,
+            Number::Sint => signed as u32,
+            Number::Uscaled => (v as f32).to_bits(),
+            Number::Sscaled => (signed as f32).to_bits(),
+            Number::Srgb if k < 3 => linear_of(v as f32 / 255.0).to_bits(),
+            Number::Unorm | Number::Srgb => (v as f32 / Self::most(bits)).to_bits(),
+            Number::Snorm => (signed as f32 / Self::most(bits - 1)).max(-1.0).to_bits(),
+            // 10 and 11 bits are halves with no sign and a shorter fraction.
+            Number::Float | Number::Shared => match bits {
+                32 => v,
+                16 => math::f32_of_f16(v as u16).to_bits(),
+                n => math::f32_of_f16((v << (15 - n)) as u16).to_bits(),
+            },
+        }
+    }
+
     /// The texel at (x, y) of the element `b`.
-    fn decode(self, b: &[u8], x: u32, y: u32) -> [u32; 4] {
+    pub(crate) fn decode(self, b: &[u8], x: u32, y: u32) -> [u32; 4] {
         if let Some(bc) = self.bc {
             return bc
                 .texel(b, (x % 4) as usize, (y % 4) as usize)
                 .map(f32::to_bits);
         }
-        let n = self.channel_bytes();
+        let mut word = [0; 16];
+        word[..b.len()].copy_from_slice(b);
+        let mut word = u128::from_le_bytes(word);
+        let mut take = |bits: u32| {
+            let v = word as u32 & (u32::MAX >> (32 - bits));
+            word >>= bits;
+            v
+        };
         let mut c = [0, 0, 0, self.one()];
-        for (ch, bytes) in c.iter_mut().zip(b.chunks_exact(n)).take(self.channels) {
-            let mut w = [0u8; 4];
-            w[..n].copy_from_slice(bytes);
-            let v = u32::from_le_bytes(w);
-            let signed = ((v << (32 - self.bits)) as i32) >> (32 - self.bits);
-            *ch = match (self.number, self.bits) {
-                (Number::Uint, _) | (Number::Float, 32) => v,
-                (Number::Sint, _) => signed as u32,
-                (Number::Unorm, _) => (v as f32 / self.norm_max()).to_bits(),
-                (Number::Snorm, _) => (signed as f32 / self.norm_max()).max(-1.0).to_bits(),
-                (Number::Float, _) => math::f32_of_f16(v as u16).to_bits(),
-            };
+        if self.number == Number::Shared {
+            let [r, g, b, e] = [9, 9, 9, 5].map(&mut take);
+            let scale = |v: u32| math::ldexp_f32(v as f32, e as i32 - 24).to_bits();
+            return [scale(r), scale(g), scale(b), c[3]];
+        }
+        for (k, ch) in c.iter_mut().enumerate().take(self.channels) {
+            *ch = self.read(k, take(self.bits[k]));
         }
         c
     }
 
-    /// The bytes of a texel whose channels are `c`: integers keep their low
-    /// bits, a normalized channel rounds `c` kept within its range times
-    /// its largest value to nearest (the spec leaves ties open; they go to
-    /// even), and a half is the nearest to the float.
-    fn encode(self, c: [u32; 4], out: &mut [u8]) {
-        let n = self.channel_bytes();
-        for (&ch, bytes) in c.iter().zip(out.chunks_exact_mut(n)).take(self.channels) {
-            let scaled = |lowest: f32| {
-                math::round_ties_even_f32(f32::from_bits(ch).clamp(lowest, 1.0) * self.norm_max())
-            };
-            let v = match (self.number, self.bits) {
-                (Number::Uint | Number::Sint, _) | (Number::Float, 32) => ch,
-                (Number::Unorm, _) => scaled(0.0) as u32,
-                (Number::Snorm, _) => scaled(-1.0) as i32 as u32,
-                (Number::Float, _) => u32::from(math::f16_of_f32(f32::from_bits(ch))),
-            };
-            bytes.copy_from_slice(&v.to_le_bytes()[..n]);
+    fn write(self, k: usize, ch: u32) -> u32 {
+        let (bits, f) = (self.bits[k], f32::from_bits(ch));
+        let scaled = |f: f32, lowest: f32, bits: u32| {
+            math::round_ties_even_f32(f.clamp(lowest, 1.0) * Self::most(bits))
+        };
+        match self.number {
+            Number::Srgb if k < 3 => scaled(srgb_of(f.clamp(0.0, 1.0)), 0.0, bits) as u32,
+            Number::Unorm | Number::Srgb => scaled(f, 0.0, bits) as u32,
+            Number::Snorm => scaled(f, -1.0, bits - 1) as i32 as u32,
+            Number::Float if bits == 16 => u32::from(math::f16_of_f32(f)),
+            Number::Float if bits < 16 => u32::from(math::f16_of_f32(f.max(0.0)) >> (15 - bits)),
+            Number::Uint => ch.min(u32::MAX >> (32 - bits)),
+            Number::Sint => {
+                let most = i32::MAX >> (32 - bits);
+                (ch as i32).clamp(!most, most) as u32
+            }
+            _ => ch,
         }
+    }
+
+    /// The bytes of a texel whose channels are `c`, each clamped to what its
+    /// bits hold: a normalized channel rounds `c` times its largest value to
+    /// nearest (the spec leaves ties open; they go to even), and a half is
+    /// the nearest to the float.
+    pub(crate) fn encode(self, c: [u32; 4], out: &mut [u8]) {
+        if self.number == Number::Shared {
+            let texel = shared_exponent([c[0], c[1], c[2]].map(f32::from_bits));
+            return out.copy_from_slice(&texel.to_le_bytes());
+        }
+        let (mut word, mut at) = (0u128, 0);
+        for (k, &ch) in c.iter().enumerate().take(self.channels) {
+            let v = self.write(k, ch) & (u32::MAX >> (32 - self.bits[k]));
+            word |= u128::from(v) << at;
+            at += self.bits[k];
+        }
+        out.copy_from_slice(&word.to_le_bytes()[..out.len()]);
+    }
+}
+
+/// `E5B9G9R9`: the least exponent under which the greatest channel fits in
+/// nine bits once it is rounded.
+fn shared_exponent(c: [f32; 3]) -> u32 {
+    const MOST: f32 = 65408.0;
+    let c = c.map(|c| c.clamp(0.0, MOST));
+    let mantissa = |c: f32, exponent: u32| {
+        let scale = f64::from(f32::from_bits((127 + 24 - exponent) << 23));
+        math::floor_f64(f64::from(c) * scale + 0.5) as u32
+    };
+    let greatest = c[0].max(c[1]).max(c[2]);
+    let exponent = (greatest.to_bits() >> 23).saturating_sub(127 - 16);
+    let exponent = exponent + u32::from(mantissa(greatest, exponent) == 1 << 9);
+    let [r, g, b] = c.map(|c| mantissa(c, exponent));
+    r | g << 9 | b << 18 | exponent << 27
+}
+
+fn power(x: f32, by: f64) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    math::exp2_f64(math::log2_f64(f64::from(x)) * by) as f32
+}
+
+fn linear_of(c: f32) -> f32 {
+    match c <= 0.04045 {
+        true => c / 12.92,
+        false => power((c + 0.055) / 1.055, 2.4),
+    }
+}
+
+fn srgb_of(c: f32) -> f32 {
+    match c <= 0.003_130_8 {
+        true => c * 12.92,
+        false => 1.055 * power(c, 1.0 / 2.4) - 0.055,
     }
 }
 
@@ -227,16 +341,18 @@ pub(crate) struct Tsharp {
     samples: u32,
     /// coordinate, whatever the instruction's dimension.
     array: bool,
-    cube: bool,
+    pub cube: bool,
     base_layer: u32,
     layers: u32,
     sel: [u32; 4],
+    /// Which component of the border colour each channel takes.
+    border: [usize; 4],
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Typed {
-    format: Format,
-    sel: [u32; 4],
+    pub format: Format,
+    pub sel: [u32; 4],
 }
 
 impl Typed {
@@ -249,14 +365,21 @@ impl Typed {
         Ok(Typed { format, sel })
     }
 
-    pub(crate) fn bytes(self) -> usize {
-        self.format.bytes()
-    }
-
     pub(crate) fn load(self, element: &[u8]) -> [u32; 4] {
         self.format
             .through(self.sel, self.format.decode(element, 0, 0))
     }
+
+    pub(crate) fn store(self, c: [u32; 4], element: &mut [u8]) {
+        self.format.encode(swizzled_back(self.sel, c), element);
+    }
+}
+
+fn swizzled_back(sel: [u32; 4], c: [u32; 4]) -> [u32; 4] {
+    [0, 1, 2, 3].map(|k| {
+        let read_as = sel.iter().position(|&s| s == r::SQ_SEL_X + k);
+        read_as.map_or(0, |i| c[i])
+    })
 }
 
 impl Tsharp {
@@ -299,8 +422,8 @@ impl Tsharp {
                 msaa: true,
                 cube: false,
             },
-            r::SQ_RSRC_IMG_3D if uav3d => ViewFlags {
-                array: true,
+            r::SQ_RSRC_IMG_3D => ViewFlags {
+                array: uav3d,
                 msaa: false,
                 cube: false,
             },
@@ -329,11 +452,7 @@ impl Tsharp {
                 samples: 1,
             }
         };
-        let tiling = match d::SQ_IMG_RSRC_WORD3_SW_MODE.get(w[3]) {
-            ADDR3_LINEAR => Tiling::Linear,
-            ADDR3_64KB_2D => Tiling::Swizzle64K2d,
-            m => return Err(unsupported(format!("swizzle mode {m}"))),
-        };
+        let tiling = tiling(d::SQ_IMG_RSRC_WORD3_SW_MODE.get(w[3]))?;
         let format = Format::of(d::SQ_IMG_RSRC_WORD1_FORMAT.get(w[1]))?;
         let width_hi = d::SQ_IMG_RSRC_WORD2_WIDTH_HI.get(w[2]);
         let width = (d::SQ_IMG_RSRC_WORD1_WIDTH_LO.get(w[1]) | (width_hi << 2)) + 1;
@@ -342,7 +461,8 @@ impl Tsharp {
         let depth = d::SQ_IMG_RSRC_WORD4_DEPTH.get(w[4]);
         // A plain 2d view of one linear level states its rows' pitch where
         // any other view states its last layer.
-        let pitched = !array && !msaa && tiling == Tiling::Linear && levels == 1 && base_layer == 0;
+        let flat = !array && !msaa && kind != r::SQ_RSRC_IMG_3D;
+        let pitched = flat && tiling == Tiling::Linear && levels == 1 && base_layer == 0;
         let layers = match array {
             true => depth
                 .checked_sub(base_layer)
@@ -359,10 +479,11 @@ impl Tsharp {
         // view names its level's slices, not the surface's depth; a surface
         // whose level holds that many is at least that many times two to
         // the level deep, which is all the chain asks of the depth.
-        let (dim, slices) = if kind == r::SQ_RSRC_IMG_3D {
-            (Dim::D3, (base_layer + layers) << level)
-        } else {
-            (Dim::D2, base_layer + layers)
+        let deep = kind == r::SQ_RSRC_IMG_3D && !uav3d;
+        let (dim, slices) = match kind {
+            _ if deep => (Dim::D3, depth + 1),
+            r::SQ_RSRC_IMG_3D => (Dim::D3, (base_layer + layers) << level),
+            _ => (Dim::D2, base_layer + layers),
         };
         let surface = Surface {
             tiling,
@@ -397,6 +518,15 @@ impl Tsharp {
         {
             return Err(unsupported(format!("image swizzle selector {s}")));
         }
+        let border = match d::SQ_IMG_RSRC_WORD3_BC_SWIZZLE.get(w[3]) {
+            d::BC_SWIZZLE_XYZW => [0, 1, 2, 3],
+            d::BC_SWIZZLE_XWYZ => [0, 3, 1, 2],
+            d::BC_SWIZZLE_WZYX => [3, 2, 1, 0],
+            d::BC_SWIZZLE_WXYZ => [3, 0, 1, 2],
+            d::BC_SWIZZLE_ZYXW => [2, 1, 0, 3],
+            d::BC_SWIZZLE_YXWZ => [1, 0, 3, 2],
+            b => return Err(unsupported(format!("border swizzle {b}"))),
+        };
         let level_of = |n: u32| match d::SQ_IMG_RSRC_WORD3_NO_EDGE_CLAMP.get(w[3]) {
             0 => (n >> level).max(1),
             _ => n.div_ceil(1 << level),
@@ -408,15 +538,20 @@ impl Tsharp {
             layout,
             level,
             shown: (d::SQ_IMG_RSRC_WORD3_LAST_LEVEL.get(w[3]) + 1).saturating_sub(level),
-            deep: kind == r::SQ_RSRC_IMG_3D,
+            deep,
             width: level_of(width),
             height: level_of(height),
             samples,
             array,
             cube,
             base_layer,
-            layers,
+            layers: if deep {
+                ((depth + 1) >> level).max(1)
+            } else {
+                layers
+            },
             sel,
+            border,
         })
     }
 
@@ -428,31 +563,37 @@ impl Tsharp {
         if mip >= self.shown {
             return [0; 4];
         }
-        let at = |n: u32| (n >> mip).max(1);
-        let depth = if self.deep {
-            at(self.layers)
-        } else {
-            self.layers
-        };
-        [at(self.width), at(self.height), depth, self.shown]
+        let [width, height, depth] = self.sides(mip);
+        [width, height, depth, self.shown]
     }
 
     pub(crate) fn texel_bytes(&self) -> usize {
         self.format.bytes()
     }
 
-    /// The address of the element that holds texel (x, y) sample `s` of the
-    /// view's layer `l`; one outside the view faults, as what the hardware
-    /// reads or drops there is not modelled.
-    pub(crate) fn texel(&self, x: u32, y: u32, l: u32, s: u32) -> Result<u64, SimError> {
-        let l = if self.array { l } else { 0 };
+    fn sides(&self, mip: u32) -> [u32; 3] {
+        let at = |n: u32| (n >> mip).max(1);
+        let deep = if self.deep {
+            at(self.layers)
+        } else {
+            self.layers
+        };
+        [at(self.width), at(self.height), deep]
+    }
+
+    /// The address of the element that holds texel (x, y) sample `s` of layer
+    /// `l` of the view's level `mip`; one outside the view faults, as what the
+    /// hardware reads or drops there is not modelled.
+    pub(crate) fn texel_of(&self, mip: u32, [x, y, l]: [u32; 3], s: u32) -> Result<u64, SimError> {
+        let l = if self.array || self.deep { l } else { 0 };
         let s = if self.samples > 1 { s } else { 0 };
-        let within = x < self.width && y < self.height && l < self.layers && s < self.samples;
+        let [w, h, layers] = self.sides(mip);
+        let within = x < w && y < h && l < layers && s < self.samples;
         let at = within
             .then(|| {
                 let b = self.format.block();
                 self.layout
-                    .texel(self.level, self.base_layer + l, x / b, y / b, s)
+                    .texel(self.level + mip, self.base_layer + l, x / b, y / b, s)
             })
             .flatten();
         at.map(|at| self.va + at).ok_or_else(|| {
@@ -523,24 +664,15 @@ impl Tsharp {
         self.format.through(self.sel, c)
     }
 
-    /// Stores write channel k from component k; a swizzle that moves a
-    /// stored channel elsewhere is not modelled.
     pub(crate) fn check_store(&self) -> Result<(), SimError> {
-        if self.format.bc.is_some() {
-            return Err(unsupported("a store to a compressed image".into()));
+        match self.format.bc {
+            Some(_) => Err(unsupported("a store to a compressed image".into())),
+            None => Ok(()),
         }
-        let moved = (0..self.format.channels).any(|k| self.sel[k] != r::SQ_SEL_X + k as u32);
-        if moved {
-            return Err(unsupported(format!(
-                "a store through swizzle {:?}",
-                self.sel
-            )));
-        }
-        Ok(())
     }
 
     pub(crate) fn store(&self, c: [u32; 4], out: &mut [u8]) {
-        self.format.encode(c, out);
+        self.format.encode(swizzled_back(self.sel, c), out);
     }
 }
 
@@ -555,6 +687,7 @@ enum Address {
     Repeat,
     Mirror,
     Clamp,
+    Border,
 }
 
 impl Address {
@@ -563,13 +696,16 @@ impl Address {
             r::SQ_TEX_WRAP => Ok(Address::Repeat),
             r::SQ_TEX_MIRROR => Ok(Address::Mirror),
             r::SQ_TEX_CLAMP_LAST_TEXEL => Ok(Address::Clamp),
+            r::SQ_TEX_CLAMP_BORDER => Ok(Address::Border),
             c => Err(unsupported(format!("sampler address mode {c}"))),
         }
     }
 
-    fn texel(self, i: f32, size: u32) -> u32 {
-        let (i, n) = (i as i64, i64::from(size));
+    fn texel(self, i: i64, size: u32) -> Option<u32> {
+        let n = i64::from(size);
         let within = match self {
+            Address::Border if !(0..n).contains(&i) => return None,
+            Address::Border => i,
             Address::Clamp => i.clamp(0, n - 1),
             Address::Repeat => i.rem_euclid(n),
             Address::Mirror => {
@@ -577,155 +713,342 @@ impl Address {
                 n - 1 - if m >= 0 { m } else { -(1 + m) }
             }
         };
-        within as u32
+        Some(within as u32)
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Ssharp {
-    pub filter: Filter,
-    address: [Address; 2],
+    pub min: Filter,
+    pub mag: Filter,
+    mip: Option<Filter>,
+    address: [Address; 3],
     unnormalized: bool,
-    /// TRUNC_COORD, under which a card without conformant truncation
-    /// truncates the array layer too (radv rounds the layer in the shader
-    /// there: `lower_array_layer_round_even`).
-    trunc: bool,
+    lods: [f32; 2],
+    bias: f32,
+    compare: u32,
+    border: [f32; 4],
 }
 
 impl Ssharp {
     pub(crate) fn parse(w: [u32; 4]) -> Result<Ssharp, SimError> {
         let along = |f: Field| Address::of(f.get(w[0]));
+        let trunc = d::SQ_IMG_SAMP_WORD0_TRUNC_COORD.get(w[0]) != 0;
+        let blends = d::SQ_IMG_SAMP_WORD0_FILTER_MODE.get(w[0]) == r::SQ_IMG_FILTER_MODE_BLEND;
+        let filter = |f: Field| match f.get(w[2]) {
+            r::SQ_TEX_XY_FILTER_POINT => Ok(Filter::Nearest),
+            r::SQ_TEX_XY_FILTER_BILINEAR if blends => Ok(Filter::Linear),
+            r::SQ_TEX_XY_FILTER_BILINEAR => Err(unsupported("min or max reduction".into())),
+            f => Err(unsupported(format!("xy filter {f}"))),
+        };
+        let (min, mag) = (
+            filter(d::SQ_IMG_SAMP_WORD2_XY_MIN_FILTER)?,
+            filter(d::SQ_IMG_SAMP_WORD2_XY_MAG_FILTER)?,
+        );
+        // Without TRUNC_COORD the hardware's nearest texel is not the
+        // spec's floor (radv sets it for every nearest-only sampler).
+        if min == Filter::Nearest && mag == Filter::Nearest && !trunc {
+            let what = "nearest filtering without coordinate truncation";
+            return Err(unsupported(what.into()));
+        }
+        let mip = match d::SQ_IMG_SAMP_WORD2_MIP_FILTER.get(w[2]) {
+            r::SQ_TEX_MIP_FILTER_NONE => None,
+            r::SQ_TEX_MIP_FILTER_POINT => Some(Filter::Nearest),
+            r::SQ_TEX_MIP_FILTER_LINEAR => Some(Filter::Linear),
+            f => return Err(unsupported(format!("mip filter {f}"))),
+        };
+        // Levels are in 256ths, and the bias is 14 bits with a sign.
+        let lod = |f: Field| f.get(w[1]) as f32 / 256.0;
+        let bias = d::SQ_IMG_SAMP_WORD2_LOD_BIAS.get(w[2]) << 18;
         Ok(Ssharp {
-            filter: filter(w)?,
+            min,
+            mag,
+            mip,
             address: [
                 along(d::SQ_IMG_SAMP_WORD0_CLAMP_X)?,
                 along(d::SQ_IMG_SAMP_WORD0_CLAMP_Y)?,
+                along(d::SQ_IMG_SAMP_WORD0_CLAMP_Z)?,
             ],
             unnormalized: d::SQ_IMG_SAMP_WORD0_FORCE_UNNORMALIZED.get(w[0]) != 0,
-            trunc: d::SQ_IMG_SAMP_WORD0_TRUNC_COORD.get(w[0]) != 0,
+            lods: [
+                lod(d::SQ_IMG_SAMP_WORD1_MIN_LOD),
+                lod(d::SQ_IMG_SAMP_WORD1_MAX_LOD),
+            ],
+            bias: ((bias as i32) >> 18) as f32 / 256.0,
+            compare: d::SQ_IMG_SAMP_WORD0_DEPTH_COMPARE_FUNC.get(w[0]),
+            border: match d::SQ_IMG_SAMP_WORD3_BORDER_COLOR_TYPE.get(w[3]) {
+                r::SQ_TEX_BORDER_COLOR_TRANS_BLACK => [0.0; 4],
+                r::SQ_TEX_BORDER_COLOR_OPAQUE_BLACK => [0.0, 0.0, 0.0, 1.0],
+                r::SQ_TEX_BORDER_COLOR_OPAQUE_WHITE => [1.0; 4],
+                _ => return Err(unsupported("a border of a colour of its own".into())),
+            },
         })
     }
 }
 
-fn filter(w: [u32; 4]) -> Result<Filter, SimError> {
-    let refused = [
-        ("a lod bias", d::SQ_IMG_SAMP_WORD2_LOD_BIAS.get(w[2])),
-        ("a minimum lod", d::SQ_IMG_SAMP_WORD1_MIN_LOD.get(w[1])),
-    ];
-    if let Some((what, _)) = refused.iter().find(|x| x.1 != 0) {
-        return Err(unsupported(format!("a sampler with {what}")));
-    }
-    // At lod 0 the spec magnifies, but where the hardware draws the line
-    // between its two filters is not modelled: they must agree.
-    let mag = d::SQ_IMG_SAMP_WORD2_XY_MAG_FILTER.get(w[2]);
-    let min = d::SQ_IMG_SAMP_WORD2_XY_MIN_FILTER.get(w[2]);
-    if mag != min {
-        return Err(unsupported(format!(
-            "a sampler magnifying with {mag}, minifying with {min}"
-        )));
-    }
-    match mag {
-        // Without TRUNC_COORD the hardware's nearest texel is not the
-        // spec's floor (radv sets it for every nearest-only sampler).
-        r::SQ_TEX_XY_FILTER_POINT if d::SQ_IMG_SAMP_WORD0_TRUNC_COORD.get(w[0]) == 0 => Err(
-            unsupported("nearest filtering without coordinate truncation".into()),
-        ),
-        r::SQ_TEX_XY_FILTER_POINT => Ok(Filter::Nearest),
-        r::SQ_TEX_XY_FILTER_BILINEAR
-            if d::SQ_IMG_SAMP_WORD0_FILTER_MODE.get(w[0]) != r::SQ_IMG_FILTER_MODE_BLEND =>
-        {
-            Err(unsupported("min or max reduction".into()))
+#[derive(Clone, Copy)]
+pub(crate) enum Level {
+    Moves([[f32; 3]; 2]),
+    At(f32),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Ask {
+    pub at: [f32; 3],
+    pub level: Level,
+    pub bias: f32,
+    pub near: Option<f32>,
+    pub offset: [i32; 3],
+    pub gather: Option<usize>,
+}
+
+pub(crate) struct Lods {
+    pub asked: f32,
+    /// Within the sampler's bounds.
+    bounded: f32,
+    /// Within the view's levels too.
+    pub level: f32,
+}
+
+pub(crate) fn lods(t: &Tsharp, samp: &Ssharp, ask: &Ask) -> Lods {
+    let lod = match ask.level {
+        Level::At(lod) => lod,
+        Level::Moves(moves) => {
+            let [w, h, deep] = t.sides(0).map(|s| s as f32);
+            let sides = [w, h, if t.deep { deep } else { 0.0 }];
+            let far = moves.map(|m| {
+                let each = m.iter().zip(sides).map(|(m, s)| f64::from(m * s));
+                each.map(|x| x * x).sum::<f64>()
+            });
+            let far = far[0].max(far[1]);
+            if far > 0.0 {
+                (math::log2_f64(far) / 2.0) as f32
+            } else {
+                -1000.0
+            }
         }
-        r::SQ_TEX_XY_FILTER_BILINEAR => Ok(Filter::Linear),
-        f => Err(unsupported(format!("xy filter {f}"))),
+    };
+    let lod = lod + samp.bias + ask.bias;
+    let bounded = lod.max(samp.lods[0]).min(samp.lods[1]);
+    let last = t.shown.saturating_sub(1) as f32;
+    let level = match samp.mip {
+        Some(_) => bounded.clamp(0.0, last),
+        None => 0.0,
+    };
+    Lods {
+        asked: lod,
+        bounded,
+        level,
     }
 }
 
-/// at a texel's address.
+/// The direction of a place on a cube's face, whose sides run from -1 to 1.
+fn toward(face: u32, [s, t]: [f32; 2]) -> [f32; 3] {
+    match face {
+        0 => [1.0, -t, -s],
+        1 => [-1.0, -t, s],
+        2 => [s, 1.0, t],
+        3 => [s, -1.0, -t],
+        4 => [s, -t, 1.0],
+        _ => [-s, -t, -1.0],
+    }
+}
+
+/// Where a direction meets a face's plane, which may be past its edge.
+fn onto(face: u32, [x, y, z]: [f32; 3]) -> [f32; 2] {
+    let [s, t, m] = match face {
+        0 => [-z, -y, x],
+        1 => [z, -y, x],
+        2 => [x, z, y],
+        3 => [x, -z, y],
+        4 => [x, -y, z],
+        _ => [-x, -y, z],
+    };
+    [s / m.abs(), t / m.abs()]
+}
+
+/// A place on one face in another's coordinates, which run from 1 to 2 as in
+/// a shader.
+pub(crate) fn refaced([s, t, from]: [f32; 3], face: f32) -> [f32; 3] {
+    let id = |f: f32| math::round_ties_even_f32(f).max(0.0) as u32 & 7;
+    if id(from) == id(face) {
+        return [s, t, face];
+    }
+    let way = toward(id(from), [s, t].map(|c| 2.0 * c - 3.0));
+    let [s, t] = onto(id(face), way).map(|c| (c + 3.0) / 2.0);
+    [s, t, face]
+}
+
+fn over_edge(face: u32, x: i64, y: i64, n: u32) -> (u32, [u32; 2]) {
+    let side = |i: i64| (2 * i + 1) as f32 / n as f32 - 1.0;
+    let way = toward(face, [side(x), side(y)]);
+    let [ax, ay, az] = way.map(f32::abs);
+    let (axis, m) = if az >= ax && az >= ay {
+        (4, way[2])
+    } else if ay >= ax {
+        (2, way[1])
+    } else {
+        (0, way[0])
+    };
+    let face = axis + u32::from(m < 0.0);
+    let at = |c: f32| {
+        let i = math::floor_f32((c + 1.0) / 2.0 * n as f32);
+        (i.max(0.0) as u32).min(n - 1)
+    };
+    (face, onto(face, way).map(at))
+}
+
+struct Sampler<'a> {
+    t: &'a Tsharp,
+    samp: &'a Ssharp,
+    ask: &'a Ask,
+    layer: u32,
+}
+
+type Fetch<'a> = &'a mut dyn FnMut(u64, &mut [u8]) -> Result<(), SimError>;
+
+impl Sampler<'_> {
+    fn texel(&self, mip: u32, at: [i64; 3], fetch: Fetch) -> Result<[f32; 4], SimError> {
+        let t = self.t;
+        let [w, h, deep] = t.sides(mip);
+        let edge = |i: i64, n: u32| !(0..i64::from(n)).contains(&i);
+        let place = if t.cube && (edge(at[0], w) || edge(at[1], h)) {
+            let (face, [x, y]) = over_edge(self.layer % 6, at[0], at[1], w);
+            Some([x, y, self.layer / 6 * 6 + face])
+        } else {
+            let [ax, ay, az] = self.samp.address;
+            let z = match t.deep {
+                true => az.texel(at[2], deep),
+                false => Some(self.layer),
+            };
+            ax.texel(at[0], w)
+                .zip(ay.texel(at[1], h))
+                .zip(z)
+                .map(|((x, y), z)| [x, y, z])
+        };
+        let Some(place) = place else {
+            let border = t.border.map(|k| self.samp.border[k]);
+            return Ok(match t.format.is_integer() {
+                true => border.map(|c| f32::from_bits(c as u32)),
+                false => border,
+            });
+        };
+        let mut b = [0u8; 16];
+        let b = &mut b[..t.format.bytes()];
+        fetch(t.texel_of(mip, place, 0)?, b)?;
+        let mut c = t.format.decode(b, place[0], place[1]);
+        if let Some(near) = self.ask.near {
+            let texel = f32::from_bits(c[0]);
+            let passes = compares(self.samp.compare, near.into(), texel.into());
+            c = [f32::from(u8::from(passes)).to_bits(), 0, 0, 1f32.to_bits()];
+        }
+        Ok(c.map(f32::from_bits))
+    }
+
+    fn level(&self, mip: u32, filter: Filter, fetch: Fetch) -> Result<[f32; 4], SimError> {
+        let (t, ask) = (self.t, self.ask);
+        let sides = t.sides(mip);
+        let whole = |k: usize| match self.samp.unnormalized {
+            true => ask.at[k],
+            false => ask.at[k] * sides[k] as f32,
+        };
+        let offset = ask.offset.map(i64::from);
+        let axes = if t.deep { 3 } else { 2 };
+        if filter == Filter::Nearest && ask.gather.is_none() {
+            let at = core::array::from_fn(|k| match k < axes {
+                true => math::floor_f32(whole(k)) as i64 + offset[k],
+                false => 0,
+            });
+            return self.texel(mip, at, fetch);
+        }
+        if t.format.is_integer() && ask.gather.is_none() {
+            return Err(unsupported("linear filtering of integers".into()));
+        }
+        let (mut first, mut past) = ([0i64; 3], [0f32; 3]);
+        for k in 0..axes {
+            let at = whole(k) - 0.5;
+            first[k] = math::floor_f32(at) as i64 + offset[k];
+            past[k] = at - math::floor_f32(at);
+        }
+        if let Some(channel) = ask.gather {
+            let mut out = [0.0; 4];
+            for (o, [dx, dy]) in out.iter_mut().zip([[0, 1], [1, 1], [1, 0], [0, 0]]) {
+                let c = self.texel(mip, [first[0] + dx, first[1] + dy, first[2]], fetch)?;
+                *o = f32::from_bits(t.swizzle(c.map(f32::to_bits))[channel]);
+            }
+            return Ok(out);
+        }
+        let mut sum = [0f32; 4];
+        for tap in 0..1usize << axes {
+            let up = |k: usize| tap >> k & 1;
+            let weight = (0..axes).fold(1.0, |w, k| match up(k) {
+                1 => w * past[k],
+                _ => w * (1.0 - past[k]),
+            });
+            if weight == 0.0 {
+                continue;
+            }
+            let at = core::array::from_fn(|k| first[k] + if k < axes { up(k) as i64 } else { 0 });
+            let c = self.texel(mip, at, fetch)?;
+            sum.iter_mut().zip(c).for_each(|(s, c)| *s += weight * c);
+        }
+        Ok(sum)
+    }
+}
+
 pub(crate) fn sample(
     t: &Tsharp,
-    samp: Ssharp,
-    [s, tc, a]: [f32; 3],
+    samp: &Ssharp,
+    ask: &Ask,
     mut fetch: impl FnMut(u64, &mut [u8]) -> Result<(), SimError>,
 ) -> Result<[u32; 4], SimError> {
-    if samp.trunc && t.array && !t.cube && math::fract_f32(a) != 0.0 {
-        return Err(unsupported(format!(
-            "layer {a} under coordinate truncation, which some cards truncate"
-        )));
-    }
-    struct SampleCoord {
-        s: f32,
-        tc: f32,
-        layer: u32,
-    }
-    struct FilterTap {
-        dx: f32,
-        dy: f32,
-        weight: f32,
-    }
-    let SampleCoord { s, tc, layer: l } = if t.cube {
-        let id = math::round_ties_even_f32(a).max(0.0) as u32;
+    let mut ask = *ask;
+    let [.., a] = ask.at;
+    let id = math::round_ties_even_f32(a).max(0.0) as u32;
+    let layer = if t.cube {
         let face = id & 7;
         if face >= 6 {
             return Err(SimError::Fault(format!("cube face {face} out of range")));
         }
-        let cube = (id >> 3).min(t.layers / 6 - 1);
-        SampleCoord {
-            s: s - 1.0,
-            tc: tc - 1.0,
-            layer: cube * 6 + face,
-        }
+        ask.at[0] -= 1.0;
+        ask.at[1] -= 1.0;
+        (id >> 3).min(t.layers / 6 - 1) * 6 + face
     } else {
-        let layer = math::round_ties_even_f32(a).clamp(0.0, (t.layers - 1) as f32) as u32;
-        SampleCoord { s, tc, layer }
+        id.min(t.layers - 1)
     };
-    let (u, v) = match samp.unnormalized {
-        true => (s, tc),
-        false => (s * t.width as f32, tc * t.height as f32),
+    let Lods {
+        bounded,
+        level: lod,
+        ..
+    } = lods(t, samp, &ask);
+    let filter = if bounded > 0.0 { samp.min } else { samp.mag };
+    let of = Sampler {
+        t,
+        samp,
+        ask: &ask,
+        layer: if t.array { layer } else { 0 },
     };
-    let mut texel = |x: f32, y: f32| -> Result<[u32; 4], SimError> {
-        let mut b = [0u8; 16];
-        let b = &mut b[..t.format.bytes()];
-        let [ax, ay] = samp.address;
-        let (x, y) = (ax.texel(x, t.width), ay.texel(y, t.height));
-        fetch(t.texel(x, y, l, 0)?, b)?;
-        Ok(t.format.decode(b, x, y))
-    };
-    if samp.filter == Filter::Nearest {
-        return Ok(t.swizzle(texel(math::floor_f32(u), math::floor_f32(v))?));
-    }
-    if t.format.number == Number::Uint {
-        return Err(unsupported("linear filtering of integers".into()));
-    }
-    let (x0, y0) = (math::floor_f32(u - 0.5), math::floor_f32(v - 0.5));
-    let (al, be) = (u - 0.5 - x0, v - 0.5 - y0);
-    let mut sum = [0f32; 4];
-    for tap in [
-        FilterTap {
-            dx: 0.0,
-            dy: 0.0,
-            weight: (1.0 - al) * (1.0 - be),
-        },
-        FilterTap {
-            dx: 1.0,
-            dy: 0.0,
-            weight: al * (1.0 - be),
-        },
-        FilterTap {
-            dx: 0.0,
-            dy: 1.0,
-            weight: (1.0 - al) * be,
-        },
-        FilterTap {
-            dx: 1.0,
-            dy: 1.0,
-            weight: al * be,
-        },
-    ] {
-        let c = texel(x0 + tap.dx, y0 + tap.dy)?;
-        for (s, c) in sum.iter_mut().zip(c) {
-            *s += tap.weight * f32::from_bits(c);
+    let gathers = ask.gather.is_some();
+    let c = match samp.mip {
+        Some(Filter::Linear) if !gathers => {
+            let (low, past) = (math::floor_f32(lod), math::fract_f32(lod));
+            let mut c = of.level(low as u32, filter, &mut fetch)?;
+            if past > 0.0 {
+                let next = of.level(low as u32 + 1, filter, &mut fetch)?;
+                c.iter_mut()
+                    .zip(next)
+                    .for_each(|(c, n)| *c += (n - *c) * past);
+            }
+            c
         }
-    }
-    Ok(t.swizzle(sum.map(f32::to_bits)))
+        // Of two levels as near, the finer.
+        Some(_) => of.level(
+            math::ceil_f32(lod - 0.5).max(0.0) as u32,
+            filter,
+            &mut fetch,
+        )?,
+        None => of.level(0, filter, &mut fetch)?,
+    };
+    let c = c.map(f32::to_bits);
+    Ok(if gathers { c } else { t.swizzle(c) })
 }

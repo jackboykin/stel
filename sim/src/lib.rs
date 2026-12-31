@@ -8,10 +8,13 @@ extern crate std;
 
 mod bc;
 pub mod cp;
+mod draw;
 mod exec;
 mod image;
 mod math;
 pub mod ngg;
+mod raster;
+mod target;
 mod valu;
 
 use alloc::string::String;
@@ -409,6 +412,9 @@ fn run_group(
             Flow::Wait if b.passed[i] => b.passed[i] = false,
             Flow::Wait => b.state[i] = State::Waiting,
             Flow::End | Flow::Next => b.state[i] = State::Done,
+            Flow::Jump(va) => {
+                return Err(SimError::Unsupported(format!("a jump to {va:#x}")));
+            }
         }
         b.settle();
     }

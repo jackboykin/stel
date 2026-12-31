@@ -1,9 +1,9 @@
 //! The Vulkan driver over the model of the card (`stel_core::mock`), with
 //! no card. The model's command processor runs a queue's packets in order;
 //! the shaders it launches run here, in the simulator, as the processor
-//! reaches each dispatch. A submission with work the simulator cannot run,
-//! a draw included, is refused: memory nothing computed would otherwise be
-//! read as the card's answer.
+//! reaches each dispatch and each draw. A submission with work the simulator
+//! cannot run is refused: memory nothing computed would otherwise be read as
+//! the card's answer.
 
 extern crate stel_vk;
 
@@ -146,7 +146,7 @@ pub fn stel_open_card() -> Result<stel_vk::Card, Error> {
         platform.eager_queues();
     }
     let card = Local::open(platform)?;
-    let fresh = Cp::new(&card.props().ips)?;
+    let fresh = Cp::new(card.props());
     let shaders = Simulated {
         fresh,
         queues: BTreeMap::new(),

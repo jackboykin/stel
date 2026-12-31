@@ -347,7 +347,8 @@ fn a_fill_stores_its_texel_to_the_layers_asked() {
     for bpe in [1, 2, 4, 8, 16] {
         for dim in [r::SQ_RSRC_IMG_2D_ARRAY, r::SQ_RSRC_IMG_3D] {
             let img = Img::new(raw(bpe), 9, 5, 4, 11);
-            let texel = [0x8765_4321, 0x0fed_cba9, 0x1357_9bdf, 0x2468_ace0];
+            let held = u32::MAX >> (32 - 8 * bpe.min(4));
+            let texel = [0x8765_4321 & held, 0x0fed_cba9, 0x1357_9bdf, 0x2468_ace0];
             let (first, layers) = (1, 2);
             let mut push = texel.to_vec();
             push.extend([img.w, img.h, first]);

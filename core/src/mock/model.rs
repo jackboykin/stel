@@ -1620,15 +1620,16 @@ impl OracleState {
         );
         self.shaders = Some(shaders);
         match ran {
-            Ok(()) => return false,
+            Ok(()) => false,
             Err(Stopped::Unmodelled(why)) => {
                 self.refuse(why);
-                return false;
+                false
             }
-            Err(Stopped::Endless) => {}
+            Err(Stopped::Endless) => {
+                self.user_queues[queue].endless = !self.killing;
+                !self.killing
+            }
         }
-        self.user_queues[queue].endless = !self.killing;
-        !self.killing
     }
 
     fn never_ends(&mut self, queue: usize, root: u64, opcode: u32, body: &[u32]) -> bool {
@@ -1784,6 +1785,7 @@ impl OracleState {
                         return rptr;
                     };
                     self.event_write_stat(root, ev, lo, hi);
+                    self.shade(queue, root, opcode, &[ev, lo, hi]);
                 }
                 // `nvd.h:166-215`: poll memory until `(*addr & mask) <op> ref`.
                 PACKET3_WAIT_REG_MEM if count == 6 => {

@@ -4,5 +4,3 @@
 # pass run alone with no timeout.
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.64
 dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.max_workgroup_memory.128
-# A draw among the compute cases, and the model draws nothing.
-dEQP-VK.spirv_assembly.instruction.compute.opunreachable.unreachable-switch-merge-in-loop

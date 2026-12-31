@@ -107,6 +107,7 @@ void main() {
         gl_Position = gl_in[i].gl_Position;
         out_color = color[i];
         out_beside = vec2(beside[i][1], beside[i][0]);
+        gl_PointSize = 3.0;
         EmitVertex();
     }
 }";
@@ -290,6 +291,7 @@ fn each_invocation_reads_every_vertex_of_its_primitive() {
                 let sum = [sum, 0.0, 0.0, 0.0].map(f32::to_bits);
                 Vertex {
                     position: [v + 0.5, 0.0, 0.0, 1.0],
+                    size: None,
                     layer: Some(p + 40 + by),
                     params: vec![sum, [1000 + i, 0, 0, 0]],
                 }
@@ -429,4 +431,22 @@ void main() {
     for vertex in run(&sh, &s).verts {
         assert_eq!(vertex.position, [5.0, 7.0, 9.0, 2.0]);
     }
+}
+
+#[test]
+fn a_vertex_is_given_the_size_its_shader_says() {
+    let sizes = |set: &str| {
+        let vs = stage(
+            "vert",
+            &format!("void main() {{ gl_Position = vec4(1); {set} }}"),
+        );
+        let layout = PipelineLayoutDesc::default();
+        let sh = compile_vertex(&vs, "main", &Spec::default(), &layout).unwrap();
+        let given = run(&sh, &list(3, 1, 1));
+        let sizes: Vec<_> = given.verts.iter().map(|v| v.size).collect();
+        (sh.exports_size, sizes)
+    };
+    assert_eq!(sizes(""), (false, vec![None; 3]));
+    let set = "if (gl_VertexIndex != 1) gl_PointSize = 4.0 + gl_VertexIndex;";
+    assert_eq!(sizes(set), (true, vec![Some(4.0), Some(1.0), Some(6.0)]));
 }
