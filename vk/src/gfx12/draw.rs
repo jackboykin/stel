@@ -891,6 +891,10 @@ fn emit_raster(w: &mut Regs, k: &Rasterized) -> Result<(), Error> {
         (r::PA_SU_SC_MODE_CNTL_POLY_OFFSET_BACK_ENABLE, bias),
         (r::PA_SU_SC_MODE_CNTL_POLY_OFFSET_PARA_ENABLE, bias),
         (
+            r::PA_SU_SC_MODE_CNTL_PROVOKING_VTX_LAST,
+            ra.flat_from_last as u32,
+        ),
+        (
             r::PA_SU_SC_MODE_CNTL_POLY_MODE,
             (fill != e::X_DRAW_TRIANGLES) as u32,
         ),

@@ -93,6 +93,7 @@ pub(crate) struct Raster {
     pub depth_clip: bool,
     pub discard: bool,
     pub primitive_restart: bool,
+    pub flat_from_last: bool,
 }
 
 impl Default for Raster {
@@ -109,6 +110,7 @@ impl Default for Raster {
             depth_clip: true,
             discard: false,
             primitive_restart: false,
+            flat_from_last: false,
         }
     }
 }
