@@ -326,13 +326,14 @@ pub fn lower_geometry(
         None => done,
     };
     ctx.export(count, &l, &plan, |ctx, blk| {
-        ctx.export_position(blk, layered)?;
+        // `shaderTessellationAndGeometryPointSize` is not offered.
+        ctx.export_position(blk, layered, false)?;
         ctx.store_vertex_params(blk, &l, gs_outputs, primitive_id)
     })?;
     ctx.finish_layout();
     ctx.settle_phis();
 
-    Ok(face.lowered(func, subgroup, Some(shape.prim), layered))
+    Ok(face.lowered(func, subgroup, Some(shape.prim), layered, false))
 }
 
 impl LowerCtx<'_> {

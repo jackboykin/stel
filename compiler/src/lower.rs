@@ -217,6 +217,7 @@ pub struct LoweredVertex {
     pub subgroup: Subgroup,
     pub gives: Option<Prim>,
     pub layered: bool,
+    pub exports_size: bool,
     pub last_prim_vgpr: u8,
 }
 
@@ -308,6 +309,7 @@ struct LocalVarInfo {
     info: ValInfo,
     rows: Option<Rows>,
     scratch: Option<u32>,
+    written: bool,
 }
 
 #[derive(Clone, Copy)]

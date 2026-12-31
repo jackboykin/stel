@@ -484,6 +484,7 @@ pub const PA_CL_CLIP_CNTL_DX_RASTERIZATION_KILL: RegField = RegField::extracted(
 pub const PA_CL_CLIP_CNTL_DX_LINEAR_ATTR_CLIP_ENA: RegField = RegField::extracted(PA_CL_CLIP_CNTL, 24, 0x01000000);
 pub const PA_CL_CLIP_CNTL_ZCLIP_NEAR_DISABLE: RegField = RegField::extracted(PA_CL_CLIP_CNTL, 26, 0x04000000);
 pub const PA_CL_CLIP_CNTL_ZCLIP_FAR_DISABLE: RegField = RegField::extracted(PA_CL_CLIP_CNTL, 27, 0x08000000);
+pub const PA_CL_VS_OUT_CNTL_USE_VTX_POINT_SIZE: RegField = RegField::extracted(PA_CL_VS_OUT_CNTL, 16, 0x00010000);
 pub const PA_CL_VS_OUT_CNTL_USE_VTX_RENDER_TARGET_INDX: RegField = RegField::extracted(PA_CL_VS_OUT_CNTL, 18, 0x00040000);
 pub const PA_CL_VS_OUT_CNTL_VS_OUT_MISC_VEC_ENA: RegField = RegField::extracted(PA_CL_VS_OUT_CNTL, 21, 0x00200000);
 pub const PA_CL_VS_OUT_CNTL_VS_OUT_MISC_SIDE_BUS_ENA: RegField = RegField::extracted(PA_CL_VS_OUT_CNTL, 24, 0x01000000);

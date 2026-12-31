@@ -312,6 +312,7 @@ pub fn lower_pixel(
             info: ValInfo::V1,
             rows: None,
             scratch: None,
+            written: false,
         });
         ctx.local_vars.len() - 1
     });
@@ -531,6 +532,7 @@ impl LowerCtx<'_> {
         if let Some([vx, vy, vz, vw]) = frag_coord {
             let [x, y, z, w] =
                 [vx, vy, vz, vw].map(|v| self.func.emit(entry, ValInfo::V1, Op::SysVgpr(v)));
+            // The card gives w itself, and a shader reads 1/w.
             let w = self.un(entry, ValInfo::V1, UnOp::Rcp, w);
             self.ps_frag_coord = Some([x, y, z, w]);
         }

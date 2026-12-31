@@ -183,6 +183,7 @@ impl Interface {
         subgroup: Subgroup,
         gives: Option<Prim>,
         layered: bool,
+        exports_size: bool,
     ) -> LoweredVertex {
         LoweredVertex {
             func,
@@ -195,6 +196,7 @@ impl Interface {
             subgroup,
             gives,
             layered,
+            exports_size,
         }
     }
 }
@@ -236,7 +238,7 @@ pub fn lower_vertex(
         Vec::new(),
         rows,
     );
-    ctx.lower_vertex_entry(&face, &vs.outputs, &capture)?;
+    let exports_size = ctx.lower_vertex_entry(&face, &vs.outputs, &capture)?;
     ctx.settle_phis();
 
     let verts = capture.subgroup_verts();
@@ -248,7 +250,7 @@ pub fn lower_vertex(
         max_verts: 1,
         apart: false,
     };
-    Ok(face.lowered(func, subgroup, None, false))
+    Ok(face.lowered(func, subgroup, None, false, exports_size))
 }
 
 #[derive(Clone, Copy)]
@@ -640,25 +642,28 @@ impl LowerCtx<'_> {
         &mut self,
         blk: BlockId,
         layered: bool,
+        exports_size: bool,
     ) -> Result<(), CompileError> {
         let builtin = |builtin, comp| Source::Builtin { builtin, comp };
         let mut srcs = [None; 4];
         for (comp, src) in (0..).zip(&mut srcs) {
             *src = Some(self.output(blk, builtin(spv::BUILTIN_POSITION, comp))?);
         }
+        let size = builtin(spv::BUILTIN_POINTSIZE, 0);
+        let size = exports_size.then(|| self.output(blk, size)).transpose()?;
         let position = Op::Exp {
             dest: EXP_POS0,
             srcs,
             enabled_mask: 0xf,
-            done: !layered,
+            done: !layered && !exports_size,
         };
         self.func.emit_void(blk, position);
-        if layered {
-            let layer = self.output(blk, builtin(spv::BUILTIN_LAYER, 0))?;
+        if layered || exports_size {
+            let layer = layered.then(|| self.output(blk, builtin(spv::BUILTIN_LAYER, 0)));
             let misc = Op::Exp {
                 dest: EXP_POS0 + 1,
-                srcs: [None, None, Some(layer), None],
-                enabled_mask: 0b100,
+                srcs: [size, None, layer.transpose()?, None],
+                enabled_mask: u8::from(exports_size) | u8::from(layered) << 2,
                 done: true,
             };
             self.func.emit_void(blk, misc);
@@ -725,7 +730,7 @@ impl LowerCtx<'_> {
         face: &Interface,
         outputs: &[Located],
         cap: &Capture,
-    ) -> Result<(), CompileError> {
+    ) -> Result<bool, CompileError> {
         let [entry, top, prim_check_blk, prim_blk, end_blk] =
             core::array::from_fn(|_| self.func.new_block());
         self.func.blocks[end_blk.0].term = Term::EndPgm;
@@ -753,7 +758,12 @@ impl LowerCtx<'_> {
         self.leave_with_any(entry, top, after_es);
 
         let exit = self.exit_blk;
-        self.export_position(exit, false)?;
+        let size = Source::Builtin {
+            builtin: spv::BUILTIN_POINTSIZE,
+            comp: 0,
+        };
+        let exports_size = self.local_vars[self.output_slot(size)?.0].written;
+        self.export_position(exit, false, exports_size)?;
         if let Some(feed) = &feed {
             self.keep_vertex(exit, &kept, feed.tid)?;
         }
@@ -774,7 +784,7 @@ impl LowerCtx<'_> {
         self.sealed.insert(prim_blk);
         self.sealed.insert(end_blk);
         self.finish_layout();
-        Ok(())
+        Ok(exports_size)
     }
 
     pub(super) fn export_primitive(&mut self, blk: BlockId, prim: Val) {

@@ -240,7 +240,8 @@ fn emit_subgroups(w: &mut Regs, vs: &VertexShader, interpolated: u32) -> Result<
     // A geometry shader gives the id with each vertex.
     let (by_vertex, by_prim) = if geometry { (id, 0) } else { (0, id) };
     let params = vs.outputs.len() as u32 + by_vertex;
-    let layered = vs.layered as u32;
+    let [layered, exports_size] = [vs.layered as u32, vs.exports_size as u32];
+    let misc = layered | exports_size;
     if geometry {
         w.set(r::VGT_GS_MAX_VERT_OUT, &[g.max_verts])?;
     }
@@ -278,9 +279,10 @@ fn emit_subgroups(w: &mut Regs, vs: &VertexShader, interpolated: u32) -> Result<
         (
             r::PA_CL_VS_OUT_CNTL,
             fields(&[
+                (r::PA_CL_VS_OUT_CNTL_USE_VTX_POINT_SIZE, exports_size),
                 (r::PA_CL_VS_OUT_CNTL_USE_VTX_RENDER_TARGET_INDX, layered),
-                (r::PA_CL_VS_OUT_CNTL_VS_OUT_MISC_VEC_ENA, layered),
-                (r::PA_CL_VS_OUT_CNTL_VS_OUT_MISC_SIDE_BUS_ENA, layered),
+                (r::PA_CL_VS_OUT_CNTL_VS_OUT_MISC_VEC_ENA, misc),
+                (r::PA_CL_VS_OUT_CNTL_VS_OUT_MISC_SIDE_BUS_ENA, misc),
             ]),
         ),
         (
@@ -310,7 +312,7 @@ fn emit_subgroups(w: &mut Regs, vs: &VertexShader, interpolated: u32) -> Result<
                 ),
                 (
                     r::SPI_SHADER_POS_FORMAT_POS1_EXPORT_FORMAT,
-                    layered * e::SPI_SHADER_4COMP,
+                    misc * e::SPI_SHADER_4COMP,
                 ),
             ]),
         ),

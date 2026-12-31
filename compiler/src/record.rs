@@ -208,6 +208,7 @@ pub struct VertexShader {
     /// What its geometry shader emits, if it has one.
     pub gives: Option<Prim>,
     pub layered: bool,
+    pub exports_size: bool,
     pub scratch_bytes_per_wave: u32,
     pub num_sgprs: u32,
     pub num_vgprs: u32,

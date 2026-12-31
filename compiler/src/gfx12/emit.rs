@@ -153,6 +153,7 @@ pub fn emit_vertex(lv: &LoweredVertex, ra: &RegAlloc) -> Result<VertexShader, Co
         subgroup: lv.subgroup,
         gives: lv.gives,
         layered: lv.layered,
+        exports_size: lv.exports_size,
         scratch_bytes_per_wave,
         num_sgprs: out.num_sgprs,
         num_vgprs: out.num_vgprs,

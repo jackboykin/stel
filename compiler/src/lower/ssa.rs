@@ -20,6 +20,7 @@ impl LowerCtx<'_> {
             info,
             rows: None,
             scratch: None,
+            written: false,
         });
         for c in 0..comps {
             let v = match init_val {
@@ -149,6 +150,7 @@ impl LowerCtx<'_> {
                     info,
                     rows,
                     scratch,
+                    written: false,
                 });
                 for (c, v) in made.transpose()?.into_iter().flatten().enumerate() {
                     self.write_var(init_blk, slot, c, v);
@@ -252,10 +254,12 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn write_var(&mut self, blk: BlockId, slot: usize, comp: usize, val: Val) {
+        self.local_vars[slot].written = true;
         let LocalVarInfo {
             info,
             rows,
             scratch,
+            ..
         } = self.local_vars[slot];
         let data = self.ensure_bank(blk, val, info.bank);
         if let Some(base) = scratch {
