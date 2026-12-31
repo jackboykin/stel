@@ -1,8 +1,12 @@
 use stel_core::gc::v12_0_rsrc::{SWIZZLE_0, SWIZZLE_1, SWIZZLE_NONE, Swizzle};
 use stel_core::gc::v12_0_rsrc_defs as d;
 
-use super::format_defs::hw_format;
-use super::vk_defs::{Component, ComponentName, FormatDesc, NumericFormat, VkFormat, format_desc};
+use super::format_defs::{HwFormat, hw_format};
+use super::vk_defs::{
+    Component, ComponentName, FormatDesc, NumericFormat, VK_FORMAT_R8G8B8_SINT,
+    VK_FORMAT_R8G8B8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16G16B16_SFLOAT,
+    VK_FORMAT_R16G16B16_UNORM, VK_FORMAT_R16G16B16A16_UNORM, VkFormat, format_desc,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Format {
@@ -27,7 +31,11 @@ pub(crate) enum Number {
 }
 
 pub(crate) fn format(f: VkFormat) -> Option<Format> {
-    let hw = hw_format(f)?;
+    let hw = hw_format(f).or_else(|| {
+        let img = hw_format(four_of(f)?)?.img;
+        let buffers_only = true;
+        Some(HwFormat { img, buffers_only })
+    })?;
     let d = format_desc(f)?;
     Some(Format {
         img: hw.img,
@@ -42,6 +50,21 @@ pub(crate) fn format(f: VkFormat) -> Option<Format> {
         depth_stencil: depth_stencil(d),
         channels: channels(d)?,
     })
+}
+
+/// The card has no format of three bytes or halves, so they are fetched as
+/// four, with the last read as one.
+fn four_of(f: VkFormat) -> Option<VkFormat> {
+    let [three, four] = match f {
+        VK_FORMAT_R8G8B8_UNORM..=VK_FORMAT_R8G8B8_SINT => {
+            [VK_FORMAT_R8G8B8_UNORM, VK_FORMAT_R8G8B8A8_UNORM]
+        }
+        VK_FORMAT_R16G16B16_UNORM..=VK_FORMAT_R16G16B16_SFLOAT => {
+            [VK_FORMAT_R16G16B16_UNORM, VK_FORMAT_R16G16B16A16_UNORM]
+        }
+        _ => return None,
+    };
+    Some(f - three + four)
 }
 
 impl Format {
@@ -196,6 +219,25 @@ mod tests {
             found += usize::from(want.is_some());
         }
         assert!(found >= 27, "{found}");
+    }
+
+    #[test]
+    fn three_narrow_components_are_the_first_of_four() {
+        let mut found = 0;
+        for d in FORMATS {
+            let Some(four) = four_of(d.format).and_then(format_desc) else {
+                continue;
+            };
+            assert_eq!(four.components[..3], *d.components, "{}", d.name);
+            assert_eq!(four.components.len(), 4, "{}", d.name);
+            let f = format(d.format).unwrap();
+            assert_eq!(
+                (f.bytes * 4, f.swizzle),
+                (u32::from(four.block_size) * 3, [0, 1, 2, SWIZZLE_1])
+            );
+            found += 1;
+        }
+        assert_eq!(found, 13);
     }
 
     #[test]

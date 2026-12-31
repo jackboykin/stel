@@ -1,5 +1,5 @@
 use stel_compiler::{SPLIT_ENTRY_DWORDS, VERTEX_ENTRY_DWORDS};
-use stel_core::gc::v12_0_rsrc::{SWIZZLE_0, SWIZZLE_1, buffer_va, vertex_buffer};
+use stel_core::gc::v12_0_rsrc::{buffer_va, vertex_buffer};
 use stel_core::gc::v12_0_rsrc_defs::SQ_BUF_RSRC_WORD1_STRIDE;
 
 use super::format::format;
@@ -146,7 +146,7 @@ pub(crate) fn vertex_table(
             continue;
         }
         let va = buf.va + a.offset as u64;
-        let astray = (va as u32 | stride) & (f.bytes.min(4) - 1);
+        let astray = (va as u32 | stride) & (f.bytes.next_power_of_two().min(4) - 1);
         hangs |= u32::from(astray != 0) << l;
         entry[..4].copy_from_slice(&vertex_buffer(
             va,
@@ -173,16 +173,17 @@ pub(crate) fn split_table(
         if split >> l & 1 != 0
             && records != 0
             && let Some(f) = input.attributes[l].and_then(|a| format(a.format))
-            && let Some(img) = f.channel()
         {
             let stride = SQ_BUF_RSRC_WORD1_STRIDE.get(base_and_stride);
             let bytes = u64::from(f.channels[0].1 / 8);
+            let one = f.channel();
             for (rsrc_of, from) in entry.as_chunks_mut().0.iter_mut().zip(f.swizzle) {
                 let (at, x) = match from {
-                    SWIZZLE_0 | SWIZZLE_1 => (0, from),
-                    channel => (bytes * u64::from(channel), 0),
+                    channel @ 0..4 if one.is_some() => (bytes * u64::from(channel), 0),
+                    _ => (0, from),
                 };
-                *rsrc_of = vertex_buffer(buffer_va(&rsrc) + at, records, stride, img, [x; 4]);
+                let (va, img) = (buffer_va(&rsrc) + at, one.unwrap_or(f.img));
+                *rsrc_of = vertex_buffer(va, records, stride, img, [x; 4]);
             }
         }
         entry
@@ -216,14 +217,15 @@ fn divide_by(d: u32) -> [u32; 3] {
 
 #[cfg(test)]
 mod tests {
+    use stel_core::gc::v12_0_rsrc::{SWIZZLE_0, SWIZZLE_1};
     use stel_core::gc::v12_0_rsrc_defs as d;
 
     use super::*;
     use crate::vk_defs::{
         VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8_UNORM,
-        VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16_UINT,
-        VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R32G32_SFLOAT,
-        VK_FORMAT_R32G32B32A32_SFLOAT,
+        VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8B8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16_UINT,
+        VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16_SFLOAT, VK_FORMAT_R16G16B16A16_UNORM,
+        VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
     };
 
     /// Worked from radv's per-attribute rule and mesa's gfx12 buffer
@@ -294,7 +296,7 @@ mod tests {
     #[test]
     fn a_whole_fetch_the_card_does_not_answer_is_known() {
         type Places = &'static [(u32, u32)];
-        let cases: [(VkFormat, [Places; 2]); 7] = [
+        let cases: [(VkFormat, [Places; 2]); 9] = [
             (VK_FORMAT_R8_UNORM, [&[(1, 1), (3, 3)], &[]]),
             (VK_FORMAT_R16_UINT, [&[(2, 2), (4, 6)], &[]]),
             (VK_FORMAT_R32G32B32A32_SFLOAT, [&[(4, 20)], &[]]),
@@ -307,8 +309,16 @@ mod tests {
                 [&[(4, 4), (0, 8)], &[(1, 4), (2, 4), (3, 4), (0, 5), (0, 6)]],
             ),
             (
+                VK_FORMAT_R8G8B8_UNORM,
+                [&[(4, 4), (0, 8)], &[(1, 4), (3, 4), (0, 3)]],
+            ),
+            (
                 VK_FORMAT_R16G16_SFLOAT,
                 [&[(4, 4), (0, 8)], &[(2, 4), (6, 4), (0, 6)]],
+            ),
+            (
+                VK_FORMAT_R16G16B16_SFLOAT,
+                [&[(4, 8), (0, 12)], &[(2, 8), (0, 6)]],
             ),
             (
                 VK_FORMAT_R16G16B16A16_UNORM,
@@ -374,6 +384,16 @@ mod tests {
         for l in [0, 1, 3] {
             assert_eq!(t[l][16..], [u32::MAX, 1, 0, 1]);
         }
+    }
+
+    #[test]
+    fn a_format_with_no_channel_alone_is_fetched_whole_for_each() {
+        let img = format(VK_FORMAT_A2B10G10R10_UNORM_PACK32).unwrap().img;
+        let input = attribute(VK_FORMAT_A2B10G10R10_UNORM_PACK32, 8, 12);
+        let t = vertex_table(&input, &bound()).unwrap();
+        let t = split_table(&t.entries, &input, u32::MAX);
+        let each = [0, 1, 2, 3].map(|c| vertex_buffer(BOUND.va + 8, 8, 12, img, [c; 4]));
+        assert_eq!(t[3][..16], *each.as_flattened());
     }
 
     /// The shader's division, as it runs: a 32-bit add, the high half of
