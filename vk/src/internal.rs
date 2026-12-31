@@ -32,7 +32,7 @@ use super::vk_defs::{
     VK_REMAINING_MIP_LEVELS, VK_RESOLVE_MODE_AVERAGE_BIT, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
     VK_STENCIL_OP_REPLACE, VkBlitImageInfo2, VkBuffer, VkBufferImageCopy, VkClearAttachment,
-    VkClearColorValue, VkClearDepthStencilValue, VkClearRect, VkCommandBuffer,
+    VkClearColorValue, VkClearDepthStencilValue, VkClearRect, VkCommandBuffer, VkComponentMapping,
     VkCopyBufferToImageInfo2, VkCopyImageInfo2, VkCopyImageToBufferInfo2, VkExtent3D, VkFilter,
     VkFormat, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageLayout, VkImageResolve,
     VkImageSubresourceLayers, VkImageSubresourceRange, VkImageViewCreateInfo, VkOffset3D, VkRect2D,
@@ -400,7 +400,7 @@ impl Side<'_> {
         self.img.plane(self.sub.aspectMask)
     }
 
-    fn seen(&self, depth: u32) -> Result<Seen, Refusal> {
+    fn seen(&self, depth: u32, through: VkComponentMapping) -> Result<Seen, Refusal> {
         let s = self.plane().layout.surface;
         let sub = &self.sub;
         let (first, count) = match (s.dim, sub.layerCount) {
@@ -411,6 +411,7 @@ impl Side<'_> {
         let mut info: VkImageViewCreateInfo = zeroed();
         info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         info.format = self.format;
+        info.components = through;
         info.subresourceRange = VkImageSubresourceRange {
             aspectMask: sub.aspectMask,
             baseMipLevel: sub.mipLevel,
@@ -452,7 +453,10 @@ fn image_to_image(
     extent: VkExtent3D,
     tail: &[u32],
 ) -> Result<(), Refusal> {
-    let (src, dst) = (from.seen(extent.depth)?, to.seen(extent.depth)?);
+    let (src, dst) = (
+        from.seen(extent.depth, zeroed())?,
+        to.seen(extent.depth, zeroed())?,
+    );
     let mut set = [0u32; 16];
     set[..8].copy_from_slice(match k {
         Copy::ResolveFloat | Copy::ResolveRaw => &src.view.sampled,
@@ -635,7 +639,7 @@ fn buffer_image<'a>(
             view,
             first,
             count: layers,
-        } = side.seen(reg.imageExtent.depth)?;
+        } = side.seen(reg.imageExtent.depth, zeroed())?;
         let row = match reg.bufferRowLength {
             0 => reg.imageExtent.width,
             r => r,
@@ -760,12 +764,37 @@ fn blit_axis(dst: (i32, i32), src: (i32, i32)) -> BlitAxis {
         (dst, src)
     };
     let count = dst.1.abs_diff(dst.0);
-    let scale = (src.1 - src.0) as f32 / count.max(1) as f32;
+    let scale = (i64::from(src.1) - i64::from(src.0)) as f32 / count.max(1) as f32;
     BlitAxis {
         dst_start: dst.0,
         count,
         src_origin: src.0 as f32,
         scale,
+    }
+}
+
+impl BlitAxis {
+    /// Only the texels in `kept` whose centres fall within a source of `size`
+    /// texels.
+    fn cut(self, kept: core::ops::Range<i32>, size: u32) -> Self {
+        let past = |i: i32| (i64::from(i) - i64::from(self.dst_start)) as f32;
+        let comes = |i: i32| {
+            let at = self.src_origin + (past(i) + 0.5) * self.scale;
+            at >= 0.0 && at < size as f32
+        };
+        let last = self.dst_start.saturating_add_unsigned(self.count);
+        let mut kept = self.dst_start.max(kept.start)..last.min(kept.end);
+        let first = kept.find(|&i| comes(i));
+        let end = kept.rfind(|&i| comes(i)).or(first);
+        let (Some(first), Some(end)) = (first, end) else {
+            return Self { count: 0, ..self };
+        };
+        Self {
+            dst_start: first,
+            count: (end - first) as u32 + 1,
+            src_origin: self.src_origin + past(first) * self.scale,
+            scale: self.scale,
+        }
     }
 }
 
@@ -780,7 +809,17 @@ pub(crate) unsafe extern "system" fn cmd_blit_image(
     filter: VkFilter,
 ) {
     // SAFETY: this driver's objects; `regions` holds `n`.
-    unsafe { blit_image(cb(h), handle(src), handle(dst), firsts(regions, n), filter) }
+    unsafe {
+        blit_image(
+            cb(h),
+            handle(src),
+            handle(dst),
+            firsts(regions, n),
+            filter,
+            None,
+            zeroed(),
+        )
+    }
 }
 
 pub(crate) unsafe extern "system" fn cmd_blit_image2(
@@ -797,18 +836,23 @@ pub(crate) unsafe extern "system" fn cmd_blit_image2(
             handle(i.dstImage),
             regions,
             i.filter,
+            None,
+            zeroed(),
         );
     }
 }
 
 /// sRGB destinations encode in the shader and store through their unorm
-/// counterpart.
+/// counterpart. With a `scissor`, regions may reach past either image, and
+/// only the texels of both within it are written.
 fn blit_image<'a>(
     c: &mut CommandBuffer,
     s: &Image,
     d: &Image,
     regions: impl Iterator<Item = &'a VkImageBlit>,
     filter: VkFilter,
+    scissor: Option<VkRect2D>,
+    swizzle: VkComponentMapping,
 ) {
     let mut info: VkSamplerCreateInfo = zeroed();
     info.magFilter = filter;
@@ -829,12 +873,16 @@ fn blit_image<'a>(
         }
         let [s0, s1] = reg.srcOffsets;
         let [d0, d1] = reg.dstOffsets;
-        let (dst_fmt, srgb) = unorm_of_srgb(d.vk_format);
+        let aspect = reg.srcSubresource.aspectMask;
+        let (src_fmt, (dst_fmt, srgb)) = match raw(d.plane(aspect).layout.surface.bpe) {
+            Some(bits) if aspect != VK_IMAGE_ASPECT_COLOR_BIT => (bits, (bits, false)),
+            _ => (s.vk_format, unorm_of_srgb(d.vk_format)),
+        };
         let from = Side {
             img: s,
             sub: reg.srcSubresource,
             at: zeroed(),
-            format: s.vk_format,
+            format: src_fmt,
         };
         let to = Side {
             img: d,
@@ -844,9 +892,15 @@ fn blit_image<'a>(
         };
         from.single_sample()?;
         to.single_sample()?;
-        let (from, to) = (from.seen(1)?, to.seen(1)?);
-        let bx = blit_axis((d0.x, d1.x), (s0.x, s1.x));
-        let by = blit_axis((d0.y, d1.y), (s0.y, s1.y));
+        let (from, to) = (from.seen(1, swizzle)?, to.seen(1, zeroed())?);
+        let mut bx = blit_axis((d0.x, d1.x), (s0.x, s1.x));
+        let mut by = blit_axis((d0.y, d1.y), (s0.y, s1.y));
+        if let Some(VkRect2D { offset, extent }) = scissor {
+            let size = |n: u32| (n >> reg.srcSubresource.mipLevel).max(1);
+            let to = |at: i32, n: u32| at..at + n as i32;
+            bx = bx.cut(to(offset.x, extent.width), size(s.width));
+            by = by.cut(to(offset.y, extent.height), size(s.height));
+        }
         // Along z a volume has its region's slices, and an image of layers
         // has them as texels a blit neither scales nor filters.
         let volume = |img: &Image| img.planes[0].layout.surface.dim == Dim::D3;
@@ -1049,7 +1103,7 @@ fn clear_plane(
             at: zeroed(),
             format,
         };
-        let Seen { view, first, count } = side.seen((s.layers >> level).max(1))?;
+        let Seen { view, first, count } = side.seen((s.layers >> level).max(1), zeroed())?;
         let (w, h) = ((img.width >> level).max(1), (img.height >> level).max(1));
         let [r, g, b, a] = texel;
         let push = [r, g, b, a, w, h, first, s.samples];
@@ -1105,6 +1159,19 @@ pub(crate) unsafe extern "system" fn cmd_clear_depth_stencil_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blit_is_cut_where_its_source_and_its_target_end() {
+        let of = |dst, src, kept, size| {
+            let a = blit_axis(dst, src).cut(kept, size);
+            ([a.dst_start, a.count as i32], [a.src_origin, a.scale])
+        };
+        assert_eq!(of((0, 8), (0, 8), 0..100, 8), ([0, 8], [0.0, 1.0]));
+        assert_eq!(of((-4, 4), (0, 8), 0..100, 8), ([0, 4], [4.0, 1.0]));
+        assert_eq!(of((0, 8), (10, 2), 0..100, 8), ([2, 6], [8.0, -1.0]));
+        assert_eq!(of((0, 6), (0, 2), 1..5, 100), ([1, 4], [1.0 / 3.0; 2]));
+        assert_eq!(of((0, 8), (20, 28), 0..100, 8).0[1], 0);
+    }
 
     #[test]
     fn internal_shaders_compile() {
