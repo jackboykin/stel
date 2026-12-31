@@ -80,6 +80,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "stel-glsl"
+version = "0.1.0"
+dependencies = [
+ "stel-compiler",
+]
+
+[[package]]
 name = "stel-interp"
 version = "0.1.0"
 

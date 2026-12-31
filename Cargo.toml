@@ -9,6 +9,7 @@ members = [
     "compiler",
     "conform",
     "core",
+    "gl/glsl",
     "hosts/drm",
     "hosts/mock",
     "vk",

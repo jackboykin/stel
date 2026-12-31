@@ -30,6 +30,7 @@ ENUMS = {
     "BuiltIn": "BUILTIN",
     "Dim": "DIM",
     "ImageOperands": "IMAGE_OPERANDS",
+    "Capability": "CAP",
     "Scope": "SCOPE",
     "MemoryAccess": "MEM_ACCESS",
     "MemorySemantics": "MEM_SEMANTICS",
