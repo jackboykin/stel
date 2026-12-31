@@ -100,6 +100,7 @@ pub struct DrmCard {
     props: DeviceProps,
     host_bytes: u64,
     fence_maps: [Option<*mut c_void>; MAX_QUEUES],
+    hung_fences: Vec<*mut c_void>,
     /// How many live `Memory` values name each gem handle. Drm gives an
     /// open one handle per object, so memory of its own that it accepts
     /// comes back as the handle it already holds; the handle is closed
@@ -176,6 +177,7 @@ impl DrmCard {
             props,
             host_bytes: info.host_bytes,
             fence_maps: [None; MAX_QUEUES],
+            hung_fences: Vec::new(),
             held: HashMap::new(),
             orphans: ORPHANS,
         })
@@ -412,11 +414,10 @@ impl Sleep for Sleeper {
 
 impl Drop for DrmCard {
     fn drop(&mut self) {
-        for slot in &mut self.fence_maps {
-            if let Some(ptr) = slot.take() {
-                // SAFETY: `ptr` was mapped for `PAGE_SIZE` bytes in `create_queue`.
-                unsafe { munmap(ptr, PAGE_SIZE as usize) };
-            }
+        let named = self.fence_maps.iter_mut().filter_map(Option::take);
+        for ptr in named.chain(self.hung_fences.drain(..)) {
+            // SAFETY: `ptr` was mapped for `PAGE_SIZE` bytes in `create_queue`.
+            unsafe { munmap(ptr, PAGE_SIZE as usize) };
         }
     }
 }
@@ -519,8 +520,11 @@ impl Interface for DrmCard {
         if let Some(slot) = self.fence_maps.get_mut(queue.id as usize)
             && let Some(ptr) = slot.take()
         {
-            // SAFETY: `ptr` was mapped for `PAGE_SIZE` bytes in `create_queue`.
-            unsafe { munmap(ptr, PAGE_SIZE as usize) };
+            match queue.completed() {
+                None => self.hung_fences.push(ptr),
+                // SAFETY: `ptr` was mapped for `PAGE_SIZE` bytes in `create_queue`.
+                Some(_) => _ = unsafe { munmap(ptr, PAGE_SIZE as usize) },
+            }
         }
         self.destroy_queue_id(queue.id)
     }

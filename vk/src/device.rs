@@ -69,6 +69,7 @@ pub(crate) struct ScratchRings {
 pub struct Device {
     pub shared: Arc<Shared>,
     lost: AtomicBool,
+    ended: AtomicBool,
     pub(crate) heap: Mutex<Heap>,
     pub queues: [Option<VkQueue>; QUEUE_FAMILIES],
     pub(crate) rings: OnceLock<(Chunk, u32)>,
@@ -83,6 +84,7 @@ impl Device {
         Self {
             shared,
             lost: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             heap: Mutex::new(Heap::default()),
             queues: [None; QUEUE_FAMILIES],
             rings: OnceLock::new(),
@@ -260,6 +262,22 @@ impl Drop for Batch {
 }
 
 impl Batch {
+    fn of(recordings: Vec<Arc<Ended>>) -> Batch {
+        for r in &recordings {
+            r.queued();
+        }
+        Batch {
+            waits: Vec::new(),
+            ibs: (recordings.iter())
+                .flat_map(|r| r.ibs.iter().copied())
+                .collect(),
+            recordings,
+            signals: Vec::new(),
+            fence: None,
+            submitted: false,
+        }
+    }
+
     /// # Safety
     /// The handles are this driver's and live.
     unsafe fn new(
@@ -270,45 +288,32 @@ impl Batch {
     ) -> Batch {
         // SAFETY: per the contract above.
         unsafe {
-            let waits: Vec<_> = waits
+            let waits = waits
                 .map(|(s, value)| {
                     let s = own::<Semaphore>(s);
                     let value = s.awaited(value);
                     (s, value)
                 })
                 .collect();
-            let recordings: Vec<Arc<Ended>> = buffers.filter_map(|b| ended(b)).collect();
-            for r in &recordings {
-                r.queued();
-            }
+            let mut batch = Batch::of(buffers.filter_map(|b| ended(b)).collect());
+            batch.waits = waits;
             // Work after a semaphore's signal runs after the work before it,
             // which consecutive submissions on one ring do not: the cp
             // starts the next before the last has finished
             // (`radv_queue.c`, the full flush preamble for a submission
             // that waits).
-            let drain = queue.drain.get().filter(|_| !waits.is_empty());
-            let mut ibs: Vec<IndirectBuffer> = recordings
-                .iter()
-                .flat_map(|r| r.ibs.iter().copied())
-                .collect();
-            if let (false, Some(drain)) = (ibs.is_empty(), drain) {
-                ibs.insert(0, *drain);
+            let drain = queue.drain.get().filter(|_| !batch.waits.is_empty());
+            if let (false, Some(drain)) = (batch.ibs.is_empty(), drain) {
+                batch.ibs.insert(0, *drain);
             }
-            let signals = signals
+            batch.signals = signals
                 .map(|(s, value)| {
                     let s = own::<Semaphore>(s);
                     let value = s.promised(value);
                     (s, value)
                 })
                 .collect();
-            Batch {
-                waits,
-                ibs,
-                recordings,
-                signals,
-                fence: None,
-                submitted: false,
-            }
+            batch
         }
     }
 
@@ -348,10 +353,11 @@ pub(crate) struct Live<'a>(&'a Device);
 
 impl Live<'_> {
     fn submit(self, queue: &CoreQueue, ibs: &[IndirectBuffer]) -> Result<u64, VkResult> {
-        self.0
-            .shared
-            .card()
-            .submit(queue, ibs)
+        let mut card = self.0.shared.card();
+        if self.0.ended.load(Ordering::Relaxed) {
+            return Err(VK_ERROR_DEVICE_LOST);
+        }
+        card.submit(queue, ibs)
             .map_err(|e| self.0.failed("submitting", &e))
     }
 
@@ -378,6 +384,16 @@ impl Device {
 
     pub fn is_lost(&self) -> bool {
         self.live().is_err()
+    }
+
+    pub fn end_queues(&self) {
+        let mut card = self.shared.card();
+        if self.ended.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        for q in self.queues() {
+            card.destroy_queue(q.handle).unwrap_or(());
+        }
     }
 
     pub(crate) fn heap(&self) -> MutexGuard<'_, Heap> {
@@ -467,13 +483,13 @@ impl Device {
         self.alloc_placed(bytes, align, Blocks::Any, MemType::Nc)
     }
 
-    /// Memory the gpu reaches around its l2: a word the cpu and the gpu
-    /// pass to each other while work runs, which an l2 line would hide
-    /// from the one that did not write it (`Interface::alloc`).
     pub fn alloc_host(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
         self.alloc_placed(bytes, align, Blocks::Host, MemType::Nc)
     }
 
+    /// Memory the gpu reaches around its l2: a word the cpu and the gpu
+    /// pass to each other while work runs, which an l2 line would hide
+    /// from the one that did not write it (`Interface::alloc`).
     pub fn alloc_uncached(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
         self.alloc_placed(bytes, align, Blocks::Any, MemType::Uc)
     }
@@ -508,7 +524,7 @@ impl Device {
             return Ok(at(t.code.va, t.num_vgprs));
         }
         let tail = refusing(|| compile_pixel_tail(&key)).map_err(|e| {
-            eprintln!("[stel-vk] compiler (pixel tail): {e}");
+            say!("compiler (pixel tail): {e}");
             ErrorKind::Unsupported.at("compiling pixel export tail", 0u8, 0u8)
         })?;
         let code = upload_code(self, &tail.code)
@@ -549,16 +565,7 @@ impl Queue {
     }
 
     pub fn submit_one(&self, recording: Arc<Ended>) -> Result<(), VkResult> {
-        recording.queued();
-        let batch = Batch {
-            waits: Vec::new(),
-            ibs: recording.ibs.clone(),
-            recordings: vec![recording],
-            signals: Vec::new(),
-            fence: None,
-            submitted: false,
-        };
-        self.take(core::iter::once(batch), 0)
+        self.take(core::iter::once(Batch::of(vec![recording])), 0)
     }
 
     fn take(&self, batches: impl Iterator<Item = Batch>, fence: VkFence) -> Result<(), VkResult> {
@@ -567,15 +574,10 @@ impl Queue {
         held.extend(batches);
         if fence != 0 {
             // SAFETY: this driver's fence.
-            let fence = Some(unsafe { own::<Fence>(fence) });
-            held.push_back(Batch {
-                waits: Vec::new(),
-                ibs: Vec::new(),
-                recordings: Vec::new(),
-                signals: Vec::new(),
-                fence,
-                submitted: false,
-            });
+            let fence = unsafe { own::<Fence>(fence) };
+            let mut last = Batch::of(Vec::new());
+            last.fence = Some(fence);
+            held.push_back(last);
         }
         drop(held);
         self.device().signalled()
@@ -667,7 +669,7 @@ pub(crate) unsafe extern "system" fn create_device(
 ) -> VkResult {
     // SAFETY: a valid create info.
     if let Some((r, why)) = unsafe { advert::refusal(&*info) } {
-        eprintln!("[stel-vk] vkCreateDevice: {why}");
+        say!("vkCreateDevice: {why}");
         return r;
     }
     // SAFETY: this driver's physical device.
@@ -783,7 +785,8 @@ pub(crate) unsafe extern "system" fn destroy_device(
         }
         let mut card = dev.shared.card();
         let mut hung = false;
-        for q in dev.queues() {
+        let ended = dev.ended.load(Ordering::Relaxed);
+        for q in dev.queues().filter(|_| !ended) {
             if let Err(e) = card.destroy_queue(q.handle) {
                 dev.shared.report("destroying a queue", &e);
                 hung = true;
@@ -921,6 +924,7 @@ impl Device {
         self.alloc_shared(bytes, Blocks::Adjacent, MemType::Nc)
     }
 
+    /// The memory another process shared as `fd`, which stays the caller's.
     pub fn accept(&self, fd: i32) -> Result<Chunk, VkResult> {
         let mem = self.shared.card().accept(fd as u32 as u64);
         mem.map(Chunk::shared).map_err(|e| {
@@ -943,7 +947,7 @@ pub(crate) unsafe extern "system" fn get_memory_fd(
     // SAFETY: this driver's device and memory; valid pointers.
     unsafe {
         let Some(mem) = handle::<Chunk>((*info).memory).shared_memory().copied() else {
-            eprintln!("[stel-vk] getting a memory fd: the memory was not made shareable");
+            say!("getting a memory fd: the memory was not made shareable");
             return VK_ERROR_TOO_MANY_OBJECTS;
         };
         let dev = dispatchable::<Device>(h);
