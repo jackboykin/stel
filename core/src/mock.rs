@@ -60,8 +60,6 @@ pub use tlb::{Reach, Target, Walker};
 /// What runs the shaders the model's command processor launches. It is told
 /// each packet the processor meets and does not carry out itself, in the
 /// order the queue holds them, with the memory of the queue's address space.
-/// `Err` is a packet it cannot run: the model notes the first such, runs no
-/// more shaders until that is taken, and goes on with the rest.
 pub trait Shaders {
     fn packet(
         &mut self,
@@ -69,7 +67,15 @@ pub trait Shaders {
         opcode: u32,
         body: &[u32],
         mem: &mut dyn GpuMemory,
-    ) -> Result<(), std::string::String>;
+    ) -> Result<(), Stopped>;
+}
+
+pub enum Stopped {
+    /// A shader that never ends: its queue hangs there.
+    Endless,
+    /// The model notes the first such, runs no more shaders until that is
+    /// taken, and goes on with the rest.
+    Unmodelled(std::string::String),
 }
 
 /// A queue's memory by gpu address, through its page tables as the card

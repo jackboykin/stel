@@ -81,7 +81,7 @@ use super::super::vm_defs::{
 use super::{
     BASE_DMU, BASE_GC, BASE_MP0, BASE_MP1, BASE_NBIF, BASE_SMUIO, DMU_LIT, MOCK_FB_OFFSET,
     MOCK_FW_RESERVE_BYTES, MOCK_FW_RESERVE_EXT_BYTES, MOCK_MC_BASE, MOCK_ROM_OFFSET,
-    MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, Target, What, smuio,
+    MOCK_VRAM_BYTES, MappedUserQueue, NAVI48_VBIOS, OracleState, Stopped, Target, What, smuio,
 };
 
 pub(crate) const S_BRANCH_TO_ITSELF: u32 = 0xbfa0_ffff;
@@ -1425,6 +1425,9 @@ impl OracleState {
 
     fn process_user_gfx_queue(&mut self, idx: usize) {
         let q = self.user_queues[idx];
+        if q.endless && !self.killing {
+            return;
+        }
         // CP polls wptr in the queue's address space (readable) and fetches the
         // ring as instructions (readable + executable: on the card a ring mapped
         // without EXECUTABLE faulted in CPF with permission fault 0x8). It
@@ -1597,12 +1600,12 @@ impl OracleState {
         }
     }
 
-    fn shade(&mut self, queue: usize, root: u64, opcode: u32, body: &[u32]) {
+    fn shade(&mut self, queue: usize, root: u64, opcode: u32, body: &[u32]) -> bool {
         if self.refused.is_some() {
-            return;
+            return false;
         }
         let Some(mut shaders) = self.shaders.take() else {
-            return;
+            return false;
         };
         let walked = Default::default();
         let ran = shaders.packet(
@@ -1616,9 +1619,16 @@ impl OracleState {
             },
         );
         self.shaders = Some(shaders);
-        if let Err(why) = ran {
-            self.refuse(why);
+        match ran {
+            Ok(()) => return false,
+            Err(Stopped::Unmodelled(why)) => {
+                self.refuse(why);
+                return false;
+            }
+            Err(Stopped::Endless) => {}
         }
+        self.user_queues[queue].endless = !self.killing;
+        !self.killing
     }
 
     fn never_ends(&mut self, queue: usize, root: u64, opcode: u32, body: &[u32]) -> bool {
@@ -1881,10 +1891,11 @@ impl OracleState {
                     let Some(body) = body else {
                         return rptr;
                     };
-                    if self.never_ends(queue, root, opcode, &body) {
+                    if self.never_ends(queue, root, opcode, &body)
+                        || self.shade(queue, root, opcode, &body)
+                    {
                         return rptr;
                     }
-                    self.shade(queue, root, opcode, &body);
                 }
                 _ => {}
             }

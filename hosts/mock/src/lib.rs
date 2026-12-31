@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use stel_core::error::{Error, ErrorKind};
 use stel_core::iface::{Blocks, Engine, IndirectBuffer, Interface, MemType, Memory, Queue};
 use stel_core::local::Local;
-use stel_core::mock::{GpuMemory, MockPlatform, Shaders};
+use stel_core::mock::{GpuMemory, MockPlatform, Shaders, Stopped};
 use stel_core::pm4::GFX_RING_BYTES;
 use stel_core::props::DeviceProps;
 use stel_sim::cp::Cp;
@@ -53,13 +53,16 @@ impl Shaders for Simulated {
         opcode: u32,
         body: &[u32],
         mem: &mut dyn GpuMemory,
-    ) -> Result<(), String> {
+    ) -> Result<(), Stopped> {
         let cp = self
             .queues
             .entry(queue)
             .or_insert_with(|| self.fresh.clone());
         cp.packet(opcode, body, &mut Reach(mem))
-            .map_err(|e| e.to_string())
+            .map_err(|e| match e {
+                SimError::StepLimit(_) => Stopped::Endless,
+                e => Stopped::Unmodelled(e.to_string()),
+            })
     }
 }
 
