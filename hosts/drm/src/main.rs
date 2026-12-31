@@ -1032,7 +1032,26 @@ fn stage_hang() -> Result<(), Fail> {
             hang_beside(&node, engine, "a program", submit_endless, beside)?;
         }
     }
+    outlive_a_hung_queue()?;
     println!("hang: THE CARD WENT ON PAST EVERY HUNG QUEUE");
+    Ok(())
+}
+
+fn outlive_a_hung_queue() -> Result<(), Fail> {
+    let mut a = DrmCard::open_path(&stel_node()?)?;
+    let mem = a.alloc(BLOCK_SIZE, Blocks::Any, MemType::Uc)?;
+    let hung = a.create_queue(Engine::Compute)?;
+    let held = submit_endless(&mut a, &hung, &mem)?;
+    check!(
+        !matches!(a.wait(&hung, held, u64::MAX), Ok(true)),
+        "endless work ended"
+    );
+    let next = a.create_queue(Engine::Compute)?;
+    run(&mut a, &next, &[])?;
+    a.destroy_queue(hung).unwrap_or(());
+    run(&mut a, &next, &[])?;
+    a.destroy_queue(next)?;
+    println!("hang: a queue outlived the hung one before it");
     Ok(())
 }
 

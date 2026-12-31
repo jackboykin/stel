@@ -269,15 +269,17 @@ struct Name {
 
 impl Name {
     const VIDEO: u64 = 1 << 8;
+    /// In place of a hung queue's name, for its id to go to no other.
+    const HUNG: u64 = 1;
 
     const fn pack(self) -> u64 {
         self.serial << 9 | (self.video as u64) << 8 | self.slot as u64
     }
 
-    /// No name packs to 0: the first serial is 1.
+    /// No name packs to 0 or `HUNG`: the first serial is 1.
     const fn unpack(packed: u64) -> Option<Self> {
         match packed {
-            0 => None,
+            0 | Self::HUNG => None,
             _ => Some(Self {
                 video: packed & Self::VIDEO != 0,
                 slot: packed as u8,
@@ -377,6 +379,12 @@ impl<R: RawLock> Open<R> {
     fn drop_name(&self, id: u32) -> Option<Name> {
         let name = self.names.get(id as usize)?;
         Name::unpack(name.swap(0, Ordering::AcqRel))
+    }
+
+    fn keep_id(&self, id: u32) {
+        if let Some(name) = self.names.get(id as usize) {
+            name.store(Name::HUNG, Ordering::Release);
+        }
     }
 }
 
@@ -1104,7 +1112,7 @@ impl<R: RawLock> Card<R> {
                         ),
                     }
                 }
-                _ = open.drop_name(id);
+                open.keep_id(id);
                 let ended = self.end_work(p, cx, room, name).await;
                 forgot(id, ended.is_ok(), cx.held);
                 ended?;

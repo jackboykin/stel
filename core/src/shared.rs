@@ -704,6 +704,33 @@ fn a_client_goes_or_frees_beside_one_that_hangs() {
 }
 
 #[test]
+fn a_hung_queues_id_is_no_others_until_it_is_destroyed() {
+    let p = MockPlatform::new(false, false);
+    let card = card(&p);
+    let free = &mut Token::root();
+    let open = block(&p, open(&p, &card)).unwrap();
+    stuck(&p, &card, &open, Engine::Compute, At::Program);
+    let mut ended = None;
+    for _ in 0..8 {
+        p.delay_us(500_000);
+        block(
+            &p,
+            card.watch(&p, free, &open, 500, |id, _, _| ended = Some(id)),
+        )
+        .unwrap();
+    }
+    let id = ended.expect("the queue hung");
+
+    let (next, _) = block(&p, queue(&p, &card, &open, Engine::Compute)).unwrap();
+    assert_ne!(next, id);
+    assert!(card.submit(&p, free, &open, id, &[]).is_err());
+    _ = block(&p, card.destroy_queue(&p, free, &open, id, |_, _| ()));
+    card.submit(&p, free, &open, next, &[]).unwrap();
+    let (again, _) = block(&p, queue(&p, &card, &open, Engine::Compute)).unwrap();
+    assert_eq!(again, id);
+}
+
+#[test]
 fn a_queue_behind_one_that_hangs_goes_on() {
     const PLACES: usize = 8;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
