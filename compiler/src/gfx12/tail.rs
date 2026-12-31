@@ -5,7 +5,7 @@ use crate::WaveSize;
 use crate::gfx12::encode::{
     Asm, EXP_DUAL_SRC_BLEND0, EXP_DUAL_SRC_BLEND1, EXP_MRT0, EXP_MRTZ, Vop3Mods,
 };
-use crate::gfx12::inst::{Dst, Src};
+use crate::gfx12::inst::{Dst, Src, VCC_HI};
 use crate::gfx12::isa_defs::Op;
 use crate::record::{CompileError, ExportFormat, MAX_COLOR_TARGETS, PixelTail, PixelTailKey};
 
@@ -92,12 +92,15 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             // target holds both sources of a pair's even lane, in its even
             // and its odd lane, and the second both of the odd lane
             // (`p_dual_src_export_gfx11`). So each pair swaps the first
-            // source's odd lane with the second's even one.
+            // source's odd lane with the second's even one, with whole quads
+            // on, as a lane that is not covered takes its share too.
             const NEIGHBOUR: u8 = 0b10_11_00_01;
             let free = z_end.max(8);
             let n = m0.count_ones() as usize;
             max_vgpr = max_vgpr.max(free as u32 + n as u32);
             let mut firsts = [0u8; 4];
+            asm.sop1(Op::SMovB32, Dst::Sgpr(VCC_HI), Src::EXEC);
+            asm.sop1(Op::SWqmB32, Dst::EXEC, Src::EXEC);
             asm.sop1(Op::SMovB32, Dst::VCC, Src::imm_u32(0x5555_5555));
             for k in 0..n {
                 firsts[k] = free + k as u8;
@@ -107,6 +110,7 @@ pub fn emit_pixel_tail(key: &PixelTailKey) -> Result<PixelTail, CompileError> {
             for k in 0..n {
                 asm.vop2_dpp(Op::VCndmaskB32, v1[k], v0[k], v1[k], NEIGHBOUR);
             }
+            asm.sop1(Op::SMovB32, Dst::EXEC, Src::Sgpr(VCC_HI));
             mrts.push(PackedMrt {
                 target: EXP_DUAL_SRC_BLEND0,
                 vsrcs: firsts,

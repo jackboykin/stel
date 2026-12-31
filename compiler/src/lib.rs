@@ -2274,6 +2274,9 @@ OpFunctionEnd
             let words = &tail.code[..tail.exec_size / 4];
             let checked = gfx12::hazardcheck::check(words, WaveSize::W32);
             assert_eq!(checked, Ok(()), "{format:?}");
+            let dis = disassemble_gfx12(words);
+            let at = |op: &str| dis.find(op).unwrap_or_else(|| panic!("no {op} in {dis}"));
+            assert!(at("s_wqm_b32") < at("v_cndmask_b32"), "{dis}");
         }
     }
 
