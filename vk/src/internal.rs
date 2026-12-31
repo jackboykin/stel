@@ -44,6 +44,8 @@ pub(crate) struct ClearSpec {
     pub colors: [Option<[f32; 4]>; TARGETS],
     pub depth: Option<f32>,
     pub stencil: Option<u32>,
+    pub keep_color: u32,
+    pub keep_stencil: u32,
 }
 
 impl ClearSpec {
@@ -215,13 +217,17 @@ pub(crate) fn clear_draws(
             depth_fail: VK_STENCIL_OP_REPLACE,
             compare: VK_COMPARE_OP_ALWAYS,
             compare_mask: 0xff,
-            write_mask: 0xff,
+            write_mask: 0xff & !clear.keep_stencil,
             reference,
         });
         let mut colors = [None; TARGETS];
         colors[0] = color;
         let mut blend = Blend::default();
-        blend.attachments[0].write_mask = if color.is_some() { 0xf } else { 0 };
+        blend.attachments[0].write_mask = if color.is_some() {
+            0xf & !clear.keep_color
+        } else {
+            0
+        };
         let samples = color.map(|t| t.samples).or(ds.map(|t| t.samples));
         emit(ClearDraw {
             rendering: Rendering {
