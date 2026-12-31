@@ -245,6 +245,16 @@ struct Form {
     ieee: bool,
 }
 
+const HALF: Form = Form {
+    exp: 5,
+    frac: 10,
+    ieee: true,
+};
+
+pub fn half_of_single(bits: u32) -> u32 {
+    HALF.bits(f32::from_bits(bits).into()) as u32
+}
+
 const DOUBLE: Form = Form {
     exp: 11,
     frac: 52,
@@ -392,11 +402,6 @@ mod tests {
     const E5M2: Form = Form {
         exp: 5,
         frac: 2,
-        ieee: true,
-    };
-    const HALF: Form = Form {
-        exp: 5,
-        frac: 10,
         ieee: true,
     };
     const SINGLE: Form = Form {

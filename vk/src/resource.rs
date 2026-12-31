@@ -41,14 +41,14 @@ use super::vk_defs::{
     VkVideoSessionParametersUpdateInfoKHR, zeroed,
 };
 
-pub(crate) struct Buffer {
+pub struct Buffer {
     pub size: u64,
     pub align: u64,
     pub video: bool,
     pub va: u64,
 }
 
-pub(crate) struct Image {
+pub struct Image {
     pub vk_format: VkFormat,
     pub depth: Option<u32>,
     pub stencil: bool,
@@ -60,7 +60,7 @@ pub(crate) struct Image {
     pub va: u64,
 }
 
-pub(crate) struct Plane {
+pub struct Plane {
     pub at: u64,
     pub layout: Layout,
     pub vk_format: VkFormat,
@@ -70,7 +70,7 @@ pub(crate) struct Plane {
 }
 
 impl Image {
-    pub(crate) fn target(
+    pub fn target(
         &self,
         format: ColorEncoding,
         level: u32,
@@ -139,7 +139,7 @@ impl Image {
         requirements(dev, self.bytes, self.align(), self.video)
     }
 
-    pub(crate) fn align(&self) -> u64 {
+    pub fn align(&self) -> u64 {
         self.planes
             .iter()
             .map(|p| p.layout.align)
@@ -152,7 +152,7 @@ impl Image {
         matches!(self.planes[0].layout.surface.samples, 1 | 2 | 4 | 8)
     }
 
-    pub(crate) fn depth_target(
+    pub fn depth_target(
         &self,
         level: u32,
         layers: (u32, u32),
@@ -375,7 +375,7 @@ pub(crate) fn planes_of(f: VkFormat) -> Option<Vec<PlaneFormat>> {
         .collect()
 }
 
-pub(crate) fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
+pub fn image(info: &VkImageCreateInfo) -> Result<Image, VkResult> {
     let dim = match info.imageType {
         VK_IMAGE_TYPE_1D => Dim::D1,
         VK_IMAGE_TYPE_2D => Dim::D2,
@@ -519,8 +519,8 @@ fn placed(
         p.layout = updated;
         return Ok(s.offset);
     }
-    eprintln!(
-        "[stel-vk] explicit modifier layout refused: fmt={vk_format} {:?} {}x{} \
+    say!(
+        "explicit modifier layout refused: fmt={vk_format} {:?} {}x{} \
          stated=(offset={:#x}, rowPitch={}) want=(align={:#x}, after={:#x}, defaultPitch={})",
         p.layout.surface.tiling,
         p.width,

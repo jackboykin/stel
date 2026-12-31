@@ -3,7 +3,7 @@
 use super::vk_defs::{VK_COMPARE_OP_NEVER, VK_STENCIL_OP_KEEP, VkCompareOp, VkStencilOp};
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct StencilFace {
+pub struct StencilFace {
     pub fail: VkStencilOp,
     pub pass: VkStencilOp,
     pub depth_fail: VkStencilOp,
@@ -28,7 +28,7 @@ impl Default for StencilFace {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct DepthStencil {
+pub struct DepthStencil {
     pub depth_test: bool,
     pub depth_write: bool,
     pub compare: VkCompareOp,
@@ -55,7 +55,7 @@ impl Default for DepthStencil {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-pub(crate) struct DepthBias {
+pub struct DepthBias {
     pub constant: f32,
     pub clamp: f32,
     pub slope: f32,

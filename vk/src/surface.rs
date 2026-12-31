@@ -3,7 +3,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::advert;
 use super::handle::{Create, drop_handle, enumerate, handle};
-use super::physical::{GRAPHICS_FAMILY, image_format_properties, max_extent};
+use super::physical::{GRAPHICS_FAMILY, fourcc, image_format_properties, max_extent};
 use super::vk_defs::{
     VK_COLOR_SPACE_PASS_THROUGH_EXT, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
     VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
@@ -34,16 +34,11 @@ impl Surface {
         match &self.conn {
             Ok(c) => Ok(c.lock().unwrap_or_else(|e| e.into_inner())),
             Err(why) => {
-                eprintln!("[stel-vk] presenting: {why}");
+                say!("presenting: {why}");
                 Err(VK_ERROR_SURFACE_LOST_KHR)
             }
         }
     }
-}
-
-/// `fourcc_code` (`drm_fourcc.h`): the code's four letters, first lowest.
-const fn fourcc(code: &[u8; 4]) -> u32 {
-    u32::from_le_bytes(*code)
 }
 
 /// A colour format a swapchain is made in, and the drm formats of the same
@@ -182,7 +177,7 @@ impl Create<VkWaylandSurfaceCreateInfoKHR> for Surface {
         // SAFETY: a valid info naming the application's display and surface.
         let conn = unsafe { Connection::new(info.display, info.surface) }.map(Mutex::new);
         if let Err(why) = &conn {
-            eprintln!("[stel-vk] a wayland surface cannot be presented to: {why}");
+            say!("a wayland surface cannot be presented to: {why}");
         }
         Ok(Self { conn })
     }

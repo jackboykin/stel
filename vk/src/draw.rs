@@ -19,7 +19,7 @@ use super::vk_defs::{
 };
 
 #[derive(Clone, Copy)]
-pub(crate) struct Resolve {
+pub struct Resolve {
     pub src: VkImageView,
     pub dst: VkImageView,
     pub aspect: VkImageAspectFlags,
@@ -27,7 +27,7 @@ pub(crate) struct Resolve {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Rendering {
+pub struct Rendering {
     pub colors: [Option<ColorTarget>; TARGETS],
     pub depth: Option<DepthTarget>,
     pub resolves: [Option<Resolve>; TARGETS + 2],
@@ -81,7 +81,7 @@ pub(crate) fn rasterized_prim(gives: Option<Prim>, topology: VkPrimitiveTopology
 /// default is Vulkan's: no culling, counter-clockwise front, triangle list,
 /// filled polygons, lines one pixel wide, depth clipped and not clamped.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Raster {
+pub struct Raster {
     pub cull: VkCullModeFlags,
     pub front_face: VkFrontFace,
     pub topology: VkPrimitiveTopology,
@@ -116,7 +116,7 @@ impl Default for Raster {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Multisample {
+pub struct Multisample {
     pub samples: u32,
     pub mask: u32,
     pub alpha_to_coverage: bool,
@@ -152,7 +152,7 @@ impl Multisample {
 /// one, binding it replaces the command buffer's, and the states the
 /// pipeline leaves dynamic keep the command buffer's own (`dynamic.rs`).
 #[derive(Clone, Copy, Default)]
-pub(crate) struct DrawState {
+pub struct DrawState {
     pub viewport: Option<VkViewport>,
     pub scissor: Option<VkRect2D>,
     pub raster: Raster,
@@ -164,7 +164,7 @@ pub(crate) struct DrawState {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Draw {
+pub enum Draw {
     Direct {
         vertices: u32,
         instances: u32,

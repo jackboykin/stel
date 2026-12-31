@@ -66,16 +66,16 @@ pub(crate) struct ScratchRings {
     graphics: Option<ScratchSlot>,
 }
 
-pub(crate) struct Device {
+pub struct Device {
     pub shared: Arc<Shared>,
     lost: AtomicBool,
-    pub heap: Mutex<Heap>,
+    pub(crate) heap: Mutex<Heap>,
     pub queues: [Option<VkQueue>; QUEUE_FAMILIES],
-    pub rings: OnceLock<(Chunk, u32)>,
-    pub scratch: Mutex<ScratchRings>,
-    pub pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
-    pub shader_cache: PipelineCache,
-    pub internal: Mutex<InternalPipelines>,
+    pub(crate) rings: OnceLock<(Chunk, u32)>,
+    pub(crate) scratch: Mutex<ScratchRings>,
+    pub(crate) pixel_tails: Mutex<HashMap<PixelTailKey, CachedTail>>,
+    pub(crate) shader_cache: PipelineCache,
+    pub(crate) internal: Mutex<InternalPipelines>,
 }
 
 impl Device {
@@ -225,7 +225,7 @@ fn start_compute_queue(dev: &Device, queue: &Queue) -> Result<(), VkResult> {
     init_queue(dev, queue, &words, p.dwords())
 }
 
-pub(crate) struct Queue {
+pub struct Queue {
     pub handle: CoreQueue,
     device: *const Device,
     last_seq: AtomicU64,
@@ -376,6 +376,10 @@ impl Device {
         Ok(Live(self))
     }
 
+    pub fn is_lost(&self) -> bool {
+        self.live().is_err()
+    }
+
     pub(crate) fn heap(&self) -> MutexGuard<'_, Heap> {
         self.heap.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -386,7 +390,7 @@ impl Device {
         q.map(|q| unsafe { dispatchable::<Queue>(q) })
     }
 
-    pub(crate) fn any_queue(&self) -> Option<&Queue> {
+    pub fn any_queue(&self) -> Option<&Queue> {
         self.queues().next()
     }
 
@@ -454,19 +458,23 @@ impl Device {
         }
     }
 
-    pub(crate) fn wait_idle(&self) -> Result<(), VkResult> {
+    pub fn wait_idle(&self) -> Result<(), VkResult> {
         self.queues().try_for_each(Queue::wait_idle)
     }
 
     /// Memory the gpu reaches through its l2, as all its work's should.
-    pub(crate) fn alloc(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
+    pub fn alloc(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
         self.alloc_placed(bytes, align, Blocks::Any, MemType::Nc)
     }
 
     /// Memory the gpu reaches around its l2: a word the cpu and the gpu
     /// pass to each other while work runs, which an l2 line would hide
     /// from the one that did not write it (`Interface::alloc`).
-    pub(crate) fn alloc_uncached(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
+    pub fn alloc_host(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
+        self.alloc_placed(bytes, align, Blocks::Host, MemType::Nc)
+    }
+
+    pub fn alloc_uncached(&self, bytes: u64, align: u64) -> Result<Chunk, VkResult> {
         self.alloc_placed(bytes, align, Blocks::Any, MemType::Uc)
     }
 
@@ -486,7 +494,7 @@ impl Device {
             })
     }
 
-    pub(crate) fn free(&self, chunk: Chunk) {
+    pub fn free(&self, chunk: Chunk) {
         let mut card = self.shared.card();
         if let Err(e) = self.heap().free(&mut **card, chunk) {
             self.shared.report("freeing device memory", &e);
@@ -538,6 +546,19 @@ impl Queue {
 
     pub(crate) fn held(&self) -> MutexGuard<'_, VecDeque<Batch>> {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn submit_one(&self, recording: Arc<Ended>) -> Result<(), VkResult> {
+        recording.queued();
+        let batch = Batch {
+            waits: Vec::new(),
+            ibs: recording.ibs.clone(),
+            recordings: vec![recording],
+            signals: Vec::new(),
+            fence: None,
+            submitted: false,
+        };
+        self.take(core::iter::once(batch), 0)
     }
 
     fn take(&self, batches: impl Iterator<Item = Batch>, fence: VkFence) -> Result<(), VkResult> {
@@ -613,7 +634,7 @@ impl Queue {
             .map(drop)
     }
 
-    pub(crate) fn wait_idle(&self) -> Result<(), VkResult> {
+    pub fn wait_idle(&self) -> Result<(), VkResult> {
         let look = || match self.held().is_empty() {
             true => Look::Found(()),
             false => Look::Wait(Vec::new(), true),
@@ -657,21 +678,30 @@ pub(crate) unsafe extern "system" fn create_device(
             return VK_ERROR_DEVICE_LOST;
         }
     };
-    let h = new_dispatchable(Device::new(shared));
-    // SAFETY: just made; it stays where it is until destroyed.
-    let dev = unsafe { dispatchable_mut::<Device>(h) };
     // SAFETY: a valid create info, whose queue infos hold their count.
     let asked = unsafe { slice((*info).pQueueCreateInfos, (*info).queueCreateInfoCount) };
     let family_limit = 2 + advert::shown(advert::VIDEO) as u32;
     let mut want = [false; QUEUE_FAMILIES];
     for q in asked {
         if q.queueFamilyIndex >= family_limit {
-            // SAFETY: freshly created handle, no work in flight.
-            unsafe { destroy_device(h, core::ptr::null()) };
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         want[q.queueFamilyIndex as usize] = true;
     }
+    match open(shared, want) {
+        Ok(h) => {
+            // SAFETY: valid out pointer.
+            unsafe { *out = h };
+            VK_SUCCESS
+        }
+        Err(r) => r,
+    }
+}
+
+fn open(shared: Arc<Shared>, mut want: [bool; QUEUE_FAMILIES]) -> Result<VkDevice, VkResult> {
+    let h = new_dispatchable(Device::new(shared));
+    // SAFETY: just made; it stays where it is until destroyed.
+    let dev = unsafe { dispatchable_mut::<Device>(h) };
     if !want.iter().any(|&w| w) {
         want[GRAPHICS_FAMILY as usize] = true;
     }
@@ -701,13 +731,40 @@ pub(crate) unsafe extern "system" fn create_device(
         Ok(())
     });
     if let Err(r) = started {
-        // SAFETY: as above; nothing has run on a queue that needs waiting.
+        // SAFETY: freshly made; nothing has run on a queue that needs waiting.
         unsafe { destroy_device(h, core::ptr::null()) };
-        return r;
+        return Err(r);
     }
-    // SAFETY: valid out pointer.
-    unsafe { *out = h };
-    VK_SUCCESS
+    Ok(h)
+}
+
+pub struct Owned(VkDevice);
+
+// SAFETY: a device is reached through its own locks.
+unsafe impl Send for Owned {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for Owned {}
+
+impl Owned {
+    pub fn open(shared: Arc<Shared>) -> Result<Arc<Self>, VkResult> {
+        Ok(Arc::new(Self(open(shared, Default::default())?)))
+    }
+}
+
+impl core::ops::Deref for Owned {
+    type Target = Device;
+    fn deref(&self) -> &Device {
+        // SAFETY: made by `open`, and destroyed as this drops.
+        unsafe { dispatchable(self.0) }
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        self.wait_idle().unwrap_or(());
+        // SAFETY: made by `open`, and named by no one now.
+        unsafe { destroy_device(self.0, core::ptr::null()) };
+    }
 }
 
 pub(crate) unsafe extern "system" fn destroy_device(
@@ -860,7 +917,11 @@ impl Device {
         })
     }
 
-    fn accept(&self, fd: i32) -> Result<Chunk, VkResult> {
+    pub fn share(&self, bytes: u64) -> Result<Chunk, VkResult> {
+        self.alloc_shared(bytes, Blocks::Adjacent, MemType::Nc)
+    }
+
+    pub fn accept(&self, fd: i32) -> Result<Chunk, VkResult> {
         let mem = self.shared.card().accept(fd as u32 as u64);
         mem.map(Chunk::shared).map_err(|e| {
             if e.kind != ErrorKind::Unsupported {

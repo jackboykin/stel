@@ -9,7 +9,7 @@ use super::vk_defs::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Format {
+pub struct Format {
     pub img: u32,
     pub buffers_only: bool,
     pub bytes: u32,
@@ -21,7 +21,7 @@ pub(crate) struct Format {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Number {
+pub enum Number {
     Unorm,
     Snorm,
     Uint,
@@ -107,7 +107,7 @@ fn stored(d: &FormatDesc, i: usize) -> &Component {
 /// The stored channels: each component's, and what bits of the block they
 /// leave as padding after them (a shared exponent is padding too). A
 /// compressed block is one channel of padding.
-fn channels(d: &FormatDesc) -> Option<[(Number, u8); 4]> {
+pub fn channels(d: &FormatDesc) -> Option<[(Number, u8); 4]> {
     let mut out = [(Number::Padding, 0); 4];
     let block = u32::from(d.block_size) * 8;
     if d.compressed.is_some() {
@@ -145,7 +145,7 @@ fn number(n: NumericFormat) -> Option<Number> {
 /// it. Depth reads as x and stencil as y, and nothing else. A colour
 /// format without red, green or blue reads it as zero, and without alpha
 /// reads one, as the spec converts to RGBA.
-fn swizzle(d: &FormatDesc) -> [Swizzle; 4] {
+pub fn swizzle(d: &FormatDesc) -> [Swizzle; 4] {
     use ComponentName::{A, B, D, G, R, S};
     let or = |name, missing| {
         (0..d.components.len())

@@ -11,7 +11,7 @@ use super::vk_defs::{
 };
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Attachment {
+pub struct Attachment {
     pub enable: bool,
     pub src_color: VkBlendFactor,
     pub dst_color: VkBlendFactor,
@@ -39,7 +39,7 @@ impl Default for Attachment {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-pub(crate) struct Blend {
+pub struct Blend {
     pub attachments: [Attachment; TARGETS],
     pub logic_op: Option<VkLogicOp>,
     pub constants: [f32; 4],

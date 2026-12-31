@@ -664,7 +664,7 @@ pub(crate) unsafe extern "system" fn get_queue_family_properties2(
     }
 }
 
-pub(crate) fn color_encoding(f: VkFormat) -> Option<ColorEncoding> {
+pub fn color_encoding(f: VkFormat) -> Option<ColorEncoding> {
     let c = caps(f)?.color?;
     Some(ColorEncoding {
         format: c.format,
@@ -1083,7 +1083,12 @@ pub(crate) unsafe extern "system" fn get_format_properties2(
     }
 }
 
-pub(crate) fn modifier(t: Tiling) -> u64 {
+/// `fourcc_code` (`drm_fourcc.h`): the code's four letters, first lowest.
+pub const fn fourcc(code: &[u8; 4]) -> u32 {
+    u32::from_le_bytes(*code)
+}
+
+pub fn modifier(t: Tiling) -> u64 {
     match t {
         Tiling::Linear => DRM_FORMAT_MOD_LINEAR,
         Tiling::Swizzle64K2d => AMD_FMT_MOD_GFX12_64K_2D,
@@ -1096,7 +1101,7 @@ fn offered() -> impl Iterator<Item = Tiling> {
     tiled.into_iter().chain([Tiling::Linear])
 }
 
-fn modifiers_of(f: VkFormat) -> impl Iterator<Item = (Tiling, VkFormatFeatureFlags)> {
+pub fn modifiers_of(f: VkFormat) -> impl Iterator<Item = (Tiling, VkFormatFeatureFlags)> {
     let p = format_features(f);
     let shared = p.linearTilingFeatures != 0;
     offered()

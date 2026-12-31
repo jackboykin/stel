@@ -40,7 +40,7 @@ use super::vk_defs::{
 };
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct ClearSpec {
+pub struct ClearSpec {
     pub colors: [Option<[f32; 4]>; TARGETS],
     pub depth: Option<f32>,
     pub stencil: Option<u32>,
@@ -88,11 +88,11 @@ fn clear_pipeline(dev: &Device) -> Result<Held<GraphicsPipeline>, VkResult> {
         push_bytes: 20,
     };
     let vs = compile_vertex(&words(CLEAR_VS), "main", &Spec::default(), &layout).map_err(|e| {
-        eprintln!("[stel-vk] internal clear VS compile: {e}");
+        say!("internal clear VS compile: {e}");
         VK_ERROR_UNKNOWN
     })?;
     let ps = compile_pixel(&words(CLEAR_PS), "main", &Spec::default(), &layout).map_err(|e| {
-        eprintln!("[stel-vk] internal clear PS compile: {e}");
+        say!("internal clear PS compile: {e}");
         VK_ERROR_UNKNOWN
     })?;
     let codes = upload_pair(dev, [&vs.code, &ps.code])?;
@@ -104,7 +104,7 @@ fn clear_pipeline(dev: &Device) -> Result<Held<GraphicsPipeline>, VkResult> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Copy {
+pub enum Copy {
     BufferToImage,
     ImageToBuffer,
     ImageToImage,
@@ -172,7 +172,7 @@ fn copy_pipeline(dev: &Device, k: Copy) -> Result<Held<ComputePipeline>, VkResul
         WaveSize::W32,
     )
     .map_err(|e| {
-        eprintln!("[stel-vk] internal copy shader compile: {e}");
+        say!("internal copy shader compile: {e}");
         VK_ERROR_UNKNOWN
     })?;
     let code = upload_code(dev, &shader.code)?;
@@ -279,7 +279,7 @@ pub(crate) fn clear_draws(
 
 /// Clear `area` of `layers` of `r`'s targets, each layer with a draw of
 /// its own. Views are cleared as they are drawn to, and name no layers.
-pub(crate) fn record_clear(
+pub fn record_clear(
     c: &mut CommandBuffer,
     r: &Rendering,
     area: VkRect2D,
@@ -620,7 +620,7 @@ pub(crate) fn buffer_copies(bpe: u32) -> bool {
     raw(bpe).is_some()
 }
 
-fn buffer_image<'a>(
+pub fn buffer_image<'a>(
     c: &mut CommandBuffer,
     k: Copy,
     img: &Image,
@@ -851,7 +851,7 @@ pub(crate) unsafe extern "system" fn cmd_blit_image2(
 /// sRGB destinations encode in the shader and store through their unorm
 /// counterpart. With a `scissor`, regions may reach past either image, and
 /// only the texels of both within it are written.
-fn blit_image<'a>(
+pub fn blit_image<'a>(
     c: &mut CommandBuffer,
     s: &Image,
     d: &Image,

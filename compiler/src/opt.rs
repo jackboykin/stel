@@ -1522,7 +1522,7 @@ fn emit_widened_load(
     out
 }
 
-pub(crate) fn single_of_half(h: u32) -> u32 {
+pub fn single_of_half(h: u32) -> u32 {
     let sign = (h & 0x8000) << 16;
     let exp = (h >> 10) & 31;
     let frac = h & 0x3ff;

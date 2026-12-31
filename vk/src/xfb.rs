@@ -15,7 +15,7 @@ use super::vertex::Bound;
 use super::vk_defs::VK_ERROR_UNKNOWN;
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Xfb {
+pub struct Xfb {
     pub bound: [Bound; XFB_BUFFERS],
     /// The state block, from the first begin on.
     state: Option<u64>,

@@ -206,7 +206,7 @@ unsafe fn presentable(
         match conn.buffer(fd, plane) {
             Ok(b) => p.buffer = Some(b),
             Err(why) => {
-                eprintln!("[stel-vk] showing a swapchain image: {why}");
+                say!("showing a swapchain image: {why}");
                 return Err(VK_ERROR_INITIALIZATION_FAILED);
             }
         }
@@ -222,9 +222,7 @@ impl Create<VkSwapchainCreateInfoKHR> for Swapchain {
         if let Some(why) = refusal(info, &offered) {
             let asked = (info.imageFormat, info.imageColorSpace);
             let offered: Vec<_> = offered.iter().map(|f| (f.format, f.colorSpace)).collect();
-            eprintln!(
-                "[stel-vk] vkCreateSwapchainKHR: {why} (asked {asked:?}, offered {offered:?})"
-            );
+            say!("vkCreateSwapchainKHR: {why} (asked {asked:?}, offered {offered:?})");
             return Err(VK_ERROR_INITIALIZATION_FAILED);
         }
         let shown = FORMATS.iter().find(|s| s.format == info.imageFormat);

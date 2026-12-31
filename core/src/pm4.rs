@@ -418,11 +418,11 @@ impl<'a> Pm4Builder<'a> {
         copies: impl IntoIterator<Item = DmaCopy>,
     ) -> Result<(), Error> {
         self.put(&acquire_mem_gcr_for(kind, Self::L2_OUT))?;
-        let mut copies = copies.into_iter().peekable();
+        let mut copies = copies.into_iter().flat_map(DmaCopy::pieces).peekable();
         while let Some(c) = copies.next() {
             // A compute queue always syncs, and the bit is reserved there.
             let sync = kind == QueueKind::Graphics && copies.peek().is_none();
-            self.dma_data(c.dst, c.src, c.bytes, c.fill, sync)?;
+            self.dma_data(c.dst, c.src, c.bytes as u32, c.fill, sync)?;
         }
         self.put(&acquire_mem_gcr_for(kind, Self::L2_THROUGH))
     }
@@ -589,8 +589,23 @@ const _: () = assert!(MAX_GFX_QUEUE_SLOTS <= 1 << u8::BITS);
 pub struct DmaCopy {
     pub dst: u64,
     pub src: u64,
-    pub bytes: u32,
+    pub bytes: u64,
     pub fill: bool,
+}
+
+impl DmaCopy {
+    /// What one packet's 26 bits of byte count hold, in whole dwords.
+    const MOST: u64 = (1 << 26) - 4;
+
+    fn pieces(self) -> impl Iterator<Item = Self> {
+        let starts = (0..self.bytes).step_by(Self::MOST as usize);
+        starts.map(move |done| Self {
+            dst: self.dst + done,
+            src: if self.fill { self.src } else { self.src + done },
+            bytes: (self.bytes - done).min(Self::MOST),
+            fill: self.fill,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

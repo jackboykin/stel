@@ -92,7 +92,7 @@ fn draw_resources(c: &mut CommandBuffer) -> Result<DrawResources, Refusal> {
     })
 }
 
-pub(crate) fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
+pub fn record_draw_on(c: &mut CommandBuffer, draw: Draw) {
     let mut res = match draw_resources(c) {
         Ok(res) => res,
         Err((r, why)) => return c.fail(r, why),
@@ -546,7 +546,7 @@ pub(crate) unsafe extern "system" fn cmd_begin_rendering(
 
 /// What was drawn leaves the colour and depth caches, so that whatever comes
 /// next can read it: a later subpass as much as a copy.
-pub(crate) fn end_rendering_on(c: &mut CommandBuffer) {
+pub fn end_rendering_on(c: &mut CommandBuffer) {
     let ended = c.state.rendering.take();
     c.emit(|p| p.graphics_barrier());
     if let Some(r) = ended {

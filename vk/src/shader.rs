@@ -14,7 +14,7 @@ use stel_core::error::{Error, ErrorKind};
 use super::blend::{Attachment, Blend};
 use super::depth::{DepthBias, DepthStencil, StencilFace};
 use super::descriptor::SetLayout;
-use super::device::Device;
+use super::device::{Device, Owned};
 use super::draw::{DrawState, Multisample, Raster};
 use super::handle::{Create, dispatchable, drop_handle, handle, new_handle, slice, slice_mut};
 use super::instance::chained;
@@ -129,7 +129,7 @@ fn regs_asked() -> Regs {
             return Regs::default();
         };
         Regs::parse(&text).unwrap_or_else(|| {
-            eprintln!("[stel-vk] STEL_REGS={text}: not <sgprs>,<vgprs>");
+            say!("STEL_REGS={text}: not <sgprs>,<vgprs>");
             Regs::default()
         })
     })
@@ -175,12 +175,12 @@ pub(crate) struct ComputePipeline {
     pub code: Chunk,
 }
 
-pub(crate) struct Held<T>(*const T);
+pub struct Held<T>(*const T);
 
 impl<T> Held<T> {
     /// # Safety
     /// `pipe` outlives every recording this is held by.
-    pub(crate) unsafe fn new(pipe: &T) -> Self {
+    pub unsafe fn new(pipe: &T) -> Self {
         Self(pipe)
     }
 }
@@ -207,7 +207,7 @@ impl<T> core::ops::Deref for Held<T> {
     }
 }
 
-pub(crate) struct GraphicsPipeline {
+pub struct GraphicsPipeline {
     pub vs: VertexShader,
     pub vs_code: Chunk,
     pub ps: PixelShader,
@@ -224,7 +224,29 @@ struct Split {
     built: OnceLock<Result<Box<GraphicsPipeline>, VkResult>>,
 }
 
+impl Split {
+    fn new(vertex: ShaderKey, split_inputs: u32) -> Option<Self> {
+        let built = OnceLock::new();
+        (split_inputs != 0).then(|| Self {
+            vertex: ShaderKey {
+                split_inputs,
+                ..vertex
+            },
+            built,
+        })
+    }
+}
+
 impl GraphicsPipeline {
+    fn codes(&self) -> impl Iterator<Item = Chunk> {
+        let split = self
+            .split
+            .as_ref()
+            .and_then(|s| s.built.get()?.as_ref().ok());
+        let split = split.map(|split| split.vs_code);
+        [self.vs_code, self.ps_code].into_iter().chain(split)
+    }
+
     pub(crate) fn new([vs_code, ps_code]: [Chunk; 2], vs: VertexShader, ps: PixelShader) -> Self {
         Self {
             vs,
@@ -257,6 +279,39 @@ impl GraphicsPipeline {
         let built = built.as_deref().map_err(|&r| r)?;
         // SAFETY: it lives as long as `self`, which holds it.
         Ok(Some((vertex.split_inputs, unsafe { Held::new(built) })))
+    }
+}
+
+pub struct OwnedPipeline {
+    dev: Arc<Owned>,
+    pipe: GraphicsPipeline,
+}
+
+impl core::ops::Deref for OwnedPipeline {
+    type Target = GraphicsPipeline;
+    fn deref(&self) -> &GraphicsPipeline {
+        &self.pipe
+    }
+}
+
+impl Drop for OwnedPipeline {
+    fn drop(&mut self) {
+        self.pipe.codes().for_each(|code| self.dev.free(code));
+    }
+}
+
+impl OwnedPipeline {
+    pub fn new(
+        dev: &Arc<Owned>,
+        [vertex, fragment]: [&[u32]; 2],
+        layout: &PipelineLayoutDesc,
+    ) -> Result<Arc<Self>, VkResult> {
+        let maker = Maker { dev, cache: None };
+        let key = |spirv| ShaderKey::new(Stage::main(spirv, WaveSize::W32), layout.clone());
+        Ok(Arc::new(Self {
+            dev: Arc::clone(dev),
+            pipe: maker.stages(key(vertex), key(fragment), u32::MAX, false)?,
+        }))
     }
 }
 
@@ -443,7 +498,7 @@ impl Maker<'_> {
             }
         }
         let shader = refusing(|| S::compile(&key)).map_err(|e| {
-            eprintln!("[stel-vk] compiler ({}): {e}", S::STAGE);
+            say!("compiler ({}): {e}", S::STAGE);
             VK_ERROR_UNKNOWN
         })?;
         for cache in self.cache.into_iter().chain([&self.dev.shader_cache]) {
@@ -494,13 +549,13 @@ impl Maker<'_> {
                 VK_SHADER_STAGE_GEOMETRY_BIT => geometry = Some(Box::new(stage)),
                 VK_SHADER_STAGE_FRAGMENT_BIT => pixel = Some(stage),
                 other => {
-                    eprintln!("[stel-vk] unsupported graphics shader stage 0x{other:x}");
+                    say!("unsupported graphics shader stage 0x{other:x}");
                     return Err(VK_ERROR_UNKNOWN);
                 }
             }
         }
         let Some(mut vertex) = vertex else {
-            eprintln!("[stel-vk] graphics pipeline missing vertex stage");
+            say!("graphics pipeline missing vertex stage");
             return Err(VK_ERROR_UNKNOWN);
         };
         vertex.geometry = geometry;
@@ -511,33 +566,40 @@ impl Maker<'_> {
                 ShaderKey::new(nothing, PipelineLayoutDesc::default())
             }
         };
-        let (_, ps) = self.shader::<PixelShader>(pixel, cached)?;
-        let vertex = ShaderKey {
-            primitive_id: ps.primitive_id(),
-            ..ShaderKey::new(vertex, layout)
-        };
-        let (vertex, vs) = self.shader::<VertexShader>(vertex, cached)?;
         // SAFETY: as above.
         let (mut draw, dynamic) = unsafe { draw_state(info) }?;
+        let vertex = ShaderKey::new(vertex, layout);
+        let made = self.stages(vertex, pixel, draw.vertex_input.may_hang(), cached)?;
         // A shader that names its sample shades every one of them.
-        if ps.per_sample {
+        if made.ps.per_sample {
             draw.multisample.min_sample_shading = 1.0;
         }
-        let split_inputs = draw.vertex_input.may_hang() & vs.inputs;
-        let split = (split_inputs != 0).then(|| Split {
-            vertex: ShaderKey {
-                split_inputs,
-                ..vertex
-            },
-            built: OnceLock::new(),
-        });
-        let codes = upload_pair(self.dev, [&vs.code, &ps.code])?;
         Ok(Pipeline::Graphics(Box::new(GraphicsPipeline {
             draw,
             dynamic,
+            ..made
+        })))
+    }
+
+    fn stages(
+        &self,
+        vertex: ShaderKey,
+        pixel: ShaderKey,
+        may_hang: u32,
+        cached: bool,
+    ) -> Result<GraphicsPipeline, VkResult> {
+        let (_, ps) = self.shader::<PixelShader>(pixel, cached)?;
+        let vertex = ShaderKey {
+            primitive_id: ps.primitive_id(),
+            ..vertex
+        };
+        let (vertex, vs) = self.shader::<VertexShader>(vertex, cached)?;
+        let split = Split::new(vertex, may_hang & vs.inputs);
+        let codes = upload_pair(self.dev, [&vs.code, &ps.code])?;
+        Ok(GraphicsPipeline {
             split,
             ..GraphicsPipeline::new(codes, vs, ps)
-        })))
+        })
     }
 
     /// Fills in `out`, a pipeline an info, or null where one was not made.
@@ -586,7 +648,7 @@ unsafe fn bounded(layout: VkPipelineLayout) -> Result<PipelineLayoutDesc, VkResu
     let sets = layout.sets.len();
     if layout.push_bytes > MAX_PUSH_CONSTANT_BYTES || sets > MAX_BOUND_SETS as usize {
         let bytes = layout.push_bytes;
-        eprintln!("[stel-vk] a pipeline layout of {sets} sets and {bytes} push bytes");
+        say!("a pipeline layout of {sets} sets and {bytes} push bytes");
         return Err(VK_ERROR_UNKNOWN);
     }
     Ok(layout.to_compiler_desc())
@@ -749,7 +811,7 @@ unsafe fn draw_state(info: &VkGraphicsPipelineCreateInfo) -> Result<(DrawState, 
         let dynamic = match dynamic::mask(states) {
             Ok(m) => m,
             Err(s) => {
-                eprintln!("[stel-vk] dynamic state {s} is not kept");
+                say!("dynamic state {s} is not kept");
                 return Err(VK_ERROR_UNKNOWN);
             }
         };
@@ -861,13 +923,7 @@ pub(crate) unsafe extern "system" fn destroy_pipeline(
             let dev = dispatchable::<Device>(h);
             match pipe {
                 Pipeline::Compute(c) => dev.free(c.code),
-                Pipeline::Graphics(g) => {
-                    dev.free(g.vs_code);
-                    dev.free(g.ps_code);
-                    if let Some(Ok(split)) = g.split.and_then(|s| s.built.into_inner()) {
-                        dev.free(split.vs_code);
-                    }
-                }
+                Pipeline::Graphics(g) => g.codes().for_each(|code| dev.free(code)),
             }
         }
     }

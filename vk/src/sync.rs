@@ -18,7 +18,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::collections::BTreeMap;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
@@ -41,11 +41,21 @@ use super::vk_defs::{
 /// How long a sleep on one queue lasts when the wait can also end elsewhere.
 const SLICE_NS: u64 = 1_000_000;
 
+pub fn now_ns() -> u64 {
+    static FIRST: OnceLock<Instant> = OnceLock::new();
+    FIRST.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
 #[derive(Clone, Copy)]
-pub(crate) struct Point {
+pub struct Point {
     queue: *const Queue,
     seq: u64,
 }
+
+// SAFETY: a queue is reached through its own locks.
+unsafe impl Send for Point {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for Point {}
 
 impl Point {
     pub(crate) fn new(queue: &Queue, seq: u64) -> Point {
@@ -53,23 +63,23 @@ impl Point {
     }
 
     fn queue(&self) -> &Queue {
-        // SAFETY: a device's queues outlive the fences and semaphores made
-        // on it, which are all that keep a point.
+        // SAFETY: a device's queues live as long as it does, and whoever
+        // keeps a point lets go of it before the device.
         unsafe { &*self.queue }
     }
 
-    pub(crate) fn done(&self) -> bool {
+    pub fn done(&self) -> bool {
         self.queue().completed() >= Some(self.seq)
     }
 
-    pub(crate) fn file(&self) -> Result<File, Error> {
+    pub fn file(&self) -> Result<File, Error> {
         let q = self.queue();
         let fd = q.device().shared.card().sync_file(&q.handle, self.seq)?;
         // SAFETY: a new descriptor, which nothing else closes.
         Ok(unsafe { File::own(fd as i32) })
     }
 
-    pub(crate) fn wait(&self, timeout_ns: u64) -> Result<bool, VkResult> {
+    pub fn wait(&self, timeout_ns: u64) -> Result<bool, VkResult> {
         self.queue().wait(self.seq, timeout_ns)
     }
 }

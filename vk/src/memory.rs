@@ -63,7 +63,7 @@ const PAGES: usize = (BLOCK_SIZE / PAGE) as usize;
 const WORDS: usize = PAGES / 64;
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Chunk {
+pub struct Chunk {
     pub va: u64,
     pub cpu: *mut u8,
     backing: Backing,
@@ -129,14 +129,14 @@ impl Chunk {
         }
     }
 
-    pub(crate) fn shared_memory(&self) -> Option<&Memory> {
+    pub fn shared_memory(&self) -> Option<&Memory> {
         match &self.backing {
             Backing::Shared(m) => Some(m),
             _ => None,
         }
     }
 
-    pub(crate) fn place(&self, at: u64) -> (u64, *mut u8) {
+    pub fn place(&self, at: u64) -> (u64, *mut u8) {
         assert!(at <= self.bytes());
         // SAFETY: `at` lies in the chunk.
         (self.va + at, unsafe { self.cpu.add(at as usize) })
@@ -156,12 +156,38 @@ impl Chunk {
         (0..dwords).map(word).collect()
     }
 
-    pub(crate) fn bytes(&self) -> u64 {
+    pub fn put(&self, at: u64, bytes: &[u8]) {
+        assert!(at + bytes.len() as u64 <= self.bytes());
+        // SAFETY: the bytes lie in the chunk.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.place(at).1, bytes.len());
+        }
+    }
+
+    /// None where the host has no room for them.
+    pub fn get(&self, at: u64, len: usize) -> Option<Vec<u8>> {
+        assert!(at + len as u64 <= self.bytes());
+        let mut out = room_for(len)?;
+        // SAFETY: the bytes lie in the chunk, and `out` has room for them.
+        unsafe {
+            core::ptr::copy_nonoverlapping(self.place(at).1, out.as_mut_ptr(), len);
+            out.set_len(len);
+        }
+        Some(out)
+    }
+
+    pub fn bytes(&self) -> u64 {
         match self.backing {
             Backing::Own { mem, .. } | Backing::Shared(mem) => mem.bytes,
             Backing::Carved { count, .. } => count as u64 * PAGE,
         }
     }
+}
+
+pub fn room_for<T>(n: usize) -> Option<Vec<T>> {
+    let mut room = Vec::new();
+    room.try_reserve_exact(n).ok()?;
+    Some(room)
 }
 
 struct Slab {
@@ -347,7 +373,7 @@ fn release_blocks(
             if e.kind == ErrorKind::Lost {
                 result = Err(e);
             } else {
-                eprintln!("[stel-vk] releasing block at {va:#x}: {e}");
+                say!("releasing block at {va:#x}: {e}");
             }
         }
     }

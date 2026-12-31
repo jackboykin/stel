@@ -5,7 +5,7 @@ pub(crate) mod draw;
 pub(crate) mod export;
 pub(crate) mod preamble;
 pub(crate) mod regs;
-pub(crate) mod view;
+pub mod view;
 
 use stel_core::error::Error;
 use stel_core::gc::v12_0_regs as r;

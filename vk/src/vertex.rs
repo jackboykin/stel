@@ -10,14 +10,14 @@ use super::vk_defs::{
 };
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Attribute {
+pub struct Attribute {
     pub binding: u32,
     pub format: VkFormat,
     pub offset: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct VertexInput {
+pub struct VertexInput {
     pub attributes: [Option<Attribute>; MAX_VERTEX_ATTRIBS as usize],
     pub strides: [u32; MAX_VBS as usize],
     /// Bit `b` set: binding `b` advances per instance.
@@ -79,13 +79,13 @@ impl VertexInput {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-pub(crate) struct Bound {
+pub struct Bound {
     pub va: u64,
     pub bytes: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct IndexBuffer {
+pub struct IndexBuffer {
     pub va: u64,
     pub bytes: u64,
     pub ty: VkIndexType,

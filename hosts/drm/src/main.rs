@@ -2677,7 +2677,7 @@ fn stage_compute() -> Result<(), Fail> {
     let copy = DmaCopy {
         dst: buf.va + dst_off as u64,
         src,
-        bytes: (magic.len() * 4) as u32,
+        bytes: magic.len() as u64 * 4,
         fill: false,
     };
     let ib = record(&mut card, &buf, |p| {

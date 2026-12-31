@@ -3,6 +3,8 @@
 //! Conversions" and "Floating Point Computation"; textures, "sRGB to Linear
 //! Conversion" inverted, and "Shared Exponent to RGB" inverted).
 
+use stel_core::gc::v12_0_rsrc::Swizzle;
+
 use super::format::{Number, format};
 use super::vk_defs::{VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, VkFormat};
 
@@ -11,19 +13,29 @@ pub(crate) fn texel(vk: VkFormat, rgba: [u32; 4]) -> Option<[u32; 4]> {
         return Some([shared_exponent(rgba.map(f32::from_bits)), 0, 0, 0]);
     }
     let f = format(vk)?;
+    let bits = encode(&f.channels, f.swizzle, f.srgb, rgba);
+    Some(core::array::from_fn(|k| (bits >> (32 * k)) as u32))
+}
+
+pub fn encode(
+    channels: &[(Number, u8); 4],
+    swizzle: [Swizzle; 4],
+    srgb: bool,
+    rgba: [u32; 4],
+) -> u128 {
     let mut bits = 0u128;
     let mut at = 0;
-    for (i, &(number, width)) in f.channels.iter().enumerate() {
+    for (i, &(number, width)) in channels.iter().enumerate() {
         let width = u32::from(width);
-        let component = f.swizzle.iter().position(|&s| usize::from(s) == i);
+        let component = swizzle.iter().position(|&s| usize::from(s) == i);
         if let Some(c) = component {
-            let srgb = f.srgb && c < 3;
+            let srgb = srgb && c < 3;
             let v = channel(number, width, srgb, rgba[c]);
             bits |= u128::from(v & mask(width)) << at;
         }
         at += width;
     }
-    Some(core::array::from_fn(|k| (bits >> (32 * k)) as u32))
+    bits
 }
 
 fn mask(width: u32) -> u32 {

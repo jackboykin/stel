@@ -8,7 +8,7 @@ use stel_core::pm4::{DmaCopy, FenceSignal, Pm4Builder, QueueKind, release_mem_fe
 use super::arena::Arena;
 use super::decode::{self, Coded, Coding, Decode, Parameters, Picture, VideoSession};
 use super::descriptor::{self, Set};
-use super::device::Device;
+use super::device::{Device, Owned};
 use super::draw::{Draw, DrawState, Rendering, Tail};
 use super::event::Event;
 use super::gfx12::dispatch::{DispatchShader, Grid, Groups, ScratchRing, emit_dispatch};
@@ -26,7 +26,7 @@ use super::physical::{COMPUTE_FAMILY, MAX_BOUND_SETS, VIDEO_FAMILY};
 use super::query::{QueryTrack, QueryWrite, end_occlusion, write_timestamp};
 use super::render::record_draw_on;
 use super::resource::{Buffer, Image};
-use super::shader::{ComputePipeline, GraphicsPipeline, Held, Pipeline};
+use super::shader::{ComputePipeline, GraphicsPipeline, Held, OwnedPipeline, Pipeline};
 use super::state_defs::MAX_VBS;
 use super::sync::Point;
 use super::vertex::{Bound, IndexBuffer};
@@ -59,7 +59,7 @@ use super::xfb::Xfb;
 use super::{dynamic, report};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CmdKind {
+pub enum CmdKind {
     Graphics,
     Compute,
     Video,
@@ -92,11 +92,11 @@ pub(crate) struct CommandPool {
     buffers: Vec<VkCommandBuffer>,
 }
 
-pub(crate) type BoundSets = [u64; MAX_BOUND_SETS as usize];
+pub type BoundSets = [u64; MAX_BOUND_SETS as usize];
 
 #[derive(Clone, Copy)]
-pub(crate) struct State {
-    pub compute: Option<Held<ComputePipeline>>,
+pub struct State {
+    pub(crate) compute: Option<Held<ComputePipeline>>,
     pub graphics: Option<Held<GraphicsPipeline>>,
     pub push: [u8; MAX_PUSH_CONSTANT_BYTES as usize],
     pub graphics_sets: BoundSets,
@@ -164,7 +164,7 @@ struct Late {
 /// The state bound, and the copy the last late command kept of it, which
 /// serves the next ones until something is bound again.
 #[derive(Default)]
-pub(crate) struct Tracked {
+pub struct Tracked {
     state: State,
     kept: Option<Arc<State>>,
 }
@@ -189,20 +189,24 @@ impl core::ops::DerefMut for Tracked {
     }
 }
 
-pub(crate) struct CommandBuffer {
+type Kept = Arc<dyn Send + Sync>;
+
+pub struct CommandBuffer {
     device: *const Device,
+    owner: Option<Arc<Owned>>,
+    kept: Vec<Kept>,
     pub kind: CmdKind,
     secondary: bool,
     /// A secondary all inside a pass or a rendering that the primary
     /// executing it began.
     continues: bool,
     late: Vec<Late>,
-    pub pass: Option<InPass>,
+    pub(crate) pass: Option<InPass>,
     ibs: Vec<IndirectBuffer>,
     arena: Arena,
     pub state: Tracked,
     known: Option<Box<Known>>,
-    pub tail: Option<Tail>,
+    pub(crate) tail: Option<Tail>,
     /// Pending `compute_acquire(invalidate_l0)` paired with a `compute_release`
     /// already emitted, deferred so upcoming compute register writes overlap
     /// with draining waves.
@@ -224,8 +228,9 @@ unsafe impl Send for CommandBuffer {}
 /// submitted: by its buffers taking their place in the order. Between them
 /// go the commands of a secondary that waited for the rendering, which the
 /// primary records as its own.
-pub(crate) struct Ended {
+pub struct Ended {
     device: *const Device,
+    kept: Vec<Kept>,
     pub ibs: Vec<IndirectBuffer>,
     arena: Arena,
     scratch: Vec<Arc<Chunk>>,
@@ -242,6 +247,10 @@ unsafe impl Send for Ended {}
 unsafe impl Sync for Ended {}
 
 impl Ended {
+    pub fn point(&self) -> Option<Point> {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(crate) fn queued(&self) {
         for w in &self.query_writes {
             w.track.queued(w.first, w.count);
@@ -281,11 +290,10 @@ impl Ended {
         let arena = core::mem::take(&mut self.arena);
         let scratch = core::mem::take(&mut self.scratch);
         if let Err(r) = last.take().map_or(Ok(true), |p| p.wait(u64::MAX)) {
-            eprintln!(
-                "[stel-vk] lost the queue while freeing a command buffer ({r}); its memory stays reserved"
-            );
+            say!("lost the queue while freeing a command buffer ({r}); its memory stays reserved");
             return Arena::default();
         }
+        self.kept.clear();
         for r in scratch {
             // SAFETY: see the Send impl.
             unsafe { (*self.device).release_scratch(r) };
@@ -311,6 +319,72 @@ impl Drop for CommandBuffer {
 }
 
 impl CommandBuffer {
+    pub fn owned(device: &Arc<Owned>) -> Self {
+        let mut c = Self::new(&raw const ***device, CmdKind::Graphics, false);
+        c.owner = Some(Arc::clone(device));
+        c
+    }
+
+    fn new(device: *const Device, kind: CmdKind, secondary: bool) -> Self {
+        Self {
+            device,
+            owner: None,
+            kept: Vec::new(),
+            kind,
+            secondary,
+            continues: false,
+            late: Vec::new(),
+            pass: None,
+            ibs: Vec::new(),
+            arena: Arena::default(),
+            state: Tracked::default(),
+            known: None,
+            tail: None,
+            pending_compute: None,
+            scratch: Vec::new(),
+            query_writes: Vec::new(),
+            executed: Vec::new(),
+            ended: None,
+            coding: None,
+            error: None,
+        }
+    }
+
+    pub fn end(&mut self) -> Result<Arc<Ended>, VkResult> {
+        self.close_run()?;
+        let ended = Arc::new(Ended {
+            device: self.device,
+            kept: core::mem::take(&mut self.kept),
+            ibs: core::mem::take(&mut self.ibs),
+            arena: core::mem::take(&mut self.arena),
+            scratch: core::mem::take(&mut self.scratch),
+            query_writes: core::mem::take(&mut self.query_writes),
+            executed: core::mem::take(&mut self.executed),
+            late: core::mem::take(&mut self.late),
+            last: Mutex::new(None),
+        });
+        self.ended = Some(Arc::clone(&ended));
+        Ok(ended)
+    }
+
+    pub fn point(&self) -> Option<Point> {
+        self.ended.as_ref()?.point()
+    }
+
+    pub fn keep<T: Send + Sync + 'static>(&mut self, x: &Arc<T>) {
+        let at = Arc::as_ptr(x).cast::<()>();
+        let same = |k: &Kept| Arc::as_ptr(k).cast::<()>() == at;
+        if !self.kept.iter().rev().take(16).any(same) {
+            self.kept.push(Arc::<T>::clone(x));
+        }
+    }
+
+    pub fn bind(&mut self, pipe: &Arc<OwnedPipeline>) {
+        self.keep(pipe);
+        // SAFETY: the recording keeps it alive.
+        self.state.graphics = Some(unsafe { Held::new(pipe) });
+    }
+
     pub(crate) fn device(&self) -> &Device {
         // SAFETY: see the Send impl.
         unsafe { &*self.device }
@@ -334,7 +408,7 @@ impl CommandBuffer {
         });
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         if let Some(e) = self.ended.take().and_then(Arc::into_inner) {
             self.arena = e.retire();
         }
@@ -352,6 +426,7 @@ impl CommandBuffer {
         self.query_writes.clear();
         self.executed.clear();
         self.late.clear();
+        self.kept.clear();
         self.continues = false;
         self.ibs.clear();
         *self.state = State::default();
@@ -473,7 +548,7 @@ impl CommandBuffer {
         self.emit_raw(f);
     }
 
-    pub(crate) fn emit_full_barrier(&mut self) {
+    pub fn emit_full_barrier(&mut self) {
         match self.kind {
             CmdKind::Video => {}
             CmdKind::Compute => self.emit(|p| p.mec_barrier(Pm4Builder::EVERY_CACHE)),
@@ -489,7 +564,7 @@ impl CommandBuffer {
         }
     }
 
-    pub(crate) fn emit_cp_dma(&mut self, copies: impl IntoIterator<Item = DmaCopy>) {
+    pub fn emit_cp_dma(&mut self, copies: impl IntoIterator<Item = DmaCopy>) {
         let kind = self.kind.pm4_kind();
         self.emit(|p| p.cp_dma_for(kind, copies));
     }
@@ -527,7 +602,14 @@ impl CommandBuffer {
         self.fill(bytes, |a| a.upload(bytes, align))
     }
 
-    pub(crate) fn upload_words(&mut self, words: &[u32]) -> Result<u64, VkResult> {
+    pub fn upload_bytes(&mut self, bytes: &[u8], align: u64) -> Result<u64, VkResult> {
+        let (va, cpu) = self.upload(bytes.len() as u64, align)?;
+        // SAFETY: the upload has room for them.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), cpu, bytes.len()) };
+        Ok(va)
+    }
+
+    pub fn upload_words(&mut self, words: &[u32]) -> Result<u64, VkResult> {
         let (va, cpu) = self.upload(words.len() as u64 * 4, UPLOAD_ALIGN)?;
         // SAFETY: the upload holds the words.
         unsafe { write_words(cpu, words) };
@@ -565,7 +647,7 @@ impl CommandBuffer {
 
     pub(crate) fn fail(&mut self, r: VkResult, why: &str) {
         if self.error.is_none() {
-            eprintln!("[stel-vk] recording: {why}");
+            say!("recording: {why}");
             self.error = Some(r);
         }
     }
@@ -652,26 +734,8 @@ pub(crate) unsafe extern "system" fn allocate_command_buffers(
     unsafe {
         let pool = handle_mut::<CommandPool>((*info).commandPool);
         for i in 0..(*info).commandBufferCount as usize {
-            let b = new_dispatchable(CommandBuffer {
-                device: pool.device,
-                kind: pool.kind,
-                secondary: (*info).level == VK_COMMAND_BUFFER_LEVEL_SECONDARY,
-                continues: false,
-                late: Vec::new(),
-                pass: None,
-                ibs: Vec::new(),
-                arena: Arena::default(),
-                state: Tracked::default(),
-                known: None,
-                tail: None,
-                pending_compute: None,
-                scratch: Vec::new(),
-                query_writes: Vec::new(),
-                executed: Vec::new(),
-                ended: None,
-                coding: None,
-                error: None,
-            });
+            let secondary = (*info).level == VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+            let b = new_dispatchable(CommandBuffer::new(pool.device, pool.kind, secondary));
             pool.buffers.push(b);
             *out.add(i) = b;
         }
@@ -721,27 +785,10 @@ pub(crate) unsafe extern "system" fn reset_command_buffer(
 
 pub(crate) unsafe extern "system" fn end_command_buffer(h: VkCommandBuffer) -> VkResult {
     // SAFETY: this driver's command buffer.
-    let c = unsafe { cb(h) };
-    if let Err(r) = c.close_run() {
-        return r;
+    match unsafe { cb(h) }.end() {
+        Ok(_) => VK_SUCCESS,
+        Err(r) => r,
     }
-    let arena = core::mem::take(&mut c.arena);
-    let ibs = core::mem::take(&mut c.ibs);
-    let scratch = core::mem::take(&mut c.scratch);
-    let query_writes = core::mem::take(&mut c.query_writes);
-    let executed = core::mem::take(&mut c.executed);
-    let late = core::mem::take(&mut c.late);
-    c.ended = Some(Arc::new(Ended {
-        device: c.device,
-        ibs,
-        arena,
-        scratch,
-        query_writes,
-        executed,
-        late,
-        last: Mutex::new(None),
-    }));
-    VK_SUCCESS
 }
 
 /// With `STEL_DUMP_IB` naming a directory, the queue preamble and every
@@ -761,7 +808,7 @@ pub(crate) fn asked(var: &str) -> bool {
     std::env::var_os(var).is_some()
 }
 
-pub(crate) fn said(var: &str) -> Option<String> {
+pub fn said(var: &str) -> Option<String> {
     std::env::var(var).ok()
 }
 
@@ -772,7 +819,7 @@ pub(crate) fn dump(var: &str, made: impl FnOnce() -> Vec<(String, Vec<u8>)>) {
     for (name, bytes) in made() {
         let path = std::path::Path::new(&dir).join(name);
         if let Err(e) = std::fs::write(&path, bytes) {
-            eprintln!("[stel-vk] dump {}: {e}", path.display());
+            say!("dump {}: {e}", path.display());
         }
     }
 }
@@ -780,10 +827,6 @@ pub(crate) fn dump(var: &str, made: impl FnOnce() -> Vec<(String, Vec<u8>)>) {
 /// Everything uploaded starts on a descriptor slot, which also meets the
 /// shader's scalar loads.
 const UPLOAD_ALIGN: u64 = descriptor::SLOT;
-
-/// CP dma moves at most this many bytes per packet (`nvd.h`: 26-bit count),
-/// rounded down to dwords.
-const DMA_MAX: u64 = ((1 << 26) - 1) & !3;
 
 pub(crate) unsafe extern "system" fn cmd_fill_buffer(
     h: VkCommandBuffer,
@@ -799,17 +842,12 @@ pub(crate) unsafe extern "system" fn cmd_fill_buffer(
     } else {
         size
     };
-    let chunks = (0..size).step_by(DMA_MAX as usize);
-    let fills = chunks.map(|done| {
-        let n = (size - done).min(DMA_MAX);
-        DmaCopy {
-            dst: b.va + offset + done,
-            src: data as u64,
-            bytes: n as u32,
-            fill: true,
-        }
-    });
-    c.emit_cp_dma(fills);
+    c.emit_cp_dma([DmaCopy {
+        dst: b.va + offset,
+        src: data.into(),
+        bytes: size,
+        fill: true,
+    }]);
 }
 
 pub(crate) unsafe extern "system" fn cmd_copy_buffer(
@@ -841,16 +879,11 @@ fn copy_buffer<'a>(
     d: &Buffer,
     regions: impl Iterator<Item = &'a VkBufferCopy>,
 ) {
-    c.emit_cp_dma(regions.flat_map(|r| {
-        (0..r.size).step_by(DMA_MAX as usize).map(move |done| {
-            let len = (r.size - done).min(DMA_MAX);
-            DmaCopy {
-                dst: d.va + r.dstOffset + done,
-                src: s.va + r.srcOffset + done,
-                bytes: len as u32,
-                fill: false,
-            }
-        })
+    c.emit_cp_dma(regions.map(|r| DmaCopy {
+        dst: d.va + r.dstOffset,
+        src: s.va + r.srcOffset,
+        bytes: r.size,
+        fill: false,
     }));
 }
 
@@ -876,7 +909,7 @@ pub(crate) unsafe extern "system" fn cmd_update_buffer(
     c.emit_cp_dma([DmaCopy {
         dst: to,
         src: from,
-        bytes: size as u32,
+        bytes: size,
         fill: false,
     }]);
 }

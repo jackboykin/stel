@@ -76,10 +76,7 @@ fn dim(image: Dim, view: VkImageViewType, layers: u32, samples: u32, storage: bo
     }
 }
 
-pub(crate) fn image_view(
-    img: &Image,
-    info: &VkImageViewCreateInfo,
-) -> Result<ImageView, &'static str> {
+pub fn image_view(img: &Image, info: &VkImageViewCreateInfo) -> Result<ImageView, &'static str> {
     let range = &info.subresourceRange;
     // A view of a whole multi-planar image names its picture for the video
     // block. Nothing samples it, which would need a sampler conversion.
@@ -200,7 +197,7 @@ fn lod_fixed(lod: f32) -> i32 {
 /// A sampler's fields by radv's rules (`radv_make_sampler_descriptor`).
 /// `conformant` is the card's own coordinate truncation, under which every
 /// sampler may truncate; otherwise only nearest-only samplers do.
-pub(crate) fn sampler(
+pub fn sampler(
     s: &VkSamplerCreateInfo,
     reduction: VkSamplerReductionMode,
     conformant: bool,

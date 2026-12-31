@@ -135,7 +135,7 @@ pub(crate) unsafe fn slice_mut<'a, T>(p: *mut T, n: impl Count) -> &'a mut [T] {
 
 /// # Safety
 /// `h` came from `new_dispatchable::<T>` and is live.
-pub(crate) unsafe fn dispatchable<'a, T>(h: *mut c_void) -> &'a T {
+pub unsafe fn dispatchable<'a, T>(h: *mut c_void) -> &'a T {
     // SAFETY: per the contract above.
     unsafe { &(*h.cast::<Dispatchable<T>>()).obj }
 }

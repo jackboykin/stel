@@ -23,7 +23,7 @@ use super::vk_defs::{
     VkSamplerReductionModeCreateInfo, VkSamplerYcbcrConversion, VkSamplerYcbcrConversionCreateInfo,
 };
 
-pub(crate) struct ImageView {
+pub struct ImageView {
     pub image: VkImage,
     pub vk_format: VkFormat,
     pub base_level: u32,
@@ -107,7 +107,7 @@ impl Create<VkImageViewCreateInfo> for ImageView {
     unsafe fn create(_h: VkDevice, info: &VkImageViewCreateInfo) -> Result<Self, VkResult> {
         // SAFETY: a valid info naming this driver's bound image.
         image_view(unsafe { handle::<Image>(info.image) }, info).map_err(|why| {
-            eprintln!("[stel-vk] vkCreateImageView: {why}");
+            say!("vkCreateImageView: {why}");
             VK_ERROR_FORMAT_NOT_SUPPORTED
         })
     }

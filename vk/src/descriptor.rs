@@ -679,12 +679,12 @@ pub(crate) unsafe extern "system" fn update_sets(
     unsafe {
         for i in 0..nw as usize {
             if let Err(why) = write(&*writes.add(i)) {
-                eprintln!("[stel-vk] vkUpdateDescriptorSets: {why}");
+                say!("vkUpdateDescriptorSets: {why}");
             }
         }
         for i in 0..nc as usize {
             if let Err(why) = copy(&*copies.add(i)) {
-                eprintln!("[stel-vk] vkUpdateDescriptorSets: {why}");
+                say!("vkUpdateDescriptorSets: {why}");
             }
         }
     }
@@ -749,7 +749,7 @@ pub(crate) unsafe extern "system" fn update_set_with_template(
                     pTexelBufferView: core::ptr::null(),
                 };
                 if let Err(why) = write(&w) {
-                    eprintln!("[stel-vk] vkUpdateDescriptorSetWithTemplate: {why}");
+                    say!("vkUpdateDescriptorSetWithTemplate: {why}");
                 }
                 continue;
             }
@@ -768,7 +768,7 @@ pub(crate) unsafe extern "system" fn update_set_with_template(
                     pTexelBufferView: at.cast(),
                 };
                 if let Err(why) = write(&w) {
-                    eprintln!("[stel-vk] vkUpdateDescriptorSetWithTemplate: {why}");
+                    say!("vkUpdateDescriptorSetWithTemplate: {why}");
                 }
             }
         }

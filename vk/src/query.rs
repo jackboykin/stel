@@ -26,7 +26,6 @@ use super::xfb;
 
 const NOT_READY: u64 = u64::MAX;
 const AVAIL_BIT: u64 = 1 << 63;
-const DMA_CHUNK: u64 = 1 << 24;
 
 #[derive(Clone, Copy, Default)]
 struct Slot {
@@ -38,12 +37,6 @@ struct Slot {
 pub(crate) struct QueryTrack {
     slots: Mutex<Vec<Slot>>,
 }
-
-// SAFETY: a device's queues outlive the query pools and command buffers made
-// on it, so every `Point` stored here stays valid while referenced.
-unsafe impl Send for QueryTrack {}
-// SAFETY: as above; all access goes through the mutex.
-unsafe impl Sync for QueryTrack {}
 
 impl QueryTrack {
     fn visit(&self, first: u32, count: u32, mut f: impl FnMut(&mut Slot)) {
@@ -444,18 +437,13 @@ pub(crate) unsafe extern "system" fn cmd_reset_query_pool(
         return;
     }
     let (at, bytes) = (pool.slot_va(first), u64::from(count) * pool.stride);
-    let fill = u64::from(pool.fill_word());
-    let fills = (0..bytes).step_by(DMA_CHUNK as usize).map(|done| {
-        let chunk = (bytes - done).min(DMA_CHUNK);
-        DmaCopy {
-            dst: at + done,
-            src: fill,
-            bytes: chunk as u32,
-            fill: true,
-        }
-    });
     c.emit_full_barrier();
-    c.emit_cp_dma(fills);
+    c.emit_cp_dma([DmaCopy {
+        dst: at,
+        src: pool.fill_word().into(),
+        bytes,
+        fill: true,
+    }]);
     c.emit_compute_barrier();
 }
 
@@ -498,17 +486,18 @@ pub(crate) fn write_timestamp(c: &mut CommandBuffer, p: VkQueryPool, query: u32)
         .state
         .rendering
         .map_or(1, |r| r.view_mask.count_ones().max(1));
+    stamp(c, (0..views).map(|k| pool.slot_va(query + k)));
+    c.note_query(&pool.track, query, views);
+}
+
+pub fn stamp(c: &mut CommandBuffer, vas: impl IntoIterator<Item = u64>) {
     c.emit(|p| {
         p.event_write(
             CS_PARTIAL_FLUSH,
             PACKET3_EVENT_WRITE__EVENT_INDEX__CS_PARTIAL_FLUSH,
         )?;
-        for k in 0..views {
-            p.write_timestamp(pool.slot_va(query + k))?;
-        }
-        Ok(())
+        vas.into_iter().try_for_each(|va| p.write_timestamp(va))
     });
-    c.note_query(&pool.track, query, views);
 }
 
 pub(crate) unsafe extern "system" fn cmd_copy_query_pool_results(

@@ -1,53 +1,59 @@
 use stel_vk_defs as vk_defs;
 
+macro_rules! say {
+    ($($what:tt)*) => { $crate::say("stel-vk", format_args!($($what)*)) };
+}
+
 mod advert;
 mod arena;
-mod blend;
-mod cmd;
+pub mod blend;
+pub mod cmd;
 mod decode;
-mod depth;
+pub mod depth;
 mod descriptor;
-mod device;
-mod draw;
+pub mod device;
+pub mod draw;
 mod dynamic;
 mod event;
-mod format;
+pub mod format;
 #[rustfmt::skip]
 mod format_caps_defs;
 #[rustfmt::skip]
 mod format_defs;
-mod gfx12;
-mod handle;
+pub mod gfx12;
+pub mod handle;
 mod icd;
 mod instance;
-mod internal;
-mod memory;
+pub mod internal;
+pub mod memory;
 #[rustfmt::skip]
 mod modifier_defs;
 mod pass;
-mod physical;
+pub mod physical;
 mod pipeline_cache;
 #[rustfmt::skip]
 mod preamble_defs;
-mod query;
-mod render;
-mod resource;
-mod shader;
+pub mod query;
+pub mod render;
+pub mod resource;
+pub mod shader;
 #[rustfmt::skip]
 mod state_defs;
 mod surface;
 mod swapchain;
-mod sync;
+pub mod sync;
 #[cfg(test)]
 mod testing;
-mod texel;
-mod vertex;
+pub mod texel;
+pub mod vertex;
 pub mod video;
 mod view;
 mod wayland;
 mod xfb;
 
+use core::fmt::Arguments;
 use core::sync::atomic::{AtomicBool, Ordering};
+use std::io::Write;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -96,7 +102,7 @@ unsafe extern "Rust" {
 pub struct Shared {
     calls: Mutex<Box<dyn Interface + Send>>,
     sleep: Option<Box<dyn Sleep + Send + Sync>>,
-    props: DeviceProps,
+    pub props: DeviceProps,
     host_bytes: u64,
     lost: AtomicBool,
     turn: sync::Turn,
@@ -117,7 +123,7 @@ impl Drop for Shared {
 }
 
 impl Shared {
-    fn open() -> Result<Arc<Self>, Error> {
+    pub fn open() -> Result<Arc<Self>, Error> {
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(shared) = open.upgrade().filter(|s| !s.is_lost()) {
             return Ok(shared);
@@ -211,5 +217,10 @@ impl Shared {
 }
 
 fn report(what: &str, e: &Error) {
-    eprintln!("[stel-vk] {what}: {e}");
+    say!("{what}: {e}");
+}
+
+/// Says it nowhere where standard error is gone, which `eprintln` panics at.
+pub fn say(who: &str, what: Arguments<'_>) {
+    writeln!(std::io::stderr(), "[{who}] {what}").ok();
 }
