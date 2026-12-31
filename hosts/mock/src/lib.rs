@@ -5,6 +5,7 @@
 //! cannot run is refused: memory nothing computed would otherwise be read as
 //! the card's answer.
 
+extern crate stel_gl;
 extern crate stel_vk;
 
 use std::collections::BTreeMap;

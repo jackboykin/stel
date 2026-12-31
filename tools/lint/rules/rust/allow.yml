@@ -1,4 +1,4 @@
-# The Vulkan table's names are Khronos's, and its extractor writes the one allow over them.
+# Khronos's tables keep its names, and each one's extractor writes the one allow over them.
 # Blind spot: an attribute a macro writes.
 id: allow
 language: rust
@@ -7,6 +7,8 @@ message: >-
   a lint switched off or a test skipped where it stands: cure what it found, or, when the lint
   is wrong for a whole build, say so once in that build's flags
 ignores:
+  - gl/src/egl_defs.rs
+  - gl/src/gl_defs.rs
   - vk/defs/src/defs.rs
 rule:
   any:

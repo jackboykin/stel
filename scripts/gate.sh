@@ -34,6 +34,8 @@ regs="python3 tools/extract-regs/extract.py --linux \$STEL_LINUX --check"
 mesa="python3 tools/extract-mesa/extract.py --mesa \$STEL_MESA --check"
 vk="python3 tools/extract-vk/extract.py --headers \$STEL_VULKAN_HEADERS --check"
 spirv="python3 tools/extract-spirv/extract.py --headers \$STEL_SPIRV_HEADERS --check"
+gl="python3 tools/extract-gl/extract.py --registry \$STEL_GL_REGISTRY --check"
+egl="python3 tools/extract-egl/extract.py --registry \$STEL_EGL_REGISTRY --check"
 isa="python3 tools/extract-isa/extract.py --isa \$STEL_AMD_ISA --check"
 av1="python3 tools/extract-av1/extract.py --spec \$STEL_AV1_SPEC --check"
 h264="python3 tools/extract-h264/extract.py --spec \$STEL_H264_SPEC --check"
@@ -42,8 +44,10 @@ vbios="cc -std=c11 -Wall -Werror -I \$STEL_LINUX/drivers/gpu/drm/amd/include -o 
 conform="STEL_UNPROVEN=1 cargo run --quiet --package stel-conform --"
 # The cts runs both wave sizes at once, each on half the cores: on all of
 # them, each case would take twice as long and the slowest would time out.
+# OpenGL ES comes after, one case in fifteen: of an even count, those that come
+# in pairs would all be of one shader stage.
 half=$(($(nproc) / 2))
-cts="tools/cts/run --jobs $half & w=\$!; tools/cts/run --wave64 --jobs $half && wait \$w"
+cts="tools/cts/run --jobs $half & w=\$!; tools/cts/run --wave64 --jobs $half && wait \$w && tools/cts/run --gles --every 15"
 
 steps() {
   cat << E
@@ -53,7 +57,7 @@ clippy|fast|CARGO_TARGET_DIR=target/clippy cargo clippy --workspace --all-target
 test|fast|scripts/tests.sh $O
 arm64|push|$arm64=core,alloc --target aarch64-unknown-none -p stel-core -p stel-compiler -p stel-sim -p stel-codec && $arm64=std --target aarch64-unknown-linux-gnu -p stel-compiler -p stel-vk
 object|push|nix build .#module.obj --out-link $O/module && cargo lint object $O/module-obj
-extract|push|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $spirv & s=\$!; $isa & i=\$!; $av1 & a=\$!; $h264 & h=\$!; $discovery && $vbios; d=\$?; wait \$r && wait \$m && wait \$v && wait \$s && wait \$i && wait \$a && wait \$h && [ \$d = 0 ]
+extract|push|$regs & r=\$!; $mesa & m=\$!; $vk & v=\$!; $spirv & s=\$!; $gl & g=\$!; $egl & e=\$!; $isa & i=\$!; $av1 & a=\$!; $h264 & h=\$!; $discovery && $vbios; d=\$?; wait \$r && wait \$m && wait \$v && wait \$s && wait \$g && wait \$e && wait \$i && wait \$a && wait \$h && [ \$d = 0 ]
 proofs|push|proofs/extract.sh --check && proofs/build.sh
 cts|push|$cts
 card|gold|tools/cts/run --card --every \${1:-1} && $conform --icd target/release/libstel_drm.so --draws --only vertex --jobs 1 --out $O/draws

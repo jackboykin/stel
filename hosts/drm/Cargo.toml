@@ -10,6 +10,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 stel-codec-card = { path = "../../codec/card" }
 stel-core = { path = "../../core" }
+stel-gl = { path = "../../gl" }
 stel-vk = { path = "../../vk" }
 stel-vk-defs = { path = "../../vk/defs" }
 

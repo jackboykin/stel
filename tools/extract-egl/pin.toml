@@ -1,0 +1,7 @@
+# Pinned EGL-Registry whose api/egl.xml generates gl/src/egl_defs.rs.
+# The dev shell fetches it and names the tree `STEL_EGL_REGISTRY`.
+
+repo = "https://github.com/KhronosGroup/EGL-Registry.git"
+commit = "aa39a34729e6d20b0b982e279c351976a5c91075"
+sparse = ["api"]
+hash = "sha256-aQIZknP/v5Qw5QMZoKluYRq7aiayg8a6CxhvSgSa+i4="

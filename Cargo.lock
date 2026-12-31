@@ -75,6 +75,18 @@ version = "0.1.0"
 dependencies = [
  "stel-codec-card",
  "stel-core",
+ "stel-gl",
+ "stel-vk",
+ "stel-vk-defs",
+]
+
+[[package]]
+name = "stel-gl"
+version = "0.1.0"
+dependencies = [
+ "stel-compiler",
+ "stel-core",
+ "stel-glsl",
  "stel-vk",
  "stel-vk-defs",
 ]
@@ -99,6 +111,7 @@ name = "stel-mock"
 version = "0.1.0"
 dependencies = [
  "stel-core",
+ "stel-gl",
  "stel-sim",
  "stel-vk",
 ]

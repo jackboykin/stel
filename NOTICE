@@ -132,6 +132,14 @@ SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT
 https://www.khronos.org/registry/
 
 
+OpenGL-Registry at 6af574a14089 (gl.xml), EGL-Registry at aa39a34729e6 (egl.xml)
+
+Copyright 2013-2026 The Khronos Group Inc.
+
+Under Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0. What is
+taken here is their names, values and types, as Rust.
+
+
 AMD's machine-readable GPU ISA, release 2026-08-06
 
 Copyright (c) 2026 Advanced Micro Devices, Inc., or its affiliates.

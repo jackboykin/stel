@@ -1,0 +1,4 @@
+# These fill the model's memory, and whether it is short is up to what ran
+# before them in the same process.
+dEQP-GLES3.functional.texture.units.*
+dEQP-GLES2.functional.texture.completeness.2d.format_mismatch_*

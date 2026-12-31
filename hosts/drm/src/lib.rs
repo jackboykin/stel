@@ -1,6 +1,7 @@
 pub mod uapi;
 
-// The driver's `vk_icd*` exports reach the shared object only if it is linked.
+// The driver's exports, Vulkan's and OpenGL ES's, reach the shared object only if they are linked.
+extern crate stel_gl;
 extern crate stel_vk;
 
 use std::collections::HashMap;
@@ -16,8 +17,7 @@ use std::time::{Duration, Instant};
 
 use stel_core::error::{Error, ErrorKind};
 use stel_core::iface::{
-    Blocks, DrmNodes, Engine, IndirectBuffer, Interface, MAX_QUEUES, MemType, Memory, MemoryKind,
-    Queue, Sleep,
+    Blocks, DrmNodes, Engine, IndirectBuffer, Interface, MemType, Memory, MemoryKind, Queue, Sleep,
 };
 use stel_core::mem::{BLOCK_SIZE, PAGE_SIZE};
 use stel_core::props::DeviceProps;
@@ -99,8 +99,8 @@ pub struct DrmCard {
     file: File,
     props: DeviceProps,
     host_bytes: u64,
-    fence_maps: [Option<*mut c_void>; MAX_QUEUES],
-    hung_fences: Vec<*mut c_void>,
+    /// Of every queue made, as others may ask how far a destroyed one came.
+    fences: Vec<*mut c_void>,
     /// How many live `Memory` values name each gem handle. Drm gives an
     /// open one handle per object, so memory of its own that it accepts
     /// comes back as the handle it already holds; the handle is closed
@@ -135,7 +135,7 @@ fn candidate_nodes() -> Vec<PathBuf> {
 fn open_node(path: &Path) -> Result<File, Error> {
     if std::env::var_os("STEL_OFFLINE").is_some() {
         let why = "STEL_OFFLINE: the gate's fast and push tiers never take the card; put the step in gold";
-        eprintln!("[stel-drm] {why}");
+        stel_vk::say("stel-drm", format_args!("{why}"));
         return Err(ErrorKind::PlatformIo.at(why, 0u8, 0u8));
     }
     let file = OpenOptions::new().read(true).write(true).open(path);
@@ -176,8 +176,7 @@ impl DrmCard {
             file,
             props,
             host_bytes: info.host_bytes,
-            fence_maps: [None; MAX_QUEUES],
-            hung_fences: Vec::new(),
+            fences: Vec::new(),
             held: HashMap::new(),
             orphans: ORPHANS,
         })
@@ -292,7 +291,10 @@ impl DrmCard {
 
     fn undo(&mut self, what: &str, handle: u32) {
         if let Err(e) = self.release(handle) {
-            eprintln!("[stel-drm] releasing handle {handle} after {what}: {e}");
+            stel_vk::say(
+                "stel-drm",
+                format_args!("releasing handle {handle} after {what}: {e}"),
+            );
         }
     }
 
@@ -414,8 +416,7 @@ impl Sleep for Sleeper {
 
 impl Drop for DrmCard {
     fn drop(&mut self) {
-        let named = self.fence_maps.iter_mut().filter_map(Option::take);
-        for ptr in named.chain(self.hung_fences.drain(..)) {
+        for ptr in self.fences.drain(..) {
             // SAFETY: `ptr` was mapped for `PAGE_SIZE` bytes in `create_queue`.
             unsafe { munmap(ptr, PAGE_SIZE as usize) };
         }
@@ -501,31 +502,22 @@ impl Interface for DrmCard {
             .map("mmap fence page", PAGE_SIZE, req.fence_offset, PROT_READ)
             .inspect_err(|_| {
                 if let Err(e) = self.destroy_queue_id(req.id) {
-                    eprintln!(
-                        "[stel-drm] destroying queue {}, whose fence page would not map: {e}",
-                        req.id
+                    stel_vk::say(
+                        "stel-drm",
+                        format_args!(
+                            "destroying queue {}, whose fence page would not map: {e}",
+                            req.id
+                        ),
                     );
                 }
             })?;
-        let slot = req.id as usize;
-        if slot < MAX_QUEUES {
-            self.fence_maps[slot] = Some(ptr.cast());
-        }
+        self.fences.push(ptr.cast());
         // SAFETY: `ptr` is a live, page-aligned, readable 4 KiB mapping of the
-        // queue's fence page until `destroy_queue` or `Drop`.
+        // queue's fence page until `Drop`.
         Ok(unsafe { Queue::from_raw(req.id, ptr.cast()) })
     }
 
     fn destroy_queue(&mut self, queue: Queue) -> Result<(), Error> {
-        if let Some(slot) = self.fence_maps.get_mut(queue.id as usize)
-            && let Some(ptr) = slot.take()
-        {
-            match queue.completed() {
-                None => self.hung_fences.push(ptr),
-                // SAFETY: `ptr` was mapped for `PAGE_SIZE` bytes in `create_queue`.
-                Some(_) => _ = unsafe { munmap(ptr, PAGE_SIZE as usize) },
-            }
-        }
         self.destroy_queue_id(queue.id)
     }
 

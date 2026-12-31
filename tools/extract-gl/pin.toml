@@ -1,0 +1,7 @@
+# Pinned OpenGL-Registry whose xml/gl.xml generates gl/src/gl_defs.rs.
+# The dev shell fetches it and names the tree `STEL_GL_REGISTRY`.
+
+repo = "https://github.com/KhronosGroup/OpenGL-Registry.git"
+commit = "6af574a14089ccfee87efe230ebcdd8742859813"
+sparse = ["xml"]
+hash = "sha256-AvNDmyNMwfjKq5cuVXu5gz2zqEbJdUMiJwavDCGjXRY="

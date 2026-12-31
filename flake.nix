@@ -95,6 +95,8 @@
       ln -s ${vectors ./tools/cts/video-samples.toml} $out/vulkan/video
     '';
 
+    # The suite's OpenGL ES 2 and 3 modules, which nixpkgs builds no part of,
+    # and in `cases` the ones a conforming driver passes.
     glesCts = pkgs.vulkan-cts.overrideAttrs (old: {
       pname = "gles-cts";
       cmakeFlags = old.cmakeFlags ++ ["-DDEQP_TARGET=surfaceless"];
@@ -179,6 +181,8 @@
       STEL_MESA = "${pinned ./tools/extract-mesa/pin.toml}";
       STEL_VULKAN_HEADERS = "${pinned ./tools/extract-vk/pin.toml}";
       STEL_SPIRV_HEADERS = "${pinned ./tools/extract-spirv/pin.toml}";
+      STEL_GL_REGISTRY = "${pinned ./tools/extract-gl/pin.toml}";
+      STEL_EGL_REGISTRY = "${pinned ./tools/extract-egl/pin.toml}";
       STEL_AMD_ISA = "${pinned ./tools/extract-isa/pin.toml}";
       STEL_LLAMA = "${pinned ./diff/llama/pin.toml}";
       STEL_VULKAN_CTS = "${pkgs.vulkan-cts}";
