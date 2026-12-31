@@ -135,7 +135,6 @@ dEQP-VK.rasterization.primitives_multisample_8_bit.no_stipple.bresenham_lines
 dEQP-VK.rasterization.primitives_multisample_8_bit.no_stipple.bresenham_lines_wide
 dEQP-VK.rasterization.rasterization_order_attachment_access.depth.samples_1.*
 dEQP-VK.rasterization.rasterization_order_attachment_access.stencil.*
-dEQP-VK.spirv_assembly.instruction.graphics.float32.*
 dEQP-VK.spirv_assembly.instruction.graphics.opline.*
 dEQP-VK.spirv_assembly.instruction.graphics.opnoline.*
 dEQP-VK.spirv_assembly.instruction.graphics.opquantize.spec_const_denorm_frag
