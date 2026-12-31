@@ -141,13 +141,12 @@ pub trait Interface {
     fn share(&mut self, mem: &Memory) -> Result<u64, Error> {
         Err(ErrorKind::Unsupported.at("share memory", mem.va, 0u8))
     }
-    /// Map the blocks `name` shares into this open. The name is consumed
-    /// when this succeeds and stays the caller's when it fails.
+    /// Map the blocks `name` shares into this open. The name stays the
+    /// caller's.
     fn accept(&mut self, name: u64) -> Result<Memory, Error> {
         Err(ErrorKind::Unsupported.at("accept memory", name, 0u8))
     }
-    /// The kind of memory `name` shares, if `accept` would map it. The name
-    /// stays the caller's.
+    /// The kind of memory `name` shares, if `accept` would map it.
     fn accepts(&mut self, _name: u64) -> Option<MemoryKind> {
         None
     }
@@ -188,9 +187,9 @@ pub trait Interface {
 pub trait Sleep {
     fn wait(&self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error>;
     /// Sleep until the sync file `name` (another party's work; under Linux
-    /// a sync_file fd) signals, and release it. The name is consumed when
-    /// this succeeds and stays the caller's when it fails.
-    fn wait_file(&self, name: u64) -> Result<(), Error>;
+    /// a sync_file fd) signals, or `timeout_ns` passes; true if it did. The
+    /// name stays the caller's.
+    fn wait_file(&self, name: u64, timeout_ns: u64) -> Result<bool, Error>;
 }
 
 /// Per open, which all of a process's devices share.

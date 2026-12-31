@@ -21,8 +21,9 @@ use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use stel_core::error::ErrorKind;
+use stel_core::error::{Error, ErrorKind};
 
+use super::File;
 use super::device::{Device, Queue};
 use super::handle::{Create, dispatchable, drop_shared, handle, new_shared, own, shared, slice};
 use super::instance::chained;
@@ -59,6 +60,13 @@ impl Point {
 
     pub(crate) fn done(&self) -> bool {
         self.queue().completed() >= Some(self.seq)
+    }
+
+    pub(crate) fn file(&self) -> Result<File, Error> {
+        let q = self.queue();
+        let fd = q.device().shared.card().sync_file(&q.handle, self.seq)?;
+        // SAFETY: a new descriptor, which nothing else closes.
+        Ok(unsafe { File::own(fd as i32) })
     }
 
     pub(crate) fn wait(&self, timeout_ns: u64) -> Result<bool, VkResult> {
@@ -528,12 +536,9 @@ pub(crate) unsafe extern "system" fn get_semaphore_fd(
             *fd = -1;
             return VK_SUCCESS;
         };
-        let q = at.queue();
-        // Bound alone, so the card is free again for the wait below.
-        let file = dev.shared.card().sync_file(&q.handle, at.seq);
-        match file {
+        match at.file() {
             Ok(file) => {
-                *fd = file as i32;
+                *fd = file.into_fd();
                 VK_SUCCESS
             }
             Err(e) if e.kind == ErrorKind::Unsupported => {
@@ -570,11 +575,13 @@ pub(crate) unsafe extern "system" fn import_semaphore_fd(
         if i.handleType != SYNC_FD || i.flags & VK_SEMAPHORE_IMPORT_TEMPORARY_BIT == 0 {
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
         }
-        if i.fd >= 0
-            && let Err(e) = dev.shared.wait_file(i.fd as u64)
-        {
-            dev.shared.report("waiting on an imported sync file", &e);
-            return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        if i.fd >= 0 {
+            let file = File::own(i.fd);
+            if let Err(e) = dev.shared.wait_file(&file, u64::MAX) {
+                dev.shared.report("waiting on an imported sync file", &e);
+                file.into_fd();
+                return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+            }
         }
         shared::<Semaphore>(i.semaphore).signal(None);
         dev.signalled().err().unwrap_or(VK_SUCCESS)

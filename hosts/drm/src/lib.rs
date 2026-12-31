@@ -30,8 +30,8 @@ use crate::uapi::{
     Call, DRM_CLOEXEC, DRM_IOCTL_PRIME_FD_TO_HANDLE, DRM_IOCTL_PRIME_HANDLE_TO_FD,
     DRM_IOCTL_VERSION, DRM_RDWR, DrmGemClose, DrmPrimeHandle, DrmVersion, EINTR, EINVAL, EIO,
     Ioctl, MAP_ANONYMOUS, MAP_FAILED, MAP_PRIVATE, MAP_SHARED, POLLIN, PROT_READ, PROT_WRITE,
-    PollFd, STEL_IOCTL_INFO, close, ioctl_call, ioctl_call_retry, ioctl_info_query, ioctl_retry,
-    mmap, munmap, poll, zeroed_info,
+    PollFd, STEL_IOCTL_INFO, ioctl_call, ioctl_call_retry, ioctl_info_query, ioctl_retry, mmap,
+    munmap, poll, zeroed_info,
 };
 
 fn wire_err(what: &'static str, errno: i32, w: &WireError) -> Error {
@@ -377,7 +377,7 @@ impl Sleep for Sleeper {
         wait(self.file.as_raw_fd(), queue, value, timeout_ns)
     }
 
-    fn wait_file(&self, name: u64) -> Result<(), Error> {
+    fn wait_file(&self, name: u64, timeout_ns: u64) -> Result<bool, Error> {
         let fd = i32::try_from(name)
             .map_err(|_| ErrorKind::InvalidArgument.at("sync file fd", name, 0u8))?;
         let mut p = PollFd {
@@ -385,22 +385,28 @@ impl Sleep for Sleeper {
             events: POLLIN,
             revents: 0,
         };
+        let start = Instant::now();
+        let limit = Duration::from_nanos(timeout_ns);
         loop {
-            // SAFETY: one valid `pollfd`; no timeout.
-            if unsafe { poll(&mut p, 1, -1) } >= 0 {
-                break;
+            let left = limit.saturating_sub(start.elapsed());
+            // Whole milliseconds, none of them short, and forever as -1.
+            let ms = i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(-1);
+            // SAFETY: one valid `pollfd`.
+            match unsafe { poll(&mut p, 1, ms) } {
+                0 if left.is_zero() => return Ok(false),
+                1.. => break,
+                0 => continue,
+                _ => {}
             }
             let err = io::Error::last_os_error();
             if err.raw_os_error() != Some(EINTR) {
                 return Err(os_err("poll sync file", &err));
             }
         }
-        if p.revents & POLLIN == 0 {
-            return Err(ErrorKind::InvalidArgument.at("sync file poll", name, p.revents as u16));
+        match p.revents & POLLIN {
+            0 => Err(ErrorKind::InvalidArgument.at("sync file poll", name, p.revents as u16)),
+            _ => Ok(true),
         }
-        // SAFETY: the caller handed over `fd`, consumed on success.
-        unsafe { close(fd) };
-        Ok(())
     }
 }
 
@@ -477,11 +483,7 @@ impl Interface for DrmCard {
 
     fn accept(&mut self, name: u64) -> Result<Memory, Error> {
         let at = self.import(name)?;
-        let mem = self.view_imported(at);
-        // The handle holds the dma-buf now, so the name is done with.
-        // SAFETY: the caller handed over `name`, an fd, consumed on success.
-        unsafe { close(name as i32) };
-        Ok(mem)
+        Ok(self.view_imported(at))
     }
 
     fn accepts(&mut self, name: u64) -> Option<MemoryKind> {

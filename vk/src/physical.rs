@@ -133,12 +133,9 @@ impl PhysicalDevice {
 
     /// The card, opened anew if a reset has ended this open, as the flush tells.
     pub(crate) fn card(&self) -> Result<Arc<Shared>, Error> {
-        if let Err(e) = self.shared.card().flush_hdp() {
-            self.shared.report("looking at the card", &e);
-        }
-        match self.shared.is_lost() {
-            false => Ok(Arc::clone(&self.shared)),
-            true => Shared::open(),
+        match self.shared.stands() {
+            true => Ok(Arc::clone(&self.shared)),
+            false => Shared::open(),
         }
     }
 }

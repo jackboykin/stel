@@ -39,7 +39,7 @@ use super::vk_defs::{
     VkMemoryGetFdInfoKHR, VkMemoryMapFlags, VkPeerMemoryFeatureFlags, VkPhysicalDevice, VkQueue,
     VkResult, VkSemaphore, VkSubmitInfo, VkSubmitInfo2, VkTimelineSemaphoreSubmitInfo,
 };
-use super::{Shared, advert};
+use super::{File, Shared, advert};
 
 pub(crate) struct CachedTail {
     pub code: Chunk,
@@ -820,7 +820,7 @@ pub(crate) unsafe extern "system" fn allocate_memory(
         let export = export.is_some_and(|e| e.handleTypes != 0);
         let chunk = match import {
             Some(i) if i.handleType & !SHARE_HANDLES != 0 => Err(VK_ERROR_INVALID_EXTERNAL_HANDLE),
-            Some(i) => dev.accept(i.fd),
+            Some(i) => dev.accept(i.fd).inspect(|_| drop(File::own(i.fd))),
             None => {
                 let index = (*info).memoryTypeIndex as usize;
                 let Some(kind) = dev.shared.memory_kinds().nth(index) else {
@@ -860,8 +860,6 @@ impl Device {
         })
     }
 
-    /// The memory another process shared as `fd`, which this takes on
-    /// success.
     fn accept(&self, fd: i32) -> Result<Chunk, VkResult> {
         let mem = self.shared.card().accept(fd as u32 as u64);
         mem.map(Chunk::shared).map_err(|e| {

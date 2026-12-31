@@ -164,6 +164,15 @@ fn open_gate(card: &mut DrmCard, gate: &Memory) -> Result<(), String> {
         .map_err(|e| format!("gate open flush: {e}"))
 }
 
+fn shared(card: &mut DrmCard, mem: &Memory) -> Result<OwnedFd, Error> {
+    // SAFETY: the call hands over a new fd.
+    Ok(unsafe { OwnedFd::from_raw_fd(card.share(mem)? as i32) })
+}
+
+fn accepted(card: &mut DrmCard, name: OwnedFd) -> Result<Memory, Error> {
+    card.accept(name.as_raw_fd() as u64)
+}
+
 fn sync_file(card: &mut DrmCard, q: &Queue, seq: u64) -> Result<OwnedFd, String> {
     let fd = card
         .sync_file(q, seq)
@@ -420,8 +429,8 @@ fn stage_open() -> Result<(), Fail> {
     let mut card_b = DrmCard::open_path(&node)?;
     let shared_a = card.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
     write_dwords(shared_a.cpu, 0, &[0x1111_2222, 0x3333_4444]);
-    let dmabuf_fd = card.share(&shared_a)?;
-    let shared_b = card_b.accept(dmabuf_fd)?;
+    let name = shared(&mut card, &shared_a)?;
+    let shared_b = accepted(&mut card_b, name)?;
 
     let seen_b = read_dwords(shared_b.cpu, 0, 2);
     check!(
@@ -443,20 +452,20 @@ fn stage_open() -> Result<(), Fail> {
 
     // A accepting its own share gets the handle it holds, so freeing that
     // must leave the handle to the first, which then frees cleanly.
-    let own_fd = card.share(&shared_a)?;
-    let own = card.accept(own_fd)?;
+    let name = shared(&mut card, &shared_a)?;
+    let own = accepted(&mut card, name)?;
     check!(
         own.handle == shared_a.handle,
         "own share came back as another handle"
     );
     card.free(own)?;
 
-    let again = card.share(&shared_a)?;
+    let again = shared(&mut card, &shared_a)?;
     let was = shared_b.va;
     card_b.free(shared_b)?;
     // Takes the address, had the map been given up.
     let between = card_b.alloc(BLOCK_SIZE, Blocks::Any, MemType::Nc)?;
-    let shared_b = card_b.accept(again)?;
+    let shared_b = accepted(&mut card_b, again)?;
     check!(
         shared_b.va == was,
         "a buffer closed and accepted again moved"
@@ -2570,11 +2579,8 @@ fn crowd_out(node: &Path) -> Result<(), Fail> {
             let mem = client
                 .alloc(PAGE_SIZE, Blocks::Host, MemType::Nc)
                 .map_err(|e| format!("client {c} alloc {i}: {e}"))?;
-            let fd = client
-                .share(&mem)
-                .map_err(|e| format!("client {c} share {i}: {e}"))?;
-            let taken = victim
-                .accept(fd)
+            let name = shared(client, &mem).map_err(|e| format!("client {c} share {i}: {e}"))?;
+            let taken = accepted(&mut victim, name)
                 .map_err(|e| format!("accept {i} of client {c}: {e}"))?;
             victim
                 .free(taken)

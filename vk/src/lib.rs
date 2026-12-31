@@ -48,12 +48,41 @@ mod wayland;
 mod xfb;
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use stel_core::error::{Error, ErrorKind};
-use stel_core::iface::{Blocks, Interface, MemType, Queue, Sleep};
+use stel_core::iface::{Blocks, DrmNodes, Interface, MemType, Memory, Queue, Sleep};
 use stel_core::props::DeviceProps;
 use view::Borders;
+
+pub struct File(OwnedFd);
+
+impl File {
+    /// # Safety
+    /// `fd` is open, and nothing else closes it.
+    pub unsafe fn own(fd: i32) -> Self {
+        // SAFETY: per the contract above.
+        Self(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    pub fn copy_of(fd: i32) -> Option<Self> {
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: only duplicated, which fails if nothing is open.
+        let theirs = unsafe { BorrowedFd::borrow_raw(fd) };
+        theirs.try_clone_to_owned().ok().map(Self)
+    }
+
+    pub fn fd(&self) -> i32 {
+        self.0.as_raw_fd()
+    }
+
+    pub fn into_fd(self) -> i32 {
+        self.0.into_raw_fd()
+    }
+}
 
 pub struct Card {
     pub calls: Box<dyn Interface + Send>,
@@ -123,6 +152,14 @@ impl Shared {
         self.lost.load(Ordering::Acquire)
     }
 
+    /// Asks the card whether a reset has ended this open.
+    pub fn stands(&self) -> bool {
+        if let Err(e) = self.card().flush_hdp() {
+            self.report("looking at the card", &e);
+        }
+        !self.is_lost()
+    }
+
     fn report(&self, what: &str, e: &Error) {
         if e.kind == ErrorKind::Lost {
             self.lost.store(true, Ordering::Release);
@@ -148,6 +185,16 @@ impl Shared {
         self.calls.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn drm(&self) -> Option<DrmNodes> {
+        self.card().drm()
+    }
+
+    pub fn file(&self, mem: &Memory) -> Result<File, Error> {
+        let fd = self.card().share(mem)?;
+        // SAFETY: a new descriptor, which nothing else closes.
+        Ok(unsafe { File::own(fd as i32) })
+    }
+
     fn wait(&self, queue: &Queue, value: u64, timeout_ns: u64) -> Result<bool, Error> {
         match &self.sleep {
             Some(sleep) => sleep.wait(queue, value, timeout_ns),
@@ -155,10 +202,10 @@ impl Shared {
         }
     }
 
-    fn wait_file(&self, name: u64) -> Result<(), Error> {
+    pub fn wait_file(&self, file: &File, timeout_ns: u64) -> Result<bool, Error> {
         match &self.sleep {
-            Some(sleep) => sleep.wait_file(name),
-            None => Err(ErrorKind::Unsupported.at("wait on a sync file", name, 0u8)),
+            Some(sleep) => sleep.wait_file(file.fd() as u64, timeout_ns),
+            None => Err(ErrorKind::Unsupported.at("wait on a sync file", file.fd() as u32, 0u8)),
         }
     }
 }
